@@ -108,6 +108,19 @@ public sealed class TrainingObjective<T>
     /// </summary>
     public Func<IReadOnlyList<Tensor<T>>>? Parameters { get; init; }
 
+    /// <summary>
+    /// The networks this step trains when it trains more than <see cref="Network"/>, or null. Use it instead of
+    /// <see cref="Parameters"/>: the base class then knows, before the first objective steps, which weights a later one
+    /// writes.
+    /// </summary>
+    internal IReadOnlyList<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>>? TrainedNetworks { get; init; }
+
+    /// <summary><see cref="Parameters"/>, or the weights of <see cref="TrainedNetworks"/> when those are given.</summary>
+    internal Func<IReadOnlyList<Tensor<T>>>? TrainedParameters
+        => Parameters is null && TrainedNetworks is { } networks
+            ? () => networks.SelectMany(network => network.CollectModelTrainableTensors()).ToList()
+            : Parameters;
+
     /// <summary>Runs after the step, whether it succeeded or not: restores state the loss changed.</summary>
     public Action? AfterStep { get; init; }
 

@@ -47,6 +47,18 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 [ResearchPaper("Outlier Ensembles: An Introduction", "https://doi.org/10.1007/978-3-319-54765-7")]
 public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
 {
+    /// <inheritdoc/>
+    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    private protected override bool CanLoad(int savedVersion) => true;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<(T Min, T Max)>? _trainingScoreRanges;
 
@@ -105,7 +117,7 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
             detector.Fit(X);
 
             // Compute training scores to establish min/max for normalization
-            var scores = detector.ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(detector.ScoreAnomalies(X));
             _trainingScoreRanges.Add(AnomalyTensorOps.MinMaxIgnoringNaN(scores));
         }
 
@@ -139,7 +151,7 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
 
         for (int d = 0; d < baseDetectors.Count; d++)
         {
-            var scores = baseDetectors[d].ScoreAnomalies(X);
+            var scores = DetectorScores.Finite(baseDetectors[d].ScoreAnomalies(X));
             var (trainMin, trainMax) = trainingRanges[d];
             var normalizedScores = NormalizeScores(scores, trainMin, trainMax);
             allScores.Add(normalizedScores);

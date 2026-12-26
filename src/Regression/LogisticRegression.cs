@@ -580,6 +580,15 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
         state.StageWhenAbsent("LogisticRegression._fittedClasses", keys =>
         {
             bool Holds(params string[] names) => keys is not null && names.All(name => keys.Contains(name));
+            // The files converted below never say which solver ran. A file that does was written by this version and lost its
+            // class count: taking it for one of two classes would misread a fit on more.
+            if (Holds("LogisticRegression._solverUsed"))
+            {
+                throw new System.IO.InvalidDataException(
+                    "This file does not say how many classes its logistic regression was fitted on, so it cannot be " +
+                    "restored. Train a new model with LogisticRegression and save it.");
+            }
+
             bool multinomial = Holds(removed + "_classLabels", removed + "_coefficients", removed + "_numClasses");
             if (!Holds(nameof(UsedSeed)) || !(multinomial || Holds("LogisticRegression._classLabels")))
             {

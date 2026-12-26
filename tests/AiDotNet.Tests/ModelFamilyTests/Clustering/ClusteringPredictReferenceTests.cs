@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
+using AiDotNet.Clustering.Spectral;
 using AiDotNet.Clustering.Subspace;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -155,21 +156,185 @@ public class ClusteringPredictReferenceTests
     public async Task Predict_OnTrainingRows_ReturnsTheFittedLabels(string name)
     {
         await Task.Yield();
-        IFullModel<double, Matrix<double>, Vector<double>> model = name switch
-        {
-            "HDBSCAN" => new HDBSCAN<double>(),
-            "CURE" => new CURE<double>(),
-            "CLIQUE" => new CLIQUE<double>(),
-            "AffinityPropagation" => new AffinityPropagation<double>(),
-            "ConsensusClustering" => new ConsensusClustering<double>(),
-            "XMeans" => new XMeans<double>(),
-            "BisectingKMeans" => new BisectingKMeans<double>(),
-            "OPTICS" => new OPTICS<double>(),
-            "DBSCAN" => new DBSCAN<double>(),
-            _ => throw new ArgumentOutOfRangeException(nameof(name)),
-        };
+        var model = Default(name);
         var data = Dataset("seeds_raw");
         var labels = Fit(model, data);
+        AssertKeepsLabels(name, model, data, labels);
+    }
+
+    /// <summary>A file without the training rows gives the same answers for them, together and one at a time.</summary>
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(DefaultClusterers))]
+    [InlineData("AgglomerativeClustering")]
+    [InlineData("SpectralClustering")]
+    public async Task Predict_OnTrainingRows_ReturnsTheFittedLabelsAfterReopening(string name)
+    {
+        await Task.Yield();
+        var model = Default(name);
+        var data = Dataset("seeds_raw");
+        var labels = Fit(model, data);
+        var reopened = Default(name);
+        reopened.Deserialize(model.Serialize());
+        var again = Default(name);
+        again.Deserialize(reopened.Serialize());
+        foreach (var opened in new[] { reopened, again })
+        {
+            AssertKeepsLabels(name, opened, data, labels);
+            Assert.Equal(labels, Enumerable.Range(0, data.Rows)
+                .Select(i => ToInts(opened.Predict(data.GetSubMatrix(i, 0, 1, data.Columns)))[0]).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// The nearest representative is of another cluster for 14 of these training rows. They keep the reference's labels in a
+    /// reopened model, and new rows still get the reference's nearest representative.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task CURE_Reopened_MatchesTheReferenceForOldAndNewRows()
+    {
+        await Task.Yield();
+        var (data, reference, queries, _) = Load("CURE.Predict");
+        CURE<double> New() => new(new CUREOptions<double> { NumClusters = 3, NumRepresentatives = 5, ShrinkFactor = 0.3 });
+        var model = New();
+        AssertPredictMatchesReference("CURE.Predict", model);
+        var reopened = New();
+        reopened.Deserialize(model.Serialize());
+
+        AssertSameLabels("CURE.Predict", reference, ToInts(reopened.Predict(data)));
+        if (queries is null) throw new InvalidOperationException("The case has no new rows.");
+        Assert.Equal(model.Predict(queries).ToArray(), reopened.Predict(queries).ToArray());
+    }
+
+    /// <summary>
+    /// 1.0 is within reach of the core point 0 and belongs to the cluster expanded first. The row beside it is not, so it
+    /// belongs to the other one: rows that differ in the eleventh digit are different rows, in memory and in a file.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task DBSCAN_RowsThatDifferInTheEleventhDigit_KeepTheirOwnClusters()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new[,]
+        {
+            { -0.8 }, { -0.8 }, { -0.8 }, { -0.8 }, { 0 }, { 1.8 }, { 2.6 }, { 2.6 }, { 2.6 }, { 2.6 }, { 1.0 }, { 1.0000000001 },
+        });
+        DBSCAN<double> New() => new(new DBSCANOptions<double> { Epsilon = 1, MinPoints = 5, AutoEpsilon = false });
+        var model = New();
+        var fitted = Fit(model, data);
+        Assert.NotEqual(fitted[10], fitted[11]);
+        var reopened = New();
+        reopened.Deserialize(model.Serialize());
+        Assert.Equal(fitted, ToInts(model.Predict(data)));
+        Assert.Equal(fitted, ToInts(reopened.Predict(data)));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task BisectingKMeans_WithMoreClustersThanRows_GivesTheSameAnswersAfterReopening()
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new[,] { { 0.0, 1.0 }, { 4.0, 5.0 }, { 9.0, 2.0 } });
+        BisectingKMeans<double> New() => new(new BisectingKMeansOptions<double> { NumClusters = 5 });
+        var model = New();
+        Assert.Equal(new[] { 0, 1, 2 }, Fit(model, data));
+        Assert.Equal(3, model.NumClusters);
+        var reopened = New();
+        reopened.Deserialize(model.Serialize());
+        Assert.Equal(new[] { 0, 1, 2 }, ToInts(reopened.Predict(data)));
+        Assert.Equal(new[] { 1 }, ToInts(reopened.Predict(new Matrix<double>(new[,] { { 4.5, 5.5 } }))));
+    }
+
+    /// <summary>Damaged records of rows with labels of their own are refused, and the model keeps its fit.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(new[] { 1, 2, 0, 3 })]
+    [InlineData(new[] { 1, 2, 0, 1, 2, 1 })]
+    public async Task DamagedMovedRows_AreRefused(int[] records)
+    {
+        await Task.Yield();
+        var data = new Matrix<double>(new double[,] { { 0 }, { 0.1 }, { 0.2 }, { 5 }, { 5.1 }, { 5.2 } });
+        DBSCAN<double> New() => new(new DBSCANOptions<double> { Epsilon = 1, MinPoints = 2 });
+        var damaged = New();
+        Fit(damaged, data);
+        var field = typeof(AiDotNet.Clustering.Base.ClusteringBase<double>)
+            .GetField("_movedRows", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        field.SetValue(damaged, records);
+        byte[] file = damaged.Serialize();
+
+        var model = New();
+        var expected = Fit(model, data);
+        Assert.Throws<System.IO.InvalidDataException>(() => model.Deserialize(file));
+        Assert.Equal(expected, ToInts(model.Predict(data)));
+
+        field.SetValue(damaged, Array.Empty<int>());
+        model.Deserialize(damaged.Serialize());
+        Assert.Equal(expected, ToInts(model.Predict(data)));
+    }
+
+    /// <summary>
+    /// With Epsilon 1 and MinPoints 4 only 0.8 and 2.6 are core points. The row between them is within reach of both and
+    /// nearer to 2.6, but the cluster of 0.8 is expanded first, so that it belongs to that one, as in scikit-learn.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task DBSCAN_BorderPointOfTwoClusters_KeepsItsClusterAfterReopening()
+    {
+        await Task.Yield();
+        const double border = 1.7531;
+        var data = new Matrix<double>(new[,] { { 0 }, { 0.4 }, { 0.8 }, { border }, { 2.6 }, { 3.0 }, { 3.4 } });
+        var expected = new[] { 0, 0, 0, 0, 1, 1, 1 };
+        DBSCAN<double> New(bool rows = false)
+            => new(new DBSCANOptions<double> { Epsilon = 1, MinPoints = 4, SaveTrainingRows = rows });
+        var single = new Matrix<double>(new[,] { { border } });
+        var near = new Matrix<double>(new[,] { { border + 0.01 } });
+
+        var model = New();
+        Assert.Equal(expected, Fit(model, data));
+        byte[] file = model.Serialize();
+        var reopened = New();
+        reopened.Deserialize(file);
+
+        // A file from when the training rows were always in it, and that model saved again without them.
+        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
+        const string entry = "ClusteringBase.MovedRows";
+        var withRows = New(rows: true);
+        Fit(withRows, data);
+        string text = bytes.GetString(withRows.Serialize());
+        Assert.Contains(entry, text);
+        var earlier = New();
+        earlier.Deserialize(bytes.GetBytes(text.Replace(entry, "ClusteringBase.OtherRows")));
+        Assert.IsType<DBSCANOptions<double>>(earlier.GetOptions()).SaveTrainingRows = false;
+        var resaved = New();
+        resaved.Deserialize(earlier.Serialize());
+
+        foreach (var opened in new[] { model, reopened, earlier, resaved })
+        {
+            Assert.Equal(expected, ToInts(opened.Predict(data)));
+            Assert.Equal(new[] { 0 }, ToInts(opened.Predict(single)));
+            Assert.Equal(new[] { 1 }, ToInts(opened.Predict(near)));
+        }
+
+        string saved = bytes.GetString(file);
+        Assert.DoesNotContain("1.7531", saved);
+        Assert.DoesNotContain(bytes.GetString(BitConverter.GetBytes(border)), saved);
+    }
+
+    private static IFullModel<double, Matrix<double>, Vector<double>> Default(string name) => name switch
+    {
+        "HDBSCAN" => new HDBSCAN<double>(),
+        "CURE" => new CURE<double>(),
+        "CLIQUE" => new CLIQUE<double>(),
+        "AffinityPropagation" => new AffinityPropagation<double>(),
+        "ConsensusClustering" => new ConsensusClustering<double>(),
+        "XMeans" => new XMeans<double>(),
+        "BisectingKMeans" => new BisectingKMeans<double>(),
+        "OPTICS" => new OPTICS<double>(),
+        "DBSCAN" => new DBSCAN<double>(),
+        "AgglomerativeClustering" => new AgglomerativeClustering<double>(),
+        "SpectralClustering" => new SpectralClustering<double>(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static void AssertKeepsLabels(
+        string name, IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> data, int[] labels)
+    {
         var predicted = ToInts(model.Predict(data.Clone()));
 
         var moved = Enumerable.Range(0, labels.Length).Where(i => predicted[i] != labels[i]).ToArray();

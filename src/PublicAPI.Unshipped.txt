@@ -15129,8 +15129,6 @@ override AiDotNet.VisionLanguage.VisualChatModelBase<T>.SelectTrainableParameter
 override AiDotNet.VisionLanguage.VisualChatModelBase<T>.ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared) -> AiDotNet.Models.Parameters.ParameterSlotRole
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderFfnDim.set -> void
-AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.get -> int
-AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.DecoderNumKeyValueHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.ImageGridPinpoints.get -> int[]![]!
@@ -15149,8 +15147,6 @@ AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.get -> 
 AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXTOptions.VisionNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderFfnDim.set -> void
-AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.get -> int
-AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.get -> int
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.DecoderNumKeyValueHeads.set -> void
 AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions.MaxPixels.get -> int
@@ -36382,5 +36378,11 @@ static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNe
 virtual AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.ClearGradients() -> void
 *REMOVED*override AiDotNet.NeuralNetworks.Layers.SpikingLayer<T>.UpdateParameters(T learningRate) -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.FfnnDepth.get -> int
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.FfnnDepth.set -> void
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.get -> AiDotNet.Enums.NERModelVariant
+*REMOVED*AiDotNet.NER.Options.SpanBasedNEROptions.Variant.set -> void
+AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
+AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
