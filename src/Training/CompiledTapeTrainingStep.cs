@@ -928,13 +928,13 @@ public static partial class CompiledTapeTrainingStep<T>
     }
 
     // The clip, learning rate and coefficients of the running plan are updated only after every invariant passed.
-    // With adoptCoefficients false, changed coefficients are refused like any other changed setting.
+    // With adoptCoefficients false, changed learning rate or coefficients are refused like any other changed setting.
     private static bool TryPreflightOptimizer(OptimizerContract current, double clip, bool updateClip,
         bool newSelectionLifecycle = false, bool adoptCoefficients = true)
     {
         if (_configuredPlan is null) return true;
         if (CurrentState.optimizerContract is { } running && !running.Configuration.Equals(current.Configuration)
-            && (adoptCoefficients || running.HasCoefficientsOf(current))
+            && adoptCoefficients
             && running.MatchesExceptCoefficients(current, compareParameters: !newSelectionLifecycle))
             TryChangePlanCoefficients(running, running.WithCoefficientsOf(current));
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
