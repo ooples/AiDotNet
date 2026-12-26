@@ -51,7 +51,7 @@ public sealed class MultiResolutionStftLoss<T> : LossFunctionBase<T>
     // CONCURRENT, because a loss instance is shared. Plain Dictionary with an unsynchronized
     // read-then-insert corrupts its internal buckets when two threads miss and insert at once,
     // which surfaces as an intermittent crash or an infinite loop rather than as a wrong number.
-    private readonly ConcurrentDictionary<int, (Tensor<T> Window, Tensor<T> Cos, Tensor<T> Sin)> _bases = new();
+    [NonSerialized] private readonly ConcurrentDictionary<int, (Tensor<T> Window, Tensor<T> Cos, Tensor<T> Sin)> _bases = new();
 
     // Every constant this loss feeds into the graph is cached and reused, never rebuilt per call.
     // The fused compiled training path TRACES the graph on the first step and REPLAYS it on every
@@ -60,9 +60,9 @@ public sealed class MultiResolutionStftLoss<T> : LossFunctionBase<T>
     // moved on from — and with pooled allocation that buffer can be recycled underneath the plan,
     // which is how the fused step ended up reading NaN while eager evaluation of the same loss
     // stayed finite in both precisions.
-    private readonly ConcurrentDictionary<int, Tensor<T>[]> _cosColumns = new();
-    private readonly ConcurrentDictionary<int, Tensor<T>[]> _sinColumns = new();
-    private readonly ConcurrentDictionary<string, Tensor<T>> _constants = new();
+    [NonSerialized] private readonly ConcurrentDictionary<int, Tensor<T>[]> _cosColumns = new();
+    [NonSerialized] private readonly ConcurrentDictionary<int, Tensor<T>[]> _sinColumns = new();
+    [NonSerialized] private readonly ConcurrentDictionary<string, Tensor<T>> _constants = new();
 
     /// <summary>
     /// Creates the loss over the given STFT frame sizes.

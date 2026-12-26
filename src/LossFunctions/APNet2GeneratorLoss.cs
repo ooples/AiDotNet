@@ -55,17 +55,17 @@ public sealed partial class APNet2GeneratorLoss<T> : LossFunctionBase<T>
 
     // Constant bases, built once. They carry no gradient, and rebuilding a [nFft, bins] pair on
     // every training step would cost more than the loss itself.
-    private Tensor<T>? _window;
+    [NonSerialized] private Tensor<T>? _window;
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _dftCos;
+    [NonSerialized] private Tensor<T>? _dftCos;
     [AiDotNet.Attributes.TrainableParameter]
-    private Tensor<T>? _dftSin;
-    private Tensor<T>? _melTransposed;
+    [NonSerialized] private Tensor<T>? _dftSin;
+    [NonSerialized] private Tensor<T>? _melTransposed;
 
     /// <summary>Guards the paired publication of <see cref="_dftCos"/> and <see cref="_dftSin"/>.</summary>
-    private readonly object _dftBasisLock = new();
+    [NonSerialized] private readonly object _dftBasisLock = new();
 
-    private int _melTransposedBins = -1;
+    [NonSerialized] private int _melTransposedBins = -1;
 
     /// <summary>Creates the generator objective.</summary>
     /// <param name="lambdaAmplitude">Weight of the amplitude-spectrum loss. Paper value 45.</param>

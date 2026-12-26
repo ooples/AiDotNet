@@ -92,8 +92,8 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     // The predicted rank and class count EnsureTargetMatchesPredicted last one-hot encoded class indices against,
     // or -1 before it has. A compiled plan replays the one-hot (engine ops) but not the host-side label check, so
     // the fused step re-runs the check through ValidateIndexTargetOutsidePlan before each replay.
-    private int _indexTargetPredictedRank = -1;
-    private int _indexTargetClasses;
+    [NonSerialized] private int _indexTargetPredictedRank = -1;
+    [NonSerialized] private int _indexTargetClasses;
 
     /// <summary>
     /// Re-checks class-index labels on the host, outside any compiled plan: a plan traced with valid labels would

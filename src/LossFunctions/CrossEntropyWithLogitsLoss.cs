@@ -301,8 +301,8 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
     /// LM-head kernels read them: always without an explicit class axis (the last axis is preferred when it matches),
     /// and with one only when it names the last axis.
     /// </summary>
-    private readonly object _reductionLayoutLock = new();
-    private ReductionLayout? _reductionLayout;
+    [NonSerialized] private readonly object _reductionLayoutLock = new();
+    [NonSerialized] private ReductionLayout? _reductionLayout;
 
     /// <summary>
     /// Records how a target of <paramref name="targetShape"/> was scored -- class indices or dense rows along

@@ -245,7 +245,7 @@ public class SparseCategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
             Engine.TensorDivideScalar(sum, NumOps.FromDouble(sampleCount)));
     }
 
-    private int _lastValidatedClasses = -1;
+    [NonSerialized] private int _lastValidatedClasses = -1;
 
     internal override void ValidateIndexTargetOutsidePlan(Tensor<T> target)
     {
