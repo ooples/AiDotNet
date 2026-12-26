@@ -327,6 +327,7 @@ public partial class OnlinePassiveAggressiveRegressor<T> : OnlineLearningModelBa
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
         for (int epoch = 0; epoch < _batchEpochs; epoch++)
             PartialFit(x, y);
     }
