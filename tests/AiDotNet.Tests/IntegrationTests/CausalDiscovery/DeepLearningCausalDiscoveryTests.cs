@@ -1,3 +1,5 @@
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.CausalDiscovery.DeepLearning;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Tensors.Helpers;
@@ -465,4 +467,260 @@ public class DeepLearningCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
+
+    /// <summary>
+    /// The same data in other units give exactly the same graph. The relations are linear, so that several orientations fit
+    /// almost equally well and any difference between the runs can end in another graph.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(10)]
+    [InlineData(3.7)]
+    public async Task DECI_ScaledData_GiveTheSameGraph(double factor)
+    {
+        await Task.Yield();
+        AssertDeciIgnoresUnits(factor, value => value);
+        AssertDeciIgnoresUnits(factor, value => (float)value);
+    }
+
+    private static void AssertDeciIgnoresUnits<T>(double factor, System.Func<double, T> convert)
+    {
+        var graphs = new System.Collections.Generic.List<bool[]>();
+        foreach (double unit in new[] { 1, factor })
+        {
+            var rng = RandomHelper.CreateSeededRandom(1);
+            var data = new Matrix<T>(200, 4);
+            for (int i = 0; i < data.Rows; i++)
+            {
+                double x0 = Gaussian(rng);
+                double x1 = (0.8 * x0) + (0.3 * Gaussian(rng));
+                data[i, 0] = convert(unit * x0);
+                data[i, 1] = convert(unit * x1);
+                data[i, 2] = convert(unit * ((0.6 * x1) + (0.3 * Gaussian(rng))));
+                data[i, 3] = convert(unit * ((-0.7 * x0) + (0.3 * Gaussian(rng))));
+            }
+
+            var graph = new DECIAlgorithm<T>(new CausalDiscoveryOptions { HiddenUnits = 16 }).DiscoverStructure(data);
+            graphs.Add(Enumerable.Range(0, 16)
+                .Select(e => graph.GetEndpoints(e / 4, e % 4) == (EdgeEndpoint.Tail, EdgeEndpoint.Arrow)).ToArray());
+        }
+
+        Assert.Contains(true, graphs[0]);
+        Assert.Equal(graphs[0], graphs[1]);
+    }
+
+    /// <summary>
+    /// A nonlinear additive noise model, DECI's model class (Geffner et al. 2022, Eq. 7), in which every direction is
+    /// identifiable: 0 -> 1 -> 2 and 0 -> 3. All three edges have to be found in their direction, without a cycle.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DECI_FindsDirectedEdgesOfNonlinearModel(int seed)
+    {
+        await Task.Yield();
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, 4);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            double x0 = Gaussian(rng);
+            double x1 = System.Math.Sin(2 * x0) + 0.3 * x0 + 0.3 * Gaussian(rng);
+            data[i, 0] = x0;
+            data[i, 1] = x1;
+            data[i, 2] = x1 * x1 + 0.3 * Gaussian(rng);
+            data[i, 3] = 1.5 * System.Math.Tanh(2 * x0) + 0.3 * Gaussian(rng);
+        }
+
+        var graph = new DECIAlgorithm<double>(new CausalDiscoveryOptions { HiddenUnits = 16, InnerIterations = 1000 })
+            .DiscoverStructure(data);
+
+        Assert.True(graph.IsDAG());
+        Assert.NotEqual(0, graph.AdjacencyMatrix[0, 1]);
+        Assert.NotEqual(0, graph.AdjacencyMatrix[1, 2]);
+        Assert.NotEqual(0, graph.AdjacencyMatrix[0, 3]);
+    }
+
+    /// <summary>
+    /// The derived gradients of the negative log-likelihood against central differences, for every parameter and edge.
+    /// </summary>
+    [Fact]
+    public void DECI_NetworkGradients_MatchFiniteDifferences()
+    {
+        const double step = 1e-6;
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(3);
+        var network = new DeciNetwork(3, 5, rng);
+        var batch = new double[2 * 3 * 4];
+        for (int i = 0; i < batch.Length; i++) batch[i] = Gaussian(rng);
+        var graphs = new double[] { 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0 };
+        double Loss() => network.Gradients(batch, graphs, 2, out _);
+
+        network.Gradients(batch, graphs, 2, out var toGraphs);
+        var expected = new System.Collections.Generic.List<(double[] Values, double[] Gradient)>();
+        foreach (var (value, gradient) in network.Parameters) expected.Add((value, (double[])gradient.Clone()));
+        expected.Add((graphs, toGraphs));
+
+        foreach (var (values, gradient) in expected)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                // A variable is no parent of itself: these entries are always 0 and have no gradient.
+                if (ReferenceEquals(values, graphs) && i % 9 % 4 == 0) continue;
+                double original = values[i];
+                values[i] = original + step;
+                double above = Loss();
+                values[i] = original - step;
+                double below = Loss();
+                values[i] = original;
+                Assert.Equal((above - below) / (2 * step), gradient[i], 6);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A ring of 19 variables or more adds 1/19! or less to the trace exponential, which rounds to 0: the result has to be
+    /// checked by its paths.
+    /// </summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(19)]
+    [InlineData(40)]
+    public void DECI_LongRing_IsCyclic(int d)
+    {
+        var ring = new bool[d * d];
+        for (int i = 0; i < d; i++) ring[(i * d) + ((i + 1) % d)] = true;
+        if (d >= 19) Assert.Equal(0.0, DeciGraphPosterior.Cyclicity(System.Array.ConvertAll(ring, e => e ? 1.0 : 0.0), d));
+
+        Assert.True(DECIAlgorithm<double>.HasCycle(ring, d));
+        ring[(d - 1) * d] = false;
+        Assert.False(DECIAlgorithm<double>.HasCycle(ring, d));
+    }
+
+    /// <summary>
+    /// With every logit at log(1.5), both directions have probability 0.6 * 0.6 and 0.6 * 0.4, and no edge has 0.4.
+    /// </summary>
+    [Fact]
+    public void DECI_GraphPosterior_ModeIsMostProbableOutcomeOfEachPair()
+    {
+        var posterior = new DeciGraphPosterior(3, RandomHelper.CreateSeededRandom(1));
+        for (int k = 0; k < posterior.Logits.Length; k++) posterior.Logits[k] = System.Math.Log(1.5);
+        Assert.All(posterior.Mode(), edge => Assert.Equal(0.0, edge));
+
+        // 0 -> 1 with probability 0.9 * 0.6, 2 -> 0 with 0.9 * 0.9.
+        posterior.Logits[1] = System.Math.Log(9);
+        posterior.Logits[6] = System.Math.Log(9);
+        posterior.Logits[9 + 2] = -System.Math.Log(9);
+        Assert.Equal(new double[] { 0, 1, 0, 0, 0, 0, 1, 0, 0 }, posterior.Mode());
+    }
+
+    /// <summary>
+    /// The entropy is the sum of those of the directed edges, each with probability 1/4 at initialization.
+    /// </summary>
+    [Fact]
+    public void DECI_GraphPosterior_EntropyIsThatOfTheDirectedEdges()
+    {
+        var posterior = new DeciGraphPosterior(2, RandomHelper.CreateSeededRandom(1));
+        Assert.Equal(-2 * ((0.25 * System.Math.Log(0.25)) + (0.75 * System.Math.Log(0.75))), posterior.Entropy(), 12);
+
+        const double step = 1e-6;
+        var rng = RandomHelper.CreateSeededRandom(5);
+        posterior = new DeciGraphPosterior(3, rng);
+        for (int k = 0; k < posterior.Logits.Length; k++) posterior.Logits[k] = 2 * Gaussian(rng);
+        var gradient = posterior.EntropyGradient();
+        for (int k = 0; k < gradient.Length; k++)
+        {
+            double original = posterior.Logits[k];
+            posterior.Logits[k] = original + step;
+            double above = posterior.Entropy();
+            posterior.Logits[k] = original - step;
+            double below = posterior.Entropy();
+            posterior.Logits[k] = original;
+            Assert.Equal((above - below) / (2 * step), gradient[k], 7);
+        }
+    }
+
+    /// <summary>
+    /// Eight equally correlated variables: the first round, at the smallest penalty, orients each pair on its own, which
+    /// leaves cycles. The limit of one round holds, and a cyclic graph is an error that names the options to raise.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DECI_CyclicGraphAfterLastRound_Throws(int seed)
+    {
+        await Task.Yield();
+        var algorithm = new DECIAlgorithm<double>(
+            new CausalDiscoveryOptions { HiddenUnits = 8, InnerIterations = 300, MaxEpochs = 1 });
+
+        var error = Assert.Throws<System.InvalidOperationException>(
+            () => algorithm.DiscoverStructure(CreateEquallyCorrelatedData(8, seed)));
+
+        Assert.Contains("after 1 rounds", error.Message);
+        Assert.Contains(nameof(CausalDiscoveryOptions.MaxEpochs), error.Message);
+        Assert.Contains(nameof(CausalDiscoveryOptions.InnerIterations), error.Message);
+        Assert.Contains(nameof(CausalDiscoveryOptions.MaxPenalty), error.Message);
+    }
+
+    /// <summary>Two variables have no cyclic graph, so one round gives a result.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task DECI_AcyclicGraphAfterLastRound_IsTheResult()
+    {
+        await Task.Yield();
+        var graph = new DECIAlgorithm<double>(
+                new CausalDiscoveryOptions { HiddenUnits = 8, InnerIterations = 300, MaxEpochs = 1 })
+            .DiscoverStructure(CreateEquallyCorrelatedData(2, 1));
+
+        Assert.True(graph.IsDAG());
+        Assert.Equal(1, graph.EdgeCount);
+    }
+
+    private static Matrix<double> CreateEquallyCorrelatedData(int variables, int seed)
+    {
+        var rng = RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, variables);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            double common = Gaussian(rng);
+            for (int j = 0; j < variables; j++) data[i, j] = common + 0.5 * Gaussian(rng);
+        }
+
+        return data;
+    }
+
+    /// <summary>Layer normalization maps a single unit to 0, whatever the input.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)]
+    public void DECI_RejectsHiddenLayerWithoutInformation(int hiddenUnits)
+    {
+        var error = Assert.Throws<System.ArgumentOutOfRangeException>(
+            () => new DECIAlgorithm<double>(new CausalDiscoveryOptions { HiddenUnits = hiddenUnits }));
+        Assert.Contains("HiddenUnits", error.Message);
+    }
+
+    /// <summary>
+    /// The sampled graphs never hold both directions of a pair, and the cyclicity and its gradient (Eq. 5) match known
+    /// values: tr(exp(A)) - 2 = 2 cosh(1) - 2 for the two-cycle.
+    /// </summary>
+    [Fact]
+    public void DECI_GraphPosterior_MeasuresCycles()
+    {
+        var posterior = new DeciGraphPosterior(3, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(1));
+        for (int s = 0; s < 100; s++)
+        {
+            var edges = posterior.Sample().Edges;
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    Assert.Equal(0.0, edges[(i * 3) + j] * edges[(j * 3) + i]);
+        }
+
+        var gradient = new double[4];
+        Assert.Equal(0.0, DeciGraphPosterior.Cyclicity(new[] { 0.0, 1, 0, 0 }, 2), 12);
+        Assert.Equal((2 * System.Math.Cosh(1)) - 2, DeciGraphPosterior.Cyclicity(new[] { 0.0, 1, 1, 0 }, 2, gradient), 12);
+        Assert.Equal(2 * System.Math.Sinh(1), gradient[1], 12);
+        Assert.Equal(2 * System.Math.Sinh(1), gradient[2], 12);
+    }
+
+    private static double Gaussian(System.Random rng)
+        => System.Math.Sqrt(-2 * System.Math.Log(1 - rng.NextDouble())) * System.Math.Cos(2 * System.Math.PI * rng.NextDouble());
 }

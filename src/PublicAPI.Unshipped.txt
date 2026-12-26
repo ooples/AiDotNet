@@ -15031,6 +15031,9 @@ override AiDotNet.NeuralNetworks.Layers.AcousticConditionEncoderLayer<T>.GetSubL
 override AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.ReturnPooledParameters() -> void
 virtual AiDotNet.NeuralNetworks.Layers.ActNormFlowLayer<T>.GetParameterRoles() -> System.Collections.Generic.Dictionary<string!, string!>!
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.AutoDiffTabGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator<T>.ResolveLazyLayerShapes() -> void
+override AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 override AiDotNet.Finance.Forecasting.Neural.DeepAR<T>.SupportsTraining.get -> bool
@@ -36392,3 +36395,5 @@ AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.get -> string?
 AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.set -> void
 AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.get -> string?
 AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.set -> void
+AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
+AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void

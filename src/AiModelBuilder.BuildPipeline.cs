@@ -6268,7 +6268,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var defaultCandidates = AutoMLDefaultCandidateModelsPolicy.GetDefaultCandidates(
                     resolvedTaskFamily,
                     featureCount,
-                    budgetPreset);
+                    budgetPreset,
+                    InputHelper<T, TInput>.GetBatchSize(autoMLXTrain));
                 var effectiveCandidates = searchSpace?.ResolveCandidates(defaultCandidates)
                     ?? defaultCandidates.ToList();
                 if (effectiveCandidates.Count > 0)
@@ -6315,7 +6316,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     autoMLXVal,
                     autoMLYVal,
                     _autoMLModel.TimeLimit,
-                    CancellationToken.None).ConfigureAwait(false);
+                    cancellationToken).ConfigureAwait(false);
             }
             finally
             {
