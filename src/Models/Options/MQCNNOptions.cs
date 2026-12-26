@@ -40,7 +40,8 @@ namespace AiDotNet.Models.Options;
 /// </para>
 /// <para>
 /// <b>Reference:</b> Wen et al., "A Multi-Horizon Quantile Recurrent Forecaster", 2017.
-/// https://arxiv.org/abs/1711.11053
+/// https://arxiv.org/abs/1711.11053. The paper leaves the convolutional encoder's sizes open, so the defaults are those of
+/// MQCNNEstimator and Trainer in GluonTS 0.14.4 (gluonts/mx/model/seq2seq/_mq_dnn_estimator.py, gluonts/mx/trainer/_base.py).
 /// </para>
 /// </remarks>
 public class MQCNNOptions<T> : TimeSeriesRegressionOptions<T>
@@ -132,7 +133,7 @@ public class MQCNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// - 0.5 (50th percentile): Median prediction
     /// - 0.9 (90th percentile): Upper bound of 80% prediction interval
     ///
-    /// You can add more quantiles like [0.05, 0.25, 0.5, 0.75, 0.95] for finer
+    /// The levels must be in increasing order. You can add more quantiles like [0.05, 0.25, 0.5, 0.75, 0.95] for finer
     /// uncertainty estimation, but this increases computation.
     /// </para>
     /// </remarks>
@@ -141,30 +142,30 @@ public class MQCNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of channels in the encoder network.
     /// </summary>
-    /// <value>The encoder channels, defaulting to 64.</value>
+    /// <value>The encoder channels, defaulting to 30 (channels_seq in GluonTS).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The encoder processes the input sequence through
     /// dilated convolutions. More channels mean more capacity to learn patterns
     /// but require more computation.
     /// </para>
     /// </remarks>
-    public int EncoderChannels { get; set; } = 64;
+    public int EncoderChannels { get; set; } = 30;
 
     /// <summary>
     /// Gets or sets the number of channels in the decoder network.
     /// </summary>
-    /// <value>The decoder channels, defaulting to 32.</value>
+    /// <value>The decoder channels per forecast step, defaulting to 30 (decoder_mlp_dim_seq in GluonTS).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The decoder takes the encoder's context and produces
     /// quantile predictions. Usually smaller than encoder since it's doing simpler work.
     /// </para>
     /// </remarks>
-    public int DecoderChannels { get; set; } = 32;
+    public int DecoderChannels { get; set; } = 30;
 
     /// <summary>
     /// Gets or sets the kernel size for convolutional layers.
     /// </summary>
-    /// <value>The kernel size, defaulting to 3.</value>
+    /// <value>The kernel size, defaulting to 3. The first layer's is twice this plus one: the 7, 3, 3 of GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The size of the sliding window in convolutions.
     /// Combined with dilation, small kernels can cover large receptive fields.
@@ -175,35 +176,35 @@ public class MQCNNOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of encoder layers.
     /// </summary>
-    /// <value>The number of encoder layers, defaulting to 4.</value>
+    /// <value>The number of encoder layers, defaulting to 3 (channels_seq in GluonTS). Layer i has dilation 3^i, the 1, 3, 9 of GluonTS.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> More encoder layers mean deeper processing of
     /// the input sequence and larger receptive field, but also more computation.
     /// </para>
     /// </remarks>
-    public int NumEncoderLayers { get; set; } = 4;
+    public int NumEncoderLayers { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets the number of decoder layers.
     /// </summary>
-    /// <value>The number of decoder layers, defaulting to 2.</value>
+    /// <value>The number of decoder layers, defaulting to 1 (decoder_mlp_dim_seq in GluonTS).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Decoder layers process the context for each quantile.
     /// Usually fewer than encoder layers since the heavy lifting is done by the encoder.
     /// </para>
     /// </remarks>
-    public int NumDecoderLayers { get; set; } = 2;
+    public int NumDecoderLayers { get; set; } = 1;
 
     /// <summary>
     /// Gets or sets the dropout rate for regularization.
     /// </summary>
-    /// <value>The dropout rate, defaulting to 0.2.</value>
+    /// <value>The dropout rate, defaulting to 0: the released MQ-CNN has no dropout.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Dropout helps prevent overfitting by randomly
-    /// ignoring some neurons during training. 0.2 means 20% are ignored.
+    /// ignoring some neurons during training. 0.2 would ignore 20% of them.
     /// </para>
     /// </remarks>
-    public double DropoutRate { get; set; } = 0.2;
+    public double DropoutRate { get; set; } = 0.0;
 
     /// <summary>
     /// Gets or sets the learning rate for training.

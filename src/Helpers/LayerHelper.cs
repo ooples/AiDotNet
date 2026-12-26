@@ -13786,62 +13786,46 @@ public static partial class LayerHelper<T>
         if (kernelSize < 1)
             throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 1.");
 
-        // === Encoder: Input Projection ===
-        // Project input sequence to encoder channels
-        yield return new DenseLayer<T>(
-            outputSize: encoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Encoder: Dilated Causal Convolution Layers (Wen et al. 2017, MQ-CNN; van den Oord et al. 2016) ===
-        // Layer i is a convolution with dilation 2^i built with zero padding; MQCNN prepends (kernelSize - 1) * 2^i
-        // zeros on the time axis (FinancialModelBase.CausalConv1D), so step t sees only steps t, t - d, ...
-        // The encoder used to be per-step dense layers followed by average pooling, which made the forecast
-        // invariant to the order of the history (#2999).
-        for (int layer = 0; layer < numEncoderLayers; layer++)
+        // The network of MQCNNEstimator in GluonTS 0.14.4 (mx/block/encoder.py, decoder.py, quantile_output.py). MQCNN runs it:
+        // layer i of the encoder has dilation 3^i and is left-padded with (kernel - 1) * 3^i zeros, the decoder reads the last
+        // encoder state and the last observed value, and the quantiles are running sums of the last two layers. The defaults
+        // give the estimator's: kernels 7, 3, 3 (the first is 2 * kernelSize + 1) with dilations 1, 3, 9.
+        // Every layer starts from MXNet's "xavier": uniform in +-sqrt(6 / (fan in + fan out)), biases at zero.
+        int dilation = 1;
+        for (int layer = 0; layer < numEncoderLayers; layer++, dilation *= 3)
         {
+            int inputs = layer == 0 ? numFeatures : encoderChannels, kernel = layer == 0 ? 2 * kernelSize + 1 : kernelSize;
             yield return new Conv1DLayer<T>(
-                inputChannels: encoderChannels,
+                inputChannels: inputs,
                 outputChannels: encoderChannels,
-                kernelSize: kernelSize,
-                dilation: 1 << layer,
+                kernelSize: kernel,
+                dilation: dilation,
                 padding: 0,
-                activation: new ReLUActivation<T>());
+                activation: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.UniformInitializationStrategy<T>(
+                    Math.Sqrt(6.0 / ((inputs + encoderChannels) * (double)kernel))));
 
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
-        // The context is the encoder state at the LAST input step (the forking point of MQ-CNN's decoder), which
-        // after the causal stack has seen the whole receptive field. MQCNN reads it in its forward pass.
-
-        // === Context Layer ===
-        // Compress encoder output to context representation
-        yield return new DenseLayer<T>(
-            outputSize: decoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Decoder: Quantile Prediction Layers ===
-        // Process context for quantile predictions
+        // ForkingMLPDecoder: a code of decoderChannels values per forecast step. MQCNN applies the last layer's softplus.
         for (int layer = 0; layer < numDecoderLayers; layer++)
         {
+            bool last = layer == numDecoderLayers - 1;
             yield return new DenseLayer<T>(
-                outputSize: decoderChannels,
-                activationFunction: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+                outputSize: forecastHorizon * decoderChannels,
+                activationFunction: last ? null : new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
+            if (dropout > 0 && !last) yield return new DropoutLayer<T>(dropout);
         }
 
-        // === Output Layer ===
-        // Output: forecastHorizon * numQuantiles
-        // Each time step has predictions for all quantiles
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon * numQuantiles,
-            activationFunction: null);
+        // IncrementalDenseLayerProjection: the lowest quantile, then the non-negative increments to the next ones.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null, new Initialization.GlorotUniformInitializationStrategy<T>());
+        if (numQuantiles > 1)
+            yield return new DenseLayer<T>(
+                outputSize: numQuantiles - 1,
+                activationFunction: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
