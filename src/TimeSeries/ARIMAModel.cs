@@ -166,6 +166,15 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         _arCoefficients.Length + _maCoefficients.Length + _sarCoefficients.Length + _smaCoefficients.Length == 0
         && _fitD == 0 && _fitSeasonalD == 0 && !_fitLinear && _trainingRegressors.Columns == 0;
 
+    // Moves a fitted constant to the value a model around this one estimates for it (GARCH's mean).
+    internal void MoveConstant(double shift)
+    {
+        _regressionCoefficients = new Vector<T>(new[] { NumOps.FromDouble(NumOps.ToDouble(_regressionCoefficients[0]) + shift) });
+        // The errors were measured around their own average.
+        _innovationVariance += shift * shift;
+        _trained = null;
+    }
+
     // Differencing gives up the first values: their level is unknown.
     internal override int StartUpRows => _fitD + (_fitSeasonalD * _fitPeriod);
 

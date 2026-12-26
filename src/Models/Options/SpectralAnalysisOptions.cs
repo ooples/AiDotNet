@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 global using AiDotNet.WindowFunctions;
 
 namespace AiDotNet.Models.Options;
@@ -44,11 +46,11 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of points used in the Fast Fourier Transform (FFT).
     /// </summary>
-    /// <value>A positive integer, typically a power of 2, defaulting to 512.</value>
+    /// <value>A positive integer, or 0 (the default) for the length of the series.</value>
     /// <remarks>
     /// <para>
     /// This property specifies the number of points used in the Fast Fourier Transform (FFT) computation. The FFT 
-    /// is most efficient when the number of points is a power of 2, which is why the default value is 512 (2^9). 
+    /// is most efficient when the number of points is a power of 2, but any number works; 0 uses the series as it is. 
     /// If the input signal has fewer points than this value, it is typically zero-padded to reach this length. 
     /// If it has more points, it may be segmented or truncated. A larger FFT size provides better frequency 
     /// resolution (the ability to distinguish between closely spaced frequency components) but requires more 
@@ -63,9 +65,8 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// - The resolution or precision of frequency detection
     /// - How computationally intensive the calculation will be
     /// 
-    /// The default value of 512 means:
-    /// - The FFT will use 512 points (ideally a power of 2 for efficiency)
-    /// - This provides a good balance between precision and computational cost
+    /// The default value of 0 means:
+    /// - The FFT uses exactly as many points as the series has, so a cycle that fits it whole falls on one frequency
     /// 
     /// Think of it like this:
     /// - Higher values (e.g., 1024, 2048): More precise frequency detection, but more computation
@@ -80,20 +81,20 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// frequency bands like bass vs. treble.
     /// </para>
     /// </remarks>
-    public int NFFT { get; set; } = 512;
+    [PaperDefault(0, Source = "scipy.signal.periodogram: nfft=None, the length of the series")]
+    public int NFFT { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets whether to apply a window function to the signal before spectral analysis.
     /// </summary>
-    /// <value>A boolean value, defaulting to true.</value>
+    /// <value>A boolean value, defaulting to false.</value>
     /// <remarks>
     /// <para>
     /// This property determines whether a window function is applied to the signal before performing spectral 
     /// analysis. Window functions help reduce spectral leakage, which occurs when the signal being analyzed is 
     /// not perfectly periodic within the observation interval. Spectral leakage causes energy from a single 
     /// frequency component to spread across multiple frequency bins, potentially obscuring weaker components. 
-    /// The default value of true enables windowing, which is recommended for most applications to improve the 
-    /// accuracy of the spectral analysis. However, windowing also modifies the signal, potentially affecting 
+    /// The default of false gives the classical periodogram. Windowing also modifies the signal, potentially affecting 
     /// amplitude measurements and time-domain characteristics. In some specialized applications where preserving 
     /// the original signal characteristics is more important than reducing spectral leakage, windowing might be 
     /// disabled by setting this property to false.
@@ -110,20 +111,18 @@ public class SpectralAnalysisOptions<T> : TimeSeriesRegressionOptions<T>
     /// - Reducing the artificial discontinuities that cause leakage
     /// - Improving the accuracy of frequency detection
     /// 
-    /// The default value of true means:
-    /// - Window functions will be applied before spectral analysis
-    /// - This provides more accurate frequency information for most applications
+    /// The default value of false means:
+    /// - The series is analysed as it is: the classical periodogram
     /// 
     /// When to adjust this value:
-    /// - Keep it true (default) for most applications
-    /// - Set it to false only in specialized cases where preserving the original signal amplitude
-    ///   is more important than frequency precision
+    /// - Set it to true when a strong cycle hides weaker ones at nearby frequencies
     /// 
     /// For example, in audio spectrum analyzers, window functions are almost always used to
     /// provide cleaner, more accurate frequency displays.
     /// </para>
     /// </remarks>
-    public bool UseWindowFunction { get; set; } = true;
+    [PaperDefault(false, Source = "scipy.signal.periodogram: window='boxcar', no taper")]
+    public bool UseWindowFunction { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the window function to apply to the signal before spectral analysis.
