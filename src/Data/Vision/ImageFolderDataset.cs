@@ -81,6 +81,12 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
         {
             throw new ArgumentException("Root directory cannot be empty.", nameof(options));
         }
+
+        if (options.Layout is not (Benchmarks.ImageTensorLayout.NCHW or Benchmarks.ImageTensorLayout.NHWC))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options.Layout), options.Layout, "ImageFolderDatasetOptions.Layout is neither NCHW nor NHWC.");
+        }
     }
 
     /// <inheritdoc/>
@@ -130,7 +136,9 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
                 ? SearchOption.AllDirectories
                 : SearchOption.TopDirectoryOnly;
 
+            // Sorted, as torchvision's ImageFolder does: the file system promises no order.
             var files = Directory.GetFiles(classDirs[classIdx], "*.*", searchOption)
+                .OrderBy(file => file, StringComparer.Ordinal)
                 .Where(f => extensions.Contains(Path.GetExtension(f)))
                 .ToList();
 

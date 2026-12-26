@@ -54,13 +54,19 @@ public class FusedPlanLifetimeTests
         return family switch
         {
             LazyStackFamily.DenseNet121 => new DenseNetNetwork<float>(architecture,
-                new DenseNetConfiguration(DenseNetVariant.DenseNet121, classes, Size, Size)),
+                options: new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = classes, InputHeight = Size, InputWidth = Size }),
             LazyStackFamily.MobileNetV2 => new MobileNetV2Network<float>(architecture,
-                new MobileNetV2Configuration(MobileNetV2WidthMultiplier.Alpha035, classes,
-                    inputHeight: Size, inputWidth: Size, inputChannels: 3)),
+                options: new AiDotNet.NeuralNetworks.Options.MobileNetV2Options
+                {
+                    WidthMultiplier = MobileNetV2WidthMultiplier.Alpha035,
+                    NumClasses = classes,
+                    InputHeight = Size,
+                    InputWidth = Size,
+                    InputChannels = 3
+                }),
             LazyStackFamily.MobileNetV3 => new MobileNetV3Network<float>(architecture,
-                new MobileNetV3Configuration(MobileNetV3Variant.Large, classes, inputHeight: Size, inputWidth: Size),
-                lossFunction: new MeanSquaredErrorLoss<float>()),
+                lossFunction: new MeanSquaredErrorLoss<float>(),
+                options: new AiDotNet.NeuralNetworks.Options.MobileNetV3Options { Variant = MobileNetV3Variant.Large, NumClasses = classes, InputHeight = Size, InputWidth = Size }),
             _ => throw new ArgumentOutOfRangeException(nameof(family), family, "Unknown family."),
         };
     }

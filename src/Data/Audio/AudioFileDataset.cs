@@ -10,8 +10,9 @@ namespace AiDotNet.Data.Audio;
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// Supports WAV and raw PCM files. Audio is loaded as raw waveform samples
-/// and can optionally be converted to mono and normalized.
+/// Reads WAV files (PCM and floating point), and .pcm and .raw files of signed 16-bit samples of one channel. Audio is
+/// loaded as raw waveform samples at the sample rate of the options: a WAV file of another rate is resampled, a file
+/// without a header is taken to have that rate already.
 /// </para>
 /// <para><b>For Beginners:</b> Organize your audio files into class folders (like ImageFolder),
 /// and this loader reads the raw waveforms into tensors for training.
@@ -19,6 +20,8 @@ namespace AiDotNet.Data.Audio;
 /// </remarks>
 public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tensor<T>>
 {
+    private static readonly string[] s_readableExtensions = { "wav", "pcm", "raw" };
+
     private readonly AudioFileDatasetOptions _options;
     private int _sampleCount;
     private int _samplesPerFile;
@@ -71,6 +74,17 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
         if (options.Extensions is null || options.Extensions.Length == 0)
         {
             throw new ArgumentException("At least one file extension must be specified.", nameof(options));
+        }
+
+        // Anything else would have to be decoded first; read as plain samples it is noise.
+        var unreadable = options.Extensions
+            .Where(extension => !s_readableExtensions.Contains(extension.TrimStart('.'), StringComparer.OrdinalIgnoreCase))
+            .ToArray();
+        if (unreadable.Length > 0)
+        {
+            throw new ArgumentException(
+                $"AudioFileDataset cannot decode {string.Join(", ", unreadable)}. It reads .wav files, and .pcm and .raw files "
+                + "of signed 16-bit samples. Convert the other files to WAV first.", nameof(options));
         }
 
         _samplesPerFile = (int)(options.SampleRate * options.DurationSeconds);
@@ -230,127 +244,71 @@ public class AudioFileDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Tenso
             ExtractTensorBatch((LoadedLabels ?? throw new InvalidOperationException("LoadedLabels is null where it is required.")), indices));
     }
 
+    /// <summary>
+    /// The first <c>DurationSeconds</c> of a file, as one channel at <c>SampleRate</c>. Files without a header (.pcm, .raw)
+    /// cannot tell their rate and are taken to have that one already.
+    /// </summary>
     private T[] LoadAudioSamples(string filePath)
     {
-        byte[] rawBytes = File.ReadAllBytes(filePath);
-        var samples = new T[_samplesPerFile];
-
-        string ext = Path.GetExtension(filePath);
-        if (ext.Equals(".wav", StringComparison.OrdinalIgnoreCase))
-        {
-            LoadWavSamples(rawBytes, samples);
-        }
-        else
-        {
-            // Raw PCM: assume 16-bit signed little-endian
-            LoadPcmSamples(rawBytes, 0, rawBytes.Length, 16, 1, samples);
-        }
-
-        return samples;
+        using var file = File.OpenRead(filePath);
+        return Path.GetExtension(filePath).Equals(".wav", StringComparison.OrdinalIgnoreCase)
+            ? LoadWavSamples(filePath, file)
+            : LoadRawSamples(file);
     }
 
-    private void LoadWavSamples(byte[] rawBytes, T[] samples)
+    private T[] LoadWavSamples(string filePath, Stream file)
     {
-        // Parse RIFF/WAVE header properly
-        if (rawBytes.Length < 12)
-            throw new InvalidDataException("File too small to be a valid WAV file.");
-
-        // Check RIFF header
-        string riffTag = System.Text.Encoding.ASCII.GetString(rawBytes, 0, 4);
-        string waveTag = System.Text.Encoding.ASCII.GetString(rawBytes, 8, 4);
-        if (riffTag != "RIFF" || waveTag != "WAVE")
-            throw new InvalidDataException("Not a valid WAV file (missing RIFF/WAVE header).");
-
-        // Walk through chunks to find 'fmt ' and 'data'
-        int bitsPerSample = 16;
-        int numChannels = 1;
-        int dataOffset = -1;
-        int dataSize = 0;
-
-        int pos = 12;
-        while (pos + 8 <= rawBytes.Length)
+        AudioHelper<double>.AudioLoadResult sound;
+        try
         {
-            string chunkId = System.Text.Encoding.ASCII.GetString(rawBytes, pos, 4);
-            int chunkSize = BitConverter.ToInt32(rawBytes, pos + 4);
-            if (chunkSize < 0 || pos + 8 + chunkSize > rawBytes.Length)
-                throw new InvalidDataException("Invalid WAV chunk size.");
-
-            if (chunkId == "fmt ")
-            {
-                if (chunkSize >= 16 && pos + 8 + 16 <= rawBytes.Length)
-                {
-                    int audioFormat = BitConverter.ToInt16(rawBytes, pos + 8);
-                    numChannels = BitConverter.ToInt16(rawBytes, pos + 10);
-                    // int sampleRate = BitConverter.ToInt32(rawBytes, pos + 12);
-                    // int byteRate = BitConverter.ToInt32(rawBytes, pos + 16);
-                    // int blockAlign = BitConverter.ToInt16(rawBytes, pos + 20);
-                    bitsPerSample = BitConverter.ToInt16(rawBytes, pos + 22);
-
-                    if (audioFormat != 1) // PCM
-                        throw new InvalidDataException(
-                            $"Unsupported WAV format: {audioFormat}. Only PCM (format 1) is supported.");
-                }
-            }
-            else if (chunkId == "data")
-            {
-                dataOffset = pos + 8;
-                dataSize = chunkSize;
-                break;
-            }
-
-            // Move to next chunk (chunks are word-aligned)
-            pos += 8 + chunkSize;
-            if (chunkSize % 2 != 0) pos++;
+            sound = AudioHelper<double>.LoadWavStart(file, _options.Normalize, FramesNeeded);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or EndOfStreamException or NotSupportedException)
+        {
+            throw new InvalidDataException($"'{filePath}' cannot be read as a WAV file: {ex.Message}", ex);
         }
 
-        if (dataOffset < 0)
-            throw new InvalidDataException("WAV file missing 'data' chunk.");
-
-        LoadPcmSamples(rawBytes, dataOffset, dataSize, bitsPerSample, numChannels, samples);
-    }
-
-    private void LoadPcmSamples(byte[] rawBytes, int dataOffset, int dataSize, int bitsPerSample,
-        int numChannels, T[] samples)
-    {
-        int bytesPerSample = bitsPerSample / 8;
-        int bytesPerFrame = bytesPerSample * numChannels;
-
-        if (numChannels <= 0 || bytesPerSample == 0)
+        int channels = sound.Audio.Shape[1], frames = sound.Audio.Shape[2];
+        if (channels > 1 && !_options.Mono)
         {
-            throw new InvalidDataException(
-                $"Invalid WAV header: channels={numChannels}, bitsPerSample={bitsPerSample}.");
-        }
-        if (numChannels > 1 && !_options.Mono)
             throw new InvalidOperationException(
-                $"Multi-channel audio ({numChannels} channels) requires Mono=true. " +
+                $"Multi-channel audio ({channels} channels) requires Mono=true. " +
                 "Set AudioFileDatasetOptions.Mono = true to average channels, or provide mono audio files.");
-
-        int totalFrames = dataSize / bytesPerFrame;
-        int framesToRead = Math.Min(totalFrames, _samplesPerFile);
-        // Frames that would run past the end of the buffer are not decoded.
-        int framesInBuffer = Math.Max(0, rawBytes.Length - dataOffset) / bytesPerFrame;
-        int frames = Math.Min(framesToRead, framesInBuffer);
-        if (frames <= 0) return;
-
-        if (bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32)
-        {
-            throw new InvalidDataException($"Unsupported bits per sample: {bitsPerSample}. Supported: 8, 16, 24, 32.");
         }
 
-        // Decode every channel sample with engine ops (normalized to [-1, 1] when requested)
-        var values = Benchmarks.AudioLoaderHelper.DecodePcmSamples<T>(
-            rawBytes, dataOffset, frames * numChannels, bitsPerSample, bytesPerSample, _options.Normalize);
+        if (frames == 0) return Array.Empty<T>();
 
-        // If multi-channel and Mono requested, average all channels
-        if (numChannels > 1 && _options.Mono)
+        var audio = sound.Audio.Reshape(new[] { channels, frames });
+        var mono = channels == 1
+            ? audio.ToArray()
+            : AiDotNetEngine.Current.TensorDivideScalar(
+                AiDotNetEngine.Current.ReduceSum(audio, new[] { 0 }, false), (double)channels).ToArray();
+
+        if (sound.SampleRate != _options.SampleRate)
         {
-            var engine = AiDotNetEngine.Current;
-            values = engine.TensorDivideScalar(
-                engine.ReduceSum(values.Reshape(new[] { frames, numChannels }), new[] { 1 }, false),
-                NumOps.FromDouble(numChannels));
+            mono = AudioHelper<double>.ResampleSamples(mono, sound.SampleRate, _options.SampleRate);
         }
 
-        values.AsSpan().CopyTo(samples.AsSpan(0, frames));
+        return ConversionsHelper.FromDoubles<T>(mono);
+    }
+
+    // The frames of a file at this rate that are kept, and those after them that the filter of the resampler reaches.
+    private long FramesNeeded(int sampleRate)
+    {
+        if (sampleRate == _options.SampleRate) return _samplesPerFile;
+        double ratio = sampleRate / (double)_options.SampleRate;
+        return (long)(Math.Ceiling(_samplesPerFile * ratio) + 64 * Math.Ceiling(Math.Max(1.0, ratio)));
+    }
+
+    // Samples without a header: signed 16-bit, little-endian, one channel.
+    private T[] LoadRawSamples(Stream file)
+    {
+        using var reader = new BinaryReader(file, System.Text.Encoding.ASCII, leaveOpen: true);
+        byte[] bytes = reader.ReadBytes((int)Math.Min(file.Length, 2L * _samplesPerFile));
+        int frames = bytes.Length / 2;
+        return frames == 0
+            ? Array.Empty<T>()
+            : Benchmarks.AudioLoaderHelper.DecodePcmSamples<T>(bytes, 0, frames, 16, 2, _options.Normalize).ToArray();
     }
 
     private static Tensor<T> ExtractTensorBatch(Tensor<T> source, int[] indices)

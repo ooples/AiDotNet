@@ -128,7 +128,13 @@ public static class AudioHelper<T>
     /// <param name="stream">The stream positioned at the RIFF header; it is left open.</param>
     /// <param name="normalize">Whether to normalize to [-1, 1].</param>
     /// <returns>Audio tensor and metadata.</returns>
-    public static AudioLoadResult LoadWav(Stream stream, bool normalize)
+    public static AudioLoadResult LoadWav(Stream stream, bool normalize) => LoadWavStart(stream, normalize, framesAt: null);
+
+    /// <summary>Reads the start of a WAV file, so that a long recording is neither held nor decoded beyond it.</summary>
+    /// <param name="stream">The stream positioned at the RIFF header; it is left open.</param>
+    /// <param name="normalize">Whether to normalize to [-1, 1].</param>
+    /// <param name="framesAt">The most frames wanted, given the file's sample rate, or null for all of them.</param>
+    internal static AudioLoadResult LoadWavStart(Stream stream, bool normalize, Func<int, long>? framesAt)
     {
         if (stream is null) throw new ArgumentNullException(nameof(stream));
         using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
@@ -193,7 +199,11 @@ public static class AudioHelper<T>
                     {
                         chunkSize = remaining;
                     }
-                    audioData = reader.ReadBytes((int)chunkSize);
+                    long wanted = chunkSize;
+                    if (framesAt is not null && sampleRate > 0 && channels > 0 && bitsPerSample >= 8)
+                        wanted = Math.Min(wanted, framesAt(sampleRate) * channels * (bitsPerSample / 8));
+                    audioData = reader.ReadBytes((int)wanted);
+                    if (wanted < chunkSize) stream.Seek(chunkSize - wanted, SeekOrigin.Current);
                     break;
 
                 default:
@@ -221,9 +231,20 @@ public static class AudioHelper<T>
 
         // Convert to tensor
         int bytesPerSample = bitsPerSample / 8;
+        if (channels <= 0 || bytesPerSample <= 0 || sampleRate <= 0)
+        {
+            throw new InvalidDataException(
+                $"Invalid WAV header: {channels} channels, {bitsPerSample} bits per sample, {sampleRate} samples per second.");
+        }
+
+        if (audioFormat == 3 && bitsPerSample is not (32 or 64))
+            throw new InvalidDataException($"IEEE float WAV data has 32 or 64 bits per sample, not {bitsPerSample}.");
+
         int numSamples = audioData.Length / (channels * bytesPerSample);
+        // The data came before the format, so its length could not be limited while reading.
+        if (framesAt is not null) numSamples = (int)Math.Min(numSamples, framesAt(sampleRate));
         var tensor = new Tensor<T>(new[] { 1, channels, numSamples });
-        var span = tensor.AsWritableSpan();
+        var samples = new double[channels * numSamples];
 
         double maxVal = audioFormat == 3 ? 1.0 : Math.Pow(2, bitsPerSample - 1);
         bool isFloat = audioFormat == 3;
@@ -281,9 +302,10 @@ public static class AudioHelper<T>
                     sample *= maxVal;
                 }
 
-                span[c * numSamples + s] = NumOps.FromDouble(sample);
+                samples[c * numSamples + s] = sample;
             }
         }
+        ConversionsHelper.FromDoubles<T>(samples, tensor.AsWritableSpan());
 
         return new AudioLoadResult
         {

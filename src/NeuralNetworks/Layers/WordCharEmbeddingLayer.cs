@@ -101,13 +101,28 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || OutputEmbeddingDim <= 0) return null;
+        if (OutputEmbeddingDim <= 0) return null;
 
-        return new[]
+        if (inputRank == 2)
         {
-            new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
-            new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(OutputEmbeddingDim)),
-        };
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
+                new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(OutputEmbeddingDim)),
+            };
+        }
+
+        if (inputRank == 3)
+        {
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
+                new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(OutputEmbeddingDim)),
+            };
+        }
+
+        return null;
     }
 
     // These read ONE-HOT vocabularies, not the packed id tensor this layer receives. Chained
@@ -223,17 +238,24 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
     /// <returns>Per-token representation of shape <c>[sequenceLength, wordEmbeddingDim + charHiddenDim]</c>.</returns>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (input.Rank != 2)
+        if (input.Rank is not (2 or 3))
             throw new ArgumentException(
-                $"WordCharEmbeddingLayer expects rank-2 packed input [sequenceLength, 1 + maxWordLength]; got rank {input.Rank}.",
+                $"WordCharEmbeddingLayer expects rank-2 [sequenceLength, 1 + maxWordLength] or rank-3 [batch, sequenceLength, 1 + maxWordLength] packed input; got rank {input.Rank}.",
                 nameof(input));
 
-        int seq = input.Shape[0];
-        int packedWidth = input.Shape[1];
+        bool isBatched = input.Rank == 3;
+        int batch = isBatched ? input.Shape[0] : 1;
+        int seqPerSample = isBatched ? input.Shape[1] : input.Shape[0];
+        int packedWidth = isBatched ? input.Shape[2] : input.Shape[1];
         if (packedWidth != 1 + _maxWordLength)
             throw new ArgumentException(
                 $"WordCharEmbeddingLayer expects packed width {1 + _maxWordLength} (1 word index + {_maxWordLength} char indices); got {packedWidth}.",
                 nameof(input));
+
+        Tensor<T> flatInput = isBatched
+            ? Engine.Reshape(input, [checked(batch * seqPerSample), packedWidth])
+            : input;
+        int seq = flatInput.Shape[0];
 
         // Build one-hot encodings (constants; no gradient w.r.t. indices). The linear layers then
         // project them, which is an embedding lookup that the gradient tape can train. PAD (index 0)
@@ -241,7 +263,7 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         // features, and they must NOT be averaged into the character pooling, or short words and
         // padding rows would learn a spurious PAD embedding.
         // Packed ids are rounded half to even (Math.Round's default), then normalized per stream.
-        var packedIds = Engine.TensorRound(input).Cast<int>().ToArray();
+        var packedIds = Engine.TensorRound(flatInput).Cast<int>().ToArray();
         var wordIds = new int[seq];
         var charIds = new int[seq * _maxWordLength];
         for (int s = 0; s < seq; s++)
@@ -303,7 +325,10 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
 
         // Concatenate the two streams per token, then mask PAD rows to zero: [seq, wordEmbeddingDim + charHiddenDim].
         var fused = Engine.TensorConcatenate([wordFeat, charFeat], axis: 1);
-        return Engine.TensorMultiply(fused, tokenMask);
+        var masked = Engine.TensorMultiply(fused, tokenMask);
+        return isBatched
+            ? Engine.Reshape(masked, [batch, seqPerSample, OutputEmbeddingDim])
+            : masked;
     }
 
     private static int NormalizeIndex(int idx, int vocabSize)
