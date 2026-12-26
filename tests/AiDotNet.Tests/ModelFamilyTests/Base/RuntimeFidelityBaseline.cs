@@ -2852,7 +2852,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Denoising.BSVD`1::BufferDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Denoising.BSVD`1::NumLevels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Denoising.BSVD`1::NumRecurrentBlocks", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Denoising.BSVD`1::ShiftedChannelRatio", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Denoising.BSVD`1::Variant", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Denoising.FastDVDNet`1::EmbedDim", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Denoising.FastDVDNet`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },

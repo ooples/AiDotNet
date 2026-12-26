@@ -28086,6 +28086,14 @@ public static partial class LayerHelper<T>
         int temporalFfnDim = visionHiddenDim * 4;
         int textFfnDim = textHiddenDim * 4;
 
+        // numHeads describes the ViT towers (12 heads at width 768). The text tower is CLIP's, whose head count is its
+        // width / 64 (8 heads at width 512), so it falls back to that when numHeads does not divide the text width.
+        int textHeads = textHiddenDim % numHeads == 0 ? numHeads : textHiddenDim % 64 == 0 ? textHiddenDim / 64 : 0;
+        if (textHeads == 0)
+            throw new ArgumentException(
+                $"textHiddenDim ({textHiddenDim}) must be divisible by numHeads ({numHeads}) or by 64, CLIP's head width.",
+                nameof(textHiddenDim));
+
         // Vision frame encoder. PatchEmbedding stays lazy — its cached spatial
         // dims (_imageHeight, _numPatches) derive from the actual frame shape on
         // first forward, so eager-resolving at the option default (224x224) would
@@ -28131,7 +28139,7 @@ public static partial class LayerHelper<T>
         int[] textTokenShape = new[] { 1, textHiddenDim };
         for (int i = 0; i < numTextLayers; i++)
         {
-            var enc = new TransformerEncoderLayer<T>(numHeads, textFfnDim);
+            var enc = new TransformerEncoderLayer<T>(textHeads, textFfnDim);
             enc.ResolveFromShape(textTokenShape);
             yield return enc;
         }

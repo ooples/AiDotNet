@@ -72,6 +72,8 @@ public class VideoCLIPOptions : VisionLanguageModelOptions
     /// <para><b>For Beginners:</b> Each caption token is represented by this many numbers inside
     /// the native text encoder. This is distinct from the shared output embedding size.
     /// The setting does not resize a text encoder loaded from an ONNX graph.</para>
+    /// <para>The text encoder uses <see cref="VisionLanguageModelOptions.NumHeads"/> attention heads when that divides
+    /// this width, and otherwise CLIP's rule of one head per 64 features (8 heads at the default 512).</para>
     /// </remarks>
     public int TextHiddenDim { get; set; }
 
