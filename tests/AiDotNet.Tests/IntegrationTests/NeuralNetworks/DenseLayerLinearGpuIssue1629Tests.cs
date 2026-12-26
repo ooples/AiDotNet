@@ -26,7 +26,7 @@ public class DenseLayerLinearGpuIssue1629Tests
     private readonly ITestOutputHelper _output;
     public DenseLayerLinearGpuIssue1629Tests(ITestOutputHelper output) => _output = output;
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task LinearHead_GpuForward_IsNonZero_AndMatchesCpu()
     {
         await Task.Yield();
@@ -35,6 +35,7 @@ public class DenseLayerLinearGpuIssue1629Tests
         if (gpu is null || !gpu.SupportsGpu)
         {
             _output.WriteLine("No GPU backend available — skipping #1629 GPU repro.");
+            Skip.If(true, "No GPU is available.");
             return;
         }
 

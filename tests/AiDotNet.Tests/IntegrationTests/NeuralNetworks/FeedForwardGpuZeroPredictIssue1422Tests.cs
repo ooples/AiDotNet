@@ -32,23 +32,25 @@ public class FeedForwardGpuZeroPredictIssue1422Tests
     private readonly ITestOutputHelper _output;
     public FeedForwardGpuZeroPredictIssue1422Tests(ITestOutputHelper output) => _output = output;
 
-    [Fact(Timeout = 240000)]
+    [SkippableFact(Timeout = 240000)]
     public async Task IdentityHead_GpuInference_IsNonZero_AfterTraining()
     {
         await Task.Yield();
         DirectGpuTensorEngine? gpu = null;
+        string reason = "no GPU backend is available";
         try
         {
             gpu = new DirectGpuTensorEngine();
         }
         catch (Exception ex)
         {
-            _output.WriteLine($"GPU engine init failed; skipping #1422 GPU repro. {ex}");
+            reason = $"the GPU engine did not start ({ex.GetType().Name}: {ex.Message})";
         }
 
         if (gpu is null || !gpu.SupportsGpu)
         {
-            _output.WriteLine("No GPU backend available — skipping #1422 GPU repro.");
+            gpu?.Dispose();
+            Skip.If(true, "Not run: " + reason);
             return;
         }
 

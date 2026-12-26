@@ -83,7 +83,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
     /// (attention, up/down-sample, concat, projection, ResBlocks) is deferred-correct — and (2) the deferred
     /// path engaged for EVERY step (no silent eager fallback that would mask an incorrect op).
     /// </summary>
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task UseGpuExecutionGraph_OnCuda_MatchesEagerOutput_AndGraphEngagedEveryStep()
     {
         await Task.Yield();
@@ -117,7 +117,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
             }
             catch (System.Exception ex) { Log($"DirectGpu ctor FAILED: {ex.GetType().Name}: {ex.Message}"); }
             if (!isCuda)
-                return; // CPU/CI: skip — the deferred GPU path only exists on CUDA hardware.
+                { Skip.If(true, "CUDA is not available."); return; } // CPU/CI: skip — the deferred GPU path only exists on CUDA hardware.
 
             const int seed = 42;
             const int steps = 4;
@@ -196,7 +196,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // #1650/#638 floor analysis: which UNet sections dominate the per-step GPU compute (the replay floor is
     // compute-bound, ~27ms = 99%, not host transfer). Set AIDOTNET_PROFILE_SYNC=1 so each section is synced →
     // its elapsed is real GPU time. Aggregates per-section totals to %TEMP%/aidotnet_section_profile.txt. Skips off CUDA.
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task GpuGraph_ProfileSections_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
@@ -210,7 +210,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
                 if (ge.SupportsGpu) { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = ge; isCuda = true; }
             }
             catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); }
-            if (!isCuda) return;
+            if (!isCuda) { Skip.If(true, "CUDA is not available."); return; }
 
             var sink = new System.Collections.Concurrent.ConcurrentQueue<(string section, double ms)>();
             AiDotNet.Diffusion.NoisePredictors.UNetNoisePredictor<float>.ForwardProfilingSink = sink;
@@ -241,7 +241,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
         finally { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = prevEngine; }
     }
 
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task GpuGraph_Timing_ReplayVsEager_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
@@ -255,7 +255,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
                 if (ge.SupportsGpu) { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = ge; isCuda = true; }
             }
             catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); }
-            if (!isCuda) return;
+            if (!isCuda) { Skip.If(true, "CUDA is not available."); return; }
 
             const int seed = 42;
             var shape = new[] { 1, 3, 32, 32 };
@@ -274,13 +274,13 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // path (im2col_kn_fp16hw → [K,N] half col, GemmFp16In32fOut: FP16 multiply / FP32 accumulate) — and compares
     // element-wise. FP32 accumulation ⇒ the only error is the FP16 multiply mantissa ⇒ relative-L2 ~1e-3. A wrong
     // layout / indexing / occupancy bug diverges far past the bar. Needs AIDOTNET_CUDA_INCLUDE; skips off CUDA.
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!backend.IsAvailable) { Skip.If(true, "CUDA is not available."); return; } }
+        catch { Skip.If(true, "CUDA is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "CUDA");
     }
 
@@ -290,43 +290,43 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // proving every backend's FP16 conv path is layout/index/dtype-correct. Construct → skip-if-unavailable →
     // shared assert. Each backend discovered + matched its own FP16 storage (HIP native __half, OpenCL vstore_half,
     // Metal native half, Vulkan packed-uint packHalf2x16, WebGpu truncated-f32) so the col feeds its GemmFp16In32fOut.
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnHip()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.HIP.HipBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.HIP.HipBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.HIP.HipBackend(); if (!backend.IsAvailable) { Skip.If(true, "The HIP backend is not available."); return; } }
+        catch { Skip.If(true, "The HIP backend is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "HIP");
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnOpenCl()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.OpenCL.OpenClBackend(); if (!backend.IsAvailable) { Skip.If(true, "The OpenCL backend is not available."); return; } }
+        catch { Skip.If(true, "The OpenCL backend is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "OpenCL");
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnMetal()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.Metal.MetalBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.Metal.MetalBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.Metal.MetalBackend(); if (!backend.IsAvailable) { Skip.If(true, "The Metal backend is not available."); return; } }
+        catch { Skip.If(true, "The Metal backend is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "Metal");
     }
 
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnVulkan()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.Vulkan.VulkanBackend backend;
-        try { backend = AiDotNet.Tensors.Engines.DirectGpu.Vulkan.VulkanBackend.Instance; if (backend is null || !backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = AiDotNet.Tensors.Engines.DirectGpu.Vulkan.VulkanBackend.Instance; if (backend is null || !backend.IsAvailable) { Skip.If(true, "The Vulkan backend is not available."); return; } }
+        catch { Skip.If(true, "The Vulkan backend is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "Vulkan");
     }
 
@@ -334,13 +334,13 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // WebGpuBackend ships only in the modern-.NET (net8.0/net10.0) Tensors assemblies; the net471 build omits it,
     // so this backend leg is compiled out on .NET Framework (CS0234 otherwise). The other backend legs above
     // cover the FP16-conv correctness contract; WebGpu is exercised wherever the modern TFM runs.
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16Conv_PrimitiveMatchesFp32Conv_OnWebGpu()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.WebGpu.WebGpuBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.WebGpu.WebGpuBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.WebGpu.WebGpuBackend(); if (!backend.IsAvailable) { Skip.If(true, "The WebGpu backend is not available."); return; } }
+        catch { Skip.If(true, "The WebGpu backend is not available."); return; }
         AssertFp16ConvPrimitiveMatchesFp32(backend, "WebGpu");
     }
 #endif
@@ -402,7 +402,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // weights — so we flip DirectGpuTensorEngine.Fp16ConvOverride and ResetInferenceGraphForTest() between the two
     // Generate()s. Needs a CUDA box with the toolkit (AIDOTNET_CUDA_INCLUDE) + AIDOTNET_DIFFUSION_CUDA_GRAPH=1
     // (the resident capture path the FP16 conv lives on); skips otherwise so CI never goes red.
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task Fp16Conv_TrajectoryMatchesFp32_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
@@ -419,11 +419,11 @@ public class DiffusionGpuExecutionGraphFallbackTests
                 if (ge.SupportsGpu) { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = ge; isCuda = true; }
             }
             catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); }
-            if (!isCuda) return;
+            if (!isCuda) { Skip.If(true, "CUDA is not available."); return; }
             // FP16 conv engages only on the resident capture path; that path is the predictor's CUDA-graph stream
             // capture (AIDOTNET_DIFFUSION_CUDA_GRAPH=1, a static read at predictor load). Without it there is no
             // FP16 conv to validate — skip rather than report a meaningless all-FP32 "match".
-            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") return;
+            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") { Skip.If(true, "Needs AIDOTNET_DIFFUSION_CUDA_GRAPH=1."); return; }
 
             const int seed = 42;
             // The resident graph runs 2 eager FP32 WARMUP forwards (ResidentStepActive off ⇒ FP16 conv inert),
@@ -492,7 +492,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // capture path. Asserts the output has NO NaN/Inf (the full-UNet FP16-act forward NaN'd; this pins the core).
     // MEASURED: FP16-act is correct (relL2 ~0.13% here) but NEUTRAL on speed at batch=1 — it's an opt-in
     // (AIDOTNET_FP16_ACT, default OFF) reserved for batch>1 / training; this test guards its correctness.
-    [Fact(Timeout = 180000)]
+    [SkippableFact(Timeout = 180000)]
     public async Task Fp16Act_TinyUNet_NoNaN_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
@@ -504,8 +504,8 @@ public class DiffusionGpuExecutionGraphFallbackTests
             bool isCuda = false;
             try { var ge = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine(); if (ge.SupportsGpu) { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = ge; isCuda = true; } }
             catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); }
-            if (!isCuda) return;
-            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") return;
+            if (!isCuda) { Skip.If(true, "CUDA is not available."); return; }
+            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") { Skip.If(true, "Needs AIDOTNET_DIFFUSION_CUDA_GRAPH=1."); return; }
 
             void Log(string s) { try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet_fp16precision.txt"), s + System.Environment.NewLine); } catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); } }
             var shp = new[] { 1, 3, 16, 16 };
@@ -540,14 +540,14 @@ public class DiffusionGpuExecutionGraphFallbackTests
     }
 
     // #1650/#638 #3 kernel primitives: the 3 new FP16 kernels vs their FP32 reference (relL2 < 1%). Skips off CUDA.
-    [Fact(Timeout = 120000)]
+    [SkippableFact(Timeout = 120000)]
     public async Task Fp16ActKernels_MatchFp32_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend be;
-        try { be = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!be.IsAvailable) return; }
-        catch { return; }
-        if (!be.Fp16GroupNormSwishAvailable || !be.Fp16BroadcastAddChannelAvailable || !be.Fp16Im2colFromFp16Available || !be.Fp16HwIm2colAvailable) return;
+        try { be = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!be.IsAvailable) { Skip.If(true, "CUDA is not available."); return; } }
+        catch { Skip.If(true, "CUDA is not available."); return; }
+        if (!be.Fp16GroupNormSwishAvailable || !be.Fp16BroadcastAddChannelAvailable || !be.Fp16Im2colFromFp16Available || !be.Fp16HwIm2colAvailable) { Skip.If(true, "The backend has no FP16 activation kernels."); return; }
         void Log(string s) { try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet_fp16precision.txt"), s + System.Environment.NewLine); } catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); } }
         static double RelL2(float[] r, float[] g) { double sd = 0, sr = 0; for (int i = 0; i < r.Length; i++) { double d = (double)r[i] - g[i]; sd += d * d; sr += (double)r[i] * r[i]; } return System.Math.Sqrt(sd / System.Math.Max(sr, 1e-12)); }
         var rnd = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(7);
@@ -590,7 +590,7 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // why steps=3 isolates one forward without untrained-trajectory chaos). The whole ResBlock chain runs FP16
     // (conv + GroupNorm+Swish + residual/time-embed add) with attention/resample as FP32 islands (convert-at-gap).
     // relL2 < 3% ⇒ FP16-act is faithful. Needs AIDOTNET_CUDA_INCLUDE + AIDOTNET_DIFFUSION_CUDA_GRAPH=1; skips off CUDA.
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task Fp16Act_TrajectoryMatchesFp32_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
@@ -603,8 +603,8 @@ public class DiffusionGpuExecutionGraphFallbackTests
             bool isCuda = false;
             try { var ge = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine(); if (ge.SupportsGpu) { AiDotNet.Tensors.Engines.AiDotNetEngine.Current = ge; isCuda = true; } }
             catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); }
-            if (!isCuda) return;
-            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") return;
+            if (!isCuda) { Skip.If(true, "CUDA is not available."); return; }
+            if (System.Environment.GetEnvironmentVariable("AIDOTNET_DIFFUSION_CUDA_GRAPH") != "1") { Skip.If(true, "Needs AIDOTNET_DIFFUSION_CUDA_GRAPH=1."); return; }
 
             const int seed = 42, steps = 3;
             var shape = new[] { 1, 3, 32, 32 };
@@ -642,13 +642,13 @@ public class DiffusionGpuExecutionGraphFallbackTests
     // NOT scalar __half2. Microbench the 256ch 3x3 32x32 conv as a GEMM [M=outC, K=inC*9, N=outH*outW]:
     // FP32 cuBLAS (cublasSgemm/TF32) vs FP16 cuBLAS (cublasGemmEx, Tensor Cores) vs the FP32 Winograd kernel.
     // If FP16-GEMM << FP32-Winograd, the Tensor-Core conv-as-GEMM is the real lever. Needs AIDOTNET_CUDA_INCLUDE.
-    [Fact(Timeout = 300000)]
+    [SkippableFact(Timeout = 300000)]
     public async Task TensorCoreGemmThesis_OnCuda()
     {
         await Task.Yield(); // genuine async yield so [Fact(Timeout)] is enforced (xUnit v2)
         AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend backend;
-        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!backend.IsAvailable) return; }
-        catch { return; }
+        try { backend = new AiDotNet.Tensors.Engines.DirectGpu.CUDA.CudaBackend(); if (!backend.IsAvailable) { Skip.If(true, "CUDA is not available."); return; } }
+        catch { Skip.If(true, "CUDA is not available."); return; }
         void Log(string s) { try { System.IO.File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "aidotnet_tensorcore.txt"), s + System.Environment.NewLine); } catch (System.Exception bestEffortError) { System.Diagnostics.Trace.TraceWarning($"DiffusionGpuExecutionGraphFallbackTests: a best-effort step failed ({bestEffortError.GetType().Name}: {bestEffortError.Message})"); } }
         Log($"SupportsHgemm={(backend as AiDotNet.Tensors.Engines.Gpu.IGpuHalfFusedKernels)?.SupportsHgemm}");
 

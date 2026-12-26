@@ -81,12 +81,12 @@ public sealed class GpuTransformerWeightParityTests
         return arr;
     }
 
-    [Fact]
+    [SkippableFact]
     public void GpuTrainedWeights_MatchCpu_After2Steps()
     {
         DirectGpuTensorEngine gpu;
-        try { gpu = new DirectGpuTensorEngine(); if (!gpu.IsGpuAvailable) return; }
-        catch { return; } // no DirectGpu backend on this host — skip
+        try { gpu = new DirectGpuTensorEngine(); if (!gpu.IsGpuAvailable) { Skip.If(true, "No GPU is available."); return; } }
+        catch { Skip.If(true, "No GPU is available."); return; } // no DirectGpu backend on this host — skip
 
         var savedEngine = AiDotNetEngine.Current;
         // Train2Steps seeds its architecture explicitly and no longer writes the process-wide seed fallback: even

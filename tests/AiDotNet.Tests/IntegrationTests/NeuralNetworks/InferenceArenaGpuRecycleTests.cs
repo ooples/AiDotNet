@@ -60,7 +60,7 @@ public class InferenceArenaGpuRecycleTests
         }
     }
 
-    [Fact]
+    [SkippableFact]
     public void GpuResidentForward_RecyclingAllocatesNoMoreThanWithout_AndGivesTheSameBits()
     {
         var previous = AiDotNetEngine.Current;
@@ -68,6 +68,7 @@ public class InferenceArenaGpuRecycleTests
         if (!gpu.IsGpuAvailable)
         {
             _output.WriteLine("No GPU - nothing to test.");
+            Skip.If(true, "No GPU is available.");
             return;
         }
 

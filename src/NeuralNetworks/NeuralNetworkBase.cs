@@ -16596,6 +16596,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return session;
     }
 
+    /// <summary>
+    /// Prepares a new training run on the current engine: a plan compiled for another engine is replaced at the next step,
+    /// which continues from its optimizer state (see <see cref="Training.FusedTrainingSession{T}.ContinueOnCurrentEngine"/>).
+    /// </summary>
+    internal void ContinueTrainingOnCurrentEngine()
+    {
+        FusedSession.ContinueOnCurrentEngine(_baseTrainOptimizer);
+        if (_objectiveSessions is null) return;
+        foreach (var entry in _objectiveSessions.ToArray())
+            entry.Value.ContinueOnCurrentEngine(entry.Key);
+    }
+
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.
     private void RestartFusedSessions(bool disabled)
     {

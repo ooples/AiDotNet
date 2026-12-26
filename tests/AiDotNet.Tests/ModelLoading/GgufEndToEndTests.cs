@@ -28,12 +28,13 @@ namespace AiDotNet.Tests.ModelLoading
         /// SmolLM2-135M-Instruct-Q8_0). Gated on the model file being present locally (set
         /// AIDOTNET_SMOLLM2_GGUF), since the multi-hundred-MB checkpoint is not committed.
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_Tokenizer_MatchesLlamaCpp_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
+                Skip.If(true, "The environment variable naming the GGUF model file is not set.");
                 return; // local-only: requires the real SmolLM2 GGUF checkpoint.
             }
 
@@ -62,12 +63,13 @@ namespace AiDotNet.Tests.ModelLoading
         /// This is the generation-correctness check the shape-only GGUF tests never had. Gated on the model
         /// file (set AIDOTNET_SMOLLM2_GGUF).
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_Generation_MatchesLlamaCpp_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
+                Skip.If(true, "The environment variable naming the GGUF model file is not set.");
                 return;
             }
 
@@ -112,17 +114,17 @@ namespace AiDotNet.Tests.ModelLoading
         /// still produces llama.cpp's greedy token (7042 " Paris"). Proves the PyTorch-style placement API
         /// drives correct GPU execution. Gated on the real SmolLM2 GGUF + a GPU being present.
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_ModelToOpenCL_Placement_Runs7042_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) { Skip.If(true, "The environment variable naming the GGUF model file is not set."); return; }
 
             // Use the production wiring: AutoDetectAndConfigureGpu sets BOTH the dispatcher (Current) AND the
             // global backend registry that Tensor.To(device) uses, so placement and execution share one backend.
             // (A manually-constructed engine wires Current only, and To() then can't find a backend.) Skip when
             // no GPU is wired in this environment.
-            if (!AiDotNet.Tensors.Engines.AiDotNetEngine.AutoDetectAndConfigureGpu()) return;
+            if (!AiDotNet.Tensors.Engines.AiDotNetEngine.AutoDetectAndConfigureGpu()) { Skip.If(true, "No GPU is available."); return; }
             try
             {
                 var (model, _) = PretrainedLoader<float>.LoadGgufWithTokenizer(path);
@@ -154,16 +156,16 @@ namespace AiDotNet.Tests.ModelLoading
         /// graph capture/replay (output binding + the decoder op set: RoPE/GQA-SDPA/RMSNorm) debugged before it
         /// can wrap Predict. Skipped until that lands; this test is the acceptance check for it.
         /// </remarks>
-        [Fact(Skip = "Phase-2 WIP: DeferredScope graph capture/replay returns token 0 for the decoder (output " +
+        [SkippableFact(Skip = "Phase-2 WIP: DeferredScope graph capture/replay returns token 0 for the decoder (output " +
                      "not materialized); transparent fusion needs the graph path fixed for the decoder op set.")]
         public void Gguf_DeferredScopeFusion_Runs7042_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) { Skip.If(true, "The environment variable naming the GGUF model file is not set."); return; }
 
             bool gpuOk;
             using (var probe = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine()) gpuOk = probe.IsGpuAvailable;
-            if (!gpuOk) return;
+            if (!gpuOk) { Skip.If(true, "No GPU is available."); return; }
 
             var gpuEngine = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine();
             AiDotNet.Tensors.Engines.AiDotNetEngine.Current = gpuEngine;
@@ -221,18 +223,20 @@ namespace AiDotNet.Tests.ModelLoading
         /// small per-layer drift; Gguf_Generation separately asserts the greedy token is llama.cpp's 7042.
         /// Gated on the real GGUF + a GPU being present.
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_LayerDiff_CpuVsGpu_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
+                Skip.If(true, "The environment variable naming the GGUF model file is not set.");
                 return;
             }
 
             using var gpuEngine = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine();
             if (!gpuEngine.IsGpuAvailable)
             {
+                Skip.If(true, "No GPU is available.");
                 return;
             }
 
@@ -317,17 +321,19 @@ namespace AiDotNet.Tests.ModelLoading
         /// abs diff. Gated on the model + a GPU; runs the whole GPU chain then the CPU chain (no mid-run
         /// engine toggle, which invalidates the OpenCL context).
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_Block12_SubOpDiff_CpuVsGpu_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
+                Skip.If(true, "The environment variable naming the GGUF model file is not set.");
                 return;
             }
             using var gpuEngine = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine();
             if (!gpuEngine.IsGpuAvailable)
             {
+                Skip.If(true, "No GPU is available.");
                 return;
             }
 
@@ -399,12 +405,13 @@ namespace AiDotNet.Tests.ModelLoading
         /// is llama.cpp's (7042 " Paris") in every combination. Reproduces the GPU-serving garbage in a unit
         /// test and isolates whether it is the batcher path itself or speculation. Gated on the model + a GPU.
         /// </summary>
-        [Fact]
+        [SkippableFact]
         public void Gguf_Batcher_CpuVsGpu_SmolLM2()
         {
             string? path = Environment.GetEnvironmentVariable("AIDOTNET_SMOLLM2_GGUF");
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
+                Skip.If(true, "The environment variable naming the GGUF model file is not set.");
                 return;
             }
 
@@ -415,6 +422,7 @@ namespace AiDotNet.Tests.ModelLoading
             using (var probe = new AiDotNet.Tensors.Engines.DirectGpuTensorEngine()) gpuOk = probe.IsGpuAvailable;
             if (!gpuOk)
             {
+                Skip.If(true, "No GPU is available.");
                 return;
             }
 
