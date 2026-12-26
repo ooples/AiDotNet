@@ -2,11 +2,13 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.AngleBased;
+using AiDotNet.AnomalyDetection.ClusterBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
 using AiDotNet.AnomalyDetection.NeuralNetwork;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
+using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.AnomalyDetection.TreeBased;
 using AiDotNet.Clustering.AutoK;
 using AiDotNet.Clustering.Base;
@@ -17,6 +19,7 @@ using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Clustering.Probabilistic;
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -24,7 +27,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 
 /// <summary>
 /// The anomaly detectors and clustering models as a caller gets them who changes no setting but the seed, against PyOD 3.6.10,
-/// scikit-learn 1.10.0, isotree, kmedoids and scikit-fuzzy at the same settings (scripts/reference-fixtures/offered_models.py). The
+/// scikit-learn 1.10.0, statsmodels, kmedoids and scikit-fuzzy at the same settings (scripts/reference-fixtures/offered_models.py). The
 /// detectors score breast cancer data, 367 rows to fit on and 40 new ones; the clusterings group the iris and wine data.
 /// </summary>
 public class OfferedModelReferenceTests
@@ -48,6 +51,7 @@ public class OfferedModelReferenceTests
         ["ZScoreDetector"] = () => new ZScoreDetector<double>(),
         ["IQRDetector"] = () => new IQRDetector<double>(),
         ["PercentileDetector"] = () => new PercentileDetector<double>(),
+        ["DBSCANDetector"] = () => new DBSCANDetector<double>(),
         ["DixonQTestDetector"] = () => new DixonQTestDetector<double>(),
         ["HampelDetector"] = () => new HampelDetector<double>(),
         ["HampelDetector window 21"] = () => new HampelDetector<double>(21),
@@ -63,6 +67,9 @@ public class OfferedModelReferenceTests
         ["LSCPDetector"] = seed => new LSCPDetector<double>(randomSeed: seed),
         ["ExtendedIsolationForest"] = seed => new ExtendedIsolationForest<double>(randomSeed: seed),
         ["FairCutForest"] = seed => new FairCutForest<double>(randomSeed: seed),
+        ["KMeansDetector"] = seed => new KMeansDetector<double>(randomSeed: seed),
+        ["CBLOFDetector as PyOD"] = seed => new CBLOFDetector<double>(randomSeed: seed, useWeights: false, firstBoundary: false),
+        ["LDCOFDetector"] = seed => new LDCOFDetector<double>(new LDCOFDetectorOptions { Seed = seed }),
     };
 
     public static IEnumerable<object[]> ExactDetectors() => Exact.Keys.Select(name => new object[] { name });
@@ -154,6 +161,34 @@ public class OfferedModelReferenceTests
         double error = Math.Sqrt(Variance(areas) / areas.Length + Variance(expected) / expected.Length);
         Assert.True(Math.Abs(areas.Average() - expected.Average()) <= 4 * error,
             $"{name}: {areas.Average():F4}, PyTorch {expected.Average():F4}, standard error {error:F4}; {string.Join(", ", areas.Select(a => a.ToString("F3")))}");
+    }
+
+    /// <summary>
+    /// The Nile flow, scored by pandas' rolling window, statsmodels' STL, and least squares on the lags (the conditional sum of squares of
+    /// an ARIMA without moving average terms, which the detector minimizes iteratively).
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("MovingAverageDetector 20", 1e-9)]
+    [InlineData("STLDetector 2 25", 1e-9)]
+    [InlineData("ARIMADetector 2 1 0", 1e-6)]
+    [InlineData("ARIMADetector 5 1 0", 1e-6)]
+    public async Task SeriesDetector_ScoresLikeTheLibrary(string name, double tolerance)
+    {
+        await Task.Yield();
+        var series = Fixture.Value.GetProperty("series");
+        var rows = ToMatrix(series.GetProperty("values"), 1);
+        double[] expected = Numbers(series.GetProperty("scores").GetProperty(name));
+        AnomalyDetectorBase<double> detector = name switch
+        {
+            "MovingAverageDetector 20" => new MovingAverageDetector<double>(windowSize: 20),
+            "STLDetector 2 25" => new STLDetector<double>(2, 25),
+            "ARIMADetector 2 1 0" => new ARIMADetector<double>(2, 1, 0),
+            _ => new ARIMADetector<double>(5, 1, 0),
+        };
+        detector.Fit(rows);
+        double[] scores = detector.ScoreAnomalies(rows).ToArray();
+        Assert.Equal(expected.Length, scores.Length);
+        for (int i = 0; i < scores.Length; i++) Assert.Equal(expected[i], scores[i], tolerance * Math.Max(1.0, expected[i]));
     }
 
     /// <summary>Rosner's test for each column, with scipy's t quantiles: exactly the rows it declares outliers are labelled.</summary>
