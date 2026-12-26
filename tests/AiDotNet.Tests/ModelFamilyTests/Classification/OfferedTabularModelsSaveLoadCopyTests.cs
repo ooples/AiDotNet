@@ -21,6 +21,9 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Tabular;
 using AiDotNet.OnlineLearning;
+using AiDotNet.Preprocessing;
+using AiDotNet.Preprocessing.Imputers;
+using AiDotNet.Regression;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -272,5 +275,74 @@ public class OfferedTabularModelsSaveLoadCopyTests
         Assert.Equal(4, model.Predict(x).Length);
         Assert.Throws<ArgumentException>(() => model.Predict(gap));
         Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(4, 3)));
+    }
+
+    /// <summary>Gaps that the model's own pipeline fills are no fault of the rows, also in a loaded model.</summary>
+    [Fact]
+    public void SymbolicRegression_accepts_the_gaps_its_pipeline_fills()
+    {
+        static PreprocessingPipeline<double, Matrix<double>, Matrix<double>> Fill() =>
+            new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add("fill", new SimpleImputer<double>());
+        static SymbolicRegression<double> New(PreprocessingPipeline<double, Matrix<double>, Matrix<double>>? pipeline) =>
+            new(new SymbolicRegressionOptions { PopulationSize = 30, MaxGenerations = 5, Seed = 3 }, preprocessingPipeline: pipeline);
+        var (gaps, filled) = (new Matrix<double>(20, 2), new Matrix<double>(20, 2));
+        var y = new Vector<double>(20);
+        for (int i = 0; i < 20; i++)
+        {
+            gaps[i, 0] = filled[i, 0] = i;
+            gaps[i, 1] = filled[i, 1] = i % 3;
+            y[i] = 2 * i + 1;
+        }
+
+        gaps[3, 0] = double.NaN;
+        // The mean of the other 19 values of the column.
+        filled[3, 0] = (190 - 3) / 19.0;
+
+        using var plain = New(null);
+        plain.Train(filled, y);
+        double[] expected = plain.Predict(filled).ToArray();
+        Assert.Throws<ArgumentException>(() => plain.Predict(gaps));
+        Assert.Throws<ArgumentException>(() => New(null).Train(gaps, y));
+
+        using var model = New(Fill());
+        model.Train(gaps, y);
+        Assert.Equal(expected, model.Predict(gaps).ToArray());
+
+        byte[] file = model.Serialize();
+        using var loaded = New(null);
+        loaded.Deserialize(file);
+        Assert.Equal(expected, loaded.Predict(gaps).ToArray());
+        using var trainedOn = New(null);
+        trainedOn.Deserialize(file);
+        trainedOn.Train(gaps, y);
+        Assert.Equal(expected, trainedOn.Predict(gaps).ToArray());
+
+        // A pipeline that leaves the gap does not help.
+        var otherColumn = new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add("fill", new SimpleImputer<double>(columnIndices: new[] { 1 }));
+        Assert.Throws<ArgumentException>(() => New(otherColumn).Train(gaps, y));
+    }
+
+    /// <summary>With fewer rows than folds each row is its own fold; none is empty.</summary>
+    [Theory]
+    [InlineData(6, false)]
+    [InlineData(6, true)]
+    [InlineData(9, false)]
+    public void SuperLearner_makes_no_empty_folds(int rows, bool stratified)
+    {
+        var x = new Matrix<double>(rows, 1);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = i;
+            y[i] = 2 * i + 1;
+        }
+
+        using var model = new SuperLearner<double>(
+            new IFullModel<double, Matrix<double>, Vector<double>>[] { new RidgeRegression<double>(), new DecisionTreeRegression<double>() },
+            new SuperLearnerOptions { UseStratifiedFolds = stratified, Seed = 1 });
+        Assert.Equal(Enumerable.Range(0, rows), model.GenerateFoldIndices(y).OrderBy(fold => fold));
+        model.Train(x, y);
+        Assert.All(model.Predict(x).ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
+        Assert.Throws<ArgumentException>(() => model.Train(new Matrix<double>(1, 1), new Vector<double>(1)));
     }
 }

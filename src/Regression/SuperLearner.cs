@@ -176,6 +176,10 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         RegressionTrainingRows.Validate(x, y);
+        if (x.Rows < 2)
+        {
+            throw new ArgumentException("SuperLearner needs at least two rows: each fold is answered by models trained on the others.", nameof(x));
+        }
 
         // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
         // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
@@ -203,7 +207,7 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
         var cvPerformance = new Vector<T>(numModels);
 
         // Train each fold and collect out-of-fold predictions
-        for (int fold = 0; fold < _options.NumFolds; fold++)
+        for (int fold = 0; fold < FoldCount(n); fold++)
         {
             var (trainIdx, valIdx) = GetFoldSplit(foldIndices, fold);
 
@@ -397,6 +401,9 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     private bool MetaLearnerFitsFeatureCoefficients => _options.MetaLearnerType is SuperLearnerMetaLearner.Ridge
         or SuperLearnerMetaLearner.LinearRegression or SuperLearnerMetaLearner.Lasso;
 
+    /// <summary>With fewer rows than folds every row is its own fold (leave-one-out), so that no fold is empty.</summary>
+    private int FoldCount(int rows) => Math.Min(_options.NumFolds, rows);
+
     /// <summary>
     /// Assigns every sample a cross-validation fold.
     /// </summary>
@@ -411,11 +418,11 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     internal int[] GenerateFoldIndices(Vector<T> y)
     {
         int n = y.Length;
-        int numFolds = _options.NumFolds;
+        int numFolds = FoldCount(n);
         // K-fold cross-validation needs at least two folds (each fold trains on the others). Zero would also never
         // advance the stratified binning loop below.
-        if (numFolds < 2)
-            throw new InvalidOperationException($"SuperLearnerOptions.NumFolds must be at least 2; it is {numFolds}.");
+        if (_options.NumFolds < 2)
+            throw new InvalidOperationException($"SuperLearnerOptions.NumFolds must be at least 2; it is {_options.NumFolds}.");
         var indices = Enumerable.Range(0, n).ToArray();
 
         // Shuffle

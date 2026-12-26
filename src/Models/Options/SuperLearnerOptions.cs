@@ -45,7 +45,8 @@ public class SuperLearnerOptions : ModelOptions
     /// </summary>
     /// <value>Default is 10, as in the authors' R package (SuperLearner.CV.control(V = 10)).</value>
     /// <remarks>
-    /// More folds means more training data for each base model (but slower training).
+    /// More folds means more training data for each base model (but slower training). With fewer rows than folds, every
+    /// row is its own fold.
     /// </remarks>
     public int NumFolds { get; set; } = 10;
 
