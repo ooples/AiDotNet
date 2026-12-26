@@ -558,6 +558,7 @@ internal sealed class LogisticFit
         Random? random = null;
         for (int pass = 0; pass < maxPasses && !converged && !_stopped && steepest > 0.0; pass++)
         {
+            BuildCancellation.ThrowIfRequested();
             random ??= startSampling();
             for (int draw = 0; draw < _rows; draw++)
             {
@@ -651,6 +652,7 @@ internal sealed class LogisticFit
     // curvature.
     private double Evaluate(double[] theta, double[]? gradient)
     {
+        BuildCancellation.ThrowIfRequested();
         int size = theta.Length;
         var losses = new double[_blocks];
         var partials = new double[_blocks][];
