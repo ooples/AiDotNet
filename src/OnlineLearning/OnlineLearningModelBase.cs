@@ -463,16 +463,21 @@ public abstract partial class OnlineLearningModelBase<T> : IRecordsUsedSeed, IOn
     /// <summary>
     /// Standard model training - equivalent to PartialFit.
     /// </summary>
+    /// <exception cref="ArgumentException">There are no rows, not one target per row, or missing or infinite values.</exception>
     public virtual void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
         PartialFit(x, y);
     }
 
     /// <summary>
     /// Standard prediction - returns predictions for all samples.
     /// </summary>
+    /// <exception cref="InvalidOperationException">The model has not learned from any row.</exception>
+    /// <exception cref="ArgumentException">The rows have another number of features, or missing or infinite values.</exception>
     public virtual Vector<T> Predict(Matrix<T> input)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(input, IsInitialized, NumFeatures);
         var predictions = new T[input.Rows];
         for (int i = 0; i < input.Rows; i++)
         {

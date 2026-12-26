@@ -239,4 +239,38 @@ public class OfferedTabularModelsSaveLoadCopyTests
 
         return (x, y);
     }
+
+    public static IEnumerable<object[]> OnlineModels() => new[]
+    {
+        new object[] { "OnlineSGDRegressor" }, new object[] { "OnlinePassiveAggressiveRegressor" }, new object[] { "OnlineSGDClassifier" },
+    };
+
+    /// <summary>The online models check a whole table as the regression models do; ordinary rows still train.</summary>
+    [Theory]
+    [MemberData(nameof(OnlineModels))]
+    public void Online_models_refuse_unusable_rows(string name)
+    {
+        OnlineLearningModelBase<double> New() => name switch
+        {
+            "OnlineSGDRegressor" => new OnlineSGDRegressor<double>(),
+            "OnlinePassiveAggressiveRegressor" => new OnlinePassiveAggressiveRegressor<double>(),
+            _ => new OnlineSGDClassifier<double>(),
+        };
+        var x = new Matrix<double>(new double[,] { { 0.1, 1 }, { 0.9, 0 }, { 0.2, 1 }, { 0.8, 0 } });
+        var y = new Vector<double>(new double[] { 0, 1, 0, 1 });
+        var gap = new Matrix<double>(new double[,] { { 0.1, 1 }, { double.NaN, 0 }, { 0.2, 1 }, { 0.8, 0 } });
+
+        Assert.Throws<ArgumentException>(() => New().Train(new Matrix<double>(0, 2), new Vector<double>(0)));
+        Assert.Throws<ArgumentException>(() => New().Train(x, new Vector<double>(new double[] { 0, 1, 0 })));
+        Assert.Throws<ArgumentException>(() => New().Train(x, new Vector<double>(new[] { 0, double.NaN, 0, 1 })));
+        Assert.Throws<ArgumentException>(() => New().Train(x, new Vector<double>(new[] { 0, double.PositiveInfinity, 0, 1 })));
+        Assert.Throws<ArgumentException>(() => New().Train(gap, y));
+        Assert.Throws<InvalidOperationException>(() => New().Predict(x));
+
+        var model = New();
+        model.Train(x, y);
+        Assert.Equal(4, model.Predict(x).Length);
+        Assert.Throws<ArgumentException>(() => model.Predict(gap));
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(4, 3)));
+    }
 }
