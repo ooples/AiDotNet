@@ -146,7 +146,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -332,6 +332,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         // updating parameters." See WGANGP.TrainStep for the canonical pattern.
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 // Paper's training schedule: DiscriminatorSteps critic updates per generator update.
@@ -346,6 +347,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
                 var generatorTargetBatch = BuildRealBatchTensor(transformedData, batchSize);
                 TrainGeneratorStepBatched(genNoise, generatorTargetBatch);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -359,6 +361,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochCount);
         }, cancellationToken).ConfigureAwait(false);
     }

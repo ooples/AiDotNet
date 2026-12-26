@@ -120,7 +120,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new GOGGLE generator with the specified architecture.
@@ -393,6 +393,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ShuffleRowOrder(rowOrder);
                 for (int batch = 0; batch < numBatches; batch++)
                 {
@@ -406,6 +407,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         Train(inputTensor, inputTensor);
                     }
                 }
+                EndFitEpoch();
             }
         }
         finally
@@ -423,6 +425,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         return Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
             Fit(data, columns, epochCount);
         }, ct);
     }
@@ -876,7 +879,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && (_adjacency is null || _meanHead is null || MustBuildForWidth(_dataWidth, width)))
+        if ((!IsFitted && (_adjacency is null || _meanHead is null)) || MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             // Build a minimal column layout (treat the input as `width`

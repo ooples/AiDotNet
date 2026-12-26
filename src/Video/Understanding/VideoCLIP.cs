@@ -1031,26 +1031,13 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
         return Engine.TensorAdd(a, b);
     }
 
+    // A reshape through the engine: a copy made outside it is a constant to compiled training, which then trains every
+    // later step on the first clip.
     private Tensor<T> AddBatchDimension5D(Tensor<T> tensor)
-    {
-        int t = tensor.Shape[0];
-        int c = tensor.Shape[1];
-        int h = tensor.Shape[2];
-        int w = tensor.Shape[3];
-
-        var result = new Tensor<T>([1, t, c, h, w]);
-        tensor.Data.Span.CopyTo(result.Data.Span);
-        return result;
-    }
+        => Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2], tensor.Shape[3]]);
 
     private Tensor<T> AddBatchDimension2D(Tensor<T> tensor)
-    {
-        int len = tensor.Shape[0];
-
-        var result = new Tensor<T>([1, len]);
-        tensor.Data.Span.CopyTo(result.Data.Span);
-        return result;
-    }
+        => Engine.Reshape(tensor, [1, tensor.Shape[0]]);
 
     private Tensor<T> RemoveBatchDimension(Tensor<T> tensor)
     {

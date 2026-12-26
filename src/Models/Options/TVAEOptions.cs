@@ -49,17 +49,8 @@ public class TVAEOptions<T> : SyntheticDataGeneratorOptions<T>
     /// <param name="other">The options instance to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
     public TVAEOptions(TVAEOptions<T> other)
+        : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
-        NumFeatures = other.NumFeatures;
-        ConfidenceLevel = other.ConfidenceLevel;
-        TimeHorizon = other.TimeHorizon;
-        LossFunction = other.LossFunction;
         EncoderDimensions = (int[])other.EncoderDimensions.Clone();
         DecoderDimensions = (int[])other.DecoderDimensions.Clone();
         LatentDimension = other.LatentDimension;
