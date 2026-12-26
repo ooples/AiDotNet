@@ -140,6 +140,31 @@ public class SegmentationSavedEncoderTests
         Assert.Equal(12, bert.MaxSequenceLength);
     }
 
+    /// <summary>The sizes follow the length and the tokenizer: vocabulary, width, layers, heads, feed-forward width.</summary>
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(0, int.MaxValue)]
+    [InlineData(1, -8)]
+    [InlineData(2, 0)]
+    [InlineData(3, -2)]
+    [InlineData(3, 0)]
+    [InlineData(3, 7)]
+    [InlineData(4, 0)]
+    public void BertEncoder_WithASizeNoBertHas_IsRefused(int position, int value)
+    {
+        var bert = Bert(12);
+        using var saved = new MemoryStream();
+        using var writer = new BinaryWriter(saved);
+        ((ISavedWithOwner)bert).Save(writer);
+        int tokenizer = BitConverter.ToInt32(saved.ToArray(), sizeof(int));
+        saved.Position = 2 * sizeof(int) + tokenizer + position * sizeof(int);
+        writer.Write(value);
+        writer.Flush();
+        saved.Position = 0;
+        using var reader = new BinaryReader(saved);
+        Assert.Throws<InvalidDataException>(() => ((ISavedWithOwner)bert).Load(reader));
+    }
+
     private static BertTextEncoder<double> Bert(int maxLength) => new(new BertTextEncoderOptions { Hidden = Width, Layers = 1, Heads = 2, MaxLength = maxLength });
 
     [Fact(Timeout = 300000)]
