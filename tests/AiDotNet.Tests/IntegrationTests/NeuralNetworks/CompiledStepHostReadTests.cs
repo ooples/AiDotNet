@@ -37,8 +37,11 @@ public class CompiledStepHostReadTests
         /// <summary>When set, only a batch of this many rows is read on the host.</summary>
         internal int? OnlyRows { get; set; }
 
+        internal int Forwards { get; private set; }
+
         protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
+            Forwards++;
             var x = base.ForwardTraced(input);
             if (!Reads || (OnlyRows is { } rows && x.Shape[0] != rows)) return x;
             double mean = x.ToArray().Average();
@@ -48,13 +51,14 @@ public class CompiledStepHostReadTests
 
     private sealed class Network : FeedForwardNeuralNetwork<double>
     {
-        internal Network(bool readsOnHost, bool drawsAndCounts = false, bool fused = true) : base(
+        internal Network(bool readsOnHost, bool drawsAndCounts = false, bool fused = true,
+            IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
             {
                 RandomSeed = 42
             },
-            fused ? FixedSgd() : Muon(), new MeanSquaredErrorLoss<double>())
+            optimizer ?? (fused ? FixedSgd() : Muon()), new MeanSquaredErrorLoss<double>())
         {
             if (drawsAndCounts)
             {
@@ -302,6 +306,104 @@ public class CompiledStepHostReadTests
             }).ToArray();
             Assert.Equal(results[0].Length, results[1].Length);
             for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// The first batches train compiled, and only the short last batch of an epoch is read on the host. Its refused trace
+    /// ended the training, because the optimizer's state was in the plan. The full batches after it, which use that state,
+    /// show that it went on with the short batch's gradients.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("SGD")]
+    [InlineData("Momentum")]
+    [InlineData("Adam")]
+    public async System.Threading.Tasks.Task AShortBatchReadOnTheHost_TrainsLikeTheUncompiledSteps(string optimizer)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        int[] batches = { 4, 4, 4, 3, 4, 4, 3, 4 };
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true, optimizer: Stateful(optimizer));
+                var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+                reader.OnlyRows = 3;
+                network.Predict(Batch(0, 6));
+                var trained = new System.Collections.Generic.List<double>();
+                int forwardsOfTheLastShortBatch = 0;
+                for (int step = 0; step < batches.Length; step++)
+                {
+                    int before = reader.Forwards;
+                    network.Train(Batch(step, 6, batches[step]), Batch(step + 7, 2, batches[step]));
+                    if (batches[step] == 3) forwardsOfTheLastShortBatch = reader.Forwards - before;
+                    trained.Add(network.GetLastLoss());
+                    trained.AddRange(network.GetParameters().ToArray());
+                    trained.AddRange(Statistics(network));
+                }
+
+                Assert.Equal(compile ? batches.Count(rows => rows == 4) : 0, CompiledTapeTrainingStep<double>.GetFusedStepCount());
+                // The refusal is remembered: the second short batch is not traced again.
+                Assert.Equal(1, forwardsOfTheLastShortBatch);
+                return trained.ToArray();
+            }).ToArray();
+            Assert.Equal(results[0].Length, results[1].Length);
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    private static IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> Stateful(string name) => name switch
+    {
+        "Momentum" => new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+            }),
+        "Adam" => new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+            }),
+        _ => FixedSgd(),
+    };
+
+    /// <summary>The plain compiled step traced a refused batch shape again at every step.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ThePlainStep_TracesARefusedShapeOnce()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            using var network = new Network(readsOnHost: true);
+            var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+            network.Predict(Batch(0, 6));
+            network.SetTrainingMode(true);
+            var layers = network.Layers.OfType<ITrainableLayer<double>>().ToList();
+            var loss = new MeanSquaredErrorLoss<double>();
+            void Step(int batch) => CompiledTapeTrainingStep<double>.Step(layers, Batch(batch, 6), Batch(batch + 7, 2), 0.01,
+                x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
+            Step(0);
+            int before = reader.Forwards;
+            Step(1);
+            Step(2);
+            Assert.Equal(2, reader.Forwards - before);
         }
         finally
         {
