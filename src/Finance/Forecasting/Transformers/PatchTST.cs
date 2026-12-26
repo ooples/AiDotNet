@@ -472,6 +472,13 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
+    // Earlier releases also listed the layers of Layers under these names, without a copy of their weights.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>::_patchEmbedding"
+            or "AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>::_encoderLayers"
+            or "AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>::_finalNorm"
+            or "AiDotNet.Finance.Forecasting.Transformers.PatchTST<T>::_outputProjection" || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <summary>
     /// Validates the input tensor shape for PatchTST.
     /// </summary>
