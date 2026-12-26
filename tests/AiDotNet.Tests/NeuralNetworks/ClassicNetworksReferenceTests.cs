@@ -198,7 +198,7 @@ public class ClassicNetworksReferenceTests
         {
             var values = Formula(shapes[k], k);
             bool dense = linear.Contains(k);   // torch keeps [outputs, inputs]
-            Assert.Equal(dense ? shapes[k].Reverse() : shapes[k], weights[k].Shape.ToArray());
+            Assert.Equal(dense ? Enumerable.Reverse(shapes[k]) : shapes[k], weights[k].Shape.ToArray());
             double offset = scales.Contains(k) ? 1 : 0;   // batch normalization's scale starts around one
             for (int i = 0; i < values.Length; i++)
                 weights[k][dense ? i % shapes[k][1] * shapes[k][0] + i / shapes[k][1] : i] = values[i] + offset;
