@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -424,5 +425,56 @@ public class CompiledStepHostReadTests
 
         RequireSameTraining(eager, compiled);
         Assert.True(compiled.FusedSteps == Steps, $"{compiled.FusedSteps} of {Steps} steps ran compiled; miss: {compiled.Miss}");
+    }
+
+    /// <summary>
+    /// The experts' noise projection takes the width of its input (6, not the option's 128) in the first training forward,
+    /// which is the trace. The plan then doesn't train the live tensors. It was declined only after its first step, and
+    /// the eager step that followed trained the first batch a second time.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task TensorReplacedInTheTrace_TrainsTheFirstBatchOnce()
+    {
+        await Task.Yield();
+        var (compiledLosses, compiledAnswers) = TrainExperts(compiled: true);
+        var (losses, answers) = TrainExperts(compiled: false);
+        Assert.Equal(losses.Length, compiledLosses.Length);
+        for (int i = 0; i < losses.Length; i++) Assert.Equal(losses[i], compiledLosses[i], 12);
+        for (int i = 0; i < answers.Length; i++) Assert.Equal(answers[i], compiledAnswers[i], 12);
+    }
+
+    private static (double[] Losses, double[] Answers) TrainExperts(bool compiled)
+    {
+        const int rows = 8, columns = 6, classes = 4;
+        var original = TensorCodecOptions.Current;
+        TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compiled });
+        try
+        {
+            using var network = new MixtureOfExpertsNeuralNetwork<double>(new MixtureOfExpertsOptions<double>(),
+                new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                    inputSize: columns, outputSize: classes) { RandomSeed = 401 },
+                new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0.001, UseAdaptiveBetas = false }));
+            var random = new Random(3);
+            var losses = new double[Steps];
+            var x = new Tensor<double>(new[] { rows, columns });
+            for (int step = 0; step < Steps; step++)
+            {
+                x = new Tensor<double>(Enumerable.Range(0, rows * columns)
+                    .Select(_ => step + (1 + step) * (2 * random.NextDouble() - 1)).ToArray(), new[] { rows, columns });
+                var y = new Tensor<double>(new[] { rows, classes });
+                for (int r = 0; r < rows; r++) y[r, step % 3 + r % 2] = 1;
+                network.SetTrainingMode(true);
+                network.Train(x, y);
+                losses[step] = network.GetLastLoss();
+            }
+
+            network.SetTrainingMode(false);
+            return (losses, network.Predict(x).ToArray());
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+        }
     }
 }

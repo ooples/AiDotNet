@@ -2715,6 +2715,19 @@ public static partial class CompiledTapeTrainingStep<T>
                     parameters);
                 if (compiledThisCall)
                     CompiledStepRandom<T>.Attach(plan, stepRandom);
+
+                // A layer that replaces a tensor inside the trace (one that takes its input width in the first training
+                // forward) leaves a plan that trains the tensor it dropped. Refused before the plan steps: declined
+                // afterwards, it had already moved every other tensor, and the eager step trained the batch again.
+                if (compiledThisCall && _configuredPlan is null)
+                {
+                    var live = new HashSet<Tensor<T>>(
+                        CollectDeduplicatedParametersWithExtras(layers, extraTensors, trainableSelection),
+                        Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+                    if (!parameters.All(live.Contains))
+                        throw new InvalidOperationException("the training forward replaced a trainable tensor while it was "
+                            + "traced, so the compiled plan would train a tensor the model no longer uses");
+                }
             }
 
             // STRICT SINGLE-PLAN POLICY: optimizer state lives inside the
