@@ -1,0 +1,357 @@
+"""Reference fixtures for the anomaly detectors and clustering models at their DEFAULT settings.
+
+Writes tests/AiDotNet.Tests/UnitTests/AnomalyDetection/ReferenceData/offered_models_reference.json, which
+OfferedModelReferenceTests compares the models with. anomaly_detectors.py and clustering.py prove the algorithms at chosen
+settings; this file proves what a caller gets who changes nothing, and the detectors those two leave out:
+
+    AveragingDetector, MaximumDetector   PyOD's standardizer with average and maximization, over LOF(10), IForest(100), KNN(10)
+    SUODDetector              PyOD SUOD's default detectors, standardized and averaged (exact scores: no approximation)
+    FeatureBaggingDetector    PyOD FeatureBagging
+    LSCPDetector              PyOD LSCP over the detectors LSCPDetector builds
+    ExtendedIsolationForest   Hariri, Carrasco Kind and Brunner (2019), algorithms 1-3, written out with numpy
+    FairCutForest             isotree with columns drawn in proportion to their range and uniform cuts (Guha et al. 2016)
+    IQR, Hampel, Percentile, Dixon and generalized ESD detectors   numpy and scipy.stats
+    KMeans ... GaussianMixtureModel   scikit-learn, kmedoids and scikit-fuzzy with our defaults written out
+
+A randomized model is compared by distribution: for every row the mean and standard deviation of its score over the seeds, for
+a clustering the objective it reaches.
+
+    python -I scripts/reference-fixtures/offered_models.py
+"""
+import importlib.metadata
+import json
+import math
+import os
+import sys
+import warnings
+
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+
+import numpy as np  # noqa: E402
+from scipy import stats  # noqa: E402
+
+warnings.filterwarnings("ignore")
+
+PINNED = {"numpy": "2.5.5", "scipy": "1.18.1", "scikit-learn": "1.10.0", "pyod": "3.6.10", "isotree": "0.6.1.post10",
+          "kmedoids": "0.5.5", "scikit-fuzzy": "0.5.0"}
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUTPUT = os.path.join(HERE, "..", "..", "tests", "AiDotNet.Tests", "UnitTests", "AnomalyDetection", "ReferenceData",
+                      "offered_models_reference.json")
+CONTAMINATION = 0.1
+SEEDS = 50
+
+
+def rounded(values):
+    return [float(f"{v:.17g}") for v in np.asarray(values, dtype=float).ravel()]
+
+
+def detector_data():
+    """Breast cancer, the ten mean features, standardized: 357 benign and 30 malignant rows to fit on, 40 others to score."""
+    from sklearn.datasets import load_breast_cancer
+    x, y = load_breast_cancer(return_X_y=True)
+    x = x[:, :10]
+    benign, malignant = np.flatnonzero(y == 1), np.flatnonzero(y == 0)
+    fit = np.concatenate([benign[:337], malignant[:30]])
+    query = np.concatenate([benign[337:357], malignant[30:50]])
+    mean, scale = x[fit].mean(0), x[fit].std(0)
+    truth = np.concatenate([np.zeros(337, int), np.ones(30, int)])
+    return np.round((x[fit] - mean) / scale, 4), np.round((x[query] - mean) / scale, 4), truth
+
+
+# --- detectors: each returns (training scores, query scores)
+
+def lof(k, x, q):
+    from pyod.models.lof import LOF
+    m = LOF(n_neighbors=k).fit(x)
+    return m.decision_scores_, m.decision_function(q)
+
+
+def pyod(model, x, q):
+    model.fit(x)
+    return np.asarray(model.decision_scores_, dtype=float), np.asarray(model.decision_function(q), dtype=float)
+
+
+def combined(models, combine):
+    def run(x, q, seed):
+        from pyod.utils.utility import standardizer
+        parts = [pyod(m, x, q) for m in models(seed)]
+        train, query = standardizer(np.column_stack([p[0] for p in parts]), np.column_stack([p[1] for p in parts]))
+        return combine(train), combine(query)
+    return run
+
+
+def few(seed):
+    from pyod.models.iforest import IForest
+    from pyod.models.knn import KNN
+    from pyod.models.lof import LOF
+    return [LOF(n_neighbors=10), IForest(n_estimators=100, random_state=seed), KNN(n_neighbors=10)]
+
+
+def suod_models(seed):
+    from pyod.models.copod import COPOD
+    from pyod.models.hbos import HBOS
+    from pyod.models.iforest import IForest
+    from pyod.models.lof import LOF
+    return [LOF(n_neighbors=15), LOF(n_neighbors=20), HBOS(n_bins=10), HBOS(n_bins=20), COPOD(),
+            IForest(n_estimators=50, random_state=3 * seed), IForest(n_estimators=100, random_state=3 * seed + 1),
+            IForest(n_estimators=150, random_state=3 * seed + 2)]
+
+
+def bagging(x, q, seed):
+    from pyod.models.feature_bagging import FeatureBagging
+    return pyod(FeatureBagging(random_state=seed), x, q)
+
+
+def lscp(x, q, seed):
+    from pyod.models.iforest import IForest
+    from pyod.models.knn import KNN
+    from pyod.models.lof import LOF
+    from pyod.models.lscp import LSCP
+    models = []
+    for e in range(10):
+        k = 10 + e - 1
+        models.append([LOF(n_neighbors=k), KNN(n_neighbors=k),
+                       IForest(n_estimators=50 + 10 * e, random_state=100 * seed + e)][e % 3])
+    return pyod(LSCP(models, random_state=seed), x, q)
+
+
+def path_constant(n):
+    if n <= 1:
+        return 0.0
+    if n == 2:
+        return 1.0
+    return 2.0 * (math.log(n - 1) + 0.5772156649) - 2.0 * (n - 1) / n
+
+
+def extended_forest(x, q, seed, trees=100, samples=256):
+    """Algorithms 1-3 of the paper at full extension: normal ~ N(0, 1)^d, intercept uniform in the bounding box of the node."""
+    rng = np.random.default_rng(seed)
+    samples = min(samples, len(x))
+    limit = math.ceil(math.log2(samples))
+    rows = np.vstack([x, q])
+    depth = np.zeros(len(rows))
+
+    def grow(node, reach, e):
+        if e >= limit or len(node) <= 1:
+            depth[reach] += e + path_constant(len(node))
+            return
+        normal = rng.standard_normal(x.shape[1])
+        point = rng.uniform(node.min(0), node.max(0))
+        left, goes = (node - point) @ normal <= 0, (rows[reach] - point) @ normal <= 0
+        grow(node[left], reach[goes], e + 1)
+        grow(node[~left], reach[~goes], e + 1)
+
+    for _ in range(trees):
+        grow(x[rng.choice(len(x), samples, replace=False)], np.arange(len(rows)), 0)
+    score = 2.0 ** (-depth / trees / path_constant(samples))
+    return score[:len(x)], score[len(x):]
+
+
+def range_cut_forest(x, q, seed):
+    from isotree import IsolationForest
+    m = IsolationForest(ntrees=100, sample_size=min(256, len(x)), ndim=1, ntry=1, max_depth="auto",
+                        prob_pick_col_by_range=1, prob_pick_avg_gain=0, prob_pick_pooled_gain=0, missing_action="fail",
+                        penalize_range=False, sample_with_replacement=False, random_seed=seed + 1, nthreads=4)
+    m.fit(x)
+    return m.decision_function(x), m.decision_function(q)
+
+
+def outside(band, x, q):
+    """Distance outside [low, high] in units of the width, the largest over the columns."""
+    low, high, width = band
+    return tuple(np.maximum(0, np.maximum((low - r) / width, (r - high) / width)).max(1) for r in (x, q))
+
+
+def iqr(x, q):
+    a, b = np.quantile(x, [0.25, 0.75], axis=0)
+    return outside((a - 1.5 * (b - a), b + 1.5 * (b - a), b - a), x, q)
+
+
+def percentile(x, q):
+    a, b = np.percentile(x, [5, 95], axis=0)
+    return outside((a, b, b - a), x, q)
+
+
+def dixon(x, q):
+    s = np.sort(x, axis=0)
+    return outside((s[1], s[-2], s[-1] - s[0]), x, q)
+
+
+def hampel(x, q, window=7):
+    def score(rows):
+        out = np.zeros(len(rows))
+        for i in range(len(rows)):
+            part = rows[max(0, i - window // 2):i + window // 2 + 1]
+            centre = np.median(part, axis=0)
+            spread = np.maximum(1.4826 * np.median(np.abs(part - centre), axis=0), 1e-10)
+            out[i] = (np.abs(rows[i] - centre) / spread).max()
+        return out
+    return score(x), score(q)
+
+
+def esd_flags(x, most=10, alpha=0.05):
+    """Rosner's generalized ESD test per column: the rows it declares outliers in any column."""
+    flagged = np.zeros(len(x), bool)
+    for column in x.T:
+        left, found = list(range(len(column))), 0
+        removed = []
+        for i in range(1, most + 1):
+            values = column[left]
+            deviation = np.abs(values - values.mean())
+            worst = int(deviation.argmax())
+            statistic = deviation[worst] / values.std(ddof=1)
+            n = len(column)
+            p = 1 - alpha / (2 * (n - i + 1))
+            t = stats.t.ppf(p, n - i - 1)
+            removed.append(left.pop(worst))
+            if statistic > (n - i) * t / math.sqrt((n - i - 1 + t * t) * (n - i + 1)):
+                found = i
+        flagged[removed[:found]] = True
+    return flagged
+
+
+def deterministic(x, q):
+    from pyod.models.abod import ABOD
+    from pyod.models.copod import COPOD
+    from pyod.models.ecod import ECOD
+    from pyod.models.gmm import GMM
+    from pyod.models.hbos import HBOS
+    from pyod.models.knn import KNN
+    sys.path.insert(0, HERE)
+    import anomaly_detectors as fixtures
+    share = lambda s: float(np.percentile(s, 100 * (1 - CONTAMINATION)))  # noqa: E731
+    yield "LocalOutlierFactor", lof(20, x, q), 1.5
+    yield "KNNDetector", pyod(KNN(), x, q), share
+    yield "COPODDetector", pyod(COPOD(), x, q), share
+    yield "ECODDetector", pyod(ECOD(), x, q), share
+    yield "HBOSDetector", pyod(HBOS(), x, q), share
+    yield "GMMDetector", pyod(GMM(), x, q), share
+    yield "FastABODDetector", pyod(ABOD(n_neighbors=5), x, q), share
+    yield "COFDetector", fixtures.cof(x, q, 20, "Euclidean", True), share
+    yield "INFLODetector", fixtures.inflo(x, q, 10, "Euclidean"), share
+    yield "LoOPDetector", fixtures.loop(x, q, 10, 3.0, "Euclidean"), share
+    yield "ZScoreDetector", tuple((np.abs(r - x.mean(0)) / x.std(0)).max(1) for r in (x, q)), 3.0
+    yield "IQRDetector", iqr(x, q), 0.0
+    yield "PercentileDetector", percentile(x, q), 0.0
+    yield "DixonQTestDetector", dixon(x, q), None
+    yield "HampelDetector", hampel(x, q), 3.0
+    yield "HampelDetector window 21", hampel(x, q, 21), 3.0
+
+
+def randomized():
+    from pyod.models.combination import average, maximization
+    from pyod.models.iforest import IForest
+    yield "IsolationForest", lambda x, q, s: tuple(v + 0.5 for v in pyod(IForest(random_state=s, contamination=0.1), x, q)), SEEDS
+    yield "AveragingDetector", combined(few, average), SEEDS
+    yield "MaximumDetector", combined(few, maximization), SEEDS
+    yield "SUODDetector", combined(suod_models, average), SEEDS
+    yield "FeatureBaggingDetector", bagging, SEEDS
+    yield "LSCPDetector", lscp, 20
+    yield "ExtendedIsolationForest", extended_forest, SEEDS
+    yield "FairCutForest", range_cut_forest, SEEDS
+
+
+# --- clustering
+
+def inertia(x, labels):
+    return float(sum(((x[labels == c] - x[labels == c].mean(0)) ** 2).sum() for c in np.unique(labels)))
+
+
+def clustering_data():
+    from sklearn.datasets import load_iris, load_wine
+    from sklearn.preprocessing import StandardScaler
+    iris = load_iris().data
+    wine = np.round(StandardScaler().fit_transform(load_wine().data), 6)
+    return {"iris": iris, "wine": wine}
+
+
+def clusterings(x):
+    import kmedoids
+    import skfuzzy
+    import sklearn.cluster as skc
+    from sklearn.mixture import GaussianMixture
+    d = np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1))
+
+    def medoid_loss(seed, k):
+        return float(min(kmedoids.pam(d, k, init="random", max_iter=300, random_state=100 * seed + r).loss for r in range(10)))
+
+    def bisecting(seed, strategy, starts):
+        m = skc.BisectingKMeans(8, n_init=starts, bisecting_strategy=strategy, random_state=seed).fit(x)
+        return inertia(x, m.labels_)
+
+    yield "KMeans", "sklearn KMeans(8, n_init=10)", lambda s: float(skc.KMeans(8, n_init=10, random_state=s).fit(x).inertia_)
+    yield "KMeans sklearn default", "sklearn KMeans(8), n_init='auto'", lambda s: float(skc.KMeans(8, random_state=s).fit(x).inertia_)
+    yield "MiniBatchKMeans", "sklearn MiniBatchKMeans(8, n_init=10)", \
+        lambda s: inertia(x, skc.MiniBatchKMeans(8, n_init=10, random_state=s).fit(x).labels_)
+    yield "BisectingKMeans", "sklearn BisectingKMeans(8, n_init=5, largest_cluster)", lambda s: bisecting(s, "largest_cluster", 5)
+    yield "BisectingKMeans sklearn default", "sklearn BisectingKMeans(8), biggest_inertia", lambda s: bisecting(s, "biggest_inertia", 1)
+    yield "KMedoids", "kmedoids.pam(8), best of 10 starts", lambda s: medoid_loss(s, 8)
+    yield "CLARANS", "kmedoids.pam(5), best of 2 random starts", \
+        lambda s: float(min(kmedoids.pam(d, 5, init="random", max_iter=300, random_state=100 * s + r).loss for r in range(2)))
+    yield "FuzzyCMeans", "skfuzzy.cmeans(3, m=2), best of 10 starts", \
+        lambda s: float(min(skfuzzy.cmeans(x.T, 3, 2.0, error=1e-4, maxiter=300, seed=100 * s + r)[4][-1] for r in range(10)))
+    yield "GaussianMixtureModel", "sklearn GaussianMixture(2), minus the log likelihood per row", \
+        lambda s: -float(GaussianMixture(2, random_state=s).fit(x).score(x))
+
+
+def exact_clusterings(x):
+    import sklearn.cluster as skc
+    yield "AffinityPropagation", skc.AffinityPropagation(random_state=0).fit(x).labels_
+    yield "DBSCAN", skc.DBSCAN().fit(x).labels_
+    yield "HDBSCAN", skc.HDBSCAN().fit(x).labels_
+    yield "OPTICS", skc.OPTICS().fit(x).labels_
+
+
+def row_groups(x):
+    """KMeans for 2 to 8 groups and the number of groups with the best silhouette."""
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import silhouette_score
+    fits = {k: min((KMeans(k, n_init=10, random_state=s).fit(x) for s in range(20)), key=lambda m: m.inertia_) for k in range(2, 9)}
+    scores = {k: float(silhouette_score(x, m.labels_)) for k, m in fits.items()}
+    best = max(scores, key=scores.get)
+    return {"inertia": [float(fits[k].inertia_) for k in range(2, 9)], "silhouette": [scores[k] for k in range(2, 9)],
+            "best": best, "labels": fits[best].labels_.tolist()}
+
+
+def main():
+    installed = {p: importlib.metadata.version(p) for p in PINNED}
+    if installed != PINNED:
+        sys.exit(f"Pinned versions {PINNED}, installed {installed}")
+    from sklearn.metrics import roc_auc_score
+    x, q, truth = detector_data()
+    result = {"generator": "scripts/reference-fixtures/offered_models.py", "versions": installed, "columns": x.shape[1],
+              "train": rounded(x), "query": rounded(q), "detectors": {}, "forests": {}, "clusterings": {}, "groups": {}}
+    for name, (train, query), threshold in deterministic(x, q):
+        limit = threshold(train) if callable(threshold) else threshold
+        result["detectors"][name] = {"threshold": limit, "train": rounded(train), "query": rounded(query)}
+        print(f"{name:28s} AUC {roc_auc_score(truth, train):.4f}", file=sys.stderr, flush=True)
+    result["esdFlagged"] = np.flatnonzero(esd_flags(x)).tolist()
+    for name, run, seeds in randomized():
+        runs, limits, area = [], [], []
+        for seed in range(seeds):
+            train, query = run(x, q, seed)
+            runs.append(np.concatenate([train, query]))
+            limits.append(np.percentile(train, 100 * (1 - CONTAMINATION)))
+            area.append(roc_auc_score(truth, train))
+        values = np.column_stack([np.array(runs), limits])
+        result["forests"][name] = {"seeds": seeds, "mean": rounded(values.mean(0)), "sd": rounded(values.std(0, ddof=1))}
+        print(f"{name:28s} AUC {np.mean(area):.4f} +- {np.std(area):.4f}", file=sys.stderr, flush=True)
+    for name, data in clustering_data().items():
+        cases = {}
+        for key, reference, run in clusterings(data):
+            values = [run(s) for s in range(SEEDS)]
+            cases[key] = {"reference": reference, "p5": float(np.percentile(values, 5)), "median": float(np.median(values)),
+                          "p95": float(np.percentile(values, 95)), "best": min(values)}
+            print(name, key, cases[key], file=sys.stderr, flush=True)
+        exact = {key: np.asarray(labels).tolist() for key, labels in exact_clusterings(data)}
+        result["clusterings"][name] = {"columns": data.shape[1], "rows": rounded(data), "objectives": cases, "labels": exact,
+                                       "groups": row_groups(data)}
+        print(name, "groups", result["clusterings"][name]["groups"]["best"], file=sys.stderr, flush=True)
+    del result["groups"]
+    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(result, handle, separators=(",", ":"))
+        handle.write("\n")
+
+
+if __name__ == "__main__":
+    main()
