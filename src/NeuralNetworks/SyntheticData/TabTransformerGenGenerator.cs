@@ -232,6 +232,8 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// <remarks>Every column has its own embedding and decoder, and a block's projections read the same tokens.</remarks>
     protected override void ResolveLazyLayerShapes()
     {
+        // While a file is loaded, its column widths are there before its layers.
+        if (_colEmbeddings.Count != _colWidths.Count) return;
         int token = _options.EmbeddingDimension;
         for (int c = 0; c < _colEmbeddings.Count; c++) ResolveChain(new ILayer<T>[] { _colEmbeddings[c] }, _colWidths[c]);
         foreach (var layer in _queryLayers.Concat<ILayer<T>>(_keyLayers).Concat(_valueLayers).Concat(_colDecoders))

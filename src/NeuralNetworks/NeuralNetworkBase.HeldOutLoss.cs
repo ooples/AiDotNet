@@ -71,7 +71,24 @@ public abstract partial class NeuralNetworkBase<T>
     /// data or computes its loss in its own way does the same here.
     /// </summary>
     private protected virtual T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
-        => EvaluateTrainingObjective(input, target, loss);
+    {
+        if (!OnlyPredictRunsThisModel(input, target)) return EvaluateTrainingObjective(input, target, loss);
+        using var notAStep = BeginObjectiveEvaluation();
+        var objective = ComputeObjectiveFromPrediction(input, EvaluationForward(input, Predict), target, loss);
+        return objective.Length > 0 ? objective[0] : NumOps.Zero;
+    }
+
+    /// <summary>
+    /// Whether the standard training forward, one layer after the other, is not this model's: its learning rule takes the
+    /// steps and <see cref="Predict(Tensor{T})"/> has its own route. Such a forward gave a variational autoencoder's
+    /// decoder the encoder's output, and the decoder's trained weights were made anew for that width.
+    /// </summary>
+    private bool OnlyPredictRunsThisModel(Tensor<T> input, Tensor<T> target)
+        => (_predictsOnlyByItself ??= IsOverridden(new Func<Tensor<T>, Tensor<T>>(PredictCore))
+                && !IsOverridden(new Func<Tensor<T>, Tensor<T>>(ForwardForTraining)))
+            && LearningRuleTakesStep(input, target);
+
+    private bool? _predictsOnlyByItself;
 
     /// <summary>
     /// Whether the last <see cref="EvaluateHeldOutLoss"/> added terms of the model to the loss. They belong to one forward,
@@ -83,11 +100,13 @@ public abstract partial class NeuralNetworkBase<T>
     private int _heldOutRows;
     private int _heldOutChunk;
 
-    // The training forward of an evaluation, in chunks when a held-out set is cut. Only the outputs of the chunks are kept.
-    private Tensor<T> EvaluationForward(Tensor<T> input)
+    // The forward of an evaluation (the training forward unless another is given), in chunks when a held-out set is cut.
+    // Only the outputs of the chunks are kept.
+    private Tensor<T> EvaluationForward(Tensor<T> input, Func<Tensor<T>, Tensor<T>>? forward = null)
     {
+        forward ??= AdaptedTrainingForward;
         int rows = _heldOutRows, chunk = _heldOutChunk;
-        if (rows == 0 || input.Rank < 2 || input.Shape[0] != rows) return AdaptedTrainingForward(input);
+        if (rows == 0 || input.Rank < 2 || input.Shape[0] != rows) return forward(input);
 
         T[]? values = null;
         int[] shape = Array.Empty<int>();
@@ -96,7 +115,7 @@ public abstract partial class NeuralNetworkBase<T>
         {
             int count = Math.Min(chunk, rows - start);
             using var results = TensorScope.Current is null ? null : TensorScope.Begin();
-            var output = AdaptedTrainingForward(SliceAlongAxis0(input, start, start + count));
+            var output = forward(SliceAlongAxis0(input, start, start + count));
             if (values is null)
             {
                 // An output without a row per sample cannot be put together again.
@@ -115,7 +134,7 @@ public abstract partial class NeuralNetworkBase<T>
             output.ToArray().CopyTo(values, start * rowSize);
         }
 
-        return values is null ? AdaptedTrainingForward(input) : new Tensor<T>(values, shape);
+        return values is null ? forward(input) : new Tensor<T>(values, shape);
     }
 
     /// <summary>Evaluates a loss of the training forward's output, as a custom training step computes it.</summary>

@@ -270,22 +270,31 @@ internal static class SyntheticTensorOps<T>
     {
         int rows = generated.Shape[0];
         int width = generated.Shape[1];
-        if (rows == 0)
+        int next = 0;
+        return GenerateInBlocks(rows, count =>
         {
-            return decode(generated);
+            var block = count == rows ? generated : Engine.TensorSlice(generated, new[] { next, 0 }, new[] { count, width });
+            next += count;
+            return decode(block);
+        });
+    }
+
+    /// <summary>
+    /// Makes <paramref name="rows"/> output rows block by block: <paramref name="generate"/> draws and decodes the number of
+    /// rows it is given, at most <see cref="GenerationBlockRows"/>. Only one block's noise and intermediates are alive at a time.
+    /// </summary>
+    public static Matrix<T> GenerateInBlocks(int rows, Func<int, Matrix<T>> generate)
+    {
+        if (rows <= GenerationBlockRows)
+        {
+            return generate(rows);
         }
 
         Matrix<T>? result = null;
         for (int start = 0; start < rows; start += GenerationBlockRows)
         {
             int count = Math.Min(GenerationBlockRows, rows - start);
-            var block = rows <= GenerationBlockRows ? generated : Engine.TensorSlice(generated, new[] { start, 0 }, new[] { count, width });
-            var decoded = decode(block);
-            if (rows <= GenerationBlockRows)
-            {
-                return decoded;
-            }
-
+            var decoded = generate(count);
             result ??= new Matrix<T>(rows, decoded.Columns);
             decoded.AsSpan().CopyTo(result.AsWritableSpan().Slice(start * decoded.Columns, count * decoded.Columns));
         }

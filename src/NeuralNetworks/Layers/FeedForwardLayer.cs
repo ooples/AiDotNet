@@ -667,8 +667,8 @@ public partial class FeedForwardLayer<T> : LayerBase<T>, IShapeContract
         if (cacheForManualBackward)
             Input = input;
 
-        // Mirror DenseLayer: dynamically resize the weight matrix when the caller's
-        // input last-dim doesn't match the baked-in inputSize. Several Finance
+        // Mirror DenseLayer: size a weight matrix that was not used yet for the caller's first input
+        // when its last-dim doesn't match the baked-in inputSize. Several Finance
         // foundation models (LagLlama, MOIRAI, UniTS, TimeGPT, TimeLLM, Timer,
         // Chronos, etc.) construct FeedForwardLayer with a hidden dim derived from
         // options that differs from the actual feature width at Forward time
@@ -737,12 +737,14 @@ public partial class FeedForwardLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <summary>
-    /// Rebuilds the weight matrix around a new input-feature width, preserving the
-    /// overlapping slice of pretrained weights and Xavier-initializing the new rows.
+    /// Rebuilds a weight matrix that nothing has used yet around a new input-feature width, preserving the
+    /// overlapping slice and Xavier-initializing the new rows.
     /// Mirrors <c>DenseLayer&lt;T&gt;.EnsureWeightShapeForInput</c>.
     /// </summary>
+    /// <exception cref="Exceptions.TensorShapeMismatchException">The weights are in use and are for another width.</exception>
     private void EnsureWeightShapeForInput(int actualInputSize)
     {
+        if (!MustBuildForWidth(built: true, _weights.Shape[0], actualInputSize)) return;
         int existingInputSize = _weights.Shape[0];
         int outputSize = _weights.Shape[1];
         // A plain heap tensor, as before; the overlapping rows are copied in row-major order.

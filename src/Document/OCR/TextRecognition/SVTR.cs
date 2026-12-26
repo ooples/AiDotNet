@@ -190,9 +190,8 @@ public partial class SVTR<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T>,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         SVTROptions? options = null)
-        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ??= new SVTROptions()).MaxGradNorm)
     {
-        options ??= new SVTROptions();
         _options = new SVTROptions(options);
         _options.ValidateReferenceTopology();
         Options = _options;
@@ -239,9 +238,8 @@ public partial class SVTR<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T>,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         SVTROptions? options = null)
-        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new CrossEntropyWithLogitsLoss<T>(), (options ??= new SVTROptions()).MaxGradNorm)
     {
-        options ??= new SVTROptions();
         _options = new SVTROptions(options);
         _options.ValidateReferenceTopology();
         Options = _options;

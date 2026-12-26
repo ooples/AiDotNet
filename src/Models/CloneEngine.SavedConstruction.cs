@@ -159,7 +159,8 @@ public static partial class CloneEngine
         for (int i = 0; i < parameters.Length; i++)
         {
             writer.Write(parameters[i].Name ?? string.Empty);
-            var part = members[i] == UseDefault ? PartOf(type, parameters[i], source) : null;
+            var part = members[i] == UseDefault ? PartOf(type, parameters[i], source)
+                : arguments[i] is null ? ConfiguredOptimizerField(type, parameters[i], source) : null;
             writer.Write(part is null ? members[i] : part.Name);
             object? value = part is null ? arguments[i] : part.GetValue(source);
             if (part is not null && part.IsDefined(typeof(AiDotNet.Attributes.ExternalStateAttribute), inherit: false))
@@ -184,7 +185,15 @@ public static partial class CloneEngine
             || typeof(Delegate).IsAssignableFrom(parameter.ParameterType)
             ? null
             : InstanceFields(type).FirstOrDefault(field => NamesTheSameValue(parameter.Name, field.Name)
-                && parameter.ParameterType.IsAssignableFrom(field.FieldType) && field.GetValue(source) is not null);
+                && parameter.ParameterType.IsAssignableFrom(field.FieldType) && field.GetValue(source) is not null)
+                ?? ConfiguredOptimizerField(type, parameter, source);
+
+    // A model that hands its constructor's optimizer to the base training step may keep it in no field of its own, or
+    // have one that stays empty then: optical flow's field is for the family's default.
+    private static FieldInfo? ConfiguredOptimizerField(Type type, ParameterInfo parameter, object source)
+        => source is IConfiguredStepOptimizer { ConfiguredOptimizerField: { } name } && IsOptimizer(parameter.ParameterType)
+            ? InstanceFields(type).FirstOrDefault(field => field.Name == name && parameter.ParameterType.IsAssignableFrom(field.FieldType))
+            : null;
 
     /// <summary>Picks the recorded constructor this instance satisfies, by the rules <see cref="Construct"/> applies.</summary>
     private static (ConstructorInfo Constructor, IReadOnlyList<string> Members, object?[] Arguments)? SelectConstructor(

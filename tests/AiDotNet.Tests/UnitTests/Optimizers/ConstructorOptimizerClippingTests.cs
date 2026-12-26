@@ -327,6 +327,10 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
             StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 4 }, ValueHiddenLayers = new List<int> { 4 },
         });
 
+        // The policy steps with the optimizer the agent gave to its constructor, whose own norm is 0.5.
+        var policy = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            Network(a2c, "_policyNetwork").ResolveTrainingOptimizer());
+        Assert.Equal(0.5, policy.TapeStepGradientClipNorm);
         Assert.Equal(0.5, StepNorm(Network(a2c, "_policyNetwork")));
         Assert.Equal(1.0, StepNorm(Network(a3c, "_globalPolicyNetwork")));
     }

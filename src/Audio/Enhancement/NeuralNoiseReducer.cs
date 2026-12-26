@@ -803,23 +803,24 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessAudio(Tensor<T> rawAudio)
     {
-        // Convert to spectrogram for neural network input
+        // The magnitude spectrum of each recording's first windowed frame: [recordings, freq_bins, 1]
+        int recordings = rawAudio.Rank > 1 ? rawAudio.Shape[0] : 1;
+        int numBins = _fftSize / 2 + 1;
         var samples = AudioEngineOps.Flatten(Engine, rawAudio);
+        int length = recordings > 0 ? samples.Length / recordings : 0;
+        var spectra = new T[recordings * numBins];
+        for (int i = 0; i < recordings; i++)
+        {
+            var recording = length > 0 ? Engine.TensorSlice(samples, [i * length], [length]) : samples;
+            ComputeSTFT(WindowedFrame(recording, 0)).Magnitudes.CopyTo(spectra, i * numBins);
+        }
 
-        // Apply window to the first min(length, fftSize) samples
-        int count = Math.Min(samples.Length, _fftSize);
-        var windowed = count > 0
-            ? Engine.TensorMultiply(
-                Engine.TensorSlice(samples, [0], [count]),
-                AudioEngineOps.FitLength(Engine, _window, count)).ToArray()
-            : new T[0];
-
-        // Compute magnitude spectrum
-        var (magnitudes, _) = ComputeSTFT(windowed);
-
-        // Reshape to [1, freq_bins, 1]
-        return new Tensor<T>(magnitudes, [1, magnitudes.Length, 1]);
+        return new Tensor<T>(spectra, [recordings, numBins, 1]);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>Trains on the spectrum the prediction is made from, not on the samples.</remarks>
+    protected override Tensor<T> PrepareInputForTraining(Tensor<T> input) => PreprocessAudio(input);
 
     /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)

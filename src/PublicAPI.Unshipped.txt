@@ -31326,7 +31326,6 @@ override AiDotNet.Classification.MultiLabel.BinaryRelevance<T>.RegisterState(AiD
 override AiDotNet.Classification.MultiLabel.LabelPowerset<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.InvalidateParameterComponents() -> void
-override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.PhysicsInformed.ScientificML.SymbolicPhysicsLearner<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.CausalInference.CausalForest<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.CausalInference.CausalForest<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
@@ -36728,3 +36727,16 @@ AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.get -> string?
 AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
+override AiDotNet.Audio.Emotion.SpeechEmotionRecognizer<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Enhancement.NeuralNoiseReducer<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 4) -> void
+AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 3) -> void
+override AiDotNet.Video.RealESRGAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.RealESRGAN<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
+override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Risk.SAINT<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSAINTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int hiddenDimension = 128, int numHeads = 4, int numLayers = 2, int sequenceLength = 1, int numClasses = 2, double dropoutRate = 0.1, int? feedForwardDimension = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? hiddenVectorActivation = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultSAINTLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int hiddenDimension = 32, int numHeads = 4, int numLayers = 1, int sequenceLength = 1, int numClasses = 2, double dropoutRate = 0.1, int? feedForwardDimension = null, AiDotNet.Interfaces.IVectorActivationFunction<T>? hiddenVectorActivation = null) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!

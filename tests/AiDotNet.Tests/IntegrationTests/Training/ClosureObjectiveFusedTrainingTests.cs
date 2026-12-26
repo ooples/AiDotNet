@@ -327,7 +327,8 @@ public class ClosureObjectiveFusedTrainingTests
     /// <paramref name="readsOn"/> picks: no plan can replay such a step.
     /// </summary>
     private static LoggedRun RunLogged(bool compile, int steps, Func<int, bool> readsOn, Func<int, int>? batchOf = null,
-        int? noiseSeed = null, Func<int, double>? clipOf = null, bool scheduledL2 = false, double? betaAfterTwoSteps = null)
+        int? noiseSeed = null, Func<int, double>? clipOf = null, bool scheduledL2 = false, double? betaAfterTwoSteps = null,
+        double? rateAfterTwoSteps = null)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -365,6 +366,10 @@ public class ClosureObjectiveFusedTrainingTests
             {
                 if (step == 2 && betaAfterTwoSteps is { } beta)
                     ((AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions()).Beta1 = beta;
+                if (step == 2 && rateAfterTwoSteps is { } rate)
+                    typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
+                        .GetMethod("SetLearningRate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(optimizer, new object[] { rate });
                 int previousPlanStep = -1;
                 bool hostRead = readsOn(step);
                 losses.Add(stepper.Step(ClosureRequest(weights, optimizer, objective, clipOf?.Invoke(step) ?? 0,
@@ -556,8 +561,20 @@ public class ClosureObjectiveFusedTrainingTests
         }
     }
 
+    [Fact]
+    public void Declared_hybrid_step_takes_a_new_learning_rate_as_eager_does()
+    {
+        // The rate is data of each step, not part of the plan: a declared step right after the change uses it.
+        var control = RunLogged(true, 5, step => step == 2);
+        var hybrid = RunLogged(true, 5, step => step == 2, rateAfterTwoSteps: 0.02);
+        var eager = RunLogged(false, 5, step => step == 2, rateAfterTwoSteps: 0.02);
+        Assert.Equal(4, hybrid.FusedSteps);
+        Assert.Equal(1, hybrid.OutsidePlanSteps);
+        Assert.NotEqual(control.Trajectory[2][0].ToArray(), hybrid.Trajectory[2][0].ToArray());
+        for (int step = 0; step < 5; step++) AssertSameWeights(eager.Trajectory[step], hybrid.Trajectory[step]);
+    }
+
     [Theory]
-    [InlineData("learning-rate")]
     [InlineData("beta")]
     [InlineData("beta2")]
     [InlineData("epsilon")]
@@ -585,11 +602,6 @@ public class ClosureObjectiveFusedTrainingTests
             Assert.True(owner.Session.IsCommitted);
             switch (drift)
             {
-                case "learning-rate":
-                    typeof(GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)
-                        .GetMethod("SetLearningRate", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                        .Invoke(optimizer, new object[] { 0.02 });
-                    break;
                 case "beta": options.Beta1 = 0.8; break;
                 case "beta2": options.Beta2 = 0.99; break;
                 case "epsilon": options.Epsilon = 1e-6; break;

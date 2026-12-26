@@ -18,18 +18,16 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// which helps the generator produce finer details.
 /// </para>
 /// <para>
-/// The architecture has an encoder-decoder structure:
+/// The layout is the release's <c>UNetDiscriminatorSN</c> (xinntao/Real-ESRGAN, realesrgan/archs/discriminator_arch.py),
+/// which has three downsampling stages:
 /// <code>
-/// Input (3 channels, HR image)
-///   ↓
-/// Encoder (progressively downsample with skip connections)
-///   ↓
-/// Bottleneck
-///   ↓
-/// Decoder (progressively upsample, concat with skip connections)
-///   ↓
-/// Output (1 channel, per-pixel real/fake prediction)
+/// conv0: 3x3, 64 channels
+/// conv1..conv3: 4x4 stride 2, 128 / 256 / 512 channels
+/// conv4..conv6: bilinear x2, 3x3 to 256 / 128 / 64 channels, then the encoder's features of that size are added
+/// conv7, conv8: 3x3, 64 channels
+/// conv9: 3x3 to one logit per pixel
 /// </code>
+/// conv1 to conv8 are spectrally normalized and have no bias. LeakyReLU(0.2) follows every convolution but the last.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> The discriminator judges whether an image is real or fake.
@@ -77,7 +75,7 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
     /// scores every pixel rather than the image as a whole. OnFirstForward states it directly -
     /// <c>ResolveShapes(new[] { inC, inH, inW }, new[] { 1, inH, inW })</c> - and the encoder/decoder
     /// walk in that same method shows why it is exact rather than approximate: each of the
-    /// <c>_numBlocks</c> encoder stages does <c>currentH = (currentH + 1) / 2</c> and each decoder
+    /// <c>_numBlocks</c> encoder stages does <c>currentH /= 2</c> and each decoder
     /// stage does <c>currentH *= 2</c>, and the guard above them rejects any input whose H or W is not
     /// divisible by <c>2^numBlocks</c>. Under that guard halving and doubling cancel exactly, so
     /// <c>Same</c> is the true relation and no <c>Window</c> is needed.
@@ -127,12 +125,17 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
     private readonly UNetUpBlock<T>[] _decoderBlocks;
 
     /// <summary>
+    /// The two 3x3 convolutions after the decoder (conv7 and conv8).
+    /// </summary>
+    private readonly UNetConvBlock<T>[] _extraBlocks;
+
+    /// <summary>
     /// Initial convolution.
     /// </summary>
     private readonly ConvolutionalLayer<T> _convFirst;
 
     /// <summary>
-    /// Final convolution (1x1 to output channels).
+    /// Final 3x3 convolution to one logit per pixel.
     /// </summary>
     private readonly ConvolutionalLayer<T> _convLast;
 
@@ -152,7 +155,7 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
     private readonly LeakyReLUActivation<T> _leakyReLU;
 
     /// <summary>
-    /// Skip connections stored during forward pass for concatenation.
+    /// Encoder features of the last forward pass, which the decoder adds.
     /// </summary>
     private Tensor<T>[]? _skipConnections;
 
@@ -180,28 +183,22 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
     /// <summary>
     /// Initializes a new U-Net discriminator.
     /// </summary>
-    /// <param name="inputHeight">Height of input image.</param>
-    /// <param name="inputWidth">Width of input image.</param>
-    /// <param name="inputChannels">Number of input channels (3 for RGB).</param>
     /// <param name="numChannels">Base number of channels. Default: 64.</param>
-    /// <param name="numBlocks">Number of encoder/decoder blocks. Default: 4.</param>
+    /// <param name="numBlocks">Number of encoder/decoder blocks. Default: 3, as in the release.</param>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Create a U-Net discriminator for Real-ESRGAN:
     /// <code>
     /// var discriminator = new UNetDiscriminator&lt;float&gt;(
-    ///     inputHeight: 256,
-    ///     inputWidth: 256,
-    ///     inputChannels: 3,
     ///     numChannels: 64,
-    ///     numBlocks: 4
+    ///     numBlocks: 3
     /// );
     /// </code>
     /// </para>
     /// </remarks>
     public UNetDiscriminator(
         int numChannels = 64,
-        int numBlocks = 4)
+        int numBlocks = 3)
         : base(
             [-1, -1, -1],
             [1, -1, -1]) // Per-pixel output
@@ -216,12 +213,7 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
         _leakyReLU = new LeakyReLUActivation<T>(0.2);
 
         // Initial convolution: inputChannels (lazy) → numChannels.
-        _convFirst = new ConvolutionalLayer<T>(
-            outputDepth: numChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _convFirst = UNetConvBlock<T>.Convolution(numChannels, kernelSize: 3, stride: 1, bias: true);
 
         // Encoder blocks (progressively downsample and double channels — capped at 8×).
         _encoderBlocks = new UNetConvBlock<T>[numBlocks];
@@ -237,23 +229,25 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
         _decoderBlocks = new UNetUpBlock<T>[numBlocks];
         for (int i = numBlocks - 1; i >= 0; i--)
         {
-            int skipChannels = i == 0 ? numChannels : Math.Min(numChannels * (1 << i), numChannels * 8);
-            int outChannels = i == 0 ? numChannels : Math.Min(numChannels * (1 << (i - 1)), numChannels * 8);
-            _decoderBlocks[numBlocks - 1 - i] = new UNetUpBlock<T>(skipChannels, outChannels);
+            // Stage i returns to the size and width of the features that entered encoder block i, and adds them.
+            int channels = Math.Min(numChannels * (1 << Math.Min(i, 3)), numChannels * 8);
+            _decoderBlocks[numBlocks - 1 - i] = new UNetUpBlock<T>(channels, channels);
         }
 
+        _extraBlocks = new[]
+        {
+            new UNetConvBlock<T>(numChannels, downsample: false),
+            new UNetConvBlock<T>(numChannels, downsample: false),
+        };
+
         // Final convolution: numChannels → 1 (per-pixel prediction).
-        _convLast = new ConvolutionalLayer<T>(
-            outputDepth: 1,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        _convLast = UNetConvBlock<T>.Convolution(1, kernelSize: 3, stride: 1, bias: true);
 
         RegisterSubLayer(_convFirst);
         RegisterSubLayer(_convLast);
         foreach (var block in _encoderBlocks) RegisterSubLayer(block);
         foreach (var block in _decoderBlocks) RegisterSubLayer(block);
+        foreach (var block in _extraBlocks) RegisterSubLayer(block);
     }
 
     /// <inheritdoc/>
@@ -298,8 +292,8 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
             _encoderBlocks[i].SetTrainingMode(IsTrainingMode);
             int outChannels = Math.Min(currentChannels * 2, _numChannels * 8);
             currentChannels = outChannels;
-            currentH = (currentH + 1) / 2;
-            currentW = (currentW + 1) / 2;
+            currentH /= 2;
+            currentW /= 2;
         }
 
         for (int i = 0; i < _numBlocks; i++)
@@ -307,12 +301,16 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
             _decoderBlocks[i].ResolveFromShape(new[] { currentChannels, currentH, currentW });
             _decoderBlocks[i].SetTrainingMode(IsTrainingMode);
             int decoderIndex = _numBlocks - 1 - i;
-            int outChannels = decoderIndex == 0
-                ? _numChannels
-                : Math.Min(_numChannels * (1 << (decoderIndex - 1)), _numChannels * 8);
+            int outChannels = Math.Min(_numChannels * (1 << Math.Min(decoderIndex, 3)), _numChannels * 8);
             currentChannels = outChannels;
             currentH *= 2;
             currentW *= 2;
+        }
+
+        foreach (var block in _extraBlocks)
+        {
+            block.ResolveFromShape(new[] { currentChannels, currentH, currentW });
+            block.SetTrainingMode(IsTrainingMode);
         }
 
         _convLast.ResolveFromShape(new[] { currentChannels, currentH, currentW });
@@ -332,6 +330,8 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
             foreach (var block in _encoderBlocks)
                 offset = SetLayerParams(block, pending, offset);
             foreach (var block in _decoderBlocks)
+                offset = SetLayerParams(block, pending, offset);
+            foreach (var block in _extraBlocks)
                 offset = SetLayerParams(block, pending, offset);
             SetLayerParams(_convLast, pending, offset);
         }
@@ -364,6 +364,8 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
             int skipIdx = _numBlocks - 1 - i;
             x = _decoderBlocks[i].Forward(x, _skipConnections[skipIdx]);
         }
+
+        foreach (var block in _extraBlocks) x = block.Forward(x);
 
         // Final conv
         x = _convLast.Forward(x);
@@ -411,6 +413,10 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
         {
             block.UpdateParameters(learningRate);
         }
+        foreach (var block in _extraBlocks)
+        {
+            block.UpdateParameters(learningRate);
+        }
         _convLast.UpdateParameters(learningRate);
     }
 
@@ -443,6 +449,10 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
         {
             block.ResetState();
         }
+        foreach (var block in _extraBlocks)
+        {
+            block.ResetState();
+        }
         _convLast.ResetState();
     }
 
@@ -454,7 +464,7 @@ public partial class UNetDiscriminator<T> : LayerBase<T>, IShapeContract
 #region Helper Blocks
 
 /// <summary>
-/// Convolutional block for U-Net encoder with optional downsampling.
+/// One spectrally normalized, bias-free convolution with LeakyReLU(0.2): 4x4 with stride 2 when it downsamples, 3x3 otherwise.
 /// </summary>
 // Rank 3 [C,H,W] or rank 4 [B,C,H,W] - the two forms OnFirstForward names explicitly, so one
 // BatchOptional layout covers both.
@@ -470,14 +480,11 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
     /// <para>
     /// Restates <c>OnFirstForward</c>'s own arithmetic:
     /// <c>ResolveShapes([inC, inH, inW], [_outChannels, outH, outW])</c> where
-    /// <c>outH = _downsample ? (inH + 1) / 2 : inH</c>. Channels become the configured width; the
+    /// <c>outH = _downsample ? inH / 2 : inH</c>. Channels become the configured width; the
     /// spatial axes either halve or pass through, depending on how this block was constructed.
     /// </para>
     /// <para>
-    /// <c>(n + 1) / 2</c> in integer arithmetic is <c>ceil(n / 2)</c>, and that is exactly
-    /// <c>Window(kernel: 1, stride: 2, padding: 0)</c>: <c>floor((n - 1) / 2) + 1</c>. Reaching for
-    /// <see cref="AxisRelation.Scaled"/> would have been wrong - it refuses uneven division, so an
-    /// odd height would resolve to nothing even though the layer handles it fine.
+    /// The downsampling convolution is 4x4 with stride 2 and padding 1, which is that <c>Window</c>: <c>floor(n / 2)</c>.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
@@ -485,7 +492,7 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         if (inputRank != 3 && inputRank != 4) return null;
 
         AxisRelation Spatial(TensorAxis axis) => _downsample
-            ? AxisRelation.Window(axis, kernel: 1, stride: 2, padding: 0)
+            ? AxisRelation.Window(axis, kernel: 4, stride: 2, padding: 1)
             : AxisRelation.Same(axis);
 
         var axes = new List<OutputAxisContract>(inputRank);
@@ -501,8 +508,7 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
     }
 
     // Spectral normalization on every convolution but the discriminator's first and last (Wang et al. 2021).
-    private readonly SpectralNormalizationLayer<T> _conv1;
-    private readonly SpectralNormalizationLayer<T> _conv2;
+    private readonly SpectralNormalizationLayer<T> _conv;
     private readonly LeakyReLUActivation<T> _leakyReLU;
     private readonly bool _downsample;
 
@@ -515,27 +521,19 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         _downsample = downsample;
         _leakyReLU = new LeakyReLUActivation<T>(0.2);
 
-        // First conv (with optional stride for downsampling)
-        _conv1 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
-            outputDepth: outChannels,
-            kernelSize: 3,
-            stride: downsample ? 2 : 1,
-            padding: 1,
-            activationFunction: null));
-
-        // Second conv (always stride 1)
-        _conv2 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
-            outputDepth: outChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null));
+        _conv = new SpectralNormalizationLayer<T>(Convolution(outChannels, downsample ? 4 : 3, downsample ? 2 : 1, bias: false));
 
         // No manual RegisterSubLayer here — the source generator's
         // EnsureSubLayersRegistered (called from EnsureInitialized) auto-
-        // discovers _conv1/_conv2. Manual registration would double-count
-        // the convs in ParameterCount.
+        // discovers _conv. Manual registration would double-count
+        // it in ParameterCount.
     }
+
+    // PyTorch's Conv2d with padding 1 and its default initialization.
+    internal static ConvolutionalLayer<T> Convolution(int outChannels, int kernelSize, int stride, bool bias)
+        => new(outChannels, kernelSize, stride, 1, (IActivationFunction<T>?)null,
+            new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>(), null, 1,
+            bias ? AiDotNet.Enums.BiasMode.Always : AiDotNet.Enums.BiasMode.Never);
 
     /// <inheritdoc />
     protected override void OnFirstForward(Tensor<T> input)
@@ -547,12 +545,10 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         else throw new ArgumentException(
             $"UNetConvBlock requires rank-3 or rank-4 input; got rank {s.Length}.", nameof(input));
 
-        int outH = _downsample ? (inH + 1) / 2 : inH;
-        int outW = _downsample ? (inW + 1) / 2 : inW;
-        _conv1.ResolveInnerFromShape(new[] { inC, inH, inW });
-        _conv2.ResolveInnerFromShape(new[] { _outChannels, outH, outW });
-        _conv1.SetTrainingMode(IsTrainingMode);
-        _conv2.SetTrainingMode(IsTrainingMode);
+        int outH = _downsample ? inH / 2 : inH;
+        int outW = _downsample ? inW / 2 : inW;
+        _conv.ResolveInnerFromShape(new[] { inC, inH, inW });
+        _conv.SetTrainingMode(IsTrainingMode);
 
         ResolveShapes(
             new[] { inC, inH, inW },
@@ -562,9 +558,7 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         {
             var pending = _pendingParameters;
             _pendingParameters = null;
-            int count1 = _conv1.GetParameters().Length;
-            _conv1.SetParameters(pending.SubVector(0, count1));
-            _conv2.SetParameters(pending.SubVector(count1, pending.Length - count1));
+            _conv.SetParameters(pending);
         }
     }
 
@@ -576,15 +570,7 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
     {
         if (!IsShapeResolved) OnFirstForward(input);
 
-        // Conv1 + LeakyReLU
-        var conv1Raw = _conv1.Forward(input);
-        var conv1Out = ApplyLeakyReLU(conv1Raw);
-
-        // Conv2 + LeakyReLU
-        var conv2Raw = _conv2.Forward(conv1Out);
-        var output = ApplyLeakyReLU(conv2Raw);
-
-        return output;
+        return ApplyLeakyReLU(_conv.Forward(input));
     }
 
     private Tensor<T> ApplyLeakyReLU(Tensor<T> input)
@@ -592,17 +578,10 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         return Engine.LeakyReLU(input, _leakyReLU.Alpha);
     }
 
-    private Tensor<T> BackwardLeakyReLU(Tensor<T> forwardInput, Tensor<T> gradient)
-    {
-        // gradient * LeakyReLU'(forwardInput), element-wise.
-        return Engine.TensorMultiply(gradient, _leakyReLU.Derivative(Engine.Reshape(forwardInput, gradient._shape)));
-    }
-
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
-        _conv1.UpdateParameters(learningRate);
-        _conv2.UpdateParameters(learningRate);
+        _conv.UpdateParameters(learningRate);
     }
 
     [AiDotNet.Attributes.Scratch]
@@ -611,15 +590,15 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     public override void ResetState()
     {
-        _conv1.ResetState();
-        _conv2.ResetState();
+        _conv.ResetState();
     }
 
 
 }
 
 /// <summary>
-/// Upsampling block for U-Net decoder with skip connection concatenation.
+/// Bilinear x2 upsampling, a spectrally normalized bias-free 3x3 convolution and LeakyReLU(0.2), after which the encoder's
+/// features of the same size are added (conv4 to conv6 of the release's <c>UNetDiscriminatorSN</c>).
 /// </summary>
 // Rank 3 [C,H,W] or rank 4 [B,C,H,W] - the two forms OnFirstForward names explicitly, so one
 // BatchOptional layout covers both.
@@ -634,15 +613,13 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// <para>
     /// Restates <c>OnFirstForward</c>: <c>ResolveShapes([inC, inH, inW], [_outChannels, upH, upW])</c>
-    /// with <c>upH = inH * 2</c>, the bilinear <c>UpsamplingLayer(scaleFactor: 2)</c>. Both convolutions
-    /// are 3x3 stride 1 padding 1, so they preserve the upsampled extent and only the channel count
-    /// changes.
+    /// with <c>upH = inH * 2</c>, a bilinear upsampling. The convolution is 3x3 stride 1
+    /// padding 1, so it preserves the upsampled extent and only the channel count changes.
     /// </para>
     /// <para>
     /// <see cref="AxisRelation.Scaled"/> is correct here where it was wrong for the encoder block:
     /// doubling is exact for every input, so there is no uneven division to refuse. The skip
-    /// connection affects the CHANNEL count feeding conv1 (<c>inC + _skipChannels</c>) but not the
-    /// output, which is pinned to <c>_outChannels</c> - so this stays a single-input contract.
+    /// connection is added to the output, so this stays a single-input contract.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
@@ -663,10 +640,8 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         return axes;
     }
 
-    private readonly UpsamplingLayer<T> _upsample;
     // Spectral normalization on every convolution but the discriminator's first and last (Wang et al. 2021).
-    private readonly SpectralNormalizationLayer<T> _conv1;
-    private readonly SpectralNormalizationLayer<T> _conv2;
+    private readonly SpectralNormalizationLayer<T> _conv;
     private readonly LeakyReLUActivation<T> _leakyReLU;
     private readonly int _skipChannels;
 
@@ -674,40 +649,24 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
     private Tensor<T>? _lastInput;
     [Scratch]
     private Tensor<T>? _lastSkip;
-    private Tensor<T>? _upsampledInput;
-    private Tensor<T>? _concatenated;
-    private Tensor<T>? _conv1Output;
-
     private readonly int _outChannels;
 
     public UNetUpBlock(int skipChannels, int outChannels)
         : base([-1, -1, -1], [outChannels, -1, -1])
     {
+        if (skipChannels != 0 && skipChannels != outChannels)
+            throw new ArgumentException(
+                $"The skip connection is added to the output, so it needs {outChannels} channels; got {skipChannels}.",
+                nameof(skipChannels));
         _skipChannels = skipChannels;
         _outChannels = outChannels;
         _leakyReLU = new LeakyReLUActivation<T>(0.2);
 
-        // Bilinear upsampling
-        _upsample = new UpsamplingLayer<T>(scaleFactor: 2);
-
-        // Conv after concatenation (inChannels + skipChannels -> outChannels)
-        _conv1 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
-            outputDepth: outChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null));
-
-        _conv2 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
-            outputDepth: outChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null));
+        _conv = new SpectralNormalizationLayer<T>(UNetConvBlock<T>.Convolution(outChannels, 3, 1, bias: false));
 
         // No manual RegisterSubLayer — the source generator's
         // EnsureSubLayersRegistered (called from EnsureInitialized) auto-
-        // discovers _upsample/_conv1/_conv2.
+        // discovers _conv.
     }
 
     /// <inheritdoc />
@@ -722,13 +681,8 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
 
         int upH = inH * 2;
         int upW = inW * 2;
-        _upsample.ResolveFromShape(new[] { inC, inH, inW });
-        // After concat with skip the channel count is inC + skipChannels.
-        _conv1.ResolveInnerFromShape(new[] { inC + _skipChannels, upH, upW });
-        _conv2.ResolveInnerFromShape(new[] { _outChannels, upH, upW });
-        _upsample.SetTrainingMode(IsTrainingMode);
-        _conv1.SetTrainingMode(IsTrainingMode);
-        _conv2.SetTrainingMode(IsTrainingMode);
+        _conv.ResolveInnerFromShape(new[] { inC, upH, upW });
+        _conv.SetTrainingMode(IsTrainingMode);
 
         ResolveShapes(
             new[] { inC, inH, inW },
@@ -738,9 +692,7 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         {
             var pending = _pendingParameters;
             _pendingParameters = null;
-            int count1 = _conv1.GetParameters().Length;
-            _conv1.SetParameters(pending.SubVector(0, count1));
-            _conv2.SetParameters(pending.SubVector(count1, pending.Length - count1));
+            _conv.SetParameters(pending);
         }
     }
 
@@ -755,7 +707,8 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
 
     public Tensor<T> Forward(Tensor<T> input, Tensor<T>? skip)
     {
-        if (!IsShapeResolved) OnFirstForward(input);
+        // Not the layer's own forward, so the convolution would otherwise miss later switches of the training mode.
+        EnsureInitializedFromInput(input);
 
         // #1668: forward uses locals; the fields hold only what the backward reads.
         SaveForBackward(ref _lastInput, input);
@@ -764,139 +717,54 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         else
             _lastSkip = null;
 
-        // Upsample
-        var upsampledInput = _upsample.Forward(input);
-        SaveForBackward(ref _upsampledInput, upsampledInput);
-
-        // Concatenate with skip connection
-        Tensor<T> x;
-        if (skip != null)
-        {
-            var concatenated = ConcatenateChannels(upsampledInput, skip);
-            SaveForBackward(ref _concatenated, concatenated);
-            x = concatenated;
-        }
-        else
-        {
-            _concatenated = null;
-            x = upsampledInput;
-        }
-
-        // Conv1 + LeakyReLU
-        x = _conv1.Forward(x);
-        x = ApplyLeakyReLU(x);
-        SaveForBackward(ref _conv1Output, x);
-
-        // Conv2 + LeakyReLU
-        x = _conv2.Forward(x);
-        x = ApplyLeakyReLU(x);
-
-        return x;
+        return Run(input, skip);
     }
 
+    private Tensor<T> Run(Tensor<T> input, Tensor<T>? skip)
+    {
+        // torch.nn.functional.interpolate(scale_factor=2, mode='bilinear', align_corners=False), which takes batches.
+        bool batched = input.Rank == 4;
+        var images = batched ? input : Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] });
+        int upH = images.Shape[2] * 2, upW = images.Shape[3] * 2;
+        var upsampled = Engine.Interpolate(images, new[] { upH, upW }, InterpolateMode.Bilinear, false);
+        if (!batched) upsampled = Engine.Reshape(upsampled, new[] { input.Shape[0], upH, upW });
+
+        var output = Engine.LeakyReLU(_conv.Forward(upsampled), _leakyReLU.Alpha);
+        if (skip is null) return output;
+        if (_skipChannels == 0)
+            throw new InvalidOperationException("This block was built without a skip connection (skipChannels: 0).");
+        return Engine.TensorAdd(output, skip);
+    }
+
+    /// <summary>The gradients of the last forward's input and skip connection for the given output gradient.</summary>
     public (Tensor<T> mainGrad, Tensor<T> skipGrad) BackwardWithSkip(Tensor<T> outputGradient)
     {
-        if (_lastInput == null || _upsampledInput == null || _conv1Output == null)
+        if (_lastInput is not { } input)
             throw new InvalidOperationException("Forward pass must be called before backward pass.");
 
-        // Backward through conv2 + LeakyReLU
-        var grad = BackwardLeakyReLU(_conv2.Forward(_conv1Output), outputGradient);
-
-        // Backward through conv1 + LeakyReLU
-        grad = BackwardLeakyReLU(_conv1.Forward(_concatenated ?? _upsampledInput), grad);
-
-        Tensor<T> skipGrad;
-        Tensor<T> upsampleGrad;
-
-        // Split gradient if skip connection was used
-        if (_concatenated != null && _lastSkip != null)
+        // The evaluation path reads the spectral vectors the forward left; the training path would refine them again.
+        bool training = IsTrainingMode;
+        _conv.SetTrainingMode(false);
+        try
         {
-            // Handle both 3D [C, H, W] and 4D [N, C, H, W] tensors
-            bool has4D = _upsampledInput.Shape.Length == 4;
-            int mainChannels = has4D ? _upsampledInput.Shape[1] : _upsampledInput.Shape[0];
-            int skipChannels = has4D ? _lastSkip.Shape[1] : _lastSkip.Shape[0];
-            (upsampleGrad, skipGrad) = SplitGradient(grad, mainChannels, skipChannels);
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+            var product = Engine.TensorMultiply(Run(input, null), outputGradient);
+            var objective = Engine.ReduceSum(product, Enumerable.Range(0, product.Rank).ToArray(), false);
+            var gradients = tape.ComputeGradients(objective, sources: new[] { input });
+            var mainGrad = gradients.TryGetValue(input, out var gradient) ? gradient : new Tensor<T>(input._shape);
+            // The skip connection is added, so its gradient is the output's.
+            return (mainGrad, _lastSkip is null ? new Tensor<T>(new[] { 1 }) : outputGradient);
         }
-        else
+        finally
         {
-            upsampleGrad = grad;
-            skipGrad = new Tensor<T>(_lastSkip?.Shape.ToArray() ?? new[] { 1 });
+            _conv.SetTrainingMode(training);
         }
-
-        // Backward removed — tape handles gradients
-        var inputGrad = new Tensor<T>(_lastInput?.Shape.ToArray() ?? new[] { 1 });
-        return (inputGrad, skipGrad);
-    }
-
-    private Tensor<T> ConcatenateChannels(Tensor<T> a, Tensor<T> b)
-    {
-        // Channel axis is 0 for 3D [C, H, W] and 1 for 4D [N, C, H, W]
-        int channelAxis = a.Shape.Length == 4 ? 1 : 0;
-        return Engine.TensorConcatenate([a, b], axis: channelAxis);
-    }
-
-    private (Tensor<T> first, Tensor<T> second) SplitGradient(Tensor<T> grad, int firstChannels, int secondChannels)
-    {
-        // Handle both 3D [C, H, W] and 4D [N, C, H, W] tensors
-        bool has4D = grad.Shape.Length == 4;
-        int batch = has4D ? grad.Shape[0] : 1;
-        int height = has4D ? grad.Shape[2] : grad.Shape[1];
-        int width = has4D ? grad.Shape[3] : grad.Shape[2];
-        int spatialSize = height * width;
-
-        var firstShape = has4D
-            ? new int[] { batch, firstChannels, height, width }
-            : new int[] { firstChannels, height, width };
-        var secondShape = has4D
-            ? new int[] { batch, secondChannels, height, width }
-            : new int[] { secondChannels, height, width };
-
-        var first = new Tensor<T>(firstShape);
-        var second = new Tensor<T>(secondShape);
-        int totalChannels = firstChannels + secondChannels;
-
-        for (int n = 0; n < batch; n++)
-        {
-            int batchOffsetGrad = n * totalChannels * spatialSize;
-            int batchOffsetFirst = n * firstChannels * spatialSize;
-            int batchOffsetSecond = n * secondChannels * spatialSize;
-
-            for (int c = 0; c < firstChannels; c++)
-            {
-                for (int hw = 0; hw < spatialSize; hw++)
-                {
-                    first.Data.Span[batchOffsetFirst + c * spatialSize + hw] = grad.Data.Span[batchOffsetGrad + c * spatialSize + hw];
-                }
-            }
-
-            for (int c = 0; c < secondChannels; c++)
-            {
-                for (int hw = 0; hw < spatialSize; hw++)
-                {
-                    second.Data.Span[batchOffsetSecond + c * spatialSize + hw] = grad.Data.Span[batchOffsetGrad + (firstChannels + c) * spatialSize + hw];
-                }
-            }
-        }
-
-        return (first, second);
-    }
-
-    private Tensor<T> ApplyLeakyReLU(Tensor<T> input)
-    {
-        return Engine.LeakyReLU(input, _leakyReLU.Alpha);
-    }
-
-    private Tensor<T> BackwardLeakyReLU(Tensor<T> forwardInput, Tensor<T> gradient)
-    {
-        // gradient * LeakyReLU'(forwardInput), element-wise.
-        return Engine.TensorMultiply(gradient, _leakyReLU.Derivative(Engine.Reshape(forwardInput, gradient._shape)));
     }
 
     /// <inheritdoc />
     public override void UpdateParameters(T learningRate)
     {
-        _conv1.UpdateParameters(learningRate);
-        _conv2.UpdateParameters(learningRate);
+        _conv.UpdateParameters(learningRate);
     }
 
     [AiDotNet.Attributes.Scratch]
@@ -907,12 +775,7 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
     {
         _lastInput = null;
         _lastSkip = null;
-        _upsampledInput = null;
-        _concatenated = null;
-        _conv1Output = null;
-        _upsample.ResetState();
-        _conv1.ResetState();
-        _conv2.ResetState();
+        _conv.ResetState();
     }
 
 

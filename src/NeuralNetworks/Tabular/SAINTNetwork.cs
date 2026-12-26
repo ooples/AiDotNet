@@ -27,23 +27,23 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// <b>For Beginners:</b> SAINT is powerful because it learns two things:
 ///
 /// Architecture:
-/// 1. **Column Attention**: Which features are related to each other?
-///    - Self-attention within each sample across features
-/// 2. **Row Attention**: Which training samples are similar?
-///    - Inter-sample attention comparing samples in the batch
-/// 3. **Alternating Layers**: Column and row attention alternate through the network
-/// 4. **MLP Head**: Final prediction layers
+/// 1. **Column attention**: which features of a row are related to each other?
+/// 2. **Row attention**: which rows of the batch are similar?
+/// 3. **Prediction head**: reads one extra token, [CLS], that has collected what matters
 ///
-/// Key insight: By comparing samples within a batch, SAINT can leverage
-/// patterns that similar samples share, making it especially effective
-/// for semi-supervised learning and when samples have meaningful relationships.
+/// By comparing the rows of a batch, SAINT can use what similar rows share. This also means that a row's prediction depends
+/// on the rows it is predicted with.
 ///
 /// Example flow:
-/// Features [batch, num_features] → Embedding [batch, num_features, embed_dim]
-///                                → Column Attention (features attend to each other)
-///                                → Row Attention (samples attend to each other)
-///                                → Repeat for N layers
-///                                → MLP → Prediction
+/// Features [batch, num_features] → Embedding [batch, num_features + 1, embed_dim]
+///                                → Column attention, then row attention, for each stage
+///                                → Head on the [CLS] token → Prediction
+/// </para>
+/// <para>
+/// The network follows the authors' code (github.com/somepago/saint): each numeric column is embedded by a small network of
+/// its own, categorical columns (the last ones, see <see cref="SAINTOptions{T}.CategoricalCardinalities"/>) by a table, and a
+/// missing value (NaN) by a trained token of its column. The authors standardize the numeric columns first; do the same. The
+/// contrastive and denoising pre-training of the paper is not part of this class.
 /// </para>
 /// <para>
 /// Reference: "SAINT: Improved Neural Networks for Tabular Data via Row Attention
@@ -53,7 +53,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// <example>
 /// <code>
 /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(inputFeatures: 8, outputSize: 4);
-/// var options = new SAINTOptions&lt;double&gt; { NumFeatures = 20, EmbeddingDimension = 32, NumHeads = 8, NumLayers = 6 };
+/// var options = new SAINTOptions&lt;double&gt; { EmbeddingDimension = 32 };
 /// var input = Tensor&lt;float&gt;.CreateRandom(new[] { 1, 20 });
 /// var trainX = Tensor&lt;float&gt;.CreateRandom(4, 8);
 /// var trainY = Tensor&lt;float&gt;.CreateRandom(4, 2);
@@ -134,8 +134,6 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     /// var options = new SAINTOptions&lt;double&gt;
     /// {
     ///     EmbeddingDimension = 32,
-    ///     NumHeads = 8,
-    ///     NumLayers = 6,
     ///     UseIntersampleAttention = true
     /// };
     /// var network = new SAINTNetwork&lt;double&gt;(architecture, options);
@@ -167,17 +165,8 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
-        // Validate configuration
-        // Guards HiddenDimension, not EmbeddingDimension. The feature tokenizer embeds each
-        // feature into HiddenDimension and every attention layer is built from it, so that is the
-        // width the head count has to divide. EmbeddingDimension is never passed to layer
-        // construction here, so the old check validated a value this model does not use -- it
-        // would accept a genuinely invalid attention geometry and reject a valid one.
-        if (_options.HiddenDimension % _options.NumHeads != 0)
-        {
-            throw new ArgumentException(
-                $"HiddenDimension ({_options.HiddenDimension}) must be divisible by NumHeads ({_options.NumHeads})");
-        }
+        // 0 means no clipping, as in the authors' training loop.
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
 
         InitializeLayers();
     }
@@ -214,17 +203,8 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
         else
         {
             // Use default SAINT layer configuration based on original paper specs
-            Layers.AddRange(LayerHelper<T>.CreateDefaultSAINTLayers(
-                Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                hiddenDimension: _options.HiddenDimension,
-                numHeads: _options.NumHeads,
-                numLayers: _options.NumLayers,
-                sequenceLength: _options.BatchSize,  // Sequence length for inter-sample attention
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate,
-                feedForwardDimension: _options.FeedForwardDimension,
-                hiddenVectorActivation: _options.HiddenVectorActivation));
+            Layers.AddRange(LayerHelper<T>.CreateSAINTLayers(
+                Architecture, Architecture.CalculatedInputSize, Architecture.OutputSize, _options));
         }
     }
 
@@ -256,18 +236,22 @@ public partial class SAINTNetwork<T> : TabularNeuralNetworkBase<T>
         // copy: the input can be an engine result in a tensor arena that a later call recycles.
         _importanceBatch = TabularMetrics.KeptCopy(input);
 
-        // CPU path: forward pass through each layer sequentially
-        return Accelerate(input, () =>
+        // Rows attend to the rows they are predicted with, so a long table is predicted in the batches it is trained in.
+        return SaintArchitecture.InBlocks(input, _options.BatchSize, rows => Accelerate(rows, () =>
         {
-            Tensor<T> currentOutput = input;
+            Tensor<T> currentOutput = rows;
             foreach (var layer in Layers)
             {
                 currentOutput = layer.Forward(currentOutput);
             }
 
             return currentOutput;
-        });
+        }));
     }
+
+    /// <summary>The layers of earlier versions, which followed neither the paper nor its code.</summary>
+    private protected override bool AreOutdatedLayers(IReadOnlyList<string> layers)
+        => layers.Count > 0 && layers[0] == typeof(FeatureTokenizerLayer<>).Name;
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.

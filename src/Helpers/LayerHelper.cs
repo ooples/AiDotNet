@@ -17209,47 +17209,69 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for a SAINT model.
     /// </summary>
+    /// <param name="architecture">The network architecture, whose task sets the last activation.</param>
+    /// <param name="numFeatures">The number of columns of the table, all numeric.</param>
+    /// <param name="hiddenDimension">The width of a token.</param>
+    /// <param name="numHeads">The number of attention heads.</param>
+    /// <param name="numLayers">The number of stages, each of attention between columns and then between rows.</param>
+    /// <param name="sequenceLength">Not used: the rows that attend to each other are those of a batch, however many it has.</param>
+    /// <param name="numClasses">The number of outputs.</param>
+    /// <param name="dropoutRate">Dropout in the feed-forward networks.</param>
+    /// <param name="feedForwardDimension">
+    /// The width of the feed-forward networks between columns, a multiple of <paramref name="hiddenDimension"/>; four times it
+    /// by default.
+    /// </param>
+    /// <param name="hiddenVectorActivation">The activation of the prediction head's hidden layer, or null for ReLU.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Attention between rows works on whole rows, so its weights grow with the square of
+    /// <paramref name="numFeatures"/> times <paramref name="hiddenDimension"/>. The defaults, those of the authors' code, make
+    /// about 34 million weights; a token width of 128 would make 520 million in each stage.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The feed-forward width is not a multiple of the token's.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultSAINTLayers(
         NeuralNetworkArchitecture<T> architecture,
         int numFeatures = 50,
-        int hiddenDimension = 128,
+        int hiddenDimension = 32,
         int numHeads = 4,
-        int numLayers = 2,
+        int numLayers = 1,
         int sequenceLength = 1,
         int numClasses = 2,
         double dropoutRate = 0.1,
         int? feedForwardDimension = null,
         IVectorActivationFunction<T>? hiddenVectorActivation = null)
     {
-        // Feature tokenization: embed each feature into its OWN learnable token, producing a real
-        // [features, embedding] sequence. SAINT (Somepalli et al. 2021, "SAINT: Improved Neural
-        // Networks for Tabular Data via Row Attention and Contrastive Pre-Training") operates on
-        // per-feature tokens — the prior single-Dense projection collapsed all features into one
-        // vector (length-1 self-attention, no real column attention) and trained unstably
-        // (MoreData_ShouldNotDegrade diverged with more iterations).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, hiddenDimension);
-
-        // SAINT appends a learnable [CLS] token to every row and predicts from its final representation
-        // (Somepalli et al. 2021, section 3); the head then runs once per row, not once per feature token.
-        yield return new PrependCLSTokenLayer<T>(hiddenDimension);
-
-        // SAINT alternates two attention types per stage:
-        //   1. Self-attention ACROSS features within each sample (column attention) — the standard
-        //      transformer encoder block (residual + layer norm built in).
-        //   2. Intersample attention ACROSS samples for each feature (row attention) — SAINT's
-        //      defining contribution, letting a sample attend to other rows in the batch.
-        for (int i = 0; i < numLayers; i++)
+        int feedForward = feedForwardDimension ?? hiddenDimension * 4;
+        if (hiddenDimension <= 0 || feedForward <= 0 || feedForward % hiddenDimension != 0)
+            throw new ArgumentException(
+                $"The feed-forward width ({feedForward}) must be a multiple of the token width ({hiddenDimension}).",
+                nameof(feedForwardDimension));
+        // The embedding, the attention blocks and the prediction head, as SAINTNetwork builds them.
+        foreach (var layer in CreateSAINTLayers(architecture, numFeatures, numClasses, new AiDotNet.Models.Options.SAINTOptions<T>
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
-            yield return new IntersampleAttentionLayer<T>(hiddenDimension, numHeads, dropoutRate);
-        }
+            EmbeddingDimension = hiddenDimension,
+            NumHeads = numHeads,
+            NumLayers = numLayers,
+            DropoutRate = dropoutRate,
+            FeedForwardMultiplier = feedForward / hiddenDimension,
+            HiddenVectorActivation = hiddenVectorActivation,
+        })) yield return layer;
+    }
 
+    /// <summary>
+    /// SAINT as in the authors' code (github.com/somepago/saint): the embedding, the attention blocks, and a head on the
+    /// [CLS] token, whose last activation follows the task.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateSAINTLayers(
+        NeuralNetworkArchitecture<T> architecture, int columns, int outputs, AiDotNet.Models.Options.SAINTOptions<T> options)
+    {
+        // The embedding of each column and the attention between columns and between rows.
+        foreach (var layer in AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.Backbone(columns, options)) yield return layer;
+        // The [CLS] token stands for the row.
         yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
-
-        // GELU readout head (ViT/BERT-style; a ReLU head drives the output projection dead during
-        // training). Final activation is task-dependent (GetTabularOutputActivation).
-        yield return TabularHiddenDense(hiddenDimension / 2, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        // The prediction head.
+        foreach (var layer in AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.Head(outputs, options, GetTabularOutputActivation(architecture)))
+            yield return layer;
     }
 
     /// <summary>
@@ -18701,64 +18723,56 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default GNN encoder layers for GOGGLE graph-based generation.
+    /// Creates GOGGLE's encoder: one hidden layer, then the mean and the log-variance of the latent values.
     /// </summary>
+    /// <param name="numFeatures">The number of columns of the encoded table; the first layer sizes itself on them.</param>
+    /// <param name="latentDim">The number of latent values of a row; the authors' code has one per column.</param>
+    /// <param name="hiddenDim">The width of the hidden layer.</param>
+    /// <param name="numGCNLayers">Not used: the graph is in the decoder.</param>
+    /// <returns>The hidden layer, the mean and the log-variance. The last two both read the hidden layer.</returns>
     /// <remarks>
-    /// <para>
-    /// The encoder uses graph convolutional layers to learn feature dependencies,
-    /// followed by a projection to latent space (mean and log-variance).
-    /// Architecture: GCN → GCN → Dense(Identity, 2*latentDim)
-    /// </para>
-    /// <para>
-    /// Reference: "GOGGLE: Generative Modelling for Tabular Data by Learning Relational Structure" (ICLR 2023)
-    /// </para>
+    /// The encoder of the authors' code (github.com/vanderschaarlab/GOGGLE, Encoder.py) for "GOGGLE: Generative Modelling
+    /// for Tabular Data by Learning Relational Structure" (ICLR 2023).
     /// </remarks>
-    /// <param name="numFeatures">Number of input features (graph nodes).</param>
-    /// <param name="latentDim">Latent space dimension.</param>
-    /// <param name="hiddenDim">Hidden dimension for GCN layers.</param>
-    /// <param name="numGCNLayers">Number of graph convolutional layers.</param>
-    /// <returns>A collection of layers forming the GNN encoder.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultGOGGLEEncoderLayers(
         int numFeatures,
         int latentDim,
         int hiddenDim,
         int numGCNLayers = 2)
     {
-        var silu = (IActivationFunction<T>)new SiLUActivation<T>();
-        int prevDim = numFeatures;
+        // What the latent values are computed from.
+        yield return new DenseLayer<T>(hiddenDim, (IActivationFunction<T>)new ReLUActivation<T>(), new TorchDefaultInitializationStrategy<T>());
 
-        for (int i = 0; i < numGCNLayers; i++)
-        {
-            yield return new GraphConvolutionalLayer<T>(prevDim, hiddenDim, silu);
-            prevDim = hiddenDim;
-        }
-
-        // Project to latent space (mean + log-variance)
-        yield return new DenseLayer<T>(latentDim * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        // The mean and the log-variance.
+        yield return new DenseLayer<T>(latentDim, (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>());
+        yield return new DenseLayer<T>(latentDim, (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>());
     }
 
     /// <summary>
-    /// Creates default decoder layers for GOGGLE graph-based generation.
+    /// Creates GOGGLE's decoder: graph convolutions over the learned graph between the columns.
     /// </summary>
-    /// <param name="latentDim">Latent space dimension.</param>
-    /// <param name="outputDim">Output dimension (number of features).</param>
-    /// <param name="hiddenDims">Hidden layer dimensions.</param>
-    /// <returns>A collection of layers forming the decoder MLP.</returns>
+    /// <param name="latentDim">The number of latent values of a row, a multiple of <paramref name="outputDim"/>.</param>
+    /// <param name="outputDim">The number of columns, which are the nodes of the graph.</param>
+    /// <param name="hiddenDims">
+    /// The width of the nodes' inputs, then that of each graph convolution but the last. Each is half the one before.
+    /// </param>
+    /// <returns>The decoder, one layer that holds the graph and all convolutions.</returns>
+    /// <exception cref="ArgumentException">The latent values do not spread evenly over the columns, or the widths do not halve.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultGOGGLEDecoderLayers(
         int latentDim,
         int outputDim,
         int[] hiddenDims)
     {
-        var silu = (IActivationFunction<T>)new SiLUActivation<T>();
-        int prevDim = latentDim;
+        if (outputDim <= 0 || latentDim <= 0 || latentDim % outputDim != 0)
+            throw new ArgumentException($"The {latentDim} latent values must be a multiple of the {outputDim} columns.", nameof(latentDim));
+        if (hiddenDims is null || hiddenDims.Length == 0) throw new ArgumentException("The nodes' inputs need a width.", nameof(hiddenDims));
+        for (int i = 1; i < hiddenDims.Length; i++)
+            if (hiddenDims[i] != Math.Max(1, hiddenDims[i - 1] / 2))
+                throw new ArgumentException($"Each width must be half the one before: {string.Join(", ", hiddenDims)}.", nameof(hiddenDims));
 
-        for (int i = 0; i < hiddenDims.Length; i++)
-        {
-            yield return new DenseLayer<T>(hiddenDims[i], silu);
-            prevDim = hiddenDims[i];
-        }
-
-        yield return new DenseLayer<T>(outputDim, (IActivationFunction<T>)new IdentityActivation<T>());
+        // The learned graph, the nodes' inputs and the graph convolutions.
+        yield return new AiDotNet.NeuralNetworks.SyntheticData.GoggleGraphDecoderLayer<T>(
+            outputDim, latentDim / outputDim, hiddenDims[0], hiddenDims.Length);
     }
 
     /// <summary>
