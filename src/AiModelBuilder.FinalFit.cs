@@ -155,7 +155,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        byte[]? firstOptimizer = view is null ? null : OptimizerState(view.TrainingOptimizer);
+        byte[]? firstOptimizer = view is null ? null : AiDotNet.Training.OptimizerStateCopy.Capture(view.TrainingOptimizer);
         int? passes = view?.BestPass;
         if (view is not null && passes is int chosen)
         {
@@ -180,8 +180,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (!series.StoppedFromOutside) return series;
 
         firstFit?.Restore();
-        if (view is not null && firstOptimizer is not null)
-            using (ModelPersistenceGuard.InternalOperation()) view.TrainingOptimizer.Deserialize(firstOptimizer);
+        if (view is not null) AiDotNet.Training.OptimizerStateCopy.Restore(view.TrainingOptimizer, firstOptimizer);
         return first;
     }
 
@@ -267,7 +266,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var firstFit = new ModelStateCopy(model);
         firstFit.Capture();
-        byte[]? firstOptimizer = OptimizerState(trainer);
+        byte[]? firstOptimizer = AiDotNet.Training.OptimizerStateCopy.Capture(trainer);
         fit.Untrained.Restore();
         trainer.Reset();
         epochBridge?.StartFinalFit(passes);
@@ -309,21 +308,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         firstFit.Restore();
         first.BestSolution = model;
         // A checkpoint pairs the network with the optimizer that trained it.
-        if (firstOptimizer is null) return;
-        using (ModelPersistenceGuard.InternalOperation()) trainer.Deserialize(firstOptimizer);
-    }
-
-    // Null for an optimizer that cannot be saved, which then has no checkpoint either.
-    private static byte[]? OptimizerState(IModelSerializer optimizer)
-    {
-        try
-        {
-            using (ModelPersistenceGuard.InternalOperation()) return optimizer.Serialize();
-        }
-        catch (NotSupportedException ex)
-        {
-            Trace.TraceInformation($"[AiDotNet] The state of {ModelName(optimizer)} could not be kept: {ex.Message}");
-            return null;
-        }
+        AiDotNet.Training.OptimizerStateCopy.Restore(trainer, firstOptimizer);
     }
 }

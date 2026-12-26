@@ -242,6 +242,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         var firstX = CovariateCount > 0 ? x.GetSubMatrix(0, 0, learned, x.Columns) : x;
         var firstY = y.GetSubVector(0, learned);
         AiDotNet.Training.TrainedStateCopy<T>? chosen = null;
+        byte[]? chosenOptimizer = null;
         bool completed = false;
         try
         {
@@ -250,8 +251,10 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             {
                 chosen = new AiDotNet.Training.TrainedStateCopy<T>(Network);
                 chosen.Capture();
+                chosenOptimizer = AiDotNet.Training.OptimizerStateCopy.Capture(TrainingOptimizer);
                 Fit(x, y, null, null, best, startsOver: false);
-                completed = !StoppedFromOutside;
+                // A cancellation between two epochs only ends the loop; the base notes it after this method.
+                completed = !StoppedFromOutside && !TrainingCancellationToken.IsCancellationRequested;
             }
         }
         finally
@@ -264,6 +267,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 {
                     Prepare(firstX, firstY);
                     chosen.Restore();
+                    AiDotNet.Training.OptimizerStateCopy.Restore(TrainingOptimizer, chosenOptimizer);
                 }
 
                 _series = y.Clone();

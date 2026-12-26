@@ -327,6 +327,42 @@ public class ForecasterFinalFitTests
         Assert.Equal(afterFirst, network.GetParameters().ToArray());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AStoppedFinalFitWithoutABuilder_LeavesTheNetworkAndOptimizerOfTheFirstOne(bool betweenEpochs)
+    {
+        // A cancellation between two epochs passed for a finished fit, and the optimizer kept the steps of the second.
+        const int passes = 4;
+        var (times, series) = Data();
+        using var stop = new CancellationTokenSource();
+        var optimizer = Optimizer(passes);
+        var network = new TCN<double>(Architecture(), Settings(), optimizer);
+        var weights = new List<double[]>();
+        int steps = 0, epochs = 0, stepsOfTheSecond = 0;
+        var view = Assert.IsAssignableFrom<AiDotNet.Finance.Base.ForecasterTimeSeriesView<double>>(network.AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { UseEarlyStopping = true, EarlyStoppingPatience = 50 }));
+        view.TrainingEpochCallback = _ =>
+        {
+            if (++epochs <= passes)
+            {
+                weights.Add(network.GetParameters().ToArray());
+                steps = optimizer.CurrentStep;
+                return true;
+            }
+
+            stepsOfTheSecond = optimizer.CurrentStep;
+            if (betweenEpochs) stop.Cancel();
+            return betweenEpochs;
+        };
+        using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token)) view.Train(times, series);
+
+        Assert.Equal(passes + 1, epochs);
+        Assert.InRange(stepsOfTheSecond, 1, steps - 1);
+        Assert.Equal(steps, optimizer.CurrentStep);
+        Assert.Equal(weights[view.BestPass!.Value - 1], network.GetParameters().ToArray());
+    }
+
     /// <summary>An AutoML trial has no use for a partly trained model, so there the same stop ends the trial.</summary>
     [Fact]
     public void ACancellationInAnAutoMLTrial_EndsTheTrial()
