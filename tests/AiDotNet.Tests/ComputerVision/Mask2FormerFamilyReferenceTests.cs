@@ -1149,12 +1149,18 @@ public class Mask2FormerFamilyReferenceTests
 
         public AiDotNet.Models.ModelEvaluationData<float, Tensor<float>, Tensor<float>> Score(
             U2Seg<float> model, Tensor<float> image, Tensor<float> target)
-            => EvaluateSolution(model, new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
+        {
+            var data = new AiDotNet.Models.Inputs.OptimizationInputData<float, Tensor<float>, Tensor<float>>
             {
                 XTrain = image, YTrain = target,
                 XValidation = image, YValidation = target,
                 XTest = image, YTest = target
-            }).EvaluationData;
+            };
+            // An epoch of a network is only scored. The statistics are added to the step the run returns.
+            var step = EvaluateSolution(model, data);
+            CreateOptimizationResult(step, data);
+            return step.EvaluationData;
+        }
     }
 
     [Fact]
