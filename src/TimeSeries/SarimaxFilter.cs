@@ -150,24 +150,24 @@ internal sealed class SarimaxFilter
         }
     }
 
-    // The filter once its start is settled, and the time of the row after that; null if the prior serves, as it does in
+    // The filter once its start is settled, and the time of the row after that; null if the start of the prior serves, as it does in
     // statsmodels. For a series that is nearly regular it does not: the rounding errors its large variance leaves in the
     // covariance outweigh the innovations. The unknown levels are settled first. A regular series is also fitted with roots
     // next to the unit circle, whose stationary variance is just as large, so in the conditional start the next values take
     // the place of that distribution, as in a conditional likelihood.
-    private static (SarimaxFilter Filter, int Next)? AfterStart(SarimaxParameters model, double[] series, double[][] regressors, bool conditional)
+    private static (SarimaxFilter Filter, int Next)? AfterStart(SarimaxFilter prior, SarimaxParameters model, double[] series, double[][] regressors, bool conditional)
     {
         SarimaxForm form = model.Form;
-        var filter = new SarimaxFilter(model);
-        double spread = Enumerable.Range(filter._arma, form.States).Max(i => filter._covariance[i, i]) / filter.Unit;
-        bool vague = form.Degree > 0 && DiffuseVariance * Math.Max(1.0, model.Variance) / filter.Unit > LargestPrior;
+        double spread = Enumerable.Range(prior._arma, form.States).Max(i => prior._covariance[i, i]) / prior.Unit;
+        bool vague = form.Degree > 0 && DiffuseVariance * Math.Max(1.0, model.Variance) / prior.Unit > LargestPrior;
         if (conditional ? spread < LargestSpread : !vague) return null;
         int last = -1;
         var levels = InitialLevels(form, series);
         if (levels.Count < form.Degree) return null;
         if (levels.Count > 0) last = levels.Keys.Max();
-
         if (conditional && (series.Length <= last + form.States || series.Take(last + form.States + 1).Any(double.IsNaN))) return null;
+
+        var filter = new SarimaxFilter(model);
         for (int i = 0; i < form.Degree; i++) filter._covariance[i, i] = 0.0;
         int given = last + 1;
         if (conditional)
@@ -222,7 +222,7 @@ internal sealed class SarimaxFilter
         var filter = new SarimaxFilter(model) { Fitted = new double[series.Length], FittedVariance = new double[series.Length] };
         var gain = new double[filter._size];
         double variance = 0.0;
-        var starts = new[] { AfterStart(model, series, regressors, conditional: false), AfterStart(model, series, regressors, conditional: true) };
+        var starts = new[] { AfterStart(filter, model, series, regressors, conditional: false), AfterStart(filter, model, series, regressors, conditional: true) };
 
         // Between observations the covariance does not depend on the values, and it settles: from then on only the state is
         // carried forward, until a missing value disturbs it. Comparing costs as much as a step, so it is done now and then.
