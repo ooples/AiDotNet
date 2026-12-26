@@ -174,6 +174,8 @@ public sealed class WganGpFusedStep<T> : IDisposable
                 // A training trace: EnableTraining privatizes copy-on-write parameters before the graph captures them.
                 using var scope = GraphMode.EnableTraining(_cachedParameters!);
                 var loss = BuildWganGpLoss(discForward, gradientPenaltyWeight);
+                // A value read on the host would stay the first batch's in every replay.
+                CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
                 _plan = scope.CompileTraining(_cachedParameters, loss);
             }
 
@@ -220,8 +222,8 @@ public sealed class WganGpFusedStep<T> : IDisposable
         if (_persistentSlots is null || _persistentSlots.Length < 3)
             throw new InvalidOperationException("WganGpFusedStep: persistent slots not allocated.");
 
-        var real = _persistentSlots[0];
-        var fake = _persistentSlots[1];
+        var real = CompiledStepInput<T>.Record(_persistentSlots[0], "StepInput");
+        var fake = CompiledStepInput<T>.Record(_persistentSlots[1], "StepInput");
         var epsilon01 = _persistentSlots[2];
 
         // Wasserstein term: E[D(fake)] − E[D(real)].

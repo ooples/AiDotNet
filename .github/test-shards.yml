@@ -2066,6 +2066,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ModelGradientClipScopeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CompiledStepHostReadTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CompiledStepInputTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedLrScheduleEverySchedulerTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedScheduledMomentumParityTests.|

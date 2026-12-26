@@ -7,7 +7,7 @@ public static partial class CompiledTapeTrainingStep<T>
 {
     /// <summary>
     /// Runs a training objective while a compiled plan traces it, and refuses the trace when the objective read one of
-    /// the step's traced values on the host.
+    /// the step's traced values, its input and target included, on the host.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -25,9 +25,14 @@ public static partial class CompiledTapeTrainingStep<T>
     /// <see cref="CompiledStepRandom{T}"/> (fresh random numbers), which the plan computes again on every replay.
     /// </para>
     /// </remarks>
-    internal static Tensor<T> TraceStepObjective(Func<Tensor<T>> objective)
+    internal static Tensor<T> TraceStepObjective(
+        Func<Tensor<T>, Tensor<T>> forward, Tensor<T> input,
+        Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss, Tensor<T> target)
     {
-        var loss = objective();
+        // Recorded, so that a read of the batch itself is noted like a read of any value computed from it.
+        var tracedInput = CompiledStepInput<T>.Record(input, "StepInput");
+        var tracedTarget = ReferenceEquals(input, target) ? tracedInput : CompiledStepInput<T>.Record(target, "StepTarget");
+        var loss = computeLoss(forward(tracedInput), tracedTarget);
         ThrowIfTraceReadStepValuesOnHost();
         return loss;
     }

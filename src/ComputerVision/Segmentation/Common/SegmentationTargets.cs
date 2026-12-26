@@ -23,7 +23,7 @@ internal static class SegmentationTargets
     internal static void ValidateClassLabels<T>(Tensor<T> labels, int numClasses, string parameterName, int? ignoreIndex = null)
     {
         if (labels is null) throw new ArgumentNullException(nameof(labels));
-        var values = labels.Contiguous().Cast<double>().ToArray();
+        var values = AiDotNet.Training.CompiledStepInput<T>.ForCheck(labels).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < values.Length; i++)
         {
             double v = values[i];

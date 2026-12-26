@@ -113,6 +113,7 @@ public class MarginLoss<T> : LossFunctionBase<T>
     /// </summary>
     private void ValidateTargets(Tensor<T> targets, string paramName)
     {
+        targets = AiDotNet.Training.CompiledStepInput<T>.ForCheck(targets);
         if (targets.Length == 0)
         {
             return;

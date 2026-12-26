@@ -281,7 +281,9 @@ public abstract partial class NeuralNetworkBase<T>
         // A training trace: EnableTraining privatizes copy-on-write parameters before the graph can capture their storage.
         using (var scope = GraphMode.EnableTraining(parameters))
         {
-            var (lossTensor, aligned) = ComputeAccumulationMicroBatchObjective(inputSlot, targetSlot, loss);
+            var (lossTensor, aligned) = ComputeAccumulationMicroBatchObjective(
+                Training.CompiledStepInput<T>.Record(inputSlot, "StepInput"),
+                Training.CompiledStepInput<T>.Record(targetSlot, "StepTarget"), loss);
             // A value read on the host while tracing would stay this micro-batch's in every replay: train eagerly.
             Training.CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
             alignedShape = (int[])aligned._shape.Clone();

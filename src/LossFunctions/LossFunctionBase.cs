@@ -258,6 +258,7 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     // Every target value must be an integer class index in [0, numClasses).
     private void ValidateClassIndices(Tensor<T> target, int numClasses)
     {
+        target = AiDotNet.Training.CompiledStepInput<T>.ForCheck(target);
         if (target.LazySource is null)
         {
             if (!Engine.SupportsGpu)

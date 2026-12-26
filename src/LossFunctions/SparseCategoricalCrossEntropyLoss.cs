@@ -256,6 +256,7 @@ public class SparseCategoricalCrossEntropyLoss<T> : LossFunctionBase<T>
 
     private void ValidateSparseTargetIndices(Tensor<T> target, int sampleCount, int numClasses)
     {
+        target = AiDotNet.Training.CompiledStepInput<T>.ForCheck(target);
         void ValidateCore()
         {
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();

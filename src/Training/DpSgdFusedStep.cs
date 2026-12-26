@@ -154,8 +154,12 @@ public sealed class DpSgdFusedStep<T> : IDisposable
                 using var arenaSuspend = TensorArena.Suspend();
                 // A training trace: EnableTraining privatizes copy-on-write parameters before the graph captures them.
                 using var scope = GraphMode.EnableTraining(_cachedParameters!);
-                var pred = forward(_persistentSlots);
-                var loss = computeLoss(pred, _persistentSlots);
+                var slots = new Tensor<T>[_persistentSlots.Length];
+                for (int i = 0; i < slots.Length; i++) slots[i] = CompiledStepInput<T>.Record(_persistentSlots[i], "StepInput");
+                var pred = forward(slots);
+                var loss = computeLoss(pred, slots);
+                // A value read on the host would stay the first example's in every replay.
+                CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
                 _plan = scope.CompileTraining(_cachedParameters, loss);
                 _plan.ConfigureOptimizer(OptimizerType.SGD, learningRate: 0.0f, beta1: 0.9f, beta2: 0.999f, eps: 1e-8f, weightDecay: 0f);
             }

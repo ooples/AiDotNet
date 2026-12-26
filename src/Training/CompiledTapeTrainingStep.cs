@@ -844,7 +844,7 @@ public static partial class CompiledTapeTrainingStep<T>
             replacementCache = new CompiledModelCache<T>();
             using var draws = CompiledStepRandom<T>.BeginRecording();
             var replacement = replacementCache.GetOrCompileTraining(key,
-                () => TraceStepObjective(() => computeLoss(forward(persistentInput), persistentTarget)), contract.Parameters);
+                () => TraceStepObjective(forward, persistentInput, computeLoss, persistentTarget), contract.Parameters);
             if (replacement is not CompiledTrainingPlan<T> next)
                 throw new NotSupportedException("The replacement plan cannot restore a layer-slot optimizer checkpoint.");
             var expectedOwners = contract.LayerOwners!;
@@ -1346,7 +1346,8 @@ public static partial class CompiledTapeTrainingStep<T>
         Func<Tensor<T>, Tensor<T>, Tensor<T>> computeLoss,
         object? owner = null)
     {
-        if (!TensorCodecOptions.Current.EnableCompilation)
+        // The plan's dense copy of a batch would lose a sparse tensor's layout.
+        if (!TensorCodecOptions.Current.EnableCompilation || input is SparseTensor<T> || target is SparseTensor<T>)
             return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
 
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -1370,6 +1371,12 @@ public static partial class CompiledTapeTrainingStep<T>
             // the caller's.
             InvalidateIfLayerSetChanged(layers);   // caches cleared; cache field rebound below
             InvalidateIfSelectionChanged(null);
+            // The plan keeps the tensors it was traced with, so each batch is copied into the plan's own pair: traced on
+            // the caller's tensors, it trained on the first batch again whenever a later call passed new ones.
+            // Before the cache is read, because one shape too many replaces the cache.
+            var (_, planInput, planTarget) = EnsurePersistentPairForShape(input._shape, target._shape);
+            CopyStepData(input, planInput);
+            CopyStepData(target, planTarget);
             var cache = _cache ??= new CompiledModelCache<T>();
 
             // Force layer initialization before collecting parameters.
@@ -1428,7 +1435,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         // Func<Tensor<T>> — the trace lambda must return the
                         // scalar output (loss) so the compile-graph has a single
                         // terminal node to differentiate from.
-                        return TraceStepObjective(() => computeLoss(forward(input), target));
+                        return TraceStepObjective(forward, planInput, computeLoss, planTarget);
                     },
                     parameters);
                 if (compiledNow)
@@ -2672,7 +2679,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         compiledThisCall = true;
                         // Trace through the persistent tensors so plan.Step()
                         // reads from the same refs we update each call.
-                        return TraceStepObjective(() => computeLoss(forward(_persistentInput), _persistentTarget));
+                        return TraceStepObjective(forward, _persistentInput, computeLoss, _persistentTarget);
                     },
                     parameters);
                 if (compiledThisCall)
@@ -4135,7 +4142,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
                         compiledThisCall = true;
                         beforeCompile?.Invoke(trainedParameters);
                         return CompiledTapeTrainingStep<T>.TraceStepObjective(
-                            () => request.ComputeLoss(request.Forward(persistent.Input), persistent.Target));
+                            request.Forward, persistent.Input, request.ComputeLoss, persistent.Target);
                     },
                     trainedParameters);
                 if (compiledThisCall)

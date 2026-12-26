@@ -486,6 +486,8 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
 
     private T ProbabilityAxisScore(Tensor<T> target, int axis)
     {
+        // Which axis holds the classes is the target's layout, the same for every batch of a plan.
+        target = AiDotNet.Training.CompiledStepInput<T>.ForCheck(target);
         // _shape, not Shape.ToArray(): every read below is read-only, so the defensive copy was
         // pure allocation on a per-call scoring path (ADNPERF001).
         int[] shape = target._shape;
