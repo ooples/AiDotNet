@@ -136,6 +136,19 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
     /// </summary>
 
     /// <summary>
+    /// True for a model from a file saved when the covariance was divided by n - 1 and always inverted directly. It keeps
+    /// that rule when it is trained again.
+    /// </summary>
+    private bool _keepsEarlierCovariance;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("QuadraticDiscriminantAnalysis._keepsEarlierCovariance", () => _keepsEarlierCovariance = true);
+    }
+
+    /// <summary>
     /// Trains the QDA classifier on the provided data.
     /// </summary>
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -173,7 +186,7 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                 _classCovariances[c] = AddRegularization(_classCovariances[c]);
             }
 
-            (_classCovarianceInverses[c], logDets[c]) = Options.RegularizationParam > 0
+            (_classCovarianceInverses[c], logDets[c]) = _keepsEarlierCovariance || Options.RegularizationParam > 0
                 ? (ComputeInverse(_classCovariances[c]), ComputeLogDeterminant(_classCovariances[c]))
                 : InvertClass(SpreadOfClass(all, classes, c, out int rows), c, rows);
         }
@@ -282,7 +295,8 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
 
         // Sum of outer products divided by n, as scikit-learn's QuadraticDiscriminantAnalysis does since 1.9; the deviations
         // are scaled by 1 / sqrt(n) before the products, so the sums only overflow Half when the covariance does
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, count))));
+        int divisor = _keepsEarlierCovariance ? count - 1 : count;
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, divisor))));
         return engine.TensorMatMul(engine.TensorTranspose(scaled), scaled).ToMatrix();
     }
 

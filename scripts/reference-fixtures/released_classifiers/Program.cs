@@ -120,7 +120,7 @@ try
         baseline = f.GetBaselineSurvival(asked).ToArray(),
     };
 
-    var forest = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 5, Seed = 1 });
+    var forest = new RandomSurvivalForest<double>(numTrees: 5, seed: 1);
     var (times, events) = Outcomes(x);
     forest.FitSurvival(x, times, events);
     var before = Curves(forest);
