@@ -31,8 +31,6 @@ public class OMGSegOptions : CustomBackboneSegmentationOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         NumClasses = other.NumClasses;
         NumQueries = other.NumQueries;

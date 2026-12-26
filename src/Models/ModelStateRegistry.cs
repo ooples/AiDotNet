@@ -1628,7 +1628,7 @@ public sealed class ModelStateRegistry<T>
     {
         if (value is null) { writer.Write(false); return; }
         writer.Write(true);
-        writer.Write(JsonConvert.SerializeObject(value, ObjectStateSettings));
+        writer.Write(DeepJson.Write(value, ObjectStateSettings));
     }
 
     private static TState? ReadObjectState<TState>(BinaryReader reader, string name)
@@ -1638,7 +1638,7 @@ public sealed class ModelStateRegistry<T>
         string json = reader.ReadString();
         try
         {
-            var restored = JsonConvert.DeserializeObject<TState>(json, ObjectStateSettings)
+            var restored = (TState?)DeepJson.Read(json, typeof(TState), ObjectStateSettings)
                 ?? throw new InvalidOperationException(
                     $"State '{name}' deserialized to null for '{typeof(TState).FullName}'.");
             (restored as IValidatableModelState)?.ValidateModelState();
@@ -4124,4 +4124,132 @@ internal interface ISavedOptionsUpgrade
 [AttributeUsage(AttributeTargets.Property)]
 internal sealed class SavedIntArrayAttribute : Attribute
 {
+}
+
+/// <summary>
+/// Json for state that nests as deep as a tree has levels.
+/// </summary>
+/// <remarks>
+/// Json.NET reads 64 levels by default but writes any number, so a deeper tree was saved and could not be loaded. Both
+/// directions now take <see cref="MaxDepth"/> levels. Json.NET calls itself once per level: state deeper than its default
+/// gets a stack of its own, and deeper state than the limit is refused, so that no file can end the process.
+/// </remarks>
+internal static class DeepJson
+{
+    /// <summary>The number of nested levels that can be saved and loaded.</summary>
+    internal const int MaxDepth = 3_000;
+
+    // Json.NET's default for reading.
+    private const int UsualDepth = 64;
+
+    /// <summary>Writes the same text as <see cref="JsonConvert.SerializeObject(object, JsonSerializerSettings)"/>.</summary>
+    /// <exception cref="InvalidOperationException">The value has more than <see cref="MaxDepth"/> levels.</exception>
+    internal static string Write(object value, JsonSerializerSettings settings)
+    {
+        try
+        {
+            return Write(value, settings, UsualDepth);
+        }
+        catch (TooDeepException)
+        {
+            // Written again below, on a stack with room for all levels.
+        }
+
+        try
+        {
+            return DeepRecursion.OnNewStack(() => Write(value, settings, MaxDepth));
+        }
+        catch (TooDeepException exception)
+        {
+            throw new InvalidOperationException(
+                $"The model has a tree of more than about {MaxDepth} levels, which cannot be saved. Limit the depth of its trees.",
+                exception);
+        }
+    }
+
+    /// <summary>Reads what <see cref="Write(object, JsonSerializerSettings)"/> wrote.</summary>
+    /// <exception cref="JsonException">The text is damaged or has more than <see cref="MaxDepth"/> levels.</exception>
+    internal static object? Read(string json, Type type, JsonSerializerSettings settings)
+    {
+        int depth = DepthOf(json);
+        if (depth <= UsualDepth) return JsonConvert.DeserializeObject(json, type, settings);
+        if (depth > MaxDepth)
+            throw new JsonSerializationException($"The saved state has {depth} nested levels; at most {MaxDepth} can be read.");
+
+        return DeepRecursion.OnNewStack(() =>
+        {
+            var serializer = JsonSerializer.CreateDefault(settings);
+            serializer.MaxDepth = MaxDepth;
+            using var reader = new JsonTextReader(new StringReader(json));
+            return serializer.Deserialize(reader, type);
+        });
+    }
+
+    private static string Write(object value, JsonSerializerSettings settings, int maxDepth)
+    {
+        var serializer = JsonSerializer.CreateDefault(settings);
+        var text = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+        using (var writer = new DepthLimitedWriter(text, maxDepth) { Formatting = serializer.Formatting, AutoCompleteOnClose = false })
+        {
+            serializer.Serialize(writer, value, null);
+        }
+
+        return text.ToString();
+    }
+
+    // Counted before reading, because Json.NET would only notice in the middle of its recursion.
+    private static int DepthOf(string json)
+    {
+        int depth = 0, deepest = 0;
+        bool inText = false;
+        for (int i = 0; i < json.Length; i++)
+        {
+            char c = json[i];
+            if (inText)
+            {
+                if (c == '\\') i++;
+                else if (c == '"') inText = false;
+            }
+            else if (c == '"') inText = true;
+            else if (c is '{' or '[') deepest = Math.Max(deepest, ++depth);
+            else if (c is '}' or ']') depth--;
+        }
+
+        return deepest;
+    }
+
+    private sealed class DepthLimitedWriter : JsonTextWriter
+    {
+        private readonly int _maxDepth;
+        private int _depth;
+
+        internal DepthLimitedWriter(TextWriter text, int maxDepth) : base(text) => _maxDepth = maxDepth;
+
+        public override void WriteStartObject()
+        {
+            GoDeeper();
+            base.WriteStartObject();
+        }
+
+        public override void WriteStartArray()
+        {
+            GoDeeper();
+            base.WriteStartArray();
+        }
+
+        protected override void WriteEnd(JsonToken token)
+        {
+            _depth--;
+            base.WriteEnd(token);
+        }
+
+        private void GoDeeper()
+        {
+            if (++_depth > _maxDepth) throw new TooDeepException();
+        }
+    }
+
+    private sealed class TooDeepException : JsonException
+    {
+    }
 }

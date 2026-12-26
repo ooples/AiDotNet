@@ -11,4 +11,7 @@ public class TimeSeriesForestClassifierTests : ClassificationModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new TimeSeriesForestClassifier<double>();
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
+        => new TimeSeriesForestClassifier<double>(new AiDotNet.Models.Options.TimeSeriesForestOptions<double> { NumTrees = 200 });
 }
