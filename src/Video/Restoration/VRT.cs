@@ -415,11 +415,18 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// Residual per-pixel attention across the frames of each clip: at every spatial position the <c>T</c> frame
     /// features (<c>C</c> channels each) are queries, keys and values of one softmax attention with scale
     /// <c>1 / sqrt(C)</c> on the layer-normalized features, and the attended features are added back. <paramref name="features"/> is
-    /// <c>[clips * frames, C, H, W]</c>.
+    /// <c>[clips * frames, C, H, W]</c>, with at least two channels.
     /// </summary>
     internal Tensor<T> TemporalMix(Tensor<T> features, int clips, int frames)
     {
         int c = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
+        // Checked here because a lazily shaped layer has no channel count when the network is built, and a single frame
+        // needs no attention, so such a stack still restores frame by frame.
+        if (c == 1)
+            throw new InvalidOperationException(
+                "VRT can't exchange information between frames through a residual layer with one output channel: the "
+                + "normalization in front of the attention turns every single-channel feature into zero. Give the "
+                + "residual layers (or VRTOptions.EmbedDim) at least 2 channels, or restore the frames one at a time.");
         var tokens = Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(features, new[] { clips, frames, c, h * w }), new[] { 0, 3, 1, 2 }),
             new[] { clips * h * w, frames, c });

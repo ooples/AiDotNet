@@ -286,6 +286,32 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.True(frame0 > 1e-9, "Frame 0's output must depend on frame 1.");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void VRT_ResidualLayersWithOneChannel_RefuseAClipButRestoreAFrame(bool customLayers)
+    {
+        // The normalized single-channel features are all zero, so the frames silently stopped seeing each other.
+        const int size = 16;
+        using var model = customLayers
+            ? new VRT<float>(PixelArch(size, new ILayer<float>[]
+            {
+                new ConvolutionalLayer<float>(1, 3, 1, 1),
+                new ResidualLayer<float>(new ConvolutionalLayer<float>(1, 3, 1, 1), (IActivationFunction<float>?)null),
+                new ConvolutionalLayer<float>(3, 3, 1, 1),
+            }))
+            : new VRT<float>(PixelArch(size), new VRTOptions { EmbedDim = 1, NumFrames = 2, NumBlocks = 2, ScaleFactor = 2 });
+        var clip = Pixels(size, 0, 1);
+
+        var refusal = Assert.Throws<InvalidOperationException>(() => model.Predict(clip));
+        Assert.Contains("one output channel", refusal.Message);
+        Assert.Contains("one output channel", Assert.Throws<InvalidOperationException>(() => model.Train(clip, clip)).Message);
+
+        var frame = Pixels(size, 0).Reshape(new[] { 3, size, size });
+        int restored = customLayers ? size : size * 2;
+        Assert.Equal(new[] { 3, restored, restored }, model.Predict(frame).Shape.ToArray());
+    }
+
     [Fact]
     public void VRT_BatchedClip_MatchesEachClip()
     {
@@ -350,6 +376,34 @@ public class VideoMemoryAndInpaintingRegressionTests
             "BasicVSR-custom" => (new BasicVSR<float>(PixelArch(size, CustomLayers())), clip, clip),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
         };
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(1)]
+    public void BasicVSRPlusPlus_NamedActivations_BelongToThePredictionOfTheSameFrames(int frames)
+    {
+        // The activations came from raw 0-255 frames while Predict divides them by 255; a single frame was refused.
+        const int size = 16;
+        var (model, clip, _) = PixelCase("BasicVSRPlusPlus");
+        using var owned = model;
+        var input = frames == 1 ? Pixels(size, 0).Reshape(new[] { 3, size, size }) : clip;
+
+        var predicted = model.Predict(input).ToArray();
+        var activations = model.GetNamedLayerActivations(input);
+
+        int per = 3 * size * 2 * size * 2;
+        Assert.Equal(frames * per, predicted.Length);
+        for (int f = 0; f < frames; f++)
+        {
+            Assert.Contains($"FeatExtract_Frame{f}", activations.Keys);
+            Assert.Contains($"Propagated_Frame{f}", activations.Keys);
+            var output = activations[$"Output_Frame{f}"].ToArray();
+            Assert.Equal(per, output.Length);
+            for (int i = 0; i < per; i++)
+                Assert.Equal(predicted[f * per + i], Math.Min(255f, Math.Max(0f, output[i] * 255f)), 0.01f);
+        }
+        Assert.Equal(frames > 1, activations.ContainsKey("Flow_Forward_0"));
     }
 
     private static ILayer<float>[] CustomLayers() => new ILayer<float>[]
