@@ -374,6 +374,13 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
             : unit;
     }
 
+    /// <summary>Frames <c>[N, C, H, W]</c> with zeros where the mask <c>[N, 1, H, W]</c> is 1.</summary>
+    private protected Tensor<T> BlankHoles(Tensor<T> frames, Tensor<T> masks)
+    {
+        var holes = Engine.TensorBroadcastTo(masks, frames.Shape.ToArray());
+        return Engine.TensorMultiply(frames, Engine.TensorSubtract(Engine.TensorOnesLike(holes), holes)).Contiguous();
+    }
+
     /// <summary>Puts frames in [0, 1], by the pixel scale chosen last.</summary>
     private protected Tensor<T> ToUnitScale(Tensor<T> frames)
         => _frameNormalizationScale == 1.0

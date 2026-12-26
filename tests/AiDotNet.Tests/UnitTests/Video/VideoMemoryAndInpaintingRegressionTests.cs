@@ -373,6 +373,7 @@ public class VideoMemoryAndInpaintingRegressionTests
                 }), clip.Reshape(new[] { 1, 2, 3, size, size }), upscaled.Reshape(new[] { 1, 2, 3, size * 2, size * 2 })),
             "ABME-custom" => (new ABME<float>(PixelArch(size, CustomLayers())), pair.Reshape(new[] { 1, 6, size, size }),
                 middle.Reshape(new[] { 1, 3, size, size })),
+            "STTN" or "FuseFormer" or "FlowLens" => (Inpainter(name, size), clip, clip),
             "StableVideoSR-custom" => (new StableVideoSR<float>(PixelArch(size, CustomLayers())), clip, clip),
             "BasicVSR-custom" => (new BasicVSR<float>(PixelArch(size, CustomLayers())), clip, clip),
             _ => throw new ArgumentOutOfRangeException(nameof(name)),
@@ -406,6 +407,14 @@ public class VideoMemoryAndInpaintingRegressionTests
         }
         Assert.Equal(frames > 1, activations.ContainsKey("Flow_Forward_0"));
     }
+
+    private static AiDotNet.Video.VideoInpaintingBase<float> Inpainter(string name, int size) => name switch
+    {
+        "STTN" => new STTN<float>(PixelArch(size), new STTNOptions { NumFeatures = 8 }),
+        "AVID" => new AVID<float>(PixelArch(size), new AVIDOptions { NumFeatures = 8 }),
+        "FlowLens" => new FlowLens<float>(PixelArch(size), new FlowLensOptions { NumFeatures = 8 }),
+        _ => new FuseFormer<float>(PixelArch(size), new FuseFormerOptions { NumFeatures = 8 }),
+    };
 
     private static ILayer<float>[] CustomLayers() => new ILayer<float>[]
     {
@@ -482,12 +491,16 @@ public class VideoMemoryAndInpaintingRegressionTests
     [InlineData("BasicVSRPlusPlus", 0.0)]
     [InlineData("E2FGVI", -1.0)]
     [InlineData("ProPainter", -1.0)]
+    [InlineData("STTN", -1.0)]
+    [InlineData("FuseFormer", -1.0)]
+    [InlineData("FlowLens", -1.0)]
     [InlineData("StableVideoSR-custom", -1.0)]
     public void Network_SeesFramesOnTheScaleOfTheOfficialCode(string name, double black)
     {
         // Black is 0 or -1 and white is 1, as in each release: hzwer/ECCV2022-RIFE train.py, google-research
-        // frame-interpolation eval/util.py, KAIR dataset_video_train.py, BasicVSR_PlusPlus configs, E2FGVI and ProPainter
-        // core/dataset.py, Upscale-A-Video inference_upscale_a_video.py. The last three used to get 0 to 1.
+        // frame-interpolation eval/util.py, KAIR dataset_video_train.py, BasicVSR_PlusPlus configs, E2FGVI, ProPainter,
+        // STTN, FuseFormer and FlowLens core/dataset.py, Upscale-A-Video inference_upscale_a_video.py. Those with -1 used to
+        // get 0 to 1.
         var (model, input, _) = PixelCase(name);
         using var owned = model;
         int width = input.Shape[input.Rank - 1];
@@ -512,6 +525,9 @@ public class VideoMemoryAndInpaintingRegressionTests
     [Theory]
     [InlineData("E2FGVI")]
     [InlineData("ProPainter")]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
     public void InpaintingNetworks_TrainOnTheScaleTheyPredictOn(string name)
     {
         // The training output and its target were pixels, so the loss was 127.5 times the released one.
@@ -538,6 +554,28 @@ public class VideoMemoryAndInpaintingRegressionTests
             for (int i = 100; i < 140; i++) other[c * size * size + i] = 7f;
 
         Assert.Equal(model.Predict(masked).ToArray(), model.Predict(other).ToArray());
+    }
+
+    [Theory]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
+    public void InpaintingModel_DoesNotSeeTheContentOfTheHole(string name)
+    {
+        // The hole's pixels went into the network next to the mask; the releases blank them first.
+        const int size = 16;
+        using var model = Inpainter(name, size);
+        var clip = Pixels(size, 0, 1);
+        var other = clip.Clone();
+        var masks = new Tensor<float>(new[] { 2, 1, size, size });
+        for (int f = 0; f < 2; f++)
+            for (int i = 100; i < 140; i++)
+            {
+                masks[f * size * size + i] = 1f;
+                for (int c = 0; c < 3; c++) other[(3 * f + c) * size * size + i] = 7f;
+            }
+
+        Assert.Equal(model.Inpaint(clip, masks).ToArray(), model.Inpaint(other, masks).ToArray());
     }
 
     [Fact]
@@ -575,14 +613,7 @@ public class VideoMemoryAndInpaintingRegressionTests
     public void FreshInpaintingModel_TrainsAtAnyFrameSize(string name, int size)
     {
         // The 32x32 shape probe pinned its own size on the upsampling layers, and the first training step threw.
-        AiDotNet.Video.VideoInpaintingBase<float> model = name switch
-        {
-            "STTN" => new STTN<float>(PixelArch(size), new STTNOptions { NumFeatures = 8 }),
-            "AVID" => new AVID<float>(PixelArch(size), new AVIDOptions { NumFeatures = 8 }),
-            "FlowLens" => new FlowLens<float>(PixelArch(size), new FlowLensOptions { NumFeatures = 8 }),
-            _ => new FuseFormer<float>(PixelArch(size), new FuseFormerOptions { NumFeatures = 8 }),
-        };
-        using var owned = model;
+        using var model = Inpainter(name, size);
         var clip = Pixels(size, 0, 1);
 
         model.Train(clip, clip);

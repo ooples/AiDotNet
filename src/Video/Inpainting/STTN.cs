@@ -115,7 +115,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>
         ThrowIfDisposed();
         var preprocessed = PreprocessFrames(frames);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Forward(combined);
+        var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
         return PostprocessOutput(output);
     }
 
@@ -150,19 +150,27 @@ public partial class STTN<T> : VideoInpaintingBase<T>
     {
         // Training must apply the SAME transform inference does (Inpaint): normalize the frames,
         // concatenate a 1-channel mask (InputDepth -> InputDepth+1 so the encoder conv matches),
-        // run the layer stack, then denormalize. Feeding the raw InputDepth frames straight through
+        // run the layer stack and bound it with tanh. The result stays on the network's scale, as does
+        // the target; only inference turns it into pixels. Feeding the raw InputDepth frames straight through
         // the base would resolve/expect a different first-conv depth than inference AND train in a
         // different value space, so the two paths would diverge. Delegate the actual layer walk
         // (autodiff tape, gradient checkpointing, seed-wiring) to the base by handing it the
-        // mask-concatenated tensor; normalize/denormalize are Engine ops so gradients still flow.
+        // mask-concatenated tensor.
         // Use a fresh RANDOM per-step hole mask (PyTorch video-inpainting recipe). A mask that varies
         // every step exercises the encoder's mask-channel weights without becoming a constant the model
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return PostprocessOutput(base.ForwardForTraining(combined));
+        return Engine.Tanh(base.ForwardForTraining(combined));
     }
+
+    // The release reads frames in [-1, 1] with blanked holes (core/dataset.py, core/trainer.py), ends in tanh
+    // (model/sttn.py) and trains on that scale: github.com/researchmm/STTN.
+    private protected override bool UsesSignedFrames => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.
 
@@ -201,7 +209,8 @@ public partial class STTN<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
 
 
-    private static Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
+    // Joins the frames, blank where the mask is 1, and the mask.
+    private Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
     {
         if (frames.Rank != 4)
             throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
@@ -215,6 +224,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>
             throw new ArgumentException($"Masks must have exactly 1 channel, got {masks.Shape[1]}.", nameof(masks));
         if (masks.Shape[0] != n || masks.Shape[2] != h || masks.Shape[3] != w)
             throw new ArgumentException($"Masks spatial dimensions must match frames. Frames: [{n},{c},{h},{w}], Masks: [{masks.Shape[0]},{masks.Shape[1]},{masks.Shape[2]},{masks.Shape[3]}].", nameof(masks));
+        frames = BlankHoles(frames, masks);
         var combined = new Tensor<T>([n, c + 1, h, w]);
         int frameSize = c * h * w;
         int maskSize = h * w;
