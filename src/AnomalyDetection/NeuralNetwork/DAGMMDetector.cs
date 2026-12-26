@@ -32,11 +32,17 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>
-/// - Latent dimensions: 4
-/// - Hidden dimensions: 64
-/// - Number of mixtures: 4
-/// - Epochs: 100
+/// - Latent dimensions: 2
+/// - Hidden dimensions: 10
+/// - Number of mixtures: 2
+/// - Epochs: 10000
+/// - Learning rate: 0.0001
 /// - Contamination: 0.1 (10%)
+/// </para>
+/// <para>
+/// The paper gives a network for each of its data sets. The defaults are those of Arrhythmia (Section 4.3), whose network has
+/// one hidden layer like this one: the smallest data the paper trains on, and so the most epochs. On many thousands of rows fewer
+/// epochs do; the paper uses 200 on the 494,021 rows of KDDCUP.
 /// </para>
 /// <para>
 /// Reference: Zong, B., et al. (2018).
@@ -56,6 +62,24 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
     Authors = "Bo Zong, Qi Song, Martin Renqiang Min, Wei Cheng, Cristian Lumezanu, Daeki Cho, Haifeng Chen")]
 public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1 trains the paper's objective. Version 0 trained the autoencoder alone, by plain gradient descent, and its files
+    // keep the representation and the energy they were fitted with.
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool CanLoad(int savedVersion) => savedVersion == 0;
+
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("DAGMMDetector._followsPaper", () => _followsPaper = false);
+
+    private bool _followsPaper = true;
+
+    // Zong et al. (2018), Section 4.3 (Arrhythmia).
+    private const int BatchSize = 128;
+    private const double EnergyWeight = 0.1, CovarianceWeight = 0.005, KeepProbability = 0.5;
+
+    // Added to the diagonal of every covariance, so that float can factor it.
+    private const double CovarianceJitter = 1e-6;
+
     private readonly int _latentDim;
     private readonly int _hiddenDim;
     private readonly int _numMixtures;
@@ -119,40 +143,40 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     /// <summary>
     /// Creates a new DAGMM anomaly detector.
     /// </summary>
-    /// <param name="latentDim">Dimensions of latent space. Default is 4.</param>
-    /// <param name="hiddenDim">Dimensions of hidden layers. Default is 64.</param>
-    /// <param name="numMixtures">Number of GMM components. Default is 4.</param>
-    /// <param name="epochs">Number of training epochs. Default is 100.</param>
+    /// <param name="latentDim">Dimensions of latent space. Default is 2.</param>
+    /// <param name="hiddenDim">Dimensions of hidden layers. Default is 10.</param>
+    /// <param name="numMixtures">Number of GMM components. Default is 2.</param>
+    /// <param name="epochs">Number of training epochs. Default is 10000.</param>
     /// <param name="learningRate">Learning rate. Default is 0.0001.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public DAGMMDetector(int latentDim = 4, int hiddenDim = 64, int numMixtures = 4,
-        int epochs = 100, double learningRate = 0.0001,
+    public DAGMMDetector(int latentDim = 2, int hiddenDim = 10, int numMixtures = 2,
+        int epochs = 10000, double learningRate = 0.0001,
         double contamination = 0.1, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (latentDim < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(latentDim),
-                "Latent dimensions must be at least 1. Recommended is 4.");
+                "Latent dimensions must be at least 1. Recommended is 2.");
         }
 
         if (hiddenDim < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(hiddenDim),
-                "Hidden dimensions must be at least 1. Recommended is 64.");
+                "Hidden dimensions must be at least 1. Recommended is 10.");
         }
 
         if (numMixtures < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(numMixtures),
-                "Number of mixtures must be at least 1. Recommended is 4.");
+                "Number of mixtures must be at least 1. Recommended is 2.");
         }
 
         if (epochs < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(epochs),
-                "Epochs must be at least 1. Recommended is 100.");
+                "Epochs must be at least 1. Recommended is 10000.");
         }
 
         if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
@@ -176,7 +200,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
         ValidateInput(X);
 
-        int n = X.Rows;
+        _followsPaper = true;
         _inputDim = X.Columns;
         _zDim = _latentDim + 2; // latent + euclidean distance + cosine similarity
 
@@ -187,9 +211,6 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
         // Initialize weights
         InitializeWeights();
-
-        // Initialize GMM parameters
-        InitializeGMM();
 
         // Train
         Train(normalizedData);
@@ -258,162 +279,169 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         return matrix;
     }
 
-    private void InitializeGMM()
-    {
-        // Equal mixture weights, means uniform in [-0.05, 0.05) (one seeded engine draw, seed taken from the
-        // detector's Random), identity covariances
-        var engine = Engine;
-        var uniform = engine.TensorUniform<T>(new[] { _numMixtures, _zDim }, 0.0, 1.0, _random.Next());
-        _phi = engine.Fill(_numMixtures, NumOps.FromDouble(1.0 / _numMixtures)).AsTensor();
-        _mu = engine.TensorMultiplyScalar(engine.TensorSubtractScalar(uniform, NumOps.FromDouble(0.5)), NumOps.FromDouble(0.1));
-        _sigma = engine.TensorTile(engine.Reshape(engine.TensorEye<T>(_zDim), new[] { 1, _zDim, _zDim }),
-            new[] { _numMixtures, 1, 1 });
-    }
-
     private void Train(Matrix<T> data)
     {
         int n = data.Rows;
-        int batchSize = Math.Min(64, n);
+        int batchSize = Math.Min(BatchSize, n);
         var values = AnomalyTensorOps.ToTensor(data);
+        var adam = new AdamUpdate<T>(12);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
-            var allZ = new List<Tensor<T>>();
-            var allGamma = new List<Tensor<T>>();
-
             for (int batch = 0; batch < n; batch += batchSize)
             {
-                int actualBatchSize = Math.Min(batchSize, n - batch);
-                var batchRows = new int[actualBatchSize];
-                Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
-
-                // Forward pass with caching; zc and gamma are stored for the GMM update
-                var forward = Forward(AnomalyTensorOps.SelectRows(values, batchRows));
-                allZ.Add(forward.Zc);
-                allGamma.Add(forward.Gamma);
-
-                TrainStep(forward, actualBatchSize);
-            }
-
-            // Update GMM parameters using all samples
-            if (allZ.Count > 0)
-            {
-                UpdateGMM(Engine.Concat(allZ, 0), Engine.Concat(allGamma, 0));
+                var batchRows = new int[Math.Min(batchSize, n - batch)];
+                Array.Copy(indices, batch, batchRows, 0, batchRows.Length);
+                TrainStep(AnomalyTensorOps.SelectRows(values, batchRows), adam);
             }
         }
+
+        // The mixture that scores is the one of all training rows (Section 3.3)
+        var fitted = Forward(values);
+        (_phi, _mu, _sigma) = EstimateMixture(fitted.Zc, fitted.Gamma);
     }
 
-    // Back-propagates the batch, summing per-sample gradients, then applies
-    // w = w - (learningRate / batch size) * clip(g, -5, 5) to every weight.
-    private void TrainStep(ForwardResult forward, int actualBatchSize)
+    // One Adam step on the paper's objective for a batch of N rows (Zong et al. 2018, Eq. 7):
+    // mean ||x - x'||^2 + 0.1 mean E(z) + 0.005 sum_kj 1 / sigma_kjj, with phi, mu and sigma of the batch (Eq. 5).
+    private void TrainStep(Tensor<T> x, AdamUpdate<T> adam)
     {
-        var encW1 = _encW1;
-        var encB1 = _encB1;
-        var encW2 = _encW2;
-        var encB2 = _encB2;
-        var decW1 = _decW1;
-        var decB1 = _decB1;
-        var decW2 = _decW2;
-        var decB2 = _decB2;
-        var estW1 = _estW1;
-        var estB1 = _estB1;
-        var estW2 = _estW2;
-        var estB2 = _estB2;
-
-        if (encW1 == null || encB1 == null || encW2 == null || encB2 == null ||
-            decW1 == null || decB1 == null || decW2 == null || decB2 == null ||
-            estW1 == null || estB1 == null || estW2 == null || estB2 == null)
-        {
-            throw new InvalidOperationException("Weights not initialized.");
-        }
-
         var engine = Engine;
+        int rows = x.Shape[0];
         var axis0 = new[] { 0 };
-        var encW2Tensor = Tensor<T>.FromMatrix(encW2);
-        var decW1Tensor = Tensor<T>.FromMatrix(decW1);
-        var decW2Tensor = Tensor<T>.FromMatrix(decW2);
-        var estW2Tensor = Tensor<T>.FromMatrix(estW2);
+        var axis1 = new[] { 1 };
+        Tensor<T> Scale(Tensor<T> values, double factor) => engine.TensorMultiplyScalar(values, NumOps.FromDouble(factor));
+        Tensor<T> Gradient(Tensor<T> input, Tensor<T> output) => engine.TensorMatMul(engine.TensorTranspose(input), output);
+        Tensor<T> Back(Tensor<T> output, Matrix<T> weights)
+            => engine.TensorMatMul(output, engine.TensorTranspose(Tensor<T>.FromMatrix(weights)));
 
-        // Reconstruction loss gradient: dL/dxRecon = 2 * (xRecon - x) / inputDim, back through the decoder
-        // (tanh hidden layer), the tanh latent layer and the encoder (tanh hidden layer)
-        var dXRecon = engine.TensorMultiplyScalar(engine.TensorSubtract(forward.XRecon, forward.X),
-            NumOps.FromDouble(2.0 / _inputDim));
-        var dDecW2 = engine.TensorMatMul(engine.TensorTranspose(forward.DecH), dXRecon);
-        var dDecB2 = engine.ReduceSum(dXRecon, axis0, false);
-        var dDecH = engine.TensorMultiply(engine.TensorMatMul(dXRecon, engine.TensorTranspose(decW2Tensor)),
-            TanhDerivative(forward.DecH));
-        var dDecW1 = engine.TensorMatMul(engine.TensorTranspose(forward.Z), dDecH);
-        var dDecB1 = engine.ReduceSum(dDecH, axis0, false);
-        var dZ = engine.TensorMultiply(engine.TensorMatMul(dDecH, engine.TensorTranspose(decW1Tensor)),
-            TanhDerivative(forward.Z));
-        var dEncW2 = engine.TensorMatMul(engine.TensorTranspose(forward.EncH), dZ);
-        var dEncB2 = engine.ReduceSum(dZ, axis0, false);
-        var dEncH = engine.TensorMultiply(engine.TensorMatMul(dZ, engine.TensorTranspose(encW2Tensor)),
-            TanhDerivative(forward.EncH));
-        var dEncW1 = engine.TensorMatMul(engine.TensorTranspose(forward.X), dEncH);
-        var dEncB1 = engine.ReduceSum(dEncH, axis0, false);
+        var kept = engine.TensorLessThan(
+            engine.TensorUniform<T>(new[] { rows, _hiddenDim }, 0.0, 1.0, _random.Next()), NumOps.FromDouble(KeepProbability));
+        var dropout = Scale(kept, 1 / KeepProbability);
+        var forward = Forward(x, dropout);
+        var (dZc, dGamma) = MixtureGradients(forward.Zc, forward.Gamma);
 
-        // Backprop through estimation network
-        // Compute energy-based gradient for end-to-end DAGMM training
-        var phi = _phi;
-        Tensor<T> dGamma;
-        if (phi != null && _mu != null && _sigma != null)
+        // Estimation network: softmax, dropout, tanh
+        var dLogits = engine.TensorMultiply(forward.Gamma, AnomalyTensorOps.SubtractColumn(dGamma,
+            engine.ReduceSum(engine.TensorMultiply(forward.Gamma, dGamma), axis1, false)));
+        var dEstH = engine.TensorMultiply(engine.TensorMultiply(Back(dLogits, _estW2!), dropout), TanhDerivative(forward.EstH));
+        dZc = engine.TensorAdd(dZc, Back(dEstH, _estW1!));
+
+        // zc = [code, ||x - x'|| / ||x||, cos(x, x')]
+        var dCode = engine.TensorSlice(dZc, new[] { 0, 0 }, new[] { rows, _latentDim });
+        var dDistance = engine.Reshape(engine.TensorSlice(dZc, new[] { 0, _latentDim }, new[] { rows, 1 }), new[] { rows });
+        var dCosine = engine.Reshape(engine.TensorSlice(dZc, new[] { 0, _latentDim + 1 }, new[] { rows, 1 }), new[] { rows });
+        T tiny = NumOps.FromDouble(1e-10);
+        Tensor<T> Norm(Tensor<T> values)
+            => engine.TensorClampMin(engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(values), axis1, false)), tiny);
+        var error = engine.TensorSubtract(forward.XRecon, x);
+        var normX = Norm(x);
+        var normRecon = Norm(forward.XRecon);
+        var norms = engine.TensorMultiply(normX, normRecon);
+        var cosine = engine.TensorDivide(engine.ReduceSum(engine.TensorMultiply(x, forward.XRecon), axis1, false), norms);
+        var dXRecon = engine.TensorAdd(Scale(error, 2.0 / rows),
+            AnomalyTensorOps.MultiplyColumn(error, engine.TensorDivide(dDistance, engine.TensorMultiply(Norm(error), normX))));
+        dXRecon = engine.TensorAdd(dXRecon, AnomalyTensorOps.MultiplyColumn(x, engine.TensorDivide(dCosine, norms)));
+        dXRecon = engine.TensorSubtract(dXRecon, AnomalyTensorOps.MultiplyColumn(forward.XRecon,
+            engine.TensorDivide(engine.TensorMultiply(dCosine, cosine), engine.TensorSquare(normRecon))));
+
+        // Decoder and encoder: one tanh layer each, linear code and output
+        var dDecH = engine.TensorMultiply(Back(dXRecon, _decW2!), TanhDerivative(forward.DecH));
+        dCode = engine.TensorAdd(dCode, Back(dDecH, _decW1!));
+        var dEncH = engine.TensorMultiply(Back(dCode, _encW2!), TanhDerivative(forward.EncH));
+
+        adam.NextStep();
+        int weight = 0;
+        void Update(ref Matrix<T>? weights, ref Vector<T>? bias, Tensor<T> input, Tensor<T> dOutput)
         {
-            // Soft responsibilities exp(l_k - max) / (sum + 1e-10) of the component log-likelihoods
-            // l_k = log N(zc | mu_k, sigma_k) + log(phi_k + 1e-10) under the current GMM parameters
-            int rows = forward.Zc.Shape[0];
-            var logPhi = engine.TensorLog(engine.TensorAddScalar(phi, NumOps.FromDouble(1e-10)));
-            var logLikelihood = engine.TensorAdd(ComponentLogDensities(forward.Zc),
-                AnomalyTensorOps.BroadcastRow(logPhi, rows));
-            var maxLogLik = engine.ReduceMax(logLikelihood, new[] { 1 }, false);
-            var expShifted = engine.TensorExp(AnomalyTensorOps.SubtractColumn(logLikelihood, maxLogLik));
-            var responsibilities = AnomalyTensorOps.DivideColumn(expShifted,
-                engine.TensorAddScalar(engine.ReduceSum(expShifted, new[] { 1 }, false), NumOps.FromDouble(1e-10)));
-
-            // Energy gradient: encourage gamma to match GMM responsibilities
-            // dGamma[k] = (gamma[k] - responsibility[k]) is the gradient to minimize KL divergence
-            // This provides end-to-end training signal from GMM to estimation network
-            // (energy weight 0.1 relative to reconstruction)
-            dGamma = engine.TensorMultiplyScalar(engine.TensorSubtract(forward.Gamma, responsibilities), NumOps.FromDouble(0.1));
-        }
-        else
-        {
-            // GMM not yet initialized, use uniform target as fallback
-            dGamma = engine.TensorMultiplyScalar(
-                engine.TensorSubtractScalar(forward.Gamma, NumOps.FromDouble(1.0 / _numMixtures)), NumOps.FromDouble(0.01));
+            weights = adam.Apply(weight++, Tensor<T>.FromMatrix(weights!), Gradient(input, dOutput), _learningRate).ToMatrix();
+            bias = adam.Apply(weight++, bias!.AsTensor(), engine.ReduceSum(dOutput, axis0, false), _learningRate).ToVector();
         }
 
-        var dEstW2 = engine.TensorMatMul(engine.TensorTranspose(forward.EstH), dGamma);
-        var dEstB2 = engine.ReduceSum(dGamma, axis0, false);
-        var dEstH = engine.TensorMultiply(engine.TensorMatMul(dGamma, engine.TensorTranspose(estW2Tensor)),
-            TanhDerivative(forward.EstH));
-        var dEstW1 = engine.TensorMatMul(engine.TensorTranspose(forward.Zc), dEstH);
-        var dEstB1 = engine.ReduceSum(dEstH, axis0, false);
-
-        // Apply weight updates with gradient clipping
-        T lr = NumOps.FromDouble(_learningRate * (1.0 / actualBatchSize));
-        _encW1 = ApplyGradients(Tensor<T>.FromMatrix(encW1), dEncW1, lr).ToMatrix();
-        _encB1 = ApplyGradients(encB1.AsTensor(), dEncB1, lr).ToVector();
-        _encW2 = ApplyGradients(encW2Tensor, dEncW2, lr).ToMatrix();
-        _encB2 = ApplyGradients(encB2.AsTensor(), dEncB2, lr).ToVector();
-        _decW1 = ApplyGradients(decW1Tensor, dDecW1, lr).ToMatrix();
-        _decB1 = ApplyGradients(decB1.AsTensor(), dDecB1, lr).ToVector();
-        _decW2 = ApplyGradients(decW2Tensor, dDecW2, lr).ToMatrix();
-        _decB2 = ApplyGradients(decB2.AsTensor(), dDecB2, lr).ToVector();
-        _estW1 = ApplyGradients(Tensor<T>.FromMatrix(estW1), dEstW1, lr).ToMatrix();
-        _estB1 = ApplyGradients(estB1.AsTensor(), dEstB1, lr).ToVector();
-        _estW2 = ApplyGradients(estW2Tensor, dEstW2, lr).ToMatrix();
-        _estB2 = ApplyGradients(estB2.AsTensor(), dEstB2, lr).ToVector();
+        Update(ref _encW1, ref _encB1, x, dEncH);
+        Update(ref _encW2, ref _encB2, forward.EncH, dCode);
+        Update(ref _decW1, ref _decB1, forward.Z, dDecH);
+        Update(ref _decW2, ref _decB2, forward.DecH, dXRecon);
+        Update(ref _estW1, ref _estB1, forward.Zc, dEstH);
+        Update(ref _estW2, ref _estB2, engine.TensorMultiply(forward.EstH, dropout), dLogits);
     }
 
-    // weights - lr * clip(gradients, -5, 5)
-    private Tensor<T> ApplyGradients(Tensor<T> weights, Tensor<T> gradients, T lr)
+    // Gradients of 0.1 mean E(z) + 0.005 sum_kj 1 / sigma_kjj by zc and gamma, where E(z) = -log sum_k phi_k N(z | mu_k, sigma_k)
+    // and phi, mu and sigma are themselves functions of zc and gamma. With r the responsibilities, d = z - mu_k,
+    // w = sigma_k^-1 d and S_k = sum_i gamma_ik: dE/dphi_k = -r / phi_k, dE/dmu_k = -r w, dE/dz = r w,
+    // dE/dsigma_k = r (sigma_k^-1 - w w^T) / 2, dmu_k/dgamma_ik = d / S_k, dsigma_k/dgamma_ik = (d d^T - sigma_k) / S_k.
+    internal static (Tensor<T> ByZc, Tensor<T> ByGamma) MixtureGradients(Tensor<T> zc, Tensor<T> gamma)
     {
-        var engine = Engine;
-        T clipValue = NumOps.FromDouble(5.0);
-        var clipped = engine.TensorClamp(gradients, NumOps.Negate(clipValue), clipValue);
-        return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(clipped, lr));
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int rows = zc.Shape[0], width = zc.Shape[1], components = gamma.Shape[1];
+        var axis0 = new[] { 0 };
+        var axis1 = new[] { 1 };
+        Tensor<T> Scale(Tensor<T> values, double factor) => engine.TensorMultiplyScalar(values, ops.FromDouble(factor));
+        Tensor<T> Column(Tensor<T> values, int k)
+            => engine.Reshape(engine.TensorSlice(values, new[] { 0, k }, new[] { rows, 1 }), new[] { rows });
+        double Sum(Tensor<T> values) => ops.ToDouble(engine.TensorSum(values));
+
+        var (phi, mu, sigma) = EstimateMixture(zc, gamma);
+        var identity = engine.TensorEye<T>(width);
+        var diffs = new Tensor<T>[components];
+        var solved = new Tensor<T>[components];
+        var inverses = new Tensor<T>[components];
+        var covariances = new Tensor<T>[components];
+        var logs = new Tensor<T>[components];
+        for (int k = 0; k < components; k++)
+        {
+            covariances[k] = engine.Reshape(engine.TensorSlice(sigma, new[] { k, 0, 0 }, new[] { 1, width, width }), new[] { width, width });
+            diffs[k] = AnomalyTensorOps.SubtractRow(zc,
+                engine.Reshape(engine.TensorSlice(mu, new[] { k, 0 }, new[] { 1, width }), new[] { width }));
+            var (factor, info) = LinalgDispatch<T>.CholeskyEx(covariances[k]);
+            if (info.ToArray()[0] != 0)
+            {
+                throw new InvalidOperationException("DAGMM training diverged: a mixture covariance is not positive definite. Use a smaller learning rate.");
+            }
+
+            var inverseFactor = LinalgDispatch<T>.SolveTriangular(factor, identity, false);
+            inverses[k] = engine.TensorMatMul(engine.TensorTranspose(inverseFactor), inverseFactor);
+            solved[k] = engine.TensorMatMul(diffs[k], inverses[k]);
+            double logDeterminant = 2 * Sum(engine.TensorLog(LinalgDispatch<T>.Diagonal(factor)));
+            var distance = engine.ReduceSum(engine.TensorMultiply(solved[k], diffs[k]), axis1, false);
+            logs[k] = engine.Reshape(engine.TensorAddScalar(Scale(distance, -0.5), ops.FromDouble(-0.5 * logDeterminant)), new[] { rows, 1 });
+        }
+
+        var logWeights = engine.TensorLog(engine.TensorMax(phi, ops.FromDouble(1e-30)));
+        var responsibilities = engine.TensorSoftmax(
+            engine.TensorAdd(engine.Concat(logs, 1), AnomalyTensorOps.BroadcastRow(logWeights, rows)), 1);
+        var byZc = Tensor<T>.CreateZeros(new[] { rows, width });
+        var byGamma = new Tensor<T>[components];
+        double scale = EnergyWeight / rows;
+        for (int k = 0; k < components; k++)
+        {
+            var r = Column(responsibilities, k);
+            double total = Sum(r);
+            var share = Column(gamma, k);
+            double size = Math.Max(Sum(share), 1e-10);
+            var weighted = AnomalyTensorOps.MultiplyColumn(solved[k], r);
+            var byMu = Scale(engine.ReduceSum(weighted, axis0, false), -scale);
+            var bySigma = engine.TensorSubtract(Scale(inverses[k], 0.5 * scale * total),
+                Scale(engine.TensorMatMul(engine.TensorTranspose(weighted), solved[k]), 0.5 * scale));
+            var diagonal = LinalgDispatch<T>.Diagonal(covariances[k]);
+            bySigma = engine.TensorSubtract(bySigma, AnomalyTensorOps.MultiplyRow(identity,
+                Scale(engine.TensorReciprocal(engine.TensorSquare(diagonal)), CovarianceWeight)));
+
+            var diffBySigma = engine.TensorMatMul(diffs[k], bySigma);
+            var spread = engine.TensorSubtract(covariances[k], Scale(identity, CovarianceJitter));
+            double constant = -scale * total / size - Sum(engine.TensorMultiply(bySigma, spread)) / size;
+            var projected = engine.Reshape(engine.TensorMatMul(diffs[k], engine.Reshape(byMu, new[] { width, 1 })), new[] { rows });
+            var quadratic = engine.ReduceSum(engine.TensorMultiply(diffBySigma, diffs[k]), axis1, false);
+            byGamma[k] = engine.Reshape(engine.TensorAddScalar(
+                Scale(engine.TensorAdd(projected, quadratic), 1 / size), ops.FromDouble(constant)), new[] { rows, 1 });
+
+            var throughMixture = engine.TensorAdd(AnomalyTensorOps.BroadcastRow(byMu, rows), Scale(diffBySigma, 2));
+            byZc = engine.TensorAdd(byZc, engine.TensorAdd(Scale(weighted, scale),
+                AnomalyTensorOps.MultiplyColumn(throughMixture, Scale(share, 1 / size))));
+        }
+
+        return (byZc, engine.Concat(byGamma, 1));
     }
 
     // Tanh derivative from the activation: 1 - h^2.
@@ -438,11 +466,11 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         public required Tensor<T> Gamma { get; init; }
     }
 
-    // Batched forward pass. Encoder: encH = tanh(x encW1 + encB1), z = tanh(encH encW2 + encB2). Decoder:
-    // decH = tanh(z decW1 + decB1), xRecon = decH decW2 + decB2 (no activation). zc = [z, ||x - xRecon||,
+    // Batched forward pass. Encoder: encH = tanh(x encW1 + encB1), z = encH encW2 + encB2. Decoder:
+    // decH = tanh(z decW1 + decB1), xRecon = decH decW2 + decB2 (no activation). zc = [z, ||x - xRecon|| / ||x||,
     // cos(x, xRecon)] (cosine 0 unless both norms exceed 1e-10). Estimation: estH = tanh(zc estW1 + estB1),
-    // gamma = softmax(estH estW2 + estB2).
-    private ForwardResult Forward(Tensor<T> x)
+    // gamma = softmax(dropout(estH) estW2 + estB2). Files of version 0 have z = tanh(...) and the distance not divided by ||x||.
+    private ForwardResult Forward(Tensor<T> x, Tensor<T>? dropout = null)
     {
         var encW1 = _encW1;
         var encB1 = _encB1;
@@ -468,7 +496,8 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         int rows = x.Shape[0];
         var axis1 = new[] { 1 };
         var encH = engine.Tanh(Affine(x, encW1, encB1));
-        var z = engine.Tanh(Affine(encH, encW2, encB2));
+        var z = Affine(encH, encW2, encB2);
+        if (!_followsPaper) z = engine.Tanh(z);
         var decH = engine.Tanh(Affine(z, decW1, decB1));
         var xRecon = Affine(decH, decW2, decB2);
 
@@ -478,6 +507,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         var normX = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(x), axis1, false));
         var normRecon = engine.TensorSqrt(engine.ReduceSum(engine.TensorSquare(xRecon), axis1, false));
         T epsNorm = NumOps.FromDouble(1e-10);
+        if (_followsPaper) eucDist = engine.TensorDivide(eucDist, engine.TensorClampMin(normX, epsNorm));
         var valid = engine.TensorMultiply(engine.TensorGreaterThan(normX, epsNorm), engine.TensorGreaterThan(normRecon, epsNorm));
         var ones = Tensor<T>.CreateOnes(new[] { rows });
         var cosSim = engine.TensorWhere(valid,
@@ -491,7 +521,8 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         }, 1);
 
         var estH = engine.Tanh(Affine(zc, estW1, estB1));
-        var gamma = engine.TensorSoftmax(Affine(estH, estW2, estB2), 1);
+        var gamma = engine.TensorSoftmax(
+            Affine(dropout is null ? estH : engine.TensorMultiply(estH, dropout), estW2, estB2), 1);
 
         return new ForwardResult
         {
@@ -506,29 +537,21 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         };
     }
 
-    // GMM update from the epoch's zc rows and memberships: phi_k = mean gamma_k; mu_k = sum gamma_k zc / sum gamma_k
-    // (0 when sum gamma_k is 0); sigma_k = sum gamma_k (zc - mu_k)(zc - mu_k)^T / sum gamma_k (identity when sum
-    // gamma_k is 0), with the diagonal floored at 1e-6 for numerical stability.
-    private void UpdateGMM(Tensor<T> allZ, Tensor<T> allGamma)
+    // phi_k = mean gamma_k, mu_k = sum gamma_k zc / sum gamma_k, sigma_k = sum gamma_k (zc - mu_k)(zc - mu_k)^T / sum gamma_k
+    // (Zong et al. 2018, Eq. 5), plus the jitter on the diagonal; a component without members gets mean 0 and the identity.
+    private static (Tensor<T> Phi, Tensor<T> Mu, Tensor<T> Sigma) EstimateMixture(Tensor<T> allZ, Tensor<T> allGamma)
     {
-        if (_phi == null || _mu == null || _sigma == null)
-        {
-            throw new InvalidOperationException("GMM parameters not initialized.");
-        }
-
-        var engine = Engine;
-        int n = allZ.Shape[0];
-        int k = _numMixtures;
-        int d = _zDim;
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int n = allZ.Shape[0], d = allZ.Shape[1], k = allGamma.Shape[1];
 
         var sumGamma = engine.ReduceSum(allGamma, new[] { 0 }, false);
-        _phi = engine.TensorDivideScalar(sumGamma, NumOps.FromDouble(n));
+        var phi = engine.TensorDivideScalar(sumGamma, ops.FromDouble(n));
 
-        var positive = engine.TensorGreaterThan(sumGamma, NumOps.Zero);
+        var positive = engine.TensorGreaterThan(sumGamma, ops.Zero);
         var safeSum = engine.TensorWhere(positive, sumGamma, Tensor<T>.CreateOnes(new[] { k }));
         var weighted = AnomalyTensorOps.DivideColumn(engine.TensorMatMul(engine.TensorTranspose(allGamma), allZ), safeSum);
         var mu = engine.TensorWhere(AnomalyTensorOps.BroadcastColumn(positive, d), weighted, Tensor<T>.CreateZeros(new[] { k, d }));
-        _mu = mu;
 
         // diffs[c, i, :] = zc_i - mu_c; covariance = (gamma-weighted diffs)^T diffs / sum gamma
         var diffs = engine.TensorSubtract(
@@ -543,11 +566,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         covariance = engine.TensorWhere(
             engine.TensorBroadcastTo(engine.Reshape(positive, new[] { k, 1, 1 }), new[] { k, d, d }), covariance, identity);
 
-        // Add regularization to diagonal for numerical stability: diag = max(1e-6, diag)
-        var diagonal = LinalgDispatch<T>.Diagonal(covariance);
-        var raised = engine.TensorSubtract(engine.TensorClampMin(diagonal, NumOps.FromDouble(1e-6)), diagonal);
-        _sigma = engine.TensorAdd(covariance, engine.TensorMultiply(identity,
-            engine.TensorBroadcastTo(engine.Reshape(raised, new[] { k, 1, d }), new[] { k, d, d })));
+        return (phi, mu, engine.TensorAdd(covariance, engine.TensorMultiplyScalar(identity, ops.FromDouble(CovarianceJitter))));
     }
 
     // log N(zc_i | mu_k, sigma_k) for every row and component ([rows, numMixtures]): log|sigma| and the
@@ -632,16 +651,18 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted. Normalization parameters missing.");
         }
 
-        // Energy (anomaly score) of the normalized rows: -log(sum_k phi_k N(zc | mu_k, sigma_k) + 1e-10)
+        // Energy (anomaly score) of the normalized rows: -log(sum_k phi_k N(zc | mu_k, sigma_k)) (Zong et al. 2018, Eq. 6)
         var phi = _phi ?? throw new InvalidOperationException("GMM parameters not initialized.");
         var engine = Engine;
         var normalized = AnomalyTensorOps.DivideRow(
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), dataMeans.AsTensor()), dataStds.AsTensor());
-        // computed in log space: -logsumexp(log phi_k + log N_k, log 1e-10), so no density overflows T
         var forward = Forward(normalized);
         int rows = X.Rows;
         var weighted = engine.TensorAdd(ComponentLogDensities(forward.Zc),
             AnomalyTensorOps.BroadcastRow(engine.TensorLog(phi), rows));
+        if (_followsPaper) return engine.TensorNegate(engine.TensorLogSumExp(weighted, 1, false)).ToVector();
+
+        // Files of version 0 add 1e-10 to the density
         var floor = Tensor<T>.CreateDefault(new[] { rows, 1 }, NumOps.FromDouble(Math.Log(1e-10)));
         var logTotal = engine.TensorLogSumExp(engine.Concat(new[] { weighted, floor }, 1), 1, false);
         return engine.TensorNegate(logTotal).ToVector();
