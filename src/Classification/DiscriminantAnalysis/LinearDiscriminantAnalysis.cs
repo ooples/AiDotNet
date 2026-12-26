@@ -145,6 +145,19 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     /// </summary>
 
     /// <summary>
+    /// True for a model from a file saved when the covariance was divided by n minus the number of classes and always inverted directly. It keeps
+    /// that rule when it is trained again.
+    /// </summary>
+    private bool _keepsEarlierCovariance;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("LinearDiscriminantAnalysis._keepsEarlierCovariance", () => _keepsEarlierCovariance = true);
+    }
+
+    /// <summary>
     /// Trains the LDA classifier on the provided data.
     /// </summary>
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -176,7 +189,7 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
 
         // Without regularization: scikit-learn's default solver, which answers with constant and collinear columns too.
         // With no more rows than classes the rows have no spread, and the tiny ridge of the pooled covariance decides.
-        var within = Options.RegularizationParam > 0 || x.Rows <= NumClasses ? null : WithinClasses(x, y);
+        var within = _keepsEarlierCovariance || Options.RegularizationParam > 0 || x.Rows <= NumClasses ? null : WithinClasses(x, y);
         _covarianceInverse = within is { Rank: > 0 }
             ? new Tensor<double>(within.Inverse(), new[] { NumFeatures, NumFeatures }).Cast<T>().ToMatrix()
             : ComputeInverse(_pooledCovariance);
@@ -264,7 +277,8 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         bool insufficientSamples = totalCount <= NumClasses;
         // (the deviations are scaled by 1 / sqrt(denominator) before the products, so the sums only
         // overflow Half when the covariance itself does)
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, totalCount))));
+        int divisor = _keepsEarlierCovariance ? totalCount - NumClasses : totalCount;
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, divisor))));
         var covariance = engine.TensorMatMul(engine.TensorTranspose(scaled), scaled);
 
         // Add automatic regularization when samples are insufficient to ensure positive definiteness
