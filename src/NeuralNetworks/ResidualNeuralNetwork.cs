@@ -225,6 +225,8 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    private protected override bool PromotesSinglePictures => Architecture.InputType == InputType.ThreeDimensional;
+
     /// <summary>
     /// Makes a prediction using the Residual Neural Network.
     /// </summary>
@@ -260,16 +262,16 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
 
         // CPU path: perform forward pass through all layers sequentially (wrapped in the #1622
         // verify-then-trust compiled gate; no-op unless acceleration is engaged).
-        return Accelerate(input, () =>
+        return ForwardPictures(input, pictures => Accelerate(pictures, () =>
         {
-            var current = input;
+            var current = pictures;
             foreach (var layer in Layers)
             {
                 current = layer.Forward(current);
             }
 
             return current;
-        });
+        }));
     }
 
     /// <summary>

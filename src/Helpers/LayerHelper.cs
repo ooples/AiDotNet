@@ -1334,11 +1334,10 @@ public static partial class LayerHelper<T>
     private static IEnumerable<ILayer<T>> CreateDefaultResNet2DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
     {
         // For 2D input [height, width], treat as single-channel image [1, height, width]
-        int inputDepth = 1;
         int inputHeight = inputShape[0];
         int inputWidth = inputShape[1];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputDepth, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize))
         {
             yield return layer;
         }
@@ -1349,158 +1348,65 @@ public static partial class LayerHelper<T>
     /// </summary>
     private static IEnumerable<ILayer<T>> CreateDefaultResNet3DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
     {
-        int inputDepth = inputShape[0];
         int inputHeight = inputShape[1];
         int inputWidth = inputShape[2];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputDepth, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize))
         {
             yield return layer;
         }
     }
 
     /// <summary>
-    /// Creates convolutional ResNet layers for 2D/3D image-like input.
+    /// Creates the convolutional ResNet of He et al. 2016 for pictures: a first convolution, <paramref name="stageCount"/>
+    /// stages of <paramref name="blocksPerStage"/> basic blocks (two 3x3 convolutions, each with batch normalization, and
+    /// a shortcut around them), global average pooling and one dense layer.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputDepth, int inputHeight, int inputWidth, int blockCount, int blockSize)
+    /// <remarks>
+    /// Every stage after the first halves the picture and doubles the channels, with a 1x1 convolution on the shortcut
+    /// (Sec. 3.3, option B). The start follows the paper's two designs: for ImageNet a 7x7 convolution of stride 2 with 64
+    /// channels and a 3x3 max pooling of stride 2 (Table 1), and for CIFAR's 32x32 pictures a single 3x3 convolution with 16
+    /// channels (Sec. 4.2). The paper has nothing between those sizes; pictures with a side under 64 take the second.
+    /// </remarks>
+    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputHeight, int inputWidth, int stageCount, int blocksPerStage)
     {
-        int ConvolutionOutputSize(int inputSize, int kernelSize, int stride, int padding)
-        {
-            if (inputSize + 2 * padding < kernelSize)
-                throw new ArgumentException("Input dimensions with padding must be at least kernel size.");
+        const int smallPicture = 64;
+        const int widestStage = 512;
+        bool small = Math.Min(inputHeight, inputWidth) < smallPicture;
+        int channels = small ? 16 : 64;
 
-            return (inputSize - kernelSize + 2 * padding) / stride + 1;
-        }
-
-        int PoolingOutputSize(int inputSize, int poolSize, int stride)
-        {
-            return (inputSize - poolSize) / stride + 1;
-        }
-
-        const int initialKernelSize = 7;
-        const int initialStride = 2;
-        const int initialPadding = 3;
-
-        int convOutputHeight = ConvolutionOutputSize(inputHeight, initialKernelSize, initialStride, initialPadding);
-        int convOutputWidth = ConvolutionOutputSize(inputWidth, initialKernelSize, initialStride, initialPadding);
-
-        const int initialPoolSize = 3;
-        const int initialPoolStride = 2;
-
-        int pooledHeight = PoolingOutputSize(convOutputHeight, initialPoolSize, initialPoolStride);
-        int pooledWidth = PoolingOutputSize(convOutputWidth, initialPoolSize, initialPoolStride);
-        // Initial convolutional layer
         yield return new ConvolutionalLayer<T>(
-            outputDepth: 64,
-            kernelSize: initialKernelSize,
-            stride: initialStride,
-            padding: initialPadding,
-            activationFunction: new ReLUActivation<T>()
-        );
+            outputDepth: channels,
+            kernelSize: small ? 3 : 7,
+            stride: small ? 1 : 2,
+            padding: small ? 1 : 3,
+            activationFunction: new IdentityActivation<T>());
+        yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
+        if (!small)
+            yield return new MaxPoolingLayer<T>(poolSize: 3, stride: 2, padding: 1);
 
-        yield return new MaxPoolingLayer<T>(
-            poolSize: initialPoolSize,
-            stride: initialPoolStride
-        );
-
-        // Residual blocks
-        int currentDepth = 64;
-        int currentHeight = pooledHeight;
-        int currentWidth = pooledWidth;
-
-        for (int i = 0; i < blockCount; i++)
+        for (int stage = 0; stage < stageCount; stage++)
         {
-            int outputDepth = currentDepth * 2;
-            for (int j = 0; j < blockSize; j++)
-            {
-                foreach (var layer in CreateResidualBlock(currentDepth, outputDepth, currentHeight, currentWidth, j == 0))
-                {
-                    yield return layer;
-                }
-                currentDepth = outputDepth;
-            }
-            if (i < blockCount - 1)
-            {
-                int nextHeight = PoolingOutputSize(currentHeight, 2, 2);
-                int nextWidth = PoolingOutputSize(currentWidth, 2, 2);
-
-                yield return new MaxPoolingLayer<T>(
-                    poolSize: 2,
-                    stride: 2
-                );
-                currentHeight = nextHeight;
-                currentWidth = nextWidth;
-            }
+            if (stage > 0) channels = Math.Min(channels * 2, widestStage);
+            for (int block = 0; block < blocksPerStage; block++)
+                yield return new BasicBlock<T>(channels, stride: stage > 0 && block == 0 ? 2 : 1, zeroInitResidual: false);
         }
 
-        // Global average pooling
         yield return new GlobalPoolingLayer<T>(
             poolingType: PoolingType.Average,
             activationFunction: new IdentityActivation<T>()
         );
+        yield return new FlattenLayer<T>();
 
-        // Final dense layer
-        yield return new DenseLayer<T>(architecture.OutputSize, new SoftmaxActivation<T>() as IActivationFunction<T>);
-    }
-
-    /// <summary>
-    /// Creates a residual block for ResNet-style architectures.
-    /// </summary>
-    /// <param name="inputDepth">The number of input channels.</param>
-    /// <param name="outputDepth">The number of output channels.</param>
-    /// <param name="height">The height of the input feature map.</param>
-    /// <param name="width">The width of the input feature map.</param>
-    /// <param name="isFirstInBlock">Whether this is the first residual block in a series.</param>
-    /// <returns>A collection of layers that form a residual block.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A residual block is a special structure in neural networks that allows information to 
-    /// "skip" over some layers. This helps solve the "vanishing gradient problem" in deep networks, making 
-    /// them easier to train. Think of it like a highway bypass that lets some traffic go directly from 
-    /// point A to point C without going through point B.
-    /// </para>
-    /// </remarks>
-    private static IEnumerable<ILayer<T>> CreateResidualBlock(int inputDepth, int outputDepth, int height, int width, bool isFirstInBlock)
-    {
-        // Create the skip connection with the appropriate inner layer
-        ILayer<T>? innerLayer = null;
-        if (isFirstInBlock && inputDepth != outputDepth)
+        // The output has the form the task's default loss reads.
+        IActivationFunction<T> output = NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType) switch
         {
-            innerLayer = new ConvolutionalLayer<T>(
-                outputDepth: outputDepth,
-                kernelSize: 1,
-                stride: 1,
-                padding: 0,
-                activationFunction: new IdentityActivation<T>()
-            );
-        }
-
-        yield return new ResidualLayer<T>(
-             innerLayer: innerLayer,
-             activationFunction: new IdentityActivation<T>()
-         );
-
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: outputDepth,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new ReLUActivation<T>()
-        );
-
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: outputDepth,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new ReLUActivation<T>()
-        );
-
-        // Use IdentityActivation for the AddLayer
-        yield return new AddLayer<T>([[outputDepth, height, width]], new IdentityActivation<T>() as IActivationFunction<T>);
-
-        // Keep ReLU activation after addition
-        yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
+            CategoricalCrossEntropyLoss<T> => new SoftmaxActivation<T>(),
+            BinaryCrossEntropyLoss<T> or DiceLoss<T> => new SigmoidActivation<T>(),
+            _ => new IdentityActivation<T>(),
+        };
+        yield return new DenseLayer<T>(architecture.OutputSize, output);
     }
 
     /// <summary>
