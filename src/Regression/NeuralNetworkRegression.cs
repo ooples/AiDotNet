@@ -93,8 +93,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     private Random? _initializationRandom;
 
     /// <summary>
-    /// Whether the weights come from a fit or a file. Training then starts a new network, as scikit-learn's MLPRegressor
-    /// does with warm_start=False.
+    /// Whether the weights come from a fit or a file.
     /// </summary>
     [AiDotNet.Attributes.Scratch]
     private bool _hasFittedWeights;
@@ -254,6 +253,9 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// to make the training more efficient. Before each epoch, the data is shuffled (like shuffling flashcards)
     /// to help the network learn better patterns rather than memorizing the order of examples.
     /// </para>
+    /// <para>
+    /// Calling Train again continues from the trained weights. Create a new model to start over.
+    /// </para>
     /// </remarks>
     public override void Train(Matrix<T> X, Vector<T> y)
     {
@@ -269,19 +271,25 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         // coefficients rather than silently changing behaviour on load.
         _useOLS = false;
 
-        // A new fit starts from the seed's own weights, batch order and moments, whatever was trained before it.
-        bool resize = _options.LayerSizes.Count > 0 && _options.LayerSizes[0] != X.Columns;
-        if (resize) _options.LayerSizes[0] = X.Columns;
-        if (resize || _hasFittedWeights)
+        // Training goes on from the weights a fit or a file left, because AiModelResult.FineTune and Adapt call Train again
+        // and again. The batch order and the optimizer's moments start over at every call, as in scikit-learn's MLPRegressor
+        // with warm_start=True, so a model, its copy and its loaded file learn the same from the same rows.
+        if (_hasFittedWeights)
         {
+            _optimizer.Reset();
+            _shuffleRandom = null;
+        }
+
+        // Auto-adjust first layer to match input dimensions if needed
+        if (_options.LayerSizes.Count > 0 && _options.LayerSizes[0] != X.Columns)
+        {
+            _options.LayerSizes[0] = X.Columns;
             _weights.Clear();
             _biases.Clear();
-            _initializationRandom = null;
+            if (_hasFittedWeights) _initializationRandom = null;
             InitializeNetwork();
         }
 
-        if (_hasFittedWeights) _optimizer.Reset();
-        _shuffleRandom = null;
         _hasFittedWeights = true;
 
         // Standardize the targets so they sit in the range a freshly initialized network can reach.

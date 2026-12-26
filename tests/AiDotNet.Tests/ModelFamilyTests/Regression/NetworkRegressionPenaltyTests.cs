@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -84,5 +85,44 @@ public class NetworkRegressionPenaltyTests
         double small = Shrink(0.4);
         Assert.InRange(small, 0.5, 0.7);
         Assert.Equal(2.0 * small, Shrink(0.8), 2);
+    }
+    /// <summary>
+    /// AiModelResult.FineTune and Adapt call Train again and again, so a second call must go on from the trained weights
+    /// instead of starting a new network.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task TrainingAgain_GoesOnFromTheTrainedWeights(bool perceptron)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var x = new Matrix<double>(32, 1);
+        var y = new Vector<double>(32);
+        for (int i = 0; i < 32; i++)
+        {
+            x[i, 0] = (i - 15.5) / 10.0;
+            y[i] = 3.0 * x[i, 0] + 5.0;
+        }
+
+        IFullModel<double, Matrix<double>, Vector<double>> model = perceptron
+            ? new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { 1, 1 }, MaxEpochs = 5, BatchSize = 32, LearningRate = 0.01, Tolerance = 0.0, Seed = 1,
+            })
+            : new NeuralNetworkRegression<double>(new NeuralNetworkRegressionOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { 1, 1 }, Epochs = 5, BatchSize = 32, LearningRate = 0.01, Seed = 1,
+            });
+
+        double Error()
+        {
+            var predicted = model.Predict(x);
+            return Enumerable.Range(0, 32).Average(i => Math.Pow(predicted[i] - y[i], 2));
+        }
+
+        model.Train(x, y);
+        double once = Error();
+        for (int call = 0; call < 100; call++) model.Train(x, y);
+        Assert.True(Error() < 0.1 * once, $"mean squared error {once} after one call, {Error()} after 101");
     }
 }
