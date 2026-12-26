@@ -238,7 +238,8 @@ public partial class Moondream<T> : VisionLanguageModelBase<T>, IInstructionTune
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Moondream";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

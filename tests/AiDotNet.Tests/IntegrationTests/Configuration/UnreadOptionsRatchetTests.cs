@@ -3,9 +3,26 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.Finance.Trading.Agents;
+using AiDotNet.Interfaces;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.PhysicsInformed.Interfaces;
+using AiDotNet.PhysicsInformed.Options;
+using AiDotNet.PhysicsInformed.PDEs;
+using AiDotNet.PhysicsInformed.PINNs;
+using AiDotNet.PhysicsInformed.ScientificML;
+using AiDotNet.Tests.Helpers;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.Generative;
+using AiDotNet.VisionLanguage.InstructionTuned;
 using Xunit;
 using Xunit.Abstractions;
+using static AiDotNet.Tests.UnitTests.Finance.FinancialAgentTestKit;
 
 namespace AiDotNet.Tests.IntegrationTests.Configuration;
 
@@ -294,18 +311,15 @@ public class UnreadOptionsRatchetTests
     /// out of <c>Train</c>, present unlabelled stimuli, pair each layer's spike train with its
     /// predecessor's and apply the existing rule. What is NOT straightforward is where to write
     /// the result. The supervised path addresses a layer's weights as
-    /// <c>post * preSize + pre</c> into the flat vector from <c>GetParameters</c>, but a
-    /// <c>SpikingLayer</c> stores its weights as [inputs, outputs], follows them with the bias, and
+    /// <c>pre * postSize + post</c> into the flat vector from <c>GetParameters</c>. A
+    /// <c>SpikingLayer</c> stores its weights in that order, but follows them with the bias, and
     /// ends the vector with the neurons' state (membrane potential, refractory countdown and spikes),
-    /// so running a simulation moves the vector with no weight update applied at all. A plain flat
-    /// index would write STDP deltas to the wrong synapses -- silently, and in a direction nothing
-    /// would report.
+    /// so running a simulation moves the vector with no weight update applied at all.
     /// </para>
     /// <para>
     /// The unblock is therefore not the rule but the addressing: <c>SpikingLayer</c> needs to
     /// expose which span of its parameter vector is synaptic weight (or accept a weight delta
-    /// directly), and the supervised path's own indexing should be checked against that answer at
-    /// the same time, since it makes the identical assumption.
+    /// directly).
     /// </para>
     /// <para>
     /// Wired: <c>AudioVisualEventLocalization.LearningRate</c> and
@@ -864,5 +878,588 @@ public class UnreadOptionsRatchetTests
     {
         int tick = typeName.IndexOf('`');
         return tick < 0 ? typeName : typeName.Substring(0, tick);
+    }
+}
+
+/// <summary>
+/// The architecture type in a vision-language model's metadata: what the model builds itself when it uses its own layers,
+/// and the configured option when the caller supplies the layers or an ONNX graph.
+/// </summary>
+public sealed class ReportedArchitectureTypeTests
+{
+    /// <summary>One model for every type that the models write themselves.</summary>
+    public static IEnumerable<object[]> Models() => new[]
+    {
+        new object[] { typeof(BLIP3<double>), nameof(GenerativeArchitectureType.QFormerBridge) },
+        new object[] { typeof(CoCa<double>), nameof(GenerativeArchitectureType.EncoderDecoder) },
+        new object[] { typeof(Emu2<double>), nameof(GenerativeArchitectureType.UnifiedGeneration) },
+        new object[] { typeof(KOSMOS1<double>), nameof(GenerativeArchitectureType.CausalMultimodal) },
+        new object[] { typeof(Qwen3VL<double>), nameof(InstructionTunedArchitectureType.CrossAttentionResampler) },
+        new object[] { typeof(Fuyu<double>), nameof(InstructionTunedArchitectureType.DirectPatch) },
+        new object[] { typeof(AquilaVL<double>), nameof(InstructionTunedArchitectureType.MLPProjection) },
+        new object[] { typeof(MiniGPT4<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MPLUGOwl3<double>), nameof(InstructionTunedArchitectureType.VisualAbstractor) },
+        new object[] { typeof(CogVLM<double>), nameof(InstructionTunedArchitectureType.VisualExpert) },
+    };
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void BuiltInLayers_ReportWhatIsBuilt(Type model, string builtIn)
+    {
+        Assert.Equal(builtIn, Reported(model, NewOptions(model)));
+
+        var options = NewOptions(model);
+        Configure(options, builtIn);
+        Assert.Equal(builtIn, Reported(model, options));
+    }
+
+    /// <summary>KOSMOS-1 refuses layers from the caller.</summary>
+    public static IEnumerable<object[]> ModelsThatTakeLayers() => Models().Where(row => (Type)row[0] != typeof(KOSMOS1<double>));
+
+    [Theory]
+    [MemberData(nameof(ModelsThatTakeLayers))]
+    public void CallerLayers_ReportTheConfiguredType(Type model, string builtIn)
+    {
+        Assert.Equal(builtIn, Reported(model, NewOptions(model), layers: OwnLayers()));
+
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, layers: OwnLayers()));
+    }
+
+    /// <summary>The models that read a three-stream architecture, whose layers are not in <c>Architecture.Layers</c>.</summary>
+    public static IEnumerable<object[]> ModelsThatTakeThreeStreams() => new[]
+    {
+        new object[] { typeof(BLIP3<double>), nameof(GenerativeArchitectureType.QFormerBridge) },
+        new object[] { typeof(Emu2<double>), nameof(GenerativeArchitectureType.UnifiedGeneration) },
+        new object[] { typeof(MiniGPT4<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MiniGPTv2<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MPLUGOwl3<double>), nameof(InstructionTunedArchitectureType.VisualAbstractor) },
+        new object[] { typeof(Qwen3VL<double>), nameof(InstructionTunedArchitectureType.CrossAttentionResampler) },
+    };
+
+    [Theory]
+    [MemberData(nameof(ModelsThatTakeThreeStreams))]
+    public void CallerStreams_ReportTheConfiguredType(Type model, string builtIn)
+    {
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, streams: true));
+    }
+
+    /// <summary>CoCa does not read the streams: it builds its own layers beside them.</summary>
+    [Fact]
+    public void StreamsTheModelDoesNotRead_LeaveTheBuiltInType()
+    {
+        var options = NewOptions(typeof(CoCa<double>));
+        string builtIn = nameof(GenerativeArchitectureType.EncoderDecoder);
+        Configure(options, builtIn);
+        Assert.Equal(builtIn, Reported(typeof(CoCa<double>), options, streams: true));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void OnnxGraph_ReportsTheConfiguredType(Type model, string builtIn)
+    {
+        using var graphs = new OnnxVisionLanguageFixture();
+        string path = graphs.WriteEncoder(OnnxVisionLanguageFixture.EncoderKind.Image, embedding: 16, image: 28);
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, onnxPath: path));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void CopiedOptions_KeepTheConfiguredType(Type model, string builtIn)
+    {
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        object copy = Activator.CreateInstance(options.GetType(), options)!;
+        Assert.Equal(configured, Configured((GenerativeVLMOptions)copy));
+    }
+
+    private static List<ILayer<double>> OwnLayers() => new() { new DenseLayer<double>(16), new DenseLayer<double>(16) };
+
+    private static string Configured(GenerativeVLMOptions options) => options is InstructionTunedVLMOptions tuned
+        ? tuned.InstructionArchitectureType.ToString()
+        : options.ArchitectureType.ToString();
+
+    /// <summary>Sets another type than the one the model builds, and returns it.</summary>
+    private static string Configure(GenerativeVLMOptions options, string builtIn)
+    {
+        if (options is InstructionTunedVLMOptions tuned)
+            tuned.InstructionArchitectureType = Enum.GetValues(typeof(InstructionTunedArchitectureType))
+                .Cast<InstructionTunedArchitectureType>().First(type => type.ToString() != builtIn);
+        else
+            options.ArchitectureType = Enum.GetValues(typeof(GenerativeArchitectureType))
+                .Cast<GenerativeArchitectureType>().First(type => type.ToString() != builtIn);
+        return Configured(options);
+    }
+
+    private static System.Reflection.ConstructorInfo Constructor(Type model, bool onnx) => model.GetConstructors()
+        .Single(c => c.GetParameters().Any(p => p.ParameterType == typeof(string)) == onnx
+            && c.GetParameters().Any(p => typeof(GenerativeVLMOptions).IsAssignableFrom(p.ParameterType)));
+
+    private static GenerativeVLMOptions NewOptions(Type model)
+    {
+        var type = Constructor(model, onnx: false).GetParameters()
+            .Single(p => typeof(GenerativeVLMOptions).IsAssignableFrom(p.ParameterType)).ParameterType;
+        var options = (GenerativeVLMOptions)Activator.CreateInstance(type)!;
+        options.ImageSize = 28;
+        options.VisionDim = 24;
+        options.DecoderDim = 16;
+        options.NumVisionLayers = 1;
+        options.NumDecoderLayers = 2;
+        options.NumHeads = 2;
+        options.VocabSize = 64;
+        options.MaxSequenceLength = 16;
+        options.DropoutRate = 0;
+        if (options is KosmosOptions kosmos)
+        {
+            kosmos.VisionHeads = 2;
+            kosmos.NumImageTokens = 2;
+            kosmos.DecoderFeedForwardDim = 32;
+        }
+        return options;
+    }
+
+    private static string Reported(Type model, GenerativeVLMOptions options, List<ILayer<double>>? layers = null, string? onnxPath = null,
+        bool streams = false)
+    {
+        var architecture = streams
+            ? new TripleStreamArchitecture<double>(OwnLayers(), OwnLayers(), OwnLayers(), inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16)
+            : new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression, inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16, layers: layers);
+        var constructor = Constructor(model, onnxPath is not null);
+        var arguments = constructor.GetParameters().Select(p =>
+            p.ParameterType == typeof(string) ? onnxPath
+            : p.ParameterType.IsInstanceOfType(options) ? options
+            : p.ParameterType.IsInstanceOfType(architecture) ? architecture
+            : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+        var built = (NeuralNetworkBase<double>)constructor.Invoke(arguments);
+        using (built)
+            return (string)built.GetModelMetadata().AdditionalInfo[options is InstructionTunedVLMOptions ? "InstructionType" : "GenerativeType"];
+    }
+}
+
+/// <summary>The gradient limit of a model's options reaches every network the model builds, also through a copy.</summary>
+public sealed class ConfiguredGradientLimitTests
+{
+    private static readonly NeuralNetworkArchitecture<double> Shape = new(
+        inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1);
+
+    private static double StepNorm(NeuralNetworkBase<double> network) => network.StepMaxGradNorm(network.ResolveTrainingOptimizer());
+
+    [Fact]
+    public void MultiFidelity_LimitsThePretrainingToo()
+    {
+        using var set = Create(new MultiFidelityPINNOptions { NumCollocationPoints = 20, MaxGradNorm = 0.1 });
+        Assert.Equal(0.1, StepNorm(set));
+        Assert.Equal(0.1, StepNorm(set.LowFidelityNetwork));
+
+        // An untouched default must not count as chosen: a chosen one overrules an optimizer that clips more loosely.
+        using var unset = Create(new MultiFidelityPINNOptions { NumCollocationPoints = 20 });
+        Assert.False(((NeuralNetworkOptions)unset.LowFidelityNetwork.GetOptions()).MaxGradNormWasSet);
+
+        static MultiFidelityPINN<double> Create(MultiFidelityPINNOptions options)
+            => new(Shape, new HeatEquation<double>(0.1), Array.Empty<IBoundaryCondition<double>>(), options: options);
+    }
+
+    [Fact]
+    public void DomainDecomposition_LimitsEverySubdomain()
+    {
+        using var set = Create(new DomainDecompositionPINNOptions { NumCollocationPointsPerSubdomain = 20, MaxGradNorm = 0.1 });
+        Assert.Equal(0.1, StepNorm(set.GetSubdomainNetwork(0)));
+        Assert.Equal(0.1, StepNorm(set.GetSubdomainNetwork(1)));
+
+        using var unset = Create(new DomainDecompositionPINNOptions { NumCollocationPointsPerSubdomain = 20 });
+        Assert.False(((NeuralNetworkOptions)unset.GetSubdomainNetwork(0).GetOptions()).MaxGradNormWasSet);
+
+        static DomainDecompositionPINN<double> Create(DomainDecompositionPINNOptions options)
+            => new(Shape, new HeatEquation<double>(0.1), Array.Empty<IBoundaryCondition<double>>(),
+                new List<SubdomainDefinition<double>>
+                {
+                    new(new[] { 0.0, 0.0 }, new[] { 0.5, 1.0 }),
+                    new(new[] { 0.5, 0.0 }, new[] { 1.0, 1.0 }),
+                },
+                options: options);
+    }
+
+    [Fact]
+    public void Hamiltonian_KeepsTheLimitOfCopiedOptions()
+    {
+        var copy = new HamiltonianNeuralNetworkOptions(new HamiltonianNeuralNetworkOptions { MaxGradNorm = 0.5 });
+        using var network = new HamiltonianNeuralNetwork<double>(Shape, stateDim: 2, options: copy);
+        Assert.Equal(0.5, StepNorm(network));
+        Assert.False(new HamiltonianNeuralNetworkOptions(new HamiltonianNeuralNetworkOptions()).MaxGradNormWasSet);
+    }
+}
+
+/// <summary>A GAN trains the networks it owns and has no layers itself, so it has no forward pass of its own to record.</summary>
+public sealed class LayerlessForwardTests
+{
+    [Fact]
+    public void ForwardWithMemory_DoesNotReturnTheInputAsTheOutput()
+    {
+        using var gan = new DCGAN<double>(new DCGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
+        var noise = new Tensor<double>(new[] { 1, 16 });
+        Assert.True(gan.SupportsTraining);
+        Assert.Contains("the networks it owns", Assert.Throws<InvalidOperationException>(() => gan.ForwardWithMemory(noise)).Message);
+        Assert.Throws<InvalidOperationException>(() => gan.ForwardWithMemory(noise, new Dictionary<string, Tensor<double>>()));
+    }
+}
+
+/// <summary>
+/// SAC's targets follow every update by default, and follow <c>TargetUpdateFrequency</c> once a caller sets it, also
+/// in a plain <see cref="TradingAgentOptions{T}"/> and also when it is set to the value it has by default.
+/// </summary>
+public sealed class SacTargetUpdateIntervalTests
+{
+    private const int StateSize = 4;
+
+    private static TradingAgentOptions<double> Configure(TradingAgentOptions<double> options, int? interval)
+    {
+        options.StateSize = StateSize;
+        options.ActionSize = 1;
+        options.ContinuousActions = true;
+        options.Seed = 5;
+        options.WarmupSteps = 0;
+        options.BatchSize = 4;
+        options.HiddenLayers = new[] { 8 };
+        options.LearningRate = 0.01;
+        if (interval is int updates) options.TargetUpdateFrequency = updates;
+        return options;
+    }
+
+    private static TradingAgentOptions<double> Plain(int? interval) => Configure(new TradingAgentOptions<double>(), interval);
+
+    private static FinancialSACAgent<double> Agent(TradingAgentOptions<double> options) =>
+        new(Arch(StateSize, 2), Arch(StateSize + 1, 1), options);
+
+    private static double[] Target(object agent, string field)
+        => ((INeuralNetwork<double>)agent.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(agent)!).GetParameters().ToArray();
+
+    /// <summary>For each of the first six updates, whether it moved the target network.</summary>
+    private static bool[] Moves(TradingAgentBase<double> agent, object? sac = null, string field = "_targetValue")
+    {
+        for (int i = 0; i < 8; i++)
+            agent.StoreExperience(State(StateSize, i), new Vector<double>(new[] { i % 2 == 0 ? 0.5 : -0.5 }), 0.1 * i, State(StateSize, i + 1), false);
+        var moved = new bool[6];
+        double[] before = Target(sac ?? agent, field);
+        for (int i = 0; i < moved.Length; i++)
+        {
+            agent.Train();
+            double[] after = Target(sac ?? agent, field);
+            moved[i] = !before.SequenceEqual(after);
+            before = after;
+        }
+
+        return moved;
+    }
+
+    private static readonly bool[] Always = { true, true, true, true, true, true };
+    private static readonly bool[] EveryThird = { false, false, true, false, false, true };
+    private static readonly bool[] Never = new bool[6];
+
+    [Fact]
+    public void AnUnsetInterval_MovesTheTargetsOnEveryUpdate()
+    {
+        using var plain = Agent(Plain(null));
+        using var own = Agent(Configure(new FinancialSACAgentOptions<double>(), null));
+        Assert.Equal(Always, Moves(plain));
+        Assert.Equal(Always, Moves(own));
+    }
+
+    [Fact]
+    public void ASetInterval_IsApplied()
+    {
+        using var plain = Agent(Plain(3));
+        using var own = Agent(Configure(new FinancialSACAgentOptions<double>(), 3));
+        Assert.Equal(EveryThird, Moves(plain));
+        Assert.Equal(EveryThird, Moves(own));
+    }
+
+    [Fact]
+    public void ASetInterval_IsAppliedToTheTargetCritics()
+    {
+        var options = Configure(new FinancialSACAgentOptions<double> { Variant = SacVariant.AutomaticTemperature }, 3);
+        using var agent = Agent(options);
+        Assert.Equal(EveryThird, Moves(agent, field: "_targetCritic1"));
+    }
+
+    [Fact]
+    public void TheDefaultValue_IsAppliedWhenTheCallerSetsIt()
+    {
+        using var agent = Agent(Plain(new TradingAgentOptions<double>().TargetUpdateFrequency));
+        Assert.Equal(Never, Moves(agent));
+    }
+
+    [Fact]
+    public void FinRL_PassesTheIntervalToSac()
+    {
+        using var agent = new FinRLAgent<double>(Arch(StateSize, 2), Plain(3), FinRLAlgorithm.SAC, Arch(StateSize + 1, 1));
+        object sac = typeof(FinRLAgent<double>).GetField("_innerAgent", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(agent)!;
+        Assert.Equal(EveryThird, Moves(agent, sac));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1000)]
+    [InlineData(3)]
+    public void ACopy_KnowsWhetherTheIntervalWasSet(int? interval)
+    {
+        var plain = Plain(interval);
+        Assert.Equal(interval.HasValue, plain.TargetUpdateFrequencyIsSet);
+        Assert.Equal(interval.HasValue, ((TradingAgentOptions<double>)CloneEngine.CopyConfiguration(plain)).TargetUpdateFrequencyIsSet);
+
+        var own = (FinancialSACAgentOptions<double>)Configure(new FinancialSACAgentOptions<double>(), interval);
+        var copy = new FinancialSACAgentOptions<double>(own);
+        // SAC's own options state their interval, 1, themselves.
+        Assert.True(copy.TargetUpdateFrequencyIsSet);
+        Assert.Equal(interval ?? 1, copy.TargetUpdateFrequency);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1000)]
+    [InlineData(3)]
+    public void ASavedAgent_KnowsWhetherTheIntervalWasSet(int? interval)
+    {
+        using var agent = Agent(Plain(interval));
+        using var loaded = (FinancialSACAgent<double>)AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<double>(
+            typeof(FinancialSACAgent<>), new System.IO.MemoryStream(agent.Serialize()));
+        var options = (TradingAgentOptions<double>)loaded.GetOptions();
+        Assert.Equal(interval.HasValue, options.TargetUpdateFrequencyIsSet);
+        Assert.Equal(interval ?? 1000, options.TargetUpdateFrequency);
+
+        using var existing = Agent(Plain(interval));
+        existing.Deserialize(agent.Serialize());
+        Assert.Equal(interval.HasValue, ((TradingAgentOptions<double>)existing.GetOptions()).TargetUpdateFrequencyIsSet);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1000)]
+    [InlineData(3)]
+    public void AClonedAgent_KeepsItsInterval(int? interval)
+    {
+        using var agent = Agent(Plain(interval));
+        foreach (var copy in new[] { agent.Clone(), agent.DeepCopy() })
+        {
+            using var clone = (FinancialSACAgent<double>)copy;
+            var options = (TradingAgentOptions<double>)clone.GetOptions();
+            Assert.Equal(interval.HasValue, options.TargetUpdateFrequencyIsSet);
+            Assert.Equal(interval ?? 1000, options.TargetUpdateFrequency);
+            Assert.Equal(interval switch { null => Always, 3 => EveryThird, _ => Never }, Moves(clone));
+        }
+    }
+
+    /// <summary>Files from before the setting was saved hold agents that moved their targets on every update.</summary>
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(3)]
+    public void AnAgentSavedBeforeTheIntervalCounted_StillMovesItsTargetsOnEveryUpdate(int interval)
+    {
+        using var agent = Agent(Plain(interval));
+        byte[] saved = agent.Serialize();
+        // Under another name of the same length the setting is unknown, and so absent, as in those files.
+        byte[] name = System.Text.Encoding.UTF8.GetBytes("TargetUpdateFrequencyIsSet");
+        int renamed = 0;
+        for (int i = saved.AsSpan().IndexOf(name); i >= 0; i = saved.AsSpan().IndexOf(name), renamed++) saved[i] = (byte)'X';
+        Assert.True(renamed > 0, "The file does not name the setting.");
+        using var loaded = (FinancialSACAgent<double>)AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<double>(
+            typeof(FinancialSACAgent<>), new System.IO.MemoryStream(saved));
+        Assert.Equal(interval, ((TradingAgentOptions<double>)loaded.GetOptions()).TargetUpdateFrequency);
+        Assert.Equal(Always, Moves(loaded));
+    }
+
+    /// <summary>The count of updates ends at the largest int; the schedule goes on.</summary>
+    [Fact]
+    public void AfterTheLargestCount_TheTargetsStillFollowTheInterval()
+    {
+        using var agent = Agent(Plain(3));
+        typeof(FinancialSACAgent<double>).GetField("_updateCount", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(agent, int.MaxValue - 2);
+        // int.MaxValue - 1 is a multiple of 3.
+        Assert.Equal(new[] { true, false, false, true, false, false }, Moves(agent));
+    }
+}
+
+/// <summary>
+/// Copying or saving options must not turn a default into the caller's choice. Every options type of the library is
+/// checked by comparing all plain fields, so a new option that records whether it was set is covered without a list.
+/// </summary>
+public sealed class RecordedChoicesTests
+{
+    private const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACopy_KnowsWhichSettingsWereChosen(bool chosen)
+        => CheckEveryOptionsType(chosen, options => CloneEngine.CopyConfiguration(options));
+
+    [Fact]
+    public void ASavedConstruction_KeepsDefaultsUnchosen()
+        => CheckEveryOptionsType(chosen: false, options =>
+        {
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            Method("WriteSavedValue").Invoke(null, new object?[] { writer, options });
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream);
+            object? saved = Method("ReadSavedValue").Invoke(null, new object?[] { reader, 0 });
+            return Method("RestoreOptions").Invoke(null, new object?[] { saved, options.GetType(), "options" })!;
+        });
+
+    [Fact]
+    public void ModelState_KeepsDefaultsUnchosen()
+        => CheckEveryOptionsType(chosen: false, options =>
+        {
+            object loaded = Activator.CreateInstance(options.GetType())!;
+            using var stream = new System.IO.MemoryStream();
+            using var writer = new System.IO.BinaryWriter(stream);
+            StateOf(options).WriteAll(writer);
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new System.IO.BinaryReader(stream);
+            StateOf(loaded).ReadAll(reader);
+            return loaded;
+        });
+
+    /// <summary>Older files hold whose the optimizer's cache was; that says nothing about the loading optimizer.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOlderFile_DoesNotSayWhoseTheCacheIs(bool saved)
+    {
+        const string mark = "ModelCacheSuppliedByCaller";
+        var options = new AdamOptimizerOptions<double, Matrix<double>, Vector<double>>();
+        using var stream = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(stream);
+        Method("WriteSavedValue").Invoke(null, new object?[] { writer, options });
+        writer.Flush();
+        stream.Position = 0;
+        using var reader = new System.IO.BinaryReader(stream);
+        object file = Method("ReadSavedValue").Invoke(null, new object?[] { reader, 0 })!;
+        var hidden = (List<KeyValuePair<string, object?>>)file.GetType().GetProperty("Hidden", All)!.GetValue(file)!;
+        Assert.DoesNotContain(hidden, setting => setting.Key == mark);
+        hidden.Add(new KeyValuePair<string, object?>(mark, saved));
+
+        options.ModelCacheSuppliedByCaller = !saved;
+        Assert.True((bool)Method("Matches").Invoke(null, new object?[] { file, options })!);
+        var loaded = (AdamOptimizerOptions<double, Matrix<double>, Vector<double>>)Method("RestoreOptions")
+            .Invoke(null, new object?[] { file, options.GetType(), "options" })!;
+        Assert.False(loaded.ModelCacheSuppliedByCaller);
+    }
+
+    private static ModelStateRegistry<double> StateOf(object options)
+    {
+        var state = new ModelStateRegistry<double>();
+        state.DeclareOptions("options", () => options);
+        return state;
+    }
+
+    private static MethodInfo Method(string name) => typeof(CloneEngine).GetMethod(name, All)!;
+
+    private static void CheckEveryOptionsType(bool chosen, Func<object, object> copy)
+    {
+        int compared = 0;
+        var wrong = new List<string>();
+        foreach (var type in OptionsTypes())
+        {
+            object source;
+            try
+            {
+                source = Activator.CreateInstance(type)!;
+            }
+            catch (TargetInvocationException)
+            {
+                continue;
+            }
+
+            if (chosen) ChooseEverySetting(source);
+            object result;
+            try
+            {
+                result = copy(source);
+            }
+            catch (Exception ex) when ((ex is TargetInvocationException ? ex.InnerException : ex) is InvalidOperationException or ArgumentException)
+            {
+                // Some options have to be given a size, or hold what a file cannot, before they can be copied at all.
+                continue;
+            }
+
+            compared++;
+            wrong.AddRange(PlainFields(type)
+                .Where(field => !Equals(field.GetValue(source), field.GetValue(result)))
+                .Select(field => $"{type.Name}: {field.Name} is {field.GetValue(result) ?? "null"} instead of {field.GetValue(source) ?? "null"}"));
+        }
+
+        Assert.True(compared > 1200, $"Only {compared} options types were compared.");
+        Assert.True(wrong.Count == 0, $"{wrong.Count} differences:\n{string.Join("\n", wrong.Take(40))}");
+    }
+
+    private static void ChooseEverySetting(object options)
+    {
+        foreach (var property in options.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+        {
+            if (property.SetMethod is not { IsPublic: true } || property.GetMethod is null || property.GetIndexParameters().Length != 0) continue;
+            try
+            {
+                property.SetValue(options, property.GetValue(options));
+            }
+            catch (TargetInvocationException)
+            {
+                // The default of a size that has to be given is not a value its setter takes.
+            }
+        }
+    }
+
+    private static IEnumerable<Type> OptionsTypes()
+    {
+        foreach (var type in typeof(ModelOptions).Assembly.GetTypes())
+        {
+            if (type.IsAbstract || !typeof(ModelOptions).IsAssignableFrom(type)) continue;
+            Type? closed = type;
+            if (type.IsGenericTypeDefinition)
+            {
+                try
+                {
+                    closed = type.GetGenericArguments().Length switch
+                    {
+                        1 => type.MakeGenericType(typeof(double)),
+                        3 => type.MakeGenericType(typeof(double), typeof(Matrix<double>), typeof(Vector<double>)),
+                        _ => null,
+                    };
+                }
+                catch (ArgumentException)
+                {
+                    continue;
+                }
+            }
+
+            if (closed?.GetConstructor(Type.EmptyTypes) is not null) yield return closed;
+        }
+    }
+
+    /// <summary>All fields with one plain value, except whose the cache is: a copy shares its source's cache.</summary>
+    private static IEnumerable<FieldInfo> PlainFields(Type type)
+    {
+        for (Type? current = type; current is not null && current != typeof(object); current = current.BaseType)
+        {
+            foreach (var field in current.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                var bare = Nullable.GetUnderlyingType(field.FieldType) ?? field.FieldType;
+                if ((bare.IsPrimitive || bare.IsEnum || bare == typeof(string) || bare == typeof(decimal))
+                    && field.Name.IndexOf("ModelCacheSuppliedByCaller", StringComparison.Ordinal) < 0)
+                    yield return field;
+            }
+        }
     }
 }

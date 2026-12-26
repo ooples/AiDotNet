@@ -144,7 +144,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
             IInitialCondition<T>? initialCondition = null,
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             MultiScalePINNOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new MultiScalePINNOptions()).MaxGradNorm)
         {
             options ??= new MultiScalePINNOptions();
             options.Validate();

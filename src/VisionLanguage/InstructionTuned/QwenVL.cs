@@ -304,7 +304,8 @@ public partial class QwenVL<T> : VisionLanguageModelBase<T>, IInstructionTunedVL
                 _options.NumVisionLayers + _options.NumResamplerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "Qwen-VL";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.CrossAttentionResampler, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }

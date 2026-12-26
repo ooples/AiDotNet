@@ -515,6 +515,7 @@ public static partial class CloneEngine
     private static IEnumerable<PropertyInfo> HiddenSettings(Type type)
         => type.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic)
             .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0
+                && property.Name != CacheOwnership
                 && (!property.PropertyType.IsValueType || IsSavedElement(property.PropertyType)));
 
     private static IEnumerable<FieldInfo> InstanceFields(Type type)
@@ -1036,14 +1037,21 @@ public static partial class CloneEngine
         var type = ResolveSavedType(saved, target, path);
         object options = CreateWithDefaults(type) ?? CreateWithSavedValues(type, saved, path)
             ?? throw new InvalidOperationException($"{path} is a {type.Name}, which cannot be created without arguments.");
-        foreach (var hidden in saved.Hidden)
+        void RestoreHidden()
         {
-            if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
-            object? current = property.GetValue(options);
-            // A constructor that sets it again leaves nothing missing.
-            if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
-            property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            foreach (var hidden in saved.Hidden)
+            {
+                // Older files hold it.
+                if (hidden.Key == CacheOwnership) continue;
+                if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
+                object? current = property.GetValue(options);
+                // A constructor that sets it again leaves nothing missing.
+                if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
+                property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            }
         }
+
+        RestoreHidden();
 
         var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
         var pending = new List<(ClonePlanEntry Entry, object? Value)>();
@@ -1067,6 +1075,13 @@ public static partial class CloneEngine
         }
 
         Assign(type, options, pending);
+        // A public setter can change a hidden setting, such as whether the caller chose the value.
+        RestoreHidden();
+        // Files from before this setting was saved hold SAC agents that ignored the interval and moved their targets on
+        // every update; they go on doing so.
+        const string intervalIsSet = nameof(TradingAgentOptions<double>.TargetUpdateFrequencyIsSet);
+        if (saved.Hidden.All(hidden => hidden.Key != intervalIsSet))
+            type.GetProperty(intervalIsSet, BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(options, false);
         return options;
     }
 
@@ -1097,7 +1112,7 @@ public static partial class CloneEngine
                     var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
                     return reference.Properties.All(property => !entries.TryGetValue(property.Key, out var entry)
                         || Matches(property.Value, entry.Property.GetValue(current)))
-                        && reference.Hidden.All(hidden => type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
+                        && reference.Hidden.All(hidden => hidden.Key == CacheOwnership || type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
                             || (hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved } ? own.GetValue(current) is not null
                                 : Matches(hidden.Value, own.GetValue(current))));
                 }

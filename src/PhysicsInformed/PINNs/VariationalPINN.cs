@@ -137,7 +137,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
         public VariationalPINN(NeuralNetworkArchitecture<T> architecture,
             Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>> weakFormResidual,
             VariationalPINNOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new VariationalPINNOptions()).MaxGradNorm)
         {
             options ??= new VariationalPINNOptions();
             options.Validate();

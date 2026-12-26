@@ -1,5 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -24,8 +25,11 @@ namespace AiDotNet.ComputerVision.Segmentation.Common;
 /// <param name="SamplingOffsetMultiplier">The rate multiplier of every deformable attention's sampling offsets.</param>
 /// <param name="LanguageMultiplier">The rate multiplier of a fine-tuned text encoder's parameters (UNINEXT's
 /// <c>LANG_LR / BASE_LR</c>: <c>"text_encoder"</c> keys train at <c>LANG_LR</c>).</param>
+/// <param name="WarmupSteps">The steps over which the rate rises linearly to the base rate, from one step's share of it;
+/// 0 starts at the base rate.</param>
 internal sealed record DetectronSolver(double LearningRate, double WeightDecay, double BackboneMultiplier, double ClipValue,
-    bool NoNormDecay, bool NoEmbeddingDecay, double SamplingOffsetMultiplier = 1.0, double LanguageMultiplier = 1.0)
+    bool NoNormDecay, bool NoEmbeddingDecay, double SamplingOffsetMultiplier = 1.0, double LanguageMultiplier = 1.0,
+    int WarmupSteps = 0)
 {
     /// <summary>
     /// Builds the optimizer over <paramref name="parameters"/> (every trainable tensor of the model, in any order).
@@ -52,6 +56,11 @@ internal sealed record DetectronSolver(double LearningRate, double WeightDecay, 
             EnableGradientClipping = ClipValue > 0,
             GradientClippingMethod = GradientClippingMethod.ByNorm,
             MaxGradientNorm = ClipValue > 0 ? ClipValue : 1.0,
+            LearningRateScheduler = WarmupSteps > 0
+                ? new LinearWarmupScheduler(LearningRate, WarmupSteps, warmupInitLr: LearningRate / WarmupSteps,
+                    decayMode: LinearWarmupScheduler.DecayMode.Constant)
+                : null,
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
 
         var backboneTensors = Set(Training.TapeTrainingStep<T>.CollectParameters(backbone.ToList()));
