@@ -80,8 +80,10 @@ internal sealed class TemporalPatchDiscriminator<T> : LazyWeightModule<T>
             u.AsSpan().CopyTo(_u[i].Value.AsWritableSpan());
         }
         var sigma = Engine.ReduceSum(Engine.TensorMultiply(Engine.TensorMatMul(matrix, v), u), new[] { 0, 1 }, false);
-        var scale = Engine.TensorBroadcastTo(Engine.Reshape(Engine.TensorReciprocal(sigma), new[] { 1, 1, 1, 1, 1 }), weight.Shape.ToArray());
-        return Engine.TensorMultiply(weight, scale);
+        // As a matrix product: broadcasting 1 / sigma to the weights tiles it over millions of elements, and the gradient of
+        // that tiling took most of a training step.
+        var scale = Engine.Reshape(Engine.TensorReciprocal(sigma), new[] { 1, 1 });
+        return Engine.Reshape(Engine.TensorMatMul(Engine.Reshape(weight, new[] { weight.Length, 1 }), scale), weight.Shape.ToArray());
     }
 
     private static Tensor<T> Unit(Tensor<T> x)
