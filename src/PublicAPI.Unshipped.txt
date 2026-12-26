@@ -36785,3 +36785,5 @@ override AiDotNet.Models.Options.TS2VecOptions<T>.Validate() -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.GetGeneratedAdditionalLayerGroups() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.NeuralNetworkBase<T>.GeneratedAdditionalLayerGroup!>!
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.ITransformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! actuals) -> System.Collections.Generic.Dictionary<string!, T>!
+override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
