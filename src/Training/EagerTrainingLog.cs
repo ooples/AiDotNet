@@ -57,6 +57,12 @@ internal sealed class EagerTrainingLog
         get { lock (_gate) return _reasons.Count == 0 ? null : string.Join("; ", _reasons); }
     }
 
+    /// <summary>Whether a step, eager or compiled, reported that it gave a weight a gradient.</summary>
+    internal bool AnyGradient
+    {
+        get { lock (_gate) return _anyGradient; }
+    }
+
     /// <summary>
     /// How many steps ran, when none of them gave any weight a gradient: the training changed nothing. 0 otherwise.
     /// </summary>

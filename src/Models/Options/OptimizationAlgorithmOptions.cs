@@ -584,7 +584,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// </summary>
     /// <value>
     /// The fitness calculator implementation. By default a neural network is scored by the validation loss of the loss
-    /// function it trains on, and any other model by R-squared.
+    /// function it trains on, a classifier by the share of labels it gets right, and any other model by R-squared.
     /// </value>
     /// <remarks>
     /// <para>

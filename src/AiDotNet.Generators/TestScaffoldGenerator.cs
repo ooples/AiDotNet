@@ -2956,6 +2956,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             if (string.Equals(assemblyName, "AiDotNetTests", System.StringComparison.Ordinal))
             {
                 EmitDiffusionComponentSeedInvariantTests(spc);
+                EmitModelInventory(spc, compilation);
             }
         });
     }
@@ -9121,6 +9122,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 10, outputSize: 4), " +
                     "new AiDotNet.Models.Options.NBEATSModelOptions<double> { LearningRate = 1e-6 })";
             }
+            else if (model.ClassName == "S4" && model.TypeParameterCount == 1)
+            {
+                // Every forward discretizes one N x N state matrix per channel and layer, by an LU solve, so the default
+                // 256 channels, N = 64 and 6 layers cost minutes per training run. The same HiPPO-LegS state,
+                // bilinear step and low-rank correction, smaller.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 64, outputSize: 96), " +
+                    "new AiDotNet.Models.Options.S4Options<double> { ContextLength = 64, ModelDimension = 32, StateDimension = 16, NumLayers = 2 })";
+            }
             else if (model.ClassName == "TimeGrad" && model.TypeParameterCount == 1)
             {
                 // TimeGrad (Rasul et al. 2021): production keeps the paper's defaults (2x40 LSTM, 8 residual
@@ -11016,7 +11028,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     // #2147: the stated input is the default options' 512-token sequence length.
                     "inputSize: 512, outputSize: 4), " +
-                    "new AiDotNet.Models.Options.SECBERTOptions<double> { DropoutRate = 0.0 })";
+                    "new AiDotNet.Models.Options.SECBERTOptions<double> { DropoutRate = 0.0, HiddenDimension = 64, NumAttentionHeads = 4, " +
+                    // BERT-base holds 109 million weights, which each saving and copying test writes and reads again.
+                    "IntermediateDimension = 256, NumLayers = 2 })";
             }
             else if (model.ClassName == "SpeakerLM" && model.TypeParameterCount == 1)
             {
@@ -13984,7 +13998,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 2))";
+                    "inputHeight: 64, inputWidth: 64, inputDepth: 6, outputSize: 2)" +
+                    // SKFlow's 15 refinements of 128 channels take minutes to train on eight frame pairs.
+                    (model.ClassName == "SKFlow" ? ", options: new AiDotNet.Video.Options.SKFlowOptions { NumFeatures = 16, NumIterations = 2 })" : ")");
             }
             else if (model.ClassName == "DIFRINT"
                      && model.TypeParameterCount == 1
@@ -19202,13 +19218,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // paper-scale Forecasting foundation models use: enough to clear the
             // first-step Adam warm-up and still show the net monotonic decrease, with
             // headroom under contention. Weights stay paper-faithful.
-            // DistilBERT and ELECTRA use the generated fixture's stable 1e-6 fine-tuning
-            // rate. Both decrease loss reliably but need more than 20 very cheap bounded-
-            // model steps to clear the strict 1% gate (ELECTRA measured 2.510281 ->
-            // 2.497799 at step 20 under the exact 4-core/16-GB Linux runner profile).
-            // Keep the invariant's full 1% requirement and extend the observation window
-            // instead of weakening its threshold or raising the rate back into the
-            // already-confirmed step-2-to-step-5 rebound.
+            // DistilBERT and ELECTRA keep 60 steps: their small fixtures train them in milliseconds.
             sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER"
                 ? "    protected override int MemorizationTaskIterations => 60;"
                 : "    protected override int MemorizationTaskIterations => 20;");
@@ -23737,7 +23747,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             "CCDM" or "DeepFactor" or "ScoreGrad" or "TimeDiff" => 168,
             "TSDiff" => 192,
             "TS2Vec" => 200,
-            "S4" => 1024,
+            // S4 is built at CI scale (ContextLength = 64) by its constructor special-case.
+            "S4" => 64,
             "FlowState" => 2048,
             // 512 is the modal paper default across the family.
             _ => 512,

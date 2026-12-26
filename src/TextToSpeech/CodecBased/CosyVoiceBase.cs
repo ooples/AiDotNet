@@ -42,8 +42,6 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
     private const int PromptSampleRate = 16000;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<CosyVoiceTrainingStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
     private readonly Random _trainingRandom;
     private readonly bool _useNativeMode;
     private bool _disposed;
@@ -724,12 +722,7 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? VocoderOptimizer(string component)
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Create() => CreateComponentOptimizer(component, 0)
-            ?? throw new InvalidOperationException($"{GetType().Name} declares an optimizer for the {component}.");
-        if (component == "discriminator") return _discriminatorOptimizer ??= Create();
-        if (!_stageOptimizers.TryGetValue(CosyVoiceTrainingStage.Vocoder, out var optimizer))
-            _stageOptimizers[CosyVoiceTrainingStage.Vocoder] = optimizer = Create();
-        return optimizer;
+        return ComponentOptimizer(component, 0);
     }
 
     /// <inheritdoc />
@@ -830,18 +823,19 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
         return SpeechTokens(audio, Settings.SampleRate);
     }
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer; the vocoder stage alternates between two of its own.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers && CurrentStage is CosyVoiceTrainingStage.LanguageModel or CosyVoiceTrainingStage.Flow ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null) return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
-        {
-            optimizer = CreateComponentOptimizer(
-                    CurrentStage == CosyVoiceTrainingStage.LanguageModel ? "language model" : "flow", Settings.WarmupSteps)
-                ?? throw new InvalidOperationException($"{GetType().Name} declares an optimizer for each stage.");
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        return ComponentOptimizer(CurrentStage == CosyVoiceTrainingStage.LanguageModel ? "language model" : "flow", Settings.WarmupSteps);
     }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ComponentOptimizer(string component, int warmupSteps)
+        => StageOptimizerFor(component, (Settings.LearningRate, Settings.WeightDecay, warmupSteps), () => CreateComponentOptimizer(component, warmupSteps)
+            ?? throw new InvalidOperationException($"{GetType().Name} declares an optimizer for the {component}."));
 
     /// <inheritdoc />
     /// <remarks>A stage updates its own network only (the vocoder stage HiFT, or its discriminators on their turn); the S3

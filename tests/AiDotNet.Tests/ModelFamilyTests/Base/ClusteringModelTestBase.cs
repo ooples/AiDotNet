@@ -779,4 +779,28 @@ public abstract class ClusteringModelTestBase : System.IDisposable
                 $"Builder pipeline ARI = {ari:F4} — clustering through builder should beat random.");
         }
     }
+
+    // =====================================================
+    // GATES: defaults with a source, and the same answers after saving, loading and copying
+    // =====================================================
+
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task TrainingDefaults_HaveASource()
+    {
+        await Task.Yield();
+        using var model = CreateModel();
+        TrainingDefaultsGate.CheckModel(GetType(), nameof(TrainingDefaults_HaveASource), model);
+    }
+
+    [ScaledFact(120000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task SavedModel_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = GenerateData(TrainSamples, NumClusters, Features, rng);
+        await ModelLifecycleGate.CheckRowsAsync<double, Vector<double>>(GetType(), nameof(SavedModel_AnswersLikeTheOriginal), CreateModel,
+            AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(trainX, trainY), trainX, rowsAreIndependent: true);
+    }
 }

@@ -211,6 +211,10 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// A fitness calculator measures how well the model is performing during training.
+    /// The calculator given here is used instead of the one on the options of the optimizer, for this build only, and the
+    /// result's training notices say so when both were set. Without any, a neural network is scored by its validation loss,
+    /// a classifier by its accuracy and any other model by R-squared. Streaming training and knowledge distillation score all
+    /// their validation rows together after each epoch. Training that cannot use the calculator says so in the same notices.
     /// 
     /// <b>For Beginners:</b> The fitness calculator is like a scorekeeper that tells you how well your 
     /// model is doing. It compares the model's predictions to the actual correct answers and 

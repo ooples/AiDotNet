@@ -212,10 +212,58 @@ exit $LASTEXITCODE
     Assert-Lost 'the reference kind must fit the source of the start' 'start' { Write-Start 'paper' 'official' } 'N.T.Start claims another source'
     Assert-Lost 'an official start must name its code' 'start' { Write-Start 'official' 'official' -Code '' } 'tests/foo.json does not say where'
     Assert-Lost 'a list entry for the model is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n" }
+    $newList = { Write-File 'repo/tests/NewBaseline.txt' "1`tDefaults|$model|Options.Rate=1`n"; Invoke-TestGit add -A }
+    Assert-Case 'a gap on a list this change introduces is not a lost point' 0 { & $newList; [void] (Invoke-Script @('-Write')) }
+    Assert-Case 'the record has to name a gap on a new list' 1 { & $newList } 'differs from what this run shows'
+    Assert-Lost 'a new list does not hide an entry on an old one' 'lists' { & $newList; Write-File 'repo/src/DefectBaselines.cs' "`"N.A.Foo<T>::Rate`",`n" }
+    Assert-Case 'a new list without an entry for the model changes nothing' 0 { Write-File 'repo/tests/NewBaseline.txt' "1`tDefaults|N.A.Elsewhere|Options.Rate=1`n"; Invoke-TestGit add -A }
+    Assert-Lost 'a new list does not hide an old one with the same file name' 'lists' { Write-File 'repo/tests/DefectBaselines.cs' "`"N.A.Elsewhere`",`n"; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n"; Invoke-TestGit add -A }
     Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
     Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
     Assert-Case 'an entry for the base class as a whole is not about this model' 0 { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>`",`n" }
     Assert-Case 'fitted state replaces gradients for a model without them' 0 { Edit-Evidence { param($e) $e[1].quantities = @('fittedState', 'predictions') } }
+
+    # The scoreboard: every enrolled model, with or without a record.
+    function Assert-Board([string] $Name, [string] $Row, [scriptblock] $Change) {
+        Reset-Case
+        & $Change
+        $board = Join-Path $root 'board'
+        $result = Invoke-Script @('-ScoreboardDirectory', $board)
+        $table = if ($result.Exit -eq 0) { [IO.File]::ReadAllText((Join-Path $board 'scoreboard.tsv')) } else { '' }
+        if (-not $table.Contains($Row.Replace(' ', "`t") + "`n")) { $failures.Add("${Name}: expected '$Row'`n$table`n$($result.Output)") }
+        else { Write-Host "ok: $Name" }
+    }
+    $other = 'N.A.Other`1'
+    function Add-Other([object[]] $More = @()) {
+        $enrolled = @{ check = 'ModelInventory'; model = $other; test = 'N.T.Inventory'; optionsType = 'N.A.OtherOptions'; optionBases = @()
+            options = @(@{ name = 'Rate'; exempt = $false }); members = @(@{ name = 'Predict'; tests = @() }) }
+        Write-Run (@(New-Evidence) + $enrolled + $More)
+    }
+    function New-Lifecycle([string] $Step, [string] $Outcome = 'Matches') { return @{ check = 'Lifecycle'; model = $other; property = "Double.$Step"; outcome = $Outcome; failure = $null; test = 'N.T.Builder' } }
+    $steps = 'Train', 'Reload', 'Copy', 'TrainAfterLoad'
+    Assert-Board 'a model that lacks only speed is correct' "A $model proven proven proven proven proven - proven proven Correct" { }
+    Assert-Board 'a feature test that did not run is no evidence' "A $model proven proven proven - proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = '' } }
+    Assert-Board 'a feature test that failed is failing' "A $model proven proven proven failing proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
+    Assert-Board 'a reference test without a result is no evidence' "A $model - proven proven proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Output = '' } }
+    Assert-Board 'a reference test that failed is failing' "A $model failing proven proven proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Output = 'Failed' } }
+    Assert-Board 'a builder test without a result is no evidence' "A $model proven proven proven proven - - proven proven Open" { Write-Run (New-Evidence) @{ Builder = '' } }
+    Assert-Board 'defaults without a result are no evidence' "A $model proven proven - proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Defaults = '' } }
+    Assert-Board 'defaults whose test failed are failing' "A $model proven proven failing proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Defaults = 'Failed' } }
+    Assert-Board 'an earlier scoreboard among the evidence is not read' "A $model proven proven proven proven proven - proven proven Correct" {
+        Write-File 'run/model-scoreboard/open-points.jsonl' "{`"model`":`"$model`",`"point`":`"output`"}`n" }
+    Assert-Board 'a model without a reference test is enrolled with no evidence' "A $other - - - - - - proven - Open" { Add-Other }
+    Assert-Board 'a dead option is failing' "A $other - - failing - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'Insensitive'; test = 'N.T.Options(option: "Rate")' } }
+    Assert-Board 'an option the harness could not measure is no evidence' "A $other - - - - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'NonDeterministic'; test = 'N.T.Options(option: "Rate")' } }
+    Assert-Board 'the family check proves the builder point' "A $other - - - - proven - proven - Open" { Add-Other @($steps | ForEach-Object { New-Lifecycle $_ }) }
+    Assert-Board 'a family check whose test has no result is no evidence' "A $other - - - - - - proven - Open" { Add-Other @($steps | ForEach-Object { (New-Lifecycle $_) + @{ } } | ForEach-Object { $_.test = 'N.T.Absent'; $_ }) }
+    Assert-Board 'a family check without a second training is incomplete' "A $other - - - - - - proven - Open" { Add-Other @($steps[0..2] | ForEach-Object { New-Lifecycle $_ }) }
+    Assert-Board 'different answers after loading are failing' "A $other - - - - failing - proven - Open" { Add-Other @((New-Lifecycle 'Train'), (New-Lifecycle 'Reload' 'Failed')) }
+    Assert-Board 'a list entry is failing' "A $other - - - - - - failing - Open" { Add-Other; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Other<T>`",`n" }
+    Assert-Board 'a feature point without features does not apply' "A $model proven proven proven n/a proven - proven proven Correct" { Edit-Evidence { param($e) $e[3].members = @() } }
+    Assert-Speed 'a model without features of its own can be done' $true { Edit-Evidence { param($e) $e[3].members = @() }; Write-Speed } 'notApplicable'
+    Assert-Board 'a model without an options class keeps the point open' "A $model proven proven - proven proven - proven proven Open" { Edit-Evidence { param($e) $e[3].optionsType = $null; $e[3].options = @() } }
+    Assert-Board 'running uncompiled on purpose does not open the builder point' "A $other - - - - proven - proven - Open" { Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + (New-Lifecycle 'Compiled' 'NotMeasured')) }
+    Assert-Case 'an enrolled model needs no record' 0 { Add-Other }
 
     Assert-Speed 'a fast model with a signed receipt is done' $true { Write-Speed }
     $manifest = 'repo/tools/ModelDone/speed-sources.json'

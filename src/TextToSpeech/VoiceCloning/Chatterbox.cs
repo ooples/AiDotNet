@@ -47,7 +47,6 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
 {
     private readonly ChatterboxOptions _options;
     private readonly List<LayerBase<T>> _voiceEncoderLayers = new();
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _t3Optimizer;
     private ChatterboxT3<T>? _t3;
     private ChatterboxVoiceEncoder<T>? _voiceEncoder;
     private ChatterboxTokenizer? _tokenizer;
@@ -88,7 +87,6 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
         Initialize();
         InitializeReleasedFrontends();
         InitializeVoiceEncoder();
-        _t3Optimizer = optimizer ?? CreateComponentOptimizer("language model", _options.WarmupSteps);
     }
 
     /// <summary>The Perth watermark model, read from <see cref="ChatterboxOptions.WatermarkModelPath"/> on first use.</summary>
@@ -390,11 +388,13 @@ public partial class Chatterbox<T> : CosyVoiceBase<T>
     {
         if (CurrentStage != CosyVoiceTrainingStage.LanguageModel)
             return base.TrainOnSample(sample);
-        if (_t3Optimizer is null) throw new NotSupportedException("Training is not supported in ONNX mode.");
+        // The stage's optimizer, the one the model reports: a rate set on it reaches this step.
+        var optimizer = StageTrainingOptimizer ?? throw new NotSupportedException(
+            "The language model trains only with the native layers of the release, not in ONNX mode and not with layers of your own.");
         // The speech tokenizer and the voice encoder are fixed, so the token ids and the speaker condition are this
         // step's data, prepared before it: the traced objective is T3's loss alone.
         var (text, speech, condition) = PrepareT3Inputs(sample);
-        return TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => T3.Loss(text, speech, condition), _t3Optimizer);
+        return TrainWithCustomObjective(sample.Tokens, sample.Tokens, (_, _) => T3.Loss(text, speech, condition), optimizer);
     }
 
     /// <inheritdoc/>

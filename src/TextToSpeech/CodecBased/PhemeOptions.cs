@@ -33,6 +33,9 @@ namespace AiDotNet.TextToSpeech.CodecBased;
 /// <para><b>For Beginners:</b> These options set the sizes and training settings of Pheme's two networks. The defaults
 /// reproduce the released small model.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(LearningRate), 5e-4, Source = "Budzianowski et al. 2024, Sec. 4.1: both networks use a learning rate of 5e-4.")]
+[AiDotNet.Attributes.PaperDefault(nameof(DropoutRate), 0.1, Source = "PolyAI-LDN/pheme train_s2a.py: --dropout 0.1; its T5Config keeps Hugging Face's dropout_rate of 0.1.")]
+[AiDotNet.Attributes.PaperDefault(nameof(WeightDecay), 0.01, Source = "PolyAI-LDN/pheme modules/s2a_model.py: torch.optim.AdamW without a weight_decay, which is PyTorch's 0.01.")]
 public class PhemeOptions : TtsModelOptions
 {
     /// <summary>The waveform rate, paired with SpeechTokenizer.SampleRate.</summary>
@@ -169,18 +172,23 @@ public class PhemeOptions : TtsModelOptions
     public bool UseSpeakerEmbedding { get; set; } = true;
 
     /// <summary>Dropout on the speaker embedding before its projection (0.05).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.05, Source = "PolyAI-LDN/pheme train_s2a.py: --speaker_embed_dropout 0.05.")]
     public double SpeakerEmbeddingDropout { get; set; } = 0.05;
 
     /// <summary>Linear warm-up of the text-to-semantic learning rate, in updates (10,000, §4.1).</summary>
+    [AiDotNet.Attributes.PaperDefault(10_000, Source = "Budzianowski et al. 2024, Sec. 4.1: 10,000 warm-up steps for both networks.")]
     public int TextWarmupSteps { get; set; } = 10_000;
 
     /// <summary>Updates after which the text-to-semantic learning rate reaches zero (800,000, §4.1).</summary>
+    [AiDotNet.Attributes.PaperDefault(800_000, Source = "Budzianowski et al. 2024, Sec. 4.1: training for 800k steps in both cases.")]
     public int TextTrainingSteps { get; set; } = 800_000;
 
     /// <summary>Linear warm-up of the acoustic learning rate, in updates (10,000, §4.1).</summary>
+    [AiDotNet.Attributes.PaperDefault(10_000, Source = "Budzianowski et al. 2024, Sec. 4.1: 10,000 warm-up steps for both networks.")]
     public int AcousticWarmupSteps { get; set; } = 10_000;
 
     /// <summary>Updates after which the acoustic learning rate reaches zero (800,000, §4.1).</summary>
+    [AiDotNet.Attributes.PaperDefault(800_000, Source = "Budzianowski et al. 2024, Sec. 4.1: training for 800k steps in both cases.")]
     public int AcousticTrainingSteps { get; set; } = 800_000;
 
     /// <summary>Semantic sampling temperature (0.7).</summary>

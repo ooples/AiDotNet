@@ -1566,6 +1566,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.GateTests.Phase4GateTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ActivationCacheGuardAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ElementWiseAnalyzerTests.|
+      FullyQualifiedName~AiDotNet.Tests.Generators.TestJustifiedDefaultAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.InternalRuleScopeTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.CloneAutomationAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.GeneratedHeavyFixtureRuntimeTests.|
@@ -2055,6 +2056,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ModelOwnedParameterTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ModelGradientClipScopeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CompiledStepHostReadTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedLrScheduleEverySchedulerTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedScheduledMomentumParityTests.|

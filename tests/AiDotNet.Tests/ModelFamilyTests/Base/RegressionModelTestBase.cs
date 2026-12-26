@@ -1395,6 +1395,31 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
 
         return OptionSensitivityHarness.Combine(parameters, outputs);
     }
+
+    // =====================================================
+    // GATES: defaults with a source, and the same answers after saving, loading and copying
+    // =====================================================
+
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task TrainingDefaults_HaveASource()
+    {
+        await Task.Yield();
+        using var model = CreateModel();
+        TrainingDefaultsGate.CheckModel(GetType(), nameof(TrainingDefaults_HaveASource), model);
+    }
+
+    [ScaledFact(120000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task SavedModel_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng, noise: 0.1);
+        var (testX, _) = ModelTestHelpers.GenerateLinearData(TestSamples, Features, rng, noise: 0.1);
+        await ModelLifecycleGate.CheckRowsAsync<T, Vector<T>>(GetType(), nameof(SavedModel_AnswersLikeTheOriginal), CreateModel,
+            AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(ToT(trainX), ToTarget(trainY)), ToT(testX), rowsAreIndependent: true);
+    }
 }
 
 /// <summary>Double-precision compatibility shim for existing regression fixtures.</summary>

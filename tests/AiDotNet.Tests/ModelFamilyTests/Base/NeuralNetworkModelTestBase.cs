@@ -3054,6 +3054,127 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         }
     }
 
+    // =====================================================
+    // GATES: defaults with a source, and the same answers after saving, loading and copying
+    // =====================================================
+
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task TrainingDefaults_HaveASource()
+    {
+        await Task.Yield();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        TrainingDefaultsGate.CheckNetwork(GetType(), nameof(TrainingDefaults_HaveASource), network);
+    }
+
+    [ScaledFact(180000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task SavedModel_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network) return;
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var input = CreateRandomTensor(EffectiveInputShape, rng);
+        var probes = new[] { input, CreateRandomTensor(EffectiveInputShape, rng), CreateRandomTensor(EffectiveInputShape, rng) };
+        if (!ModelLifecycleGate.LoadOnly && !TrainingInvariantsNotApplicable(created))
+        {
+            var target = ResolveTrainingObjectiveTarget(created, input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
+            int iterations = ResolveConformanceTrainingIterations(created, TrainingIterations);
+            for (int i = 0; i < iterations; i++) TrainOn(created, input, target);
+        }
+
+        ModelLifecycleGate.CheckNetwork(GetType(), nameof(SavedModel_AnswersLikeTheOriginal), network,
+            () => (NeuralNetworkBase<T>)CreateNetwork(), probes);
+    }
+
+    [ScaledFact(300000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task ModelTrainedByTheBuilder_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        int[] inputShape = EffectiveInputShape, outputShape = ShapeCheckedOutputShape;
+        // The model is trained three times; four rows of whole frames are as much work as eight of anything smaller.
+        int rows = inputShape.Skip(1).Aggregate(1L, (size, length) => size * length) > 16_384 ? 4 : 8;
+        // A family that trains through a richer entry point takes more than an input and a target per row.
+        bool plainTargets = new Action<INeuralNetworkModel<T>, Tensor<T>, Tensor<T>>(TrainOn).Method.DeclaringType == typeof(NeuralNetworkModelTestBase<T>);
+        string? reason = !plainTargets ? "trains on more than one target per row"
+            : inputShape.Length < 2 || outputShape.Length < 1 || inputShape[0] != outputShape[0] ? "its answers are not one per input row"
+            : network.ParameterCount > ChangedSettingsGate.MaximumParameters ? $"{network.ParameterCount} parameters, too many for this lane"
+            : null;
+        if (reason is not null)
+        {
+            PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
+                "Builder", "NotMeasured", reason, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
+            return;
+        }
+
+        // A fixture of exactly the architecture's shape is one sample without a batch axis: its leading 1 is a channel.
+        bool oneSample = inputShape.Length > 2 && inputShape[0] == 1 && inputShape.SequenceEqual(network.Architecture.GetInputShape());
+        inputShape = oneSample ? inputShape.Prepend(rows).ToArray() : (int[])inputShape.Clone();
+        outputShape = (int[])outputShape.Clone();
+        inputShape[0] = outputShape[0] = rows;
+        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
+            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRows(inputShape, rng),
+            OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
+    }
+
+    // CreateRandomTensor knows the domain of the fixture's own shape only; a batch still needs token ids or pixel values.
+    private Tensor<T> CreateRows(int[] shape, Random rng)
+    {
+        var domain = InputDomainFor(EffectiveInputShape);
+        return domain.Kind != LayerInputDomainKind.Continuous ? InputContractTensorFactory.CreateValid<T>(shape, domain, rng) : CreateRandomTensor(shape, rng);
+    }
+
+    /// <summary>
+    /// The builder splits rows into batches and held-out sets, so each needs its own target. The flat CTC encoding
+    /// <c>[batch, length, labels..., length, labels...]</c> describes a whole batch; its label sequences, here all equally long,
+    /// become the rows of <c>[batch, length]</c>.
+    /// </summary>
+    private static Tensor<T> OneTargetPerRow(INeuralNetworkModel<T> model, Tensor<T> target, int rows)
+    {
+        if (model is not NeuralNetworkBase<T> { DefaultLossFunction: AiDotNet.LossFunctions.CTCLoss<T> } || target.Rank != 1) return target;
+        T[] encoded = target.ToArray();
+        int stride = (encoded.Length - 1) / rows;
+        Assert.Equal(encoded.Length, 1 + rows * stride);
+        T[] labels = encoded.Skip(1).Where((_, i) => i % stride != 0).ToArray();
+        return new Tensor<T>(labels, new[] { rows, stride - 1 });
+    }
+
+    [ScaledFact(300000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task ChangedSetting_ReachesTheCompiledStep()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        Tensor<T> input, target;
+        using (var created = CreateNetwork())
+        {
+            if (created is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(created)) return;
+            input = CreateRandomTensor(EffectiveInputShape, rng);
+            target = ResolveTrainingObjectiveTarget(created, input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
+        }
+
+        ChangedSettingsGate.CheckNetwork(GetType(), nameof(ChangedSetting_ReachesTheCompiledStep),
+            () =>
+            {
+                var network = (NeuralNetworkBase<T>)CreateNetwork();
+                // A loss weight changes nothing while its loss is off.
+                var auxiliary = network.GetType().GetProperty("UseAuxiliaryLoss");
+                if (auxiliary?.SetMethod is { IsPublic: true }) auxiliary.SetValue(network, true);
+                PrepareForSupervisedTrainingInvariant(network, input);
+                network.SetTrainingMode(false);
+                try { network.Predict(input); }
+                catch (InvalidOperationException) { /* Sizes its layers in its first training step instead. */ }
+                return network;
+            },
+            network => TrainOn(network, input, target));
+    }
+
     [ScaledFact(120000)]
     public async Task Metadata_ShouldExist()
     {
@@ -3113,6 +3234,231 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         var activations = network.GetNamedLayerActivations(input);
         Assert.NotNull(activations);
         Assert.True(activations.Count > 0, "Named layer activations should not be empty.");
+    }
+
+    // =====================================================
+    // COMPILED TRAINING: every batch trains on its own values
+    // The compiled (prepared) training step traces the forward once and replays it. A value the forward builds from the
+    // batch on the host (a window's mean and scale, lags, an index, noise drawn outside CompiledStepRandom) would stay
+    // the first batch's on every replay. Every network must train on changing batches exactly as it does uncompiled.
+    // =====================================================
+
+    /// <summary>
+    /// Three different batches, trained compiled and uncompiled from the same weights with the same seed, give the same
+    /// loss and the same update at every step. A compiled step that kept anything of the first batch (normalization
+    /// statistics, lag windows, noise, positional caches) computes another loss and another update for the later
+    /// batches. A value the plan cannot prepare must be computed again for each batch, or the step must train eagerly.
+    /// </summary>
+    [ScaledFact(120000)]
+    public virtual async Task CompiledTraining_OnChangingBatches_TrainsLikeUncompiledTraining()
+    {
+        await Task.Yield();
+        using var _arena = TensorArena.Create();
+        const int steps = 3;
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var inputs = new Tensor<T>[steps];
+        var targets = new Tensor<T>[steps];
+        using (var probe = CreateNetwork())
+        {
+            if (TrainingInvariantsNotApplicable(probe)) return;
+            for (int i = 0; i < steps; i++)
+            {
+                inputs[i] = CreateRandomTensor(EffectiveInputShape, rng);
+                targets[i] = ResolveTrainingObjectiveTarget(probe, inputs[i],
+                    CreateLossCompatibleTarget(probe, ShapeCheckedOutputShape, rng));
+            }
+        }
+
+        // The first run's updates and the weights before the current step are kept in temporary files, and the other runs are
+        // compared with them while they train. So the test holds one copy of the weights besides the network's own, and of a
+        // network whose copy would not fit the memory of this process it holds one tensor at a time.
+        using var updates = TemporaryWeights();
+        using var previous = TemporaryWeights();
+        var uncompiled = Train(compile: false, null);
+        Train(compile: false, uncompiled);
+        Train(compile: true, uncompiled);
+
+        static System.IO.FileStream TemporaryWeights() => new(
+            System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName()), System.IO.FileMode.CreateNew,
+            System.IO.FileAccess.ReadWrite, System.IO.FileShare.None, 1 << 20, System.IO.FileOptions.DeleteOnClose);
+
+        // Writes the starting weights to the file, and returns their number and a fingerprint that is equal for equal weights.
+        (long Count, ulong Fingerprint) ReadStart(INeuralNetworkModel<T> network, bool byTensor)
+        {
+            previous.Position = 0;
+            using var writer = new System.IO.BinaryWriter(previous, System.Text.Encoding.UTF8, leaveOpen: true);
+            long count = 0;
+            ulong hash = 14695981039346656037UL;
+            foreach (var block in WeightBlocks(network, byTensor))
+            {
+                foreach (T weight in block)
+                {
+                    double value = ConvertToDouble(weight) + 0.0;
+                    hash = unchecked((hash ^ (ulong)BitConverter.DoubleToInt64Bits(value)) * 1099511628211UL);
+                    writer.Write(value);
+                }
+
+                count += block.Length;
+            }
+
+            return (count, hash);
+        }
+
+        // Compares the step's update with the first run's, or records it when this is the first run, and keeps the new
+        // weights for the next step.
+        void ReadUpdate(INeuralNetworkModel<T> network, int step, bool recording, long count, bool byTensor, string runs, string route)
+        {
+            const int part = 1 << 16;
+            var bytes = new byte[part * sizeof(double)];
+            var weights = new double[part];
+            var changes = new float[part];
+            double updateScale = 0, worst = 0;
+            long worstIndex = -1, done = 0;
+            foreach (var block in WeightBlocks(network, byTensor))
+            {
+                Assert.True(done + block.Length <= count, $"Step {step + 1}: the network has more than the {count} weights it started with.");
+                for (int offset = 0; offset < block.Length; offset += part)
+                {
+                    int length = Math.Min(part, block.Length - offset);
+                    long weightsAt = done * sizeof(double), changesAt = (step * count + done) * sizeof(float);
+                    ReadPart(previous, weightsAt, weights, bytes, length * sizeof(double));
+                    if (!recording) ReadPart(updates, changesAt, changes, bytes, length * sizeof(float));
+                    for (int i = 0; i < length; i++)
+                    {
+                        double to = ConvertToDouble(block[offset + i]);
+                        double update = to - weights[i];
+                        weights[i] = to;
+                        if (recording)
+                        {
+                            // Single precision keeps seven digits of each update; the comparison needs four.
+                            changes[i] = (float)update;
+                            continue;
+                        }
+
+                        double wanted = changes[i];
+                        updateScale = Math.Max(updateScale, Math.Abs(wanted));
+                        double difference = Math.Abs(update - wanted);
+                        if (double.IsNaN(difference) || difference > worst)
+                        {
+                            worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
+                            worstIndex = done + i;
+                        }
+                    }
+
+                    WritePart(previous, weightsAt, weights, bytes, length * sizeof(double));
+                    if (recording) WritePart(updates, changesAt, changes, bytes, length * sizeof(float));
+                    done += length;
+                }
+            }
+
+            Assert.Equal(count, done);
+            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
+                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
+                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+        }
+
+        static void ReadPart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)
+        {
+            file.Position = position;
+            for (int read = 0; read < length;)
+            {
+                int now = file.Read(bytes, read, length - read);
+                if (now == 0) throw new System.IO.EndOfStreamException();
+                read += now;
+            }
+
+            Buffer.BlockCopy(bytes, 0, values, 0, length);
+        }
+
+        static void WritePart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)
+        {
+            Buffer.BlockCopy(values, 0, bytes, 0, length);
+            file.Position = position;
+            file.Write(bytes, 0, length);
+        }
+
+        void AssertSameLoss(int step, double expected, double actual, bool compile, string route)
+        {
+            double tolerance = (typeof(T) == typeof(double) ? 1e-4 : 1e-3) * Math.Max(1e-6, Math.Abs(expected));
+            Assert.True(Math.Abs(expected - actual) <= tolerance, compile
+                ? $"Step {step + 1}: the loss is {expected:G6} uncompiled and {actual:G6} compiled. The compiled step keeps something "
+                    + $"of the first batch (statistics, lags, noise or a cache built from its values). Compiled route: {route}."
+                : $"Step {step + 1}: the loss is {expected:G6} and {actual:G6} in two uncompiled runs from the same weights and seed. "
+                    + "Without a repeatable run there is nothing to compare the compiled one with.");
+        }
+
+        CompiledTrainingRun Train(bool compile, CompiledTrainingRun? expected)
+        {
+            AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate();
+            using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
+                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
+            using var network = CreateNetwork();
+            // Size lazily shaped layers before the starting weights are read; inference draws nothing a step uses.
+            network.Predict(inputs[0]);
+            PrepareForSupervisedTrainingInvariant(network, inputs[0]);
+            // A fixed-rate SGD makes each update proportional to its gradient: Adam's normalization turns rounding in a
+            // near-zero gradient into a whole step, which would hide nothing but would fail on rounding alone.
+            if (network is NeuralNetworkBase<T> layered)
+                layered.SetBaseTrainOptimizer(new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(null,
+                    new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                    {
+                        InitialLearningRate = 1e-3,
+                        UseAdaptiveLearningRate = false,
+                        EnableGradientClipping = false,
+                    }));
+            bool byTensor = CopyExceedsMemory(network.ParameterCount);
+            var (count, fingerprint) = ReadStart(network, byTensor);
+            if (expected is not null)
+            {
+                Assert.Equal(expected.ParameterCount, count);
+                Assert.True(expected.StartFingerprint == fingerprint,
+                    "Two builds of the network start from different weights. Without the same starting weights there is nothing to compare.");
+            }
+
+            var losses = new double[steps];
+            for (int i = 0; i < steps; i++)
+            {
+                TrainOn(network, inputs[i], targets[i]);
+                losses[i] = ConvertToDouble(network.GetLastLoss());
+                string route = network is NeuralNetworkBase<T> trained
+                    ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
+                if (expected is not null) AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
+                ReadUpdate(network, i, expected is null, count, byTensor,
+                    compile ? "the uncompiled and the compiled run" : "two uncompiled runs", route);
+            }
+
+            return new CompiledTrainingRun(count, fingerprint, losses);
+        }
+    }
+
+    private sealed record CompiledTrainingRun(long ParameterCount, ulong StartFingerprint, double[] Losses);
+
+    /// <summary>
+    /// Whether a flat copy of this many weights takes more than an eighth of the memory this process may use. Reading them
+    /// in one piece holds the vector and its array, beside the network, its gradients and the tensors of the step.
+    /// </summary>
+    internal static bool CopyExceedsMemory(long parameterCount, long? availableBytes = null)
+    {
+        long available = availableBytes ?? 0;
+#if NET5_0_OR_GREATER
+        if (available <= 0) available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+#endif
+        // .NET Framework cannot tell: assume the 16 GB of the CI runner.
+        if (available <= 0) available = 16L << 30;
+        return parameterCount * (typeof(T) == typeof(double) ? sizeof(double) : sizeof(float)) > available / 8;
+    }
+
+    /// <summary>The network's weights in one piece, or tensor by tensor so that only one of them is copied at a time.</summary>
+    internal static IEnumerable<T[]> WeightBlocks(INeuralNetworkModel<T> network, bool byTensor)
+    {
+        // Only the base class lists its tensors on every framework.
+        if (!byTensor || network is not NeuralNetworkBase<T> layered)
+        {
+            yield return network.GetParameters().ToArray();
+            yield break;
+        }
+
+        foreach (var tensor in layered.GetParameterChunks()) yield return tensor.ToArray();
     }
 
     // =====================================================

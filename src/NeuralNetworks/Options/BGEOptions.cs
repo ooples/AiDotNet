@@ -31,6 +31,5 @@ public class BGEOptions : TransformerEmbeddingOptions
         NumHeads = 12;
         FeedForwardDim = 3072;
         EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.ClsToken;
-        MaxGradNorm = 1.0;
     }
 }

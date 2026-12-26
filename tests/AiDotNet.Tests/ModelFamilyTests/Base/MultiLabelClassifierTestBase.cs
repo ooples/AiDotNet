@@ -98,6 +98,30 @@ public abstract class MultiLabelClassifierTestBase<T>
         var predictions = model.Predict(x);
         Assert.Equal(TrainSamples, predictions.Rows);
     }
+
+    // =====================================================
+    // GATES: defaults with a source, and the same answers after saving, loading and copying
+    // =====================================================
+
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task TrainingDefaults_HaveASource()
+    {
+        await Task.Yield();
+        using var model = CreateModel();
+        TrainingDefaultsGate.CheckModel(GetType(), nameof(TrainingDefaults_HaveASource), model);
+    }
+
+    [ScaledFact(120000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task SavedModel_AnswersLikeTheOriginal()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = CreateTrainingData(rng);
+        await ModelLifecycleGate.CheckRowsAsync<T, Matrix<T>>(GetType(), nameof(SavedModel_AnswersLikeTheOriginal), CreateModel,
+            AiDotNet.Data.Loaders.DataLoaders.FromMatrices(trainX, trainY), trainX, rowsAreIndependent: true);
+    }
 }
 
 /// <summary>Default-precision alias for existing hand-written fixtures.</summary>
