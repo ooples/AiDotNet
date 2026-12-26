@@ -59,7 +59,7 @@ public class OfferedTabularModelsSaveLoadCopyTests
         ["LabelSpreading"] = () => new LabelSpreading<double>(),
         ["LinearDiscriminantAnalysis"] = () => new LinearDiscriminantAnalysis<double>(),
         ["LinearSupportVectorClassifier"] = () => new LinearSupportVectorClassifier<double>(),
-        ["LogisticRegression"] = () => new LogisticRegression<double>(),
+        ["LogisticRegression"] = () => new AiDotNet.Regression.LogisticRegression<double>(),
         ["MiniRocketClassifier"] = () => new MiniRocketClassifier<double>(),
         ["MultinomialNaiveBayes"] = () => new MultinomialNaiveBayes<double>(),
         ["MultiOutputClassifier"] = () => new MultiOutputClassifier<double>(),

@@ -119,7 +119,9 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
     }
 
     public FinancialDQNAgent(NeuralNetworkArchitecture<T> architecture, TradingAgentOptions<T> options)
-        : base(WithDefaultLoss(options))
+        // The Huber loss with its bend at 1 unless the caller chose a loss: Mnih et al. 2015 clip the TD error to [-1, 1],
+        // which gives the same gradient.
+        : base(options, new HuberLoss<T>())
     {
         _options = options;
         _architecture = architecture;
@@ -142,21 +144,12 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
                     EpsilonInsideRoot = true,
                     EnableGradientClipping = false,
                 }),
-            TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
-        _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>());
+            LossFunction);
+        _targetNetwork = new NeuralNetwork<T>(architecture.CloneForModelConstruction(), lossFunction: LossFunction);
         Networks.Add(_qNetwork);
         Networks.Add(_targetNetwork);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
         UpdateTargetNetwork();
-    }
-
-    // The Huber loss with its bend at 1 unless the caller chose a loss: Mnih et al. 2015 clip the TD error to [-1, 1],
-    // which gives the same gradient. Set before the base constructor falls back to squared error.
-    private static TradingAgentOptions<T> WithDefaultLoss(TradingAgentOptions<T> options)
-    {
-        if (options is null) throw new ArgumentNullException(nameof(options));
-        options.LossFunction ??= new HuberLoss<T>();
-        return options;
     }
 
     // The shared TrainOnTakenActions step with the loss summed over the batch. Row i of the packed target is
@@ -169,14 +162,13 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
             TakenActionMask(takenActions, actionCount),
             Tensor<T>.FromVector(tdTargets, new[] { n, 1 }),
         }, 1);
-        var loss = TradingOptions.LossFunction ?? new HuberLoss<T>();
         var network = (NeuralNetworkBase<T>)_qNetwork;
         return network.TrainCustomTapeStep(states, packed, network.ForwardForTraining, (q, data) =>
         {
             var engine = AiDotNetEngine.Current;
             var taken = engine.TensorSlice(data, new[] { 0, 0 }, new[] { n, actionCount });
             var target = engine.Reshape(engine.TensorSlice(data, new[] { 0, actionCount }, new[] { n, 1 }), new[] { n });
-            return engine.TensorMultiplyScalar(loss.ComputeTapeLoss(TakenActionValues(q, taken), target), NumOps.FromDouble(n));
+            return engine.TensorMultiplyScalar(LossFunction.ComputeTapeLoss(TakenActionValues(q, taken), target), NumOps.FromDouble(n));
         });
     }
 

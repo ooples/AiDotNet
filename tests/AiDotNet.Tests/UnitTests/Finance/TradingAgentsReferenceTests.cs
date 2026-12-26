@@ -215,6 +215,15 @@ public sealed class TradingAgentsReferenceTests
         => Assert.Equal(3, new FinancialPPOAgentOptions<double>(
             new FinancialPPOAgentOptions<double> { PrivilegedCriticInputSize = 3 }).PrivilegedCriticInputSize);
 
+    [Fact]
+    public void AnAgent_LeavesTheCallersOptionsAsTheyAre()
+    {
+        var options = Shared(new TradingAgentOptions<double>());
+        options.LossFunction = null;
+        using var agent = new FinancialDQNAgent<double>(Arch(StateSize, ActionSize), options);
+        Assert.Null(options.LossFunction);
+    }
+
     // Plain options learn the temperature. Stepping on alpha itself crossed zero after 1 / LearningRate updates and threw.
     [Fact]
     public void Sac_WithPlainOptions_KeepsItsTemperaturePositive()
