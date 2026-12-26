@@ -44,7 +44,8 @@ internal enum ClosureGraphBreakPolicy
 /// <summary>One training step as the fused session sees it: what to train, on what, and how.</summary>
 internal sealed class FusedTrainingStepRequest<T>
 {
-    // A rejected closure's draws belong only to this request's immediate eager retry.
+    // The draws of a refused first step (an unsignable closure, a trace that read a traced value on the host) belong
+    // only to this request's immediate eager retry.
     internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
 
     internal IDisposable? BeginEagerRetry()
@@ -719,12 +720,31 @@ internal sealed class FusedTrainingSession<T>
         deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
-        // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
+        // A plan's first step may be refused after its trace has drawn (a closure objective that proves unsignable, a
+        // forward that read a traced value on the host), so it keeps them too.
         bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
-        // The trace may update running buffers before the signature check rejects it.
-        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+        bool firstStep = !IsCommitted && !isDistributed;
+        // The trace may update running buffers before the step is refused; the eager step then counts the batch once.
+        var closureState = firstStep || firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
+        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstStep)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
+        // The step may first size lazy layers. The buffers this creates (a batch norm's running statistics) exist from
+        // then on, so the state is captured again before the trace can update them.
+        var layersAfterSizing = request.LayersAfterLazyInitialization;
+        if (firstStep)
+        {
+            layersAfterSizing = () =>
+            {
+                var sized = request.LayersAfterLazyInitialization?.Invoke();
+                using var suspend = TensorArena.Suspend();
+                closureState = Capture(LiveStepState(sized is { Count: > 0 } ? sized : request.Layers, request.StepState,
+                    LiveTrainedTensors(request)));
+                if (AiDotNet.Tensors.Engines.TensorScope.Current is { } scope)
+                    foreach (var (_, saved) in closureState) scope.Keep(saved);
+                return sized ?? request.Layers;
+            };
+        }
+
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
@@ -762,9 +782,9 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                layersAfterLazyInitialization: layersAfterSizing,
                 groupPolicy: groupPolicy);
-            if (!ran && firstClosureStep && stepDraws is not null)
+            if (!ran && firstStep && stepDraws is not null)
             {
                 // Copy before releasing the trace arena. The caller can have an outer arena too.
                 using var suspend = TensorArena.Suspend();
@@ -1286,7 +1306,7 @@ internal sealed class FusedTrainingSession<T>
     private static Tensor<T>[] LiveStepState(FusedTrainingStepRequest<T> request, Tensor<T>[] trained)
         => LiveStepState(request.Layers, request.StepState, trained);
 
-    private static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
+    internal static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
         Func<IReadOnlyList<Tensor<T>>>? requestState, Tensor<T>[] trained)
     {
         var seen = new HashSet<Tensor<T>>(trained, TensorReferenceComparer<Tensor<T>>.Instance);
@@ -1319,7 +1339,7 @@ internal sealed class FusedTrainingSession<T>
         return new StepSnapshot { Weights = Capture(trained), State = Capture(LiveStepState(request, trained)) };
     }
 
-    private static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
+    internal static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
     {
         var saved = TensorCheckpoint<T>.Capture(live);
         return live.Select((tensor, i) => (tensor, saved[i])).ToArray();
@@ -1377,7 +1397,7 @@ internal sealed class FusedTrainingSession<T>
         return () => TapeTrainingStepper<T>.EagerStep(redo);
     }
 
-    private static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
+    internal static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
         => TensorCheckpoint<T>.Restore(snapshot.Select(p => p.Live).ToArray(), snapshot.Select(p => p.Saved).ToArray());
 
     // The tensors the request trains, by the walk the plan's own collection and the eager step use

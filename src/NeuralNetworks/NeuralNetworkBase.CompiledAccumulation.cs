@@ -266,6 +266,8 @@ public abstract partial class NeuralNetworkBase<T>
         using (var scope = GraphMode.EnableTraining(parameters))
         {
             var (lossTensor, aligned) = ComputeAccumulationMicroBatchObjective(inputSlot, targetSlot, loss);
+            // A value read on the host while tracing would stay this micro-batch's in every replay: train eagerly.
+            Training.CompiledTapeTrainingStep<T>.ThrowIfTraceReadStepValuesOnHost();
             alignedShape = (int[])aligned._shape.Clone();
             var root = scaleSlot is null ? lossTensor : Engine.TensorMultiply(lossTensor, Engine.Reshape(scaleSlot, lossTensor._shape));
             plan = scope.CompileTraining(parameters, root);

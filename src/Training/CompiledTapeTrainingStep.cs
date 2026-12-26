@@ -844,7 +844,7 @@ public static partial class CompiledTapeTrainingStep<T>
             replacementCache = new CompiledModelCache<T>();
             using var draws = CompiledStepRandom<T>.BeginRecording();
             var replacement = replacementCache.GetOrCompileTraining(key,
-                () => computeLoss(forward(persistentInput), persistentTarget), contract.Parameters);
+                () => TraceStepObjective(() => computeLoss(forward(persistentInput), persistentTarget)), contract.Parameters);
             if (replacement is not CompiledTrainingPlan<T> next)
                 throw new NotSupportedException("The replacement plan cannot restore a layer-slot optimizer checkpoint.");
             var expectedOwners = contract.LayerOwners!;
@@ -1358,6 +1358,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 distNet, distCoord, layers, input, target, learningRate, forward, computeLoss, numOps, engine);
         }
 
+        RefusedTraceUndo<T>? undo = null;
         try
         {
             // AiDotNet#1406: drop the cached compiled plan + parameter array
@@ -1374,8 +1375,12 @@ public static partial class CompiledTapeTrainingStep<T>
             // Force layer initialization before collecting parameters.
             // DenseLayer.EnsureInitialized() replaces _weights with a new tensor on
             // first Forward — collecting before that captures stale placeholder tensors.
+            // It is no training step: it draws nothing and leaves the running buffers alone.
             if (_cachedParameters is null)
-                forward(input);
+            {
+                using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+                FusedTrainingSession<T>.WithoutAdvancingStepState(layers, Array.Empty<Tensor<T>>(), () => forward(input));
+            }
 
             // Use the dedup-aware collector here too so the cached array is
             // safe to reuse if a subsequent caller routes through
@@ -1407,6 +1412,9 @@ public static partial class CompiledTapeTrainingStep<T>
             var targetShape = target._shape;
             var compositeKey = GetOrBuildCompositeShapeKey(inputShape, targetShape, shapeChanged: false);
 
+            if (!s_tracedShapes.GetOrCreateValue(cache).Contains(string.Join(",", compositeKey)))
+                undo = new RefusedTraceUndo<T>(layers, null, parameters);
+
             bool compiledNow = false;
             ICompiledTrainingPlan<T> plan;
             using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
@@ -1420,8 +1428,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         // Func<Tensor<T>> — the trace lambda must return the
                         // scalar output (loss) so the compile-graph has a single
                         // terminal node to differentiate from.
-                        var predicted = forward(input);
-                        return computeLoss(predicted, target);
+                        return TraceStepObjective(() => computeLoss(forward(input), target));
                     },
                     parameters);
                 if (compiledNow)
@@ -1432,6 +1439,7 @@ public static partial class CompiledTapeTrainingStep<T>
 
             // Execute compiled forward + backward
             var lossOutput = plan.Step();
+            if (undo is not null) s_tracedShapes.GetOrCreateValue(cache).Add(string.Join(",", compositeKey));
 
             // In-place SGD: param -= lr * grad (zero allocation)
             UpdateParametersSGD(parameters, plan.Gradients, learningRate, numOps);
@@ -1441,9 +1449,19 @@ public static partial class CompiledTapeTrainingStep<T>
         catch
         {
             // Fall back to eager for this step — next step will retry compilation
+            var draws = undo?.Undo();
+            undo?.Dispose();
+            using var replay = draws is null ? null : CompiledStepRandom<T>.ReplayDraws(draws);
             return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
         }
+        finally
+        {
+            undo?.Dispose();
+        }
     }
+
+    // The shapes each cache has a plan for: a step of another shape traces, and a refused trace is undone.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledModelCache<T>, HashSet<string>> s_tracedShapes = new();
 
     /// <summary>
     /// Invalidates the compiled plan cache. Call when model structure changes.
@@ -1647,6 +1665,8 @@ public static partial class CompiledTapeTrainingStep<T>
             catch (ObjectDisposedException) { }
         }
 
+        // Without its plans the cache traces every shape again, and a refused trace must be undone again.
+        if (_cache is { } traced) s_tracedShapes.Remove(traced);
         _cache?.Invalidate();
         _cachedParameters = null;
         _cachedLayerSetIdentities = null;
@@ -2652,8 +2672,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         compiledThisCall = true;
                         // Trace through the persistent tensors so plan.Step()
                         // reads from the same refs we update each call.
-                        var predicted = forward(_persistentInput);
-                        return computeLoss(predicted, _persistentTarget);
+                        return TraceStepObjective(() => computeLoss(forward(_persistentInput), _persistentTarget));
                     },
                     parameters);
                 if (compiledThisCall)
@@ -4013,7 +4032,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     private Tensor<T>[]? _parameters;
     private ITrainableLayer<T>[]? _layers;
     private long _surfaceEpoch;
-    private bool _disabled;
+    // Why compiling failed; null while compiled gradients are in use.
+    private string? _failure;
     // The optimizer the plans were compiled for: an optimizer that needs layer statistics hooks the backward while the
     // plan compiles (the beforeCompile callback), so a plan compiled for another optimizer cannot serve it.
     private WeakReference<object>? _optimizer;
@@ -4048,8 +4068,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         gradients = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         loss = Tensor<T>.Empty();
         LastMissReason = null;
-        if (_disabled)
-            return Miss("compiled gradients disabled after a failed compile");
+        if (_failure is not null)
+            return Miss("compiled gradients disabled after a failed compile: " + _failure);
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return Miss("TensorCodecOptions.EnableCompilation = false");
         if (request.ClosureObjective is not null)
@@ -4075,8 +4095,10 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         string key = ShapeKey(request.Input._shape, request.Target._shape);
         if (!_persistent.ContainsKey(key) && _persistent.Count >= MaxShapes)
             Reset();   // retires the plans before the buffers they read
+        bool traces = _parameters is null;
         if (!_persistent.TryGetValue(key, out var persistent))
         {
+            traces = true;
             persistent = (new Tensor<T>(request.Input._shape), new Tensor<T>(request.Target._shape));
             _persistent[key] = persistent;
         }
@@ -4084,6 +4106,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         CompiledTapeTrainingStep<T>.CopyStepData(request.Target, persistent.Target);
 
         bool compiledThisCall = false;
+        RefusedTraceUndo<T>? undo = null;
         try
         {
             if (_parameters is null)
@@ -4102,6 +4125,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
 
             ICompiledTrainingPlan<T> plan;
             var trainedParameters = _parameters;
+            if (traces) undo = new RefusedTraceUndo<T>(layers, request.StepState, trainedParameters);
             using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
             {
                 plan = cache.GetOrCompileTraining(
@@ -4110,7 +4134,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
                     {
                         compiledThisCall = true;
                         beforeCompile?.Invoke(trainedParameters);
-                        return request.ComputeLoss(request.Forward(persistent.Input), persistent.Target);
+                        return CompiledTapeTrainingStep<T>.TraceStepObjective(
+                            () => request.ComputeLoss(request.Forward(persistent.Input), persistent.Target));
                     },
                     trainedParameters);
                 if (compiledThisCall)
@@ -4131,9 +4156,14 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
         {
             // The plan cannot represent this model; the eager tape keeps training it, with the optimizer's state intact.
-            _disabled = true;
+            _failure = $"compile or replay failed ({ex.GetType().Name}: {ex.Message})";
+            if (undo is not null) request.RetryDraws = undo.Undo();
             Reset();
-            return Miss($"compile or replay failed ({ex.GetType().Name}: {ex.Message})");
+            return Miss(_failure);
+        }
+        finally
+        {
+            undo?.Dispose();
         }
     }
 
