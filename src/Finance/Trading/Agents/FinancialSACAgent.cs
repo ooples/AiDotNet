@@ -328,6 +328,8 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             throw new InvalidDataException(
                 $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
         _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
+        // The file also brought back its own setting, under which the logarithm would be read as the temperature.
+        _sacOptions.TemperatureParameter = SacTemperatureParameter.LogAlpha;
     }
 
     #endregion
