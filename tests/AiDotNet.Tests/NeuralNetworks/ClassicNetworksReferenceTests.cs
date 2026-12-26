@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
@@ -10,6 +11,7 @@ using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
@@ -20,7 +22,7 @@ using Xunit.Abstractions;
 namespace AiDotNet.Tests.NeuralNetworks;
 
 /// <summary>
-/// The feed-forward, convolutional and voxel networks and designs of single layers against the same PyTorch networks
+/// The feed-forward, convolutional, voxel, gated recurrent and densely connected networks and designs of single layers against the same PyTorch networks
 /// (tools/reference-data/classic_networks_reference.py): shapes, outputs, loss and gradients of the first step, five steps
 /// with the default optimizer, and training through the builder.
 /// </summary>
@@ -60,7 +62,7 @@ public class ClassicNetworksReferenceTests
         int count = shape.Aggregate(1, (a, b) => a * b);
         double[] values = kind switch
         {
-            "class" => Enumerable.Range(0, count).Select(i => i % shape[1] == i / shape[1] * 2 % shape[1] ? 1.0 : 0.0).ToArray(),
+            "class" or "scores" => Enumerable.Range(0, count).Select(i => i % shape[1] == i / shape[1] * 2 % shape[1] ? 1.0 : 0.0).ToArray(),
             "binary" or "multilabel" => Enumerable.Range(0, count).Select(i => i * 7 % 5 < 2 ? 1.0 : 0.0).ToArray(),
             _ => Data(shape).ToArray().Select(v => v * 0.5).ToArray(),
         };
@@ -105,6 +107,14 @@ public class ClassicNetworksReferenceTests
 
         switch (name)
         {
+            case "gru-sequence":
+                return (new GRUNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional,
+                    NeuralNetworkTaskType.SequenceClassification, inputHeight: 6, inputWidth: 4, outputSize: 3),
+                    options: new GRUOptions { HiddenSize = 8, Bidirectional = true, DropoutRate = 0 }), Data(5, 6, 4), Targets("class", 5, 3));
+            case "densenet-small":
+                return (Dense(3, 16, 4, 2, 2), Data(4, 3, 16, 16), Targets("scores", 4, 3));
+            case "densenet-large":
+                return (Dense(3, 66, 4, 2, 1), Data(2, 3, 66, 66), Targets("scores", 2, 3));
             case "design-dense":
                 var dense = new List<ILayer<double>>
                 {
@@ -140,6 +150,13 @@ public class ClassicNetworksReferenceTests
         }
     }
 
+    private static DenseNetNetwork<double> Dense(int channels, int side, int growth, params int[] blocks)
+        => new(Seeded(Image(NeuralNetworkTaskType.MultiClassClassification, channels, side, 3)), options: new DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom, CustomBlockLayers = blocks, GrowthRate = growth, NumClasses = 3,
+            InputChannels = channels, InputHeight = side, InputWidth = side,
+        });
+
     private static void Same(double expected, double actual, string what)
         => Assert.True(Math.Abs(expected - actual) <= 1e-8 * Math.Max(1, Math.Abs(expected)), $"{what}: PyTorch {expected:R}, here {actual:R}");
 
@@ -172,16 +189,17 @@ public class ClassicNetworksReferenceTests
         using var owned = network;
         network.Predict(input);   // creates the weights
         var weights = TapeTrainingStep<double>.CollectParameters(network.Layers, structureVersion: -1);
+        var linear = Get(expected, "linear").Select(v => (int)v).ToHashSet();
+        var scales = Get(expected, "scales").Select(v => (int)v).ToHashSet();
         var shapes = Get(expected, "shapes").Select(s => s.Select(v => (int)v).ToArray()).ToArray();
         Assert.Equal(shapes.Length, weights.Count);
         Assert.Equal((long)Get(expected, "parameters"), weights.Sum(w => (long)w.Length));
         for (int k = 0; k < weights.Count; k++)
         {
             var values = Formula(shapes[k], k);
-            bool dense = shapes[k].Length == 2;   // torch keeps [outputs, inputs]
+            bool dense = linear.Contains(k);   // torch keeps [outputs, inputs]
             Assert.Equal(dense ? shapes[k].Reverse() : shapes[k], weights[k].Shape.ToArray());
-            // torch's first batch-normalization weight, the scale, starts around one.
-            double offset = name == "design-grid" && k == 2 ? 1 : 0;
+            double offset = scales.Contains(k) ? 1 : 0;   // batch normalization's scale starts around one
             for (int i = 0; i < values.Length; i++)
                 weights[k][dense ? i % shapes[k][1] * shapes[k][0] + i / shapes[k][1] : i] = values[i] + offset;
             AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(weights[k]);
@@ -191,7 +209,7 @@ public class ClassicNetworksReferenceTests
         Same(Values(Get(expected, "output")), network.Predict(input), "output");
 
         network.SetTrainingMode(true);
-        if (name != "design-grid")   // this extra forward would move its running statistics
+        if (scales.Count == 0)   // an extra forward would move batch normalization's running statistics
         {
             using var tape = new GradientTape<double>();
             var loss = ((LossFunctionBase<double>)network.DefaultLossFunction).ComputeTapeLoss(network.ForwardForTraining(input), target);
@@ -220,6 +238,14 @@ public class ClassicNetworksReferenceTests
         Assert.Equal((long)Get(Get(Fixture.Value, "counts"), "voxel-default-10-classes"), network.ParameterCount);
     }
 
+    [Fact]
+    public void DenseNet121_HasTorchvisionsParameterCount()
+    {
+        using var network = DenseNetNetwork<float>.DenseNet121();
+        network.Predict(new Tensor<float>(new[] { 1, 3, 224, 224 }));
+        Assert.Equal((long)Get(Get(Fixture.Value, "counts"), "densenet121"), network.ParameterCount);
+    }
+
     private static NeuralNetworkArchitecture<float> Image32() => new(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
         inputDepth: 32, inputHeight: 32, inputWidth: 32, outputSize: 10);
 
@@ -235,7 +261,7 @@ public class ClassicNetworksReferenceTests
     }
 
     // Three shapes at random places, with noise: which one a row shows cannot be read from single values.
-    private static (Tensor<double> X, Tensor<double> Y) Shapes(string model, int rows, int seed)
+    internal static (Tensor<double> X, Tensor<double> Y) Shapes(string model, int rows, int seed)
     {
         var random = new Random(seed);
         int side = model == "voxel" ? 16 : 12, depth = model == "voxel" ? side : 1, size = side * side * depth;
@@ -253,19 +279,22 @@ public class ClassicNetworksReferenceTests
                             x[r * size + (front + d) * side * side + (top + a) * side + left + b] += 1;
         }
 
-        int[] shape = model switch { "voxel" => new[] { rows, 1, side, side, side }, "mlp" => new[] { rows, size }, _ => new[] { rows, 1, side, side } };
+        int[] shape = model switch { "voxel" => new[] { rows, 1, side, side, side }, "mlp" => new[] { rows, size }, "gru" => new[] { rows, side, side }, _ => new[] { rows, 1, side, side } };
         return (new Tensor<double>(x, shape), new Tensor<double>(y, new[] { rows, 3 }));
     }
 
-    private static double Accuracy(Tensor<double> scores, Tensor<double> y)
+    internal static double Accuracy(Tensor<double> scores, Tensor<double> y)
     {
         int rows = y.Shape[0];
         return Enumerable.Range(0, rows).Count(r => Enumerable.Range(0, 3).OrderByDescending(c => scores[r, c]).First()
             == Enumerable.Range(0, 3).Single(c => y[r, c] == 1)) / (double)rows;
     }
 
-    private static NeuralNetworkBase<double> Default(string model) => model switch
+    internal static NeuralNetworkBase<double> Default(string model) => model switch
     {
+        "gru" => new GRUNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional,
+            NeuralNetworkTaskType.SequenceClassification, inputHeight: 12, inputWidth: 12, outputSize: 3) { RandomSeed = 5 }),
+        "densenet" => Dense(1, 12, 8, 2, 2),
         "mlp" => new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
             NeuralNetworkTaskType.MultiClassClassification, inputSize: 144, outputSize: 3) { RandomSeed = 5 }),
         "voxel" => new VoxelCNN<double>(Seeded(Image(NeuralNetworkTaskType.MultiClassClassification, 16, 16, 3)),
@@ -283,6 +312,8 @@ public class ClassicNetworksReferenceTests
     [InlineData("mlp", 0.55)]
     [InlineData("cnn", 0.85)]
     [InlineData("voxel", 0.85)]
+    [InlineData("gru", 0.55)]
+    [InlineData("densenet", 0.55)]
     public async Task Builder_TrainsWithDefaults_AndFileAndCopyTrainOnAlike(string model, double atLeast)
     {
         var (x, y) = Shapes(model, 300, 1);
