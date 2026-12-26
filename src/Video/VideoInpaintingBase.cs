@@ -361,6 +361,19 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         => _frameNormalizationScale = frames.Any(frame => InferFrameScale(frame) != 1.0) ? 255.0 : 1.0;
 
     /// <summary>
+    /// <see cref="NormalizeInpaintFrames"/> for frames <c>[N, C, H, W]</c> with holes: only the visible pixels choose the
+    /// scale, so what a hole hides cannot change what the network sees around it.
+    /// </summary>
+    private protected Tensor<T> NormalizeVisibleFrames(Tensor<T> frames, Tensor<T> masks)
+    {
+        // Masks of another shape are refused where they are joined to the frames.
+        bool fits = frames.Rank == 4 && masks.Rank == 4 && masks.Shape[0] == frames.Shape[0] && masks.Shape[1] == 1
+            && masks.Shape[2] == frames.Shape[2] && masks.Shape[3] == frames.Shape[3];
+        ChooseFrameScale([fits ? BlankHoles(frames, masks) : frames]);
+        return ToNetworkScale(frames);
+    }
+
+    /// <summary>
     /// Whether the network reads and writes frames in [-1, 1], with a zero (mid-gray) hole, instead of [0, 1].
     /// </summary>
     private protected virtual bool UsesSignedFrames => false;

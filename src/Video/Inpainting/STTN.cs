@@ -109,7 +109,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
     public override Tensor<T> Inpaint(Tensor<T> frames, Tensor<T> masks)
     {
         ThrowIfDisposed();
-        var preprocessed = PreprocessFrames(frames);
+        var preprocessed = NormalizeVisibleFrames(frames, masks);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
         var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
         return PostprocessOutput(output);

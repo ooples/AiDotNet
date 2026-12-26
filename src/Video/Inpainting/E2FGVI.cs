@@ -212,7 +212,9 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
 
         var results = new List<Tensor<T>>();
 
-        ChooseFrameScale(frames);
+        ChooseFrameScale(frames.Select((frame, i) => frame.Rank == 4
+            ? ApplyMask(frame, masks[i])
+            : ApplyMask(AddBatchDimension(frame), AddBatchDimension(masks[i]))).ToList());
 
         // First pass: estimate flows between all frames
         var flows = EstimateAllFlows(frames);
@@ -309,7 +311,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
         // Encode the frame on the network's scale with a blank hole, so the network never sees what it has to fill
         var pixels = Engine.TensorNarrow(input, 1, 0, _channels);
         var holes = Engine.TensorNarrow(input, 1, _channels, input.Shape[1] - _channels);
-        var features = ConcatenateChannels(ApplyMask(PreprocessFrames(pixels), holes), holes);
+        ChooseFrameScale([ApplyMask(pixels, holes)]);
+        var features = ConcatenateChannels(ApplyMask(ToNetworkScale(pixels), holes), holes);
         foreach (var layer in _encoder)
         {
             features = layer.Forward(features);

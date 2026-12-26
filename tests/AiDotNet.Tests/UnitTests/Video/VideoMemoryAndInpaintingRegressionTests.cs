@@ -627,6 +627,68 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.Equal(model.Inpaint(clip, masks).ToArray(), model.Inpaint(other, masks).ToArray());
     }
 
+    [Theory]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
+    [InlineData("E2FGVI")]
+    public void AHiddenPixel_DoesNotChooseTheScaleOfTheVisibleOnes(string name)
+    {
+        // A bright pixel in the hole turned visible ones from white (1 of 1) into black (1 of 255).
+        const int size = 16;
+        using NeuralNetworkBase<float> model = name == "E2FGVI"
+            ? new E2FGVI<float>(PixelArch(size), new E2FGVIOptions { NumFeatures = 8 })
+            : Inpainter(name, size);
+        var frame = new Tensor<float>(new[] { 1, 3, size, size });
+        for (int i = 0; i < frame.Length; i++) frame[i] = 1f;
+        var mask = new Tensor<float>(new[] { 1, 1, size, size });
+        mask[100] = 1f;
+        var hiding = frame.Clone();
+        hiding[100] = 255f;
+
+        Assert.Equal(Fill(frame), Fill(hiding));
+
+        float[] Fill(Tensor<float> pixels)
+        {
+            if (model is not E2FGVI<float>)
+                return ((AiDotNet.Video.VideoInpaintingBase<float>)model).Inpaint(pixels, mask).ToArray();
+            var joined = new Tensor<float>(new[] { 1, 4, size, size });
+            for (int i = 0; i < pixels.Length; i++) joined[i] = pixels[i];
+            for (int i = 0; i < mask.Length; i++) joined[pixels.Length + i] = mask[i];
+            return model.Predict(joined).ToArray();
+        }
+    }
+
+    [Theory]
+    [InlineData("E2FGVI")]
+    [InlineData("ProPainter")]
+    public void AHiddenPixelOfAClip_DoesNotChooseTheScaleOfTheVisibleOnes(string name)
+    {
+        const int size = 16;
+        var (model, _, _) = PixelCase(name);
+        using var owned = model;
+        _ = model.GetParameters(); // Resolves the layer shapes with a pass that is not to be traced.
+        var frames = new List<Tensor<float>>();
+        var masks = new List<Tensor<float>>();
+        for (int f = 0; f < 2; f++)
+        {
+            var frame = new Tensor<float>(new[] { 3, size, size });
+            for (int i = 0; i < frame.Length; i++) frame[i] = 1f;
+            var mask = new Tensor<float>(new[] { 1, size, size });
+            frame[100] = 255f;
+            mask[100] = 1f;
+            frames.Add(frame);
+            masks.Add(mask);
+        }
+
+        using var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<float>();
+        _ = model is E2FGVI<float> e2fgvi ? e2fgvi.Inpaint(frames, masks) : ((ProPainter<float>)model).Inpaint(frames, masks);
+
+        // The frame joined with its mask is what the encoder reads; its first pixel is visible and white.
+        var encoded = trace.Calls.Select(call => call.Input).First(input => input.Rank == 4 && input.Shape[1] == 4);
+        Assert.Equal(1f, encoded[0]);
+    }
+
     [Fact]
     public void BasicVSRPlusPlus_FlowNetwork_SeesImageNetStandardizedFrames()
     {
