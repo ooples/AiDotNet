@@ -130,13 +130,14 @@ public sealed class FinancialA2CRolloutContractTests
     }
 
     /// <summary>
-    /// The recording layer makes a compiled step refuse its trace. The refused step must leave nothing behind, and the plan is
-    /// not tried again: one more forward per network over the whole run, and the same weights after every update.
+    /// The actor's recording layer makes a compiled step refuse its trace. The refused step must leave nothing behind, and the
+    /// plan is not tried again: one more forward over the whole run, and the same weights after every update. The critic's
+    /// layer reads the plan's own input rather than a value computed in the step, so only its weights are compared.
     /// </summary>
     [Fact]
     public void A_refused_compiled_step_trains_like_an_uncompiled_one_and_is_tried_once()
     {
-        (double[][] Weights, int Actor, int Critic) Run(bool compile)
+        (double[][] Weights, int Forwards) Run(bool compile)
         {
             using var fixture = new RolloutFixture(batchSize: 2, compile: compile);
             var weights = new double[4][];
@@ -147,7 +148,7 @@ public sealed class FinancialA2CRolloutContractTests
                 weights[update] = fixture.Agent.GetParameters().ToArray();
             }
 
-            return (weights, fixture.Actor.TrainingInputs.Count, fixture.Critic.TrainingInputs.Count);
+            return (weights, fixture.Actor.TrainingInputs.Count);
         }
 
         var eager = Run(compile: false);
@@ -158,8 +159,7 @@ public sealed class FinancialA2CRolloutContractTests
             for (int i = 0; i < eager.Weights[update].Length; i++) Assert.Equal(eager.Weights[update][i], refused.Weights[update][i], 12);
         }
 
-        Assert.Equal(eager.Actor + 1, refused.Actor);
-        Assert.Equal(eager.Critic + 1, refused.Critic);
+        Assert.Equal(eager.Forwards + 1, refused.Forwards);
     }
 
     [Fact]
