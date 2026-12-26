@@ -87,6 +87,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     // of 0.238.0 and older, whose calibrators take decisions squashed into probabilities.
     private bool _calibratesDecisions;
 
+    // A model of an older file keeps that version's Platt scaling of probabilities, also when fitted again: targets of
+    // exactly 0 and 1, and probabilities cut off at 1e-10.
+    private bool _plainPlattTargets;
+
     // With Ensemble, the model of every fold; null otherwise. The calibrators of the folds then follow each other in
     // _classCalibration and _classIsotonicMappings.
     private IClassifier<T>[]? _foldModels;
@@ -217,6 +221,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         };
         var candidate = new CalibratedClassifier<T>(
             _isTrained ? (IClassifier<T>)_baseClassifier.Clone() : _baseClassifier, settings, Regularization);
+        candidate._plainPlattTargets = _plainPlattTargets;
         candidate.Fit(x, y, sampleWeights);
 
         _options = settings;
@@ -535,10 +540,10 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
     {
         // Fit sigmoid: P_calibrated = 1 / (1 + exp(-(A * logit(P) + B))) by maximum likelihood (Newton) on the
         // design matrix [logit(P), 1] with parameters [A, B].
-        // Decision values take the place of the logit. For them the targets are Platt's, a little inside 0 and 1, as in
-        // scikit-learn: a base classifier that separates the classes would otherwise get an infinite A.
-        var logit = _calibratesDecisions ? probs : Logit(ClampProbabilities(probs.AsTensor()));
-        if (_calibratesDecisions)
+        // Decision values take the place of the logit. The targets are Platt's (1999, section 2.2), a little inside 0 and
+        // 1, as in scikit-learn: a base classifier that separates the classes would otherwise get an infinite A.
+        var logit = _calibratesDecisions ? probs : Logit(ClampForLogit(probs.AsTensor()));
+        if (_calibratesDecisions || !_plainPlattTargets)
         {
             double[] given = DoubleArrays.From(targets);
             double positive = weights is null ? given.Sum() : given.Zip(weights, (target, weight) => target * weight).Sum();
@@ -760,6 +765,16 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         // 1 - 1e-10 rounds to 1 in float and Half, which made logit(p) and log(1 - p) infinite for p = 1
         return Engine.TensorClamp(probabilities, Tolerance(1e-10), OneMinusTolerance(1e-10));
     }
+
+    /// <summary>
+    /// Clamps probabilities to machine precision before their logit is taken, as scikit-learn 1.10 does.
+    /// </summary>
+    private Tensor<T> ClampForLogit(Tensor<T> probabilities)
+        => _plainPlattTargets
+            ? ClampProbabilities(probabilities)
+            : Engine.TensorClamp(probabilities, Tolerance(MachineEpsilon), OneMinusTolerance(MachineEpsilon));
+
+    private const double MachineEpsilon = 2.220446049250313e-16;
 
     /// <summary>
     /// logit(p) = log(p / (1 - p)).
@@ -1051,7 +1066,9 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         (T prob, T calibrated)[]? isotonicMapping)
     {
         var engine = Engine;
-        var p = _calibratesDecisions ? probabilities.AsTensor() : ClampProbabilities(probabilities.AsTensor());
+        var p = _calibratesDecisions ? probabilities.AsTensor()
+            : _options.CalibrationMethod == ProbabilityCalibrationMethod.PlattScaling ? ClampForLogit(probabilities.AsTensor())
+            : ClampProbabilities(probabilities.AsTensor());
 
         switch (_options.CalibrationMethod)
         {
@@ -1164,6 +1181,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         base.RegisterState(state);
         state.ResetWhenAbsent("CalibratedClassifier._calibratesDecisions", () => _calibratesDecisions = false);
         state.ResetWhenAbsent("CalibratedClassifier._foldModels", () => _foldModels = null);
+        state.ResetWhenAbsent("CalibratedClassifier._plainPlattTargets", () => _plainPlattTargets = true);
     }
 
     /// <inheritdoc/>

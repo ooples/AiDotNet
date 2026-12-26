@@ -13,7 +13,9 @@ namespace AiDotNet.Tests.UnitTests.Classification;
 /// Issue #2972 bug 3: Platt and beta calibration ran 1,000 fixed-size gradient-descent steps from zero and stopped short
 /// of the maximum-likelihood fit (Platt intercept 0.146 where the MLE is 0.320). They are 2- and 3-parameter logistic
 /// regressions, now solved by Newton's method to convergence as scikit-learn's _sigmoid_calibration does. The references
-/// are statsmodels 0.15's Logit MLEs (Newton, tol 1e-14) on the designs [logit(p), 1] and [log p, -log(1 - p), 1].
+/// are statsmodels 0.15's Logit MLEs (Newton, tol 1e-14) on the designs [logit(p), 1] and [log p, -log(1 - p), 1]. For
+/// Platt scaling the labels are Platt's targets, (n1 + 1) / (n1 + 2) and 1 / (n0 + 2) (Platt 1999, section 2.2), and
+/// scikit-learn 1.10.0's _sigmoid_calibration agrees to 1e-7.
 /// </summary>
 public class CalibratedClassifierMaximumLikelihoodTests
 {
@@ -46,8 +48,8 @@ public class CalibratedClassifierMaximumLikelihoodTests
             new CalibratedClassifierOptions<double> { CalibrationMethod = ProbabilityCalibrationMethod.PlattScaling, Seed = 1 });
         model.Train(x, y);
 
-        Assert.Equal(1.6264830005023534, Info(model, "PlattA"), 6);
-        Assert.Equal(0.6722553094773646, Info(model, "PlattB"), 6);
+        Assert.Equal(1.5913308591502626, Info(model, "PlattA"), 6);
+        Assert.Equal(0.6629184604761483, Info(model, "PlattB"), 6);
     }
 
     [Fact]
@@ -64,12 +66,14 @@ public class CalibratedClassifierMaximumLikelihoodTests
         Assert.Equal(-0.28761846608626973, Info(model, "BetaC"), 5);
     }
 
+    // The weighted mean of Platt's targets, whose counts are sums of weights as in scikit-learn: 3/4 and 3/5 for large
+    // weights, 1/2 for tiny ones.
     [Theory]
-    [InlineData(1e-14, 1.0, 0.75)]
-    [InlineData(1.0, 1.0, 0.75)]
-    [InlineData(1e-14, 2.0, 0.6)]
+    [InlineData(1e-14, 1.0, 0.5)]
+    [InlineData(1.0, 1.0, 0.7318181818181818)]
+    [InlineData(1e-14, 2.0, 0.5)]
     [InlineData(1e100, 2.0, 0.6)]
-    public void WeightedPlattScaling_FitsTheWeightedPositiveFraction(double scale, double negativeWeight, double expected)
+    public void WeightedPlattScaling_FitsTheWeightedMeanOfPlattsTargets(double scale, double negativeWeight, double expected)
     {
         var model = new CalibratedClassifier<double>(new FixedScoreClassifier(),
             new CalibratedClassifierOptions<double>
