@@ -45,6 +45,8 @@ public class WhisperOptions : AudioNeuralNetworkOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         ModelSize = other.ModelSize;
         Language = other.Language;
