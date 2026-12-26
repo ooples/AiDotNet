@@ -253,8 +253,11 @@ public sealed class FinancialA2CActionProvenanceTests
         public FinancialA2CAgent<double> Agent { get; }
         public RecordingLayer Actor { get; } = new(3);
         public RecordingLayer Critic { get; } = new(1);
+        // The recording layer reads its input on the host. A compiled step refuses such a trace and runs the forward again.
+        private readonly AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions _outer = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
         public ProvenanceFixture(int batchSize = 1, int warmup = 0)
         {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(new() { EnableCompilation = false });
             var options = Options(A2C, 4, 3, seed: 14);
             options.BatchSize = batchSize;
             options.WarmupSteps = warmup;
@@ -271,6 +274,10 @@ public sealed class FinancialA2CActionProvenanceTests
             Actor.TrainingInputs.Clear();
             Critic.TrainingInputs.Clear();
         }
-        public void Dispose() => Agent.Dispose();
+        public void Dispose()
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(_outer);
+            Agent.Dispose();
+        }
     }
 }

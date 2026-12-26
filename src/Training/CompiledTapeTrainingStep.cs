@@ -1001,7 +1001,10 @@ public static partial class CompiledTapeTrainingStep<T>
         return extSchedule;
     }
 
-    /// <summary>Runs only a caller-declared graph break through the already configured optimizer.</summary>
+    /// <summary>
+    /// Runs a step no plan can replay through the already configured optimizer: a caller-declared graph break, or a batch
+    /// shape whose trace was refused.
+    /// </summary>
     internal static bool TryDeclaredGraphBreak(object owner, object? stateKey, FusedTrainingStepRequest<T> request,
         AiDotNet.Optimizers.Fused.FusedOptimizerConfig config, double l2, bool l2AfterClip, double clip,
         FusedParameterGroupPolicy<T>? groupPolicy, out Tensor<T>? loss)
@@ -1041,9 +1044,9 @@ public static partial class CompiledTapeTrainingStep<T>
             }
             Dictionary<Tensor<T>, Tensor<T>> gradients;
             using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>(TrainingTapeOptions.Step);
-            var closureObjective = request.ClosureObjective
-                ?? throw new InvalidOperationException("A declared graph break requires a closure objective.");
-            loss = closureObjective();
+            loss = request.ClosureObjective is { } closureObjective
+                ? closureObjective()
+                : request.ComputeLoss(request.Forward(request.Input), request.Target);
             gradients = tape.ComputeGradients(loss, parameters);
             using var postBackwardNoGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var trained = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
@@ -1382,6 +1385,9 @@ public static partial class CompiledTapeTrainingStep<T>
                 distNet, distCoord, layers, input, target, learningRate, forward, computeLoss, numOps, engine);
         }
 
+        if (PlainStepWasRefused(layers, input, target))
+            return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
+
         RefusedTraceUndo<T>? undo = null;
         try
         {
@@ -1470,9 +1476,10 @@ public static partial class CompiledTapeTrainingStep<T>
 
             return lossOutput.Length > 0 ? lossOutput[0] : numOps.Zero;
         }
-        catch
+        catch (Exception failure)
         {
-            // Fall back to eager for this step — next step will retry compilation
+            // Fall back to eager for this step. The next step compiles again, unless the trace was refused for a host read.
+            RememberPlainStepRefusal(failure, input, target);
             var draws = undo?.Undo();
             undo?.Dispose();
             using var replay = draws is null ? null : CompiledStepRandom<T>.ReplayDraws(draws);
@@ -1646,13 +1653,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 return;
             }
         }
-        int maxShapes = AiDotNet.Configuration.CompilationRuntimeSettings.MultiBucketShapeRoutingEnabled
-            ? System.Math.Max(
-                MaxBatchShapesPerLifecycle,
-                AiDotNet.Configuration.CompilationRuntimeSettings.Current.SequenceLengthBuckets.Length
-                + AiDotNet.Configuration.CompilationRuntimeSettings.Current.BatchSizeBuckets.Length)
-            : MaxBatchShapesPerLifecycle;
-        if (shapes.Count >= maxShapes)
+        if (shapes.Count >= MaxCompiledBatchShapes)
         {
             _retiringCache?.Invalidate();
             _retiringCache = _cache;
@@ -1663,6 +1664,15 @@ public static partial class CompiledTapeTrainingStep<T>
         _persistentTarget = new Tensor<T>(targetShape);
         shapes.Add((_persistentInput, _persistentTarget));
     }
+
+    /// <summary>How many batch shapes keep their plans; one more retires them all.</summary>
+    internal static int MaxCompiledBatchShapes
+        => AiDotNet.Configuration.CompilationRuntimeSettings.MultiBucketShapeRoutingEnabled
+            ? System.Math.Max(
+                MaxBatchShapesPerLifecycle,
+                AiDotNet.Configuration.CompilationRuntimeSettings.Current.SequenceLengthBuckets.Length
+                + AiDotNet.Configuration.CompilationRuntimeSettings.Current.BatchSizeBuckets.Length)
+            : MaxBatchShapesPerLifecycle;
 
     /// <summary>
     /// Makes the next fused step collect the layers' parameters afresh instead of reusing the cached list. The cached
@@ -2930,6 +2940,7 @@ public static partial class CompiledTapeTrainingStep<T>
             System.Diagnostics.Trace.TraceWarning(
                 $"CompiledTapeTrainingStep.TryStepWithFusedOptimizer failed, falling back to eager: " +
                 $"{ex}");
+            if (KeepsConfiguredPlanAfterRefusal(ex)) return false;
             // Latch THIS optimizer type as fused-unsupported for this model's layer set (CurrentState) ONLY for capability-gap
             // exceptions — a missing kernel/method/type/native-entry won't change within this
             // process, so latching avoids reconfigure/throw/warn churn every step. Transient runtime
