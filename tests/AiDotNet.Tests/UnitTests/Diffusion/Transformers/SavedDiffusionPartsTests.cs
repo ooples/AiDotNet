@@ -151,9 +151,9 @@ public class SavedDiffusionPartsTests
         return loaded;
     }
 
-    private static UNetNoisePredictor<float> UNet(int contextDim, int heads = 2) => new(
+    private static UNetNoisePredictor<float> UNet(int contextDim, int heads = 2, int addEmbedding = 0) => new(
         baseChannels: 32, channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 },
-        contextDim: contextDim, numHeads: heads, inputHeight: 8, seed: 1);
+        contextDim: contextDim, numHeads: heads, inputHeight: 8, addEmbeddingInputDim: addEmbedding, seed: 1);
 
     private static StandardVAE<float> Vae(double scale = 0.18215) => new(
         inputChannels: 3, latentChannels: 4, baseChannels: 8, channelMultipliers: new[] { 1, 2 }, numResBlocksPerLevel: 1,
@@ -165,7 +165,7 @@ public class SavedDiffusionPartsTests
         unet: UNet(16, heads), vae: Vae(scale), conditioner: conditioner, seed: 1);
 
     private static SDXLModel<float> Sdxl(int variant) => new(
-        options: new DiffusionModelOptions<float> { Seed = 1 }, unet: UNet(32), vae: Vae(),
+        options: new DiffusionModelOptions<float> { Seed = 1 }, unet: UNet(32, addEmbedding: 160), vae: Vae(),
         conditioner1: Clip(variant), conditioner2: Clip(variant + 1), crossAttentionDim: 32, seed: 1);
 
     private static IConditioningModule<float> Encoder(string kind, int variant) => kind switch
