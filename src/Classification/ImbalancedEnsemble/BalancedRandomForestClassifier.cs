@@ -352,6 +352,8 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     private DecisionTreeNode BuildTree(Tensor<T> x, Vector<T> y, int[] sampleIndices,
         int depth, int maxFeatures)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => BuildTree(x, y, sampleIndices, depth, maxFeatures));
+
         // Class distribution, majority class (the first wins ties) and class probabilities
         var engine = Engine;
         var sampleClasses = new Tensor<int>(_sampleClasses, new[] { _sampleClasses.Length });
@@ -469,6 +471,12 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </remarks>
     private void AssignPredictions(DecisionTreeNode node, Tensor<T> x, int[] rows, int[] predicted)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => AssignPredictions(node, x, rows, predicted));
+            return;
+        }
+
         if (rows.Length == 0)
         {
             return;
@@ -546,6 +554,12 @@ public partial class BalancedRandomForestClassifier<T> : ClassifierBase<T>
     /// </remarks>
     private void CountFeatureUsage(DecisionTreeNode node, List<int> splitFeatures)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => CountFeatureUsage(node, splitFeatures));
+            return;
+        }
+
         if (node.LeftChild is null || node.RightChild is null)
         {
             return;

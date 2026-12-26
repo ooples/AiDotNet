@@ -2887,6 +2887,12 @@ public sealed class ModelStateRegistry<T>
 
     private static void WriteNode(BinaryWriter w, DecisionTreeNode<T>? node)
     {
+        if (!DeepRecursion.HasRoom())
+        {
+            DeepRecursion.OnNewStack(() => WriteNode(w, node));
+            return;
+        }
+
         if (node is null) { w.Write(false); return; }
         w.Write(true);
 
@@ -2937,6 +2943,8 @@ public sealed class ModelStateRegistry<T>
 
     private static DecisionTreeNode<T> ReadNodeBody(BinaryReader r, string name, bool hasMissingRoute)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => ReadNodeBody(r, name, hasMissingRoute));
+
         var node = new DecisionTreeNode<T>
         {
             FeatureIndex = r.ReadInt32(),
