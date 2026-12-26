@@ -340,9 +340,11 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
     public virtual void Deserialize(byte[] data)
     {
         Guard.NotNull(data);
-        // AppendOwned adds a block only if this wrapper declares state. Without any, the block at the end is the wrapped
-        // model's own, and taking it off left that model without its fitted state.
-        if (DeclaredState.Count > 0) data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+
+        // A wrapper that declares nothing writes no block of its own, so a block at the end is the wrapped model's.
+        // Stripping it here took the trees out of a wrapped forest, which then predicted NaN.
+        if (DeclaredState.Count > 0)
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         BaseModel.Deserialize(data);
     }
 

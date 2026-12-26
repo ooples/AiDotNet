@@ -1661,11 +1661,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <param name="data">The byte array containing the serialized model.</param>
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
+        // Strips and applies the declared-state trailer. Without declared state none was written, and a trailer at the
+        // end belongs to the model data, which comes last.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        // As in AppendOwned: without declared state here, a block at the end belongs to a model inside the payload.
-        if (DeclaredState.Count > 0) data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+        if (DeclaredState.Count > 0)
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         using (MemoryStream ms = new MemoryStream(data))
         using (BinaryReader reader = new BinaryReader(ms))
         {
