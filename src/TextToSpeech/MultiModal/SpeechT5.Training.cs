@@ -258,13 +258,13 @@ public partial class SpeechT5<T>
             if (o.WarmupUpdates <= 0) throw new ArgumentOutOfRangeException(nameof(o.WarmupUpdates), "WarmupUpdates must be positive.");
             double factor = o.LearningRate * Math.Sqrt(o.HiddenDim * (double)o.WarmupUpdates);
             var scheduler = new NoamSchedule(o.HiddenDim, o.WarmupUpdates, factor);
-            optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = scheduler.CurrentLearningRate, Beta1 = o.OptimizerBeta1, Beta2 = o.OptimizerBeta2, Epsilon = o.OptimizerEpsilon,
                 EnableGradientClipping = o.MaxGradientNorm > 0, MaxGradientNorm = o.MaxGradientNorm > 0 ? o.MaxGradientNorm : 1.0,
                 UseAdaptiveLearningRate = false, UseAdaptiveBetas = false, UseAMSGrad = false,
                 LearningRateScheduler = scheduler, SchedulerStepMode = SchedulerStepMode.StepPerBatch,
-            });
+            }, o.WeightDecay));
         }
         _optimizers[stage] = optimizer;
         return optimizer;

@@ -14,7 +14,7 @@ namespace AiDotNet.VisionLanguage.Encoders;
 /// </para>
 /// </remarks>
 [DimensionDivisibility(nameof(EmbeddingDim), nameof(NumHeads))]
-public class VisionEncoderOptions : ModelOptions
+public class VisionEncoderOptions : ModelOptions, AiDotNet.Optimizers.IConfiguredTrainingOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public VisionEncoderOptions() { }

@@ -36,6 +36,16 @@ namespace AiDotNet.Models.Options;
 public class WorldModelsOptions<T> : ReinforcementLearningOptions<T>
 {
     /// <summary>
+    /// Creates options with the default values. V and M learn as soon as a batch is stored and their gradients are not
+    /// clipped, so <c>WarmupSteps</c> and <c>MaxGradientNorm</c> are 0.
+    /// </summary>
+    public WorldModelsOptions()
+    {
+        WarmupSteps = 0;
+        MaxGradientNorm = 0.0;
+    }
+
+    /// <summary>
     /// Gets the observation width.
     /// </summary>
     /// <remarks>

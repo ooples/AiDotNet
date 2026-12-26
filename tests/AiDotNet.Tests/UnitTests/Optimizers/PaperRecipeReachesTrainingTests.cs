@@ -146,12 +146,15 @@ public class PaperRecipeReachesTrainingTests
         var options = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<double, Tensor<double>, Tensor<double>>>(
             typed.GetOptions());
 
+        const int run = 240;
+        Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(typed)
+            .BeginTrainingRun(steps: run, epochs: 2);
         var cyclic = Assert.IsType<CyclicLRScheduler>(options.LearningRateScheduler);
 
         // Scaled to half the run, leaving room for one full up-and-down cycle -- not the published
         // 65000, which is the whole defect.
         Assert.NotEqual(65000, cyclic.StepSizeUp);
-        Assert.Equal(Math.Max(1, options.MaxIterations / 2), cyclic.StepSizeUp);
+        Assert.Equal(run / 2, cyclic.StepSizeUp);
 
         // The bounds are still the declared ones: the shape is refitted, the recipe is not rewritten.
         Assert.Equal(1e-3, options.InitialLearningRate, precision: 12);

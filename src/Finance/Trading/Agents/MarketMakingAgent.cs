@@ -393,8 +393,12 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
 
         // ---- 3. Polyak target updates ----
         double tau = TradingOptions.Tau;
-        SoftUpdateTargetNetwork(_critic, _targetCritic, tau);
-        SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, tau);
+        int targetInterval = TradingOptions is MarketMakingOptions<T> own ? Math.Max(1, own.TargetUpdateFrequency) : 1;
+        if ((_updateCount + 1L) % targetInterval == 0)
+        {
+            SoftUpdateTargetNetwork(_critic, _targetCritic, tau);
+            SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, tau);
+        }
 
         if (_updateCount < int.MaxValue)
         {
