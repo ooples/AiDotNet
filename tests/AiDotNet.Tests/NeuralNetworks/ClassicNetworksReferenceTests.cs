@@ -317,7 +317,9 @@ public class ClassicNetworksReferenceTests
     [InlineData("densenet", 0.55)]
     public async Task Builder_TrainsWithDefaults_AndFileAndCopyTrainOnAlike(string model, double atLeast)
     {
-        var (x, y) = Shapes(model, 300, 1);
+        // The 16^3 grids need more rows: the same network with PyTorch's Adam gets every training row right after 10 epochs,
+        // but only 0.65 of the held-out rows from 300 and 0.98 from 1,200 (means of three seeds).
+        var (x, y) = Shapes(model, model == "voxel" ? 1200 : 300, 1);
         var (heldX, heldY) = Shapes(model, 150, 2);
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(Default(model))
