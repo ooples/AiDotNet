@@ -41,16 +41,15 @@ def main():
     ridge_small = RidgeClassifier(alpha=1e-4).fit(Xtr, ytr)
 
     # #2830: OneVsRestClassifier(GaussianNB) probabilities are the per-class positive probabilities over their row
-    # sum. var_smoothing = 0: AiDotNet's GaussianNaiveBayes floors each variance at MinVariance (1e-9) instead of
-    # adding 1e-9 times the largest variance, which no Iris variance comes near.
-    ovr = OneVsRestClassifier(GaussianNB(var_smoothing=0.0)).fit(Xtr, ytr)
+    # sum.
+    ovr = OneVsRestClassifier(GaussianNB()).fit(Xtr, ytr)
     proba = ovr.predict_proba(Xte)
 
-    # #2831: LabelPropagation and LabelSpreading with AiDotNet's defaults (Gaussian kernel sigma 1, i.e. rbf gamma 0.5;
+    # #2831: LabelPropagation and LabelSpreading with AiDotNet's defaults (rbf gamma 20, as in scikit-learn;
     # 1000 and 30 iterations; tolerance 1e-3; spreading alpha 0.2), alone and as the binary estimator of
     # OneVsRestClassifier, which uses their probabilities once they are IProbabilisticClassifier
-    propagation = dict(kernel="rbf", gamma=0.5, max_iter=1000, tol=1e-3)
-    spreading = dict(kernel="rbf", gamma=0.5, alpha=0.2, max_iter=30, tol=1e-3)
+    propagation = dict(kernel="rbf", gamma=20, max_iter=1000, tol=1e-3)
+    spreading = dict(kernel="rbf", gamma=20, alpha=0.2, max_iter=30, tol=1e-3)
     lp = LabelPropagation(**propagation).fit(Xtr, ytr)
     ls = LabelSpreading(**spreading).fit(Xtr, ytr)
     ovr_lp = OneVsRestClassifier(LabelPropagation(**propagation)).fit(Xtr, ytr)
@@ -81,17 +80,17 @@ def main():
             "predictedAlpha1e-4": ridge_small.predict(Xte).tolist(),
         },
         "OneVsRestClassifier": {
-            "reference": "sklearn.multiclass.OneVsRestClassifier(sklearn.naive_bayes.GaussianNB(var_smoothing=0.0))",
+            "reference": "sklearn.multiclass.OneVsRestClassifier(sklearn.naive_bayes.GaussianNB())",
             "predicted": ovr.predict(Xte).tolist(),
             "probabilities": proba.tolist(),
         },
         "LabelPropagation": {
-            "reference": "sklearn.semi_supervised.LabelPropagation(kernel='rbf', gamma=0.5, max_iter=1000, tol=1e-3)",
+            "reference": "sklearn.semi_supervised.LabelPropagation(kernel='rbf', gamma=20, max_iter=1000, tol=1e-3)",
             "probabilities": lp.predict_proba(Xte).tolist(),
             "oneVsRestProbabilities": ovr_lp.predict_proba(Xte).tolist(),
         },
         "LabelSpreading": {
-            "reference": "sklearn.semi_supervised.LabelSpreading(kernel='rbf', gamma=0.5, alpha=0.2, max_iter=30, "
+            "reference": "sklearn.semi_supervised.LabelSpreading(kernel='rbf', gamma=20, alpha=0.2, max_iter=30, "
                          "tol=1e-3)",
             "probabilities": ls.predict_proba(Xte).tolist(),
             "oneVsRestProbabilities": ovr_ls.predict_proba(Xte).tolist(),

@@ -7,7 +7,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class OneVsRestClassifierTests : ClassificationModelTestBase
 {
-    protected override string Reference => "sklearn.multiclass.OneVsRestClassifier(sklearn.naive_bayes.GaussianNB(var_smoothing=0.0))";
+    protected override string Reference => "sklearn.multiclass.OneVsRestClassifier(sklearn.naive_bayes.GaussianNB(var_smoothing=1e-09))";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
         => new OneVsRestClassifier<double>(() => new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<double>());

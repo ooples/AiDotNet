@@ -89,10 +89,11 @@ public partial class ComplementNaiveBayes<T> : NaiveBayesBase<T>
     /// </summary>
     /// <param name="options">Configuration options for the classifier.</param>
     /// <param name="regularization">Optional regularization strategy.</param>
-    /// <param name="normalize">Whether to normalize feature weights (default true).</param>
+    /// <param name="normalize">Whether to normalize feature weights (default false, as scikit-learn's
+    /// <c>ComplementNB(norm=False)</c>; true is the weight normalization of step 7 in Table 4 of Rennie et al. 2003).</param>
     public ComplementNaiveBayes(NaiveBayesOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null,
-        bool normalize = true)
+        bool normalize = false)
         : base(options, regularization)
     {
         _normalize = normalize;

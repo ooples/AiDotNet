@@ -279,5 +279,6 @@ public class RidgeClassifierOptions<T> : LinearClassifierOptions<T>
     public RidgeClassifierOptions()
     {
         Alpha = 1.0;
+        UseDefaults(0.01, LinearPenalty.L2, 1e-4);
     }
 }

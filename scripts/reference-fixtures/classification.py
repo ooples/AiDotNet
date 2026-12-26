@@ -132,35 +132,6 @@ def build_datasets():
 # Reference evaluation
 # ----------------------------------------------------------------------------------------------------------
 
-class UnbiasedCovariance:
-    """Sample covariance (divisor n - 1), as a scikit-learn covariance_estimator. AiDotNet's QDA documents the
-    unbiased per-class estimate; scikit-learn 1.10's own QDA divides by n."""
-
-    def get_params(self, deep=True):
-        return {}
-
-    def fit(self, X, y=None):
-        self.covariance_ = np.cov(X, rowvar=False, ddof=1)
-        return self
-
-
-class PooledWithinCovariance:
-    """A scikit-learn covariance_estimator under which LDA's prior-weighted sum of class covariances is the pooled
-    within-class scatter divided by n - K, the estimate AiDotNet's LDA documents (Hastie, Tibshirani and Friedman,
-    ESL 4.3); scikit-learn 1.10's own LDA divides by n."""
-
-    def __init__(self, n_samples, n_classes):
-        self.n_samples, self.n_classes = n_samples, n_classes
-
-    def get_params(self, deep=True):
-        return {"n_samples": self.n_samples, "n_classes": self.n_classes}
-
-    def fit(self, X, y=None):
-        centered = X - X.mean(axis=0)
-        self.covariance_ = centered.T @ centered * self.n_samples / (len(X) * (self.n_samples - self.n_classes))
-        return self
-
-
 def eager_one_vs_rest(classifier, classes):
     """river's OneVsRestClassifier with a learner for every class from the first row, instead of one created when
     its class is first seen: how an online one-vs-rest model starts a class's learner is the implementation's choice,
@@ -173,7 +144,7 @@ def eager_one_vs_rest(classifier, classes):
 
 
 def namespace():
-    ns = {"np": np, "UnbiasedCovariance": UnbiasedCovariance, "PooledWithinCovariance": PooledWithinCovariance,
+    ns = {"np": np,
           "eager_one_vs_rest": eager_one_vs_rest}
     for name in ["sklearn", "imblearn", "river", "sktime", "lightgbm", "ngboost", "interpret", "statsmodels"]:
         ns[name] = importlib.import_module(name)
@@ -413,12 +384,11 @@ def spec(**kw):
     SPECS.append(Spec(**kw))
 
 
-GNB = "sklearn.naive_bayes.GaussianNB(var_smoothing=0.0)"
-LDA_WINE = ("sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='lsqr', "
-            "covariance_estimator=PooledWithinCovariance(n_samples=124, n_classes=3))")
+GNB = "sklearn.naive_bayes.GaussianNB(var_smoothing=1e-09)"
+LDA = "sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='svd', tol=0.0001)"
 # Naive Bayes
 spec(fixture="GaussianNaiveBayes", aidotnet_type=T("NaiveBayes", "GaussianNaiveBayes"),
-     reference="sklearn.naive_bayes.GaussianNB(var_smoothing=0.0)")
+     reference=GNB)
 spec(fixture="MultinomialNaiveBayes", aidotnet_type=T("NaiveBayes", "MultinomialNaiveBayes"),
      reference="sklearn.naive_bayes.MultinomialNB(alpha=1.0)", dataset="wine_counts")
 spec(fixture="ComplementNaiveBayes", aidotnet_type=T("NaiveBayes", "ComplementNaiveBayes"),
@@ -430,14 +400,14 @@ spec(fixture="CategoricalNaiveBayes", aidotnet_type=T("NaiveBayes", "Categorical
 
 # Discriminant analysis and neighbours
 spec(fixture="LinearDiscriminantAnalysis", aidotnet_type=T("DiscriminantAnalysis", "LinearDiscriminantAnalysis"),
-     reference=LDA_WINE,
-     alternatives=[LDA_WINE.replace("solver='lsqr'", "solver='eigen'")],
-     alternatives_reason="The eigen solver computes the same discriminant by another factorization.",
-     notes="The pooled covariance is the within-class scatter over n - K (124 - 3), the estimate AiDotNet documents.")
+     reference=LDA,
+     alternatives=["sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='lsqr')",
+                   "sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='eigen')"],
+     alternatives_reason="The least-squares and eigen solvers compute the same discriminant by other factorizations.")
 spec(fixture="QuadraticDiscriminantAnalysis", aidotnet_type=T("DiscriminantAnalysis", "QuadraticDiscriminantAnalysis"),
-     reference="sklearn.discriminant_analysis.QuadraticDiscriminantAnalysis(solver='eigen', reg_param=0.0, "
-               "covariance_estimator=UnbiasedCovariance())",
-     notes="Each class covariance is the sample covariance over n_c - 1, the estimate AiDotNet documents.")
+     reference="sklearn.discriminant_analysis.QuadraticDiscriminantAnalysis(solver='svd', reg_param=0.0)",
+     alternatives=["sklearn.discriminant_analysis.QuadraticDiscriminantAnalysis(solver='eigen')"],
+     alternatives_reason="The eigen solver computes the same discriminant by another factorization.")
 spec(fixture="KNeighborsClassifier", aidotnet_type=T("Neighbors", "KNeighborsClassifier"),
      reference="sklearn.neighbors.KNeighborsClassifier(n_neighbors=5, weights='uniform')",
      alternatives=["sklearn.neighbors.KNeighborsClassifier(n_neighbors=5, weights='uniform', algorithm='brute')",
@@ -471,7 +441,7 @@ spec(fixture="DARTClassifier", aidotnet_type=T("Boosting", "DARTClassifier"),
      seed_param="random_state")
 spec(fixture="NGBoostClassifier", aidotnet_type=T("Boosting", "NGBoostClassifier"),
      reference="ngboost.NGBClassifier(Dist=ngboost.distns.k_categorical(3), n_estimators=500, learning_rate=0.01, "
-               "minibatch_frac=0.5, verbose=False)",
+               "minibatch_frac=1.0, verbose=False)",
      dataset="diabetes_ordinal", seed_param="random_state",
      notes="On Wine the categorical natural gradient diverges for the reference itself (the Fisher information "
            "is singular once a class probability reaches 0 or 1 on separable data), so the overlapping Diabetes "
@@ -520,7 +490,7 @@ spec(fixture="StackingClassifier", aidotnet_type=T("Meta", "StackingClassifier")
            "the stacking, decides the answer.")
 spec(fixture="VotingClassifier", aidotnet_type=T("Meta", "VotingClassifier"),
      reference=f"sklearn.ensemble.VotingClassifier(estimators=[('gnb', {GNB}), "
-               f"('lda', {LDA_WINE}), "
+               f"('lda', {LDA}), "
                "('knn', sklearn.neighbors.KNeighborsClassifier())], voting='soft')")
 spec(fixture="ClassifierChain", aidotnet_type=T("Meta", "ClassifierChain"),
      reference="sklearn.multioutput.ClassifierChain(sklearn.neighbors.KNeighborsClassifier(n_neighbors=5), "
@@ -557,16 +527,16 @@ spec(fixture="StackingLogisticClassifier", aidotnet_type=T("Linear", "StackingLo
      alternatives_reason="Newton-CG and L-BFGS minimize the same penalized log loss, which has one minimum.")
 spec(fixture="SGDClassifier", aidotnet_type=T("Linear", "SGDClassifier"),
      reference="sklearn.linear_model.SGDClassifier(loss='hinge', penalty='l2', alpha=0.0001, "
-               "learning_rate='constant', eta0=0.01, max_iter=1000, tol=None)",
+               "learning_rate='optimal', max_iter=1000, tol=0.001)",
      seed_param="random_state",
      no_probabilities="scikit-learn's SGDClassifier with hinge loss exposes no predict_proba.")
 spec(fixture="PassiveAggressiveClassifier", aidotnet_type=T("Linear", "PassiveAggressiveClassifier"),
      reference="sklearn.linear_model.SGDClassifier(loss='hinge', penalty=None, learning_rate='pa1', eta0=1.0, "
-               "max_iter=1000, tol=None)",
+               "max_iter=1000, tol=0.001)",
      seed_param="random_state",
      no_probabilities="The passive-aggressive reference (hinge loss) exposes no predict_proba.")
 spec(fixture="PerceptronClassifier", aidotnet_type=T("Linear", "PerceptronClassifier"),
-     reference="sklearn.linear_model.Perceptron(max_iter=1000, tol=None)",
+     reference="sklearn.linear_model.Perceptron(max_iter=1000, tol=0.001)",
      seed_param="random_state",
      no_probabilities="scikit-learn's Perceptron exposes no predict_proba.")
 
@@ -584,15 +554,15 @@ spec(fixture="AdaptiveRandomForestClassifier", aidotnet_type=T("Online", "Adapti
      adapter="river", seed_param="seed",
      no_probabilities="AiDotNet's AdaptiveRandomForestClassifier exposes no class probabilities; labels are compared.")
 spec(fixture="OnlineNaiveBayesClassifier", aidotnet_type=T("Online", "OnlineNaiveBayesClassifier"),
-     reference=GNB,
+     reference="sklearn.naive_bayes.GaussianNB(var_smoothing=0.0)",
      notes="Gaussian naive Bayes kept from running sums is the batch model on the same rows; scikit-learn's "
            "GaussianNB (whose fit is one partial_fit) is the reference because river's adds 1e-9 to every density.")
 
 spec(fixture="OnlineSGDClassifier", aidotnet_type="AiDotNet.OnlineLearning.OnlineSGDClassifier`1",
      reference="river.multiclass.OneVsRestClassifier(river.linear_model.LogisticRegression("
-               "optimizer=river.optim.SGD(0.01), l2=0.0001))",
+               "optimizer=river.optim.SGD(0.01)))",
      alternatives=["eager_one_vs_rest(river.linear_model.LogisticRegression(optimizer=river.optim.SGD(0.01), "
-                   "l2=0.0001), classes=[0, 1, 2])"],
+                   "l2=0.0), classes=[0, 1, 2])"],
      alternatives_reason="The same one-vs-rest logistic SGD with every class's learner started at the first row "
                          "rather than when its class is first seen; where a class's learner starts is not fixed by "
                          "the algorithm (river starts it at zero on first sight; AiDotNet, which keeps one learner "

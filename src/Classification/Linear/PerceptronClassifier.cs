@@ -79,8 +79,10 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
     /// <param name="regularization">Optional regularization strategy.</param>
     public PerceptronClassifier(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new LinearClassifierOptions<T> { Penalty = LinearPenalty.None }, regularization)
+        : base(options, regularization)
     {
+        // scikit-learn's Perceptron: eta0=1.0, penalty=None, tol=1e-3.
+        Options.UseDefaults(1.0, LinearPenalty.None, 1e-3);
     }
 
     /// <summary>
@@ -137,19 +139,27 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
         {
             int[] indices = ShuffleIndices(x.Rows);
             int numErrors = 0;
+            double objective = 0.0;
 
             foreach (int i in indices)
             {
                 // Misclassification (margin <= 0) updates w = w + eta * y * x, with the penalty applied per sample in
                 // scikit-learn's order (Perceptron is SGD with the perceptron loss)
-                if (PerceptronStep(GetSample(x, i), yBinary[i], eta, alpha))
+                if (!KeepsEarlierStopping) objective += PenaltyTerm();
+                if (PerceptronStep(GetSample(x, i), yBinary[i], eta, alpha, out double loss))
                 {
                     numErrors++;
+                    objective += loss;
                 }
             }
 
-            // Check for convergence (no errors = perfect classification)
-            if (numErrors == 0)
+            // Without errors only a penalty can still move the weights.
+            if (numErrors == 0 && (KeepsEarlierStopping || Options.Penalty == LinearPenalty.None))
+            {
+                break;
+            }
+
+            if (!KeepsEarlierStopping && StopsAfter(objective, x.Rows))
             {
                 break;
             }
@@ -159,10 +169,11 @@ public class PerceptronClassifier<T> : LinearClassifierBase<T>
     /// <summary>
     /// One perceptron update on a single sample; returns true when the sample was misclassified.
     /// </summary>
-    private bool PerceptronStep(Vector<T> sample, T target, T eta, T alpha)
+    private bool PerceptronStep(Vector<T> sample, T target, T eta, T alpha, out double loss)
     {
         T margin = NumOps.Multiply(target, DecisionFunction(sample));
         bool misclassified = NumOps.Compare(margin, NumOps.Zero) <= 0;
+        loss = misclassified ? -NumOps.ToDouble(margin) : 0.0;
 
         // scikit-learn's order: the margin at the current weights, the L2 shrink, the data step, the L1 penalty.
         ApplyL2PenaltyPart(eta, alpha);

@@ -160,6 +160,8 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         _classCovariances = new Matrix<T>[NumClasses];
         _classCovarianceInverses = new Matrix<T>[NumClasses];
         var logDets = new T[NumClasses];
+        int[] classes = GetClassIndexTensor(y).ToArray();
+        double[] all = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
 
         for (int c = 0; c < NumClasses; c++)
         {
@@ -171,9 +173,9 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                 _classCovariances[c] = AddRegularization(_classCovariances[c]);
             }
 
-            // Compute inverse and log determinant
-            _classCovarianceInverses[c] = ComputeInverse(_classCovariances[c]);
-            logDets[c] = ComputeLogDeterminant(_classCovariances[c]);
+            (_classCovarianceInverses[c], logDets[c]) = Options.RegularizationParam > 0
+                ? (ComputeInverse(_classCovariances[c]), ComputeLogDeterminant(_classCovariances[c]))
+                : InvertClass(SpreadOfClass(all, classes, c, out int rows), c, rows);
         }
 
         _classLogDets = Vector<T>.Wrap(logDets);
@@ -212,6 +214,50 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         // Class counts in int (a sum of one-hot rows in T stops at 2048 for Half), divided in double
         int n = y.Length;
         return n == 0 ? new Vector<T>(NumClasses) : CountFractions(CountClasses(y), n).ToVector();
+    }
+
+    /// <summary>The inverse covariance of a class and the logarithm of its determinant.</summary>
+    /// <exception cref="InvalidOperationException">The covariance is singular. scikit-learn refuses such a class too; its limit
+    /// depends on the unit of the columns, this one doesn't.</exception>
+    private (Matrix<T> Inverse, T LogDeterminant) InvertClass(WithinClassCovariance spread, int classIndex, int rows)
+    {
+        if (spread.Rank < NumFeatures)
+        {
+            string label = ClassLabels is null ? classIndex.ToString() : $"{ClassLabels[classIndex]}";
+            throw new InvalidOperationException(
+                $"QuadraticDiscriminantAnalysis can't be trained: the covariance of class {label} is singular " +
+                $"({rows} rows, {NumFeatures} columns). " +
+                (rows <= NumFeatures
+                    ? "Every class needs more rows than there are columns. Add rows, use fewer columns"
+                    : "Within this class a column is constant or follows from other columns. Remove such columns") +
+                ", or set RegularizationParam to a small value such as 0.0001.");
+        }
+
+        return (new Tensor<double>(spread.Inverse(), new[] { NumFeatures, NumFeatures }).Cast<T>().ToMatrix(),
+            NumOps.FromDouble(spread.LogDeterminant));
+    }
+
+    /// <summary>The spread of one class's rows around their mean.</summary>
+    private WithinClassCovariance SpreadOfClass(double[] all, int[] classes, int classIndex, out int rows)
+    {
+        int[] members = Enumerable.Range(0, classes.Length).Where(r => classes[r] == classIndex).ToArray();
+        rows = members.Length;
+        var values = new double[checked(rows * NumFeatures)];
+        var largest = new double[NumFeatures];
+        for (int c = 0; c < NumFeatures; c++)
+        {
+            double mean = 0.0;
+            for (int i = 0; i < rows; i++)
+            {
+                double value = values[i * NumFeatures + c] = all[members[i] * NumFeatures + c];
+                largest[c] = Math.Max(largest[c], Math.Abs(value));
+                mean += (value - mean) / (i + 1);
+            }
+
+            for (int i = 0; i < rows; i++) values[i * NumFeatures + c] -= mean;
+        }
+
+        return new WithinClassCovariance(values, largest, NumFeatures);
     }
 
     /// <summary>
