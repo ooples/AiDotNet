@@ -12,6 +12,10 @@ namespace AiDotNet.Regression;
 /// It works by creating new features that are powers of the original features (x, x², x³, etc.),
 /// then applying linear regression techniques to these expanded features.
 ///
+/// Each feature gets its own powers. There are no interaction terms such as x1 * x2, unlike scikit-learn's
+/// <c>PolynomialFeatures</c>, which adds them, so with several features the two give different predictions. Add the
+/// products as columns of your own when features act together.
+///
 /// <b>For Beginners:</b> While linear regression fits a straight line to your data,
 /// polynomial regression can fit curves, allowing it to capture more complex patterns.
 /// </remarks>
