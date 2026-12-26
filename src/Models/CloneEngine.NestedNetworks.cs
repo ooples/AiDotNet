@@ -16,9 +16,6 @@ namespace AiDotNet.Models;
 /// </summary>
 public static partial class CloneEngine
 {
-    // The state block of a file is limited to 2 GB. The rest of it is small next to a network's weights.
-    private const long MaxNestedWeightBytes = int.MaxValue - (256L << 20);
-
     /// <summary>The record being written: whose it is, and the networks whose weights it has so far.</summary>
     private sealed class RecordScope
     {
@@ -34,7 +31,8 @@ public static partial class CloneEngine
     {
         private readonly FileSave? _outer = t_fileSave;
 
-        public long BytesLeft { get; set; } = MaxNestedWeightBytes;
+        /// <summary>What the file has between the model's own payload and its state block: one entry per nested network.</summary>
+        public List<Action<Stream>> Segments { get; } = new();
 
         public void Dispose() => t_fileSave = _outer;
     }
@@ -53,6 +51,10 @@ public static partial class CloneEngine
     [ThreadStatic]
     private static List<SavedReference>? t_readNetworks;
 
+    // The nested networks of the file being read.
+    [ThreadStatic]
+    private static NestedNetworkSegments? t_segments;
+
     // Models built from a file, whose networks have their weights before the model's own state is read.
     private static readonly ConditionalWeakTable<object, object> s_builtWithWeights = new();
 
@@ -62,6 +64,18 @@ public static partial class CloneEngine
         var save = new FileSave();
         t_fileSave = save;
         return save;
+    }
+
+    /// <summary>How many nested networks the current save still has to write.</summary>
+    internal static int PendingSegments => t_fileSave?.Segments.Count ?? 0;
+
+    /// <summary>Takes the networks a state block named since <paramref name="first"/>, which the file has in front of that block.</summary>
+    internal static IReadOnlyList<Action<Stream>> TakeSegments(int first)
+    {
+        if (t_fileSave is not { } save || save.Segments.Count <= first) return Array.Empty<Action<Stream>>();
+        var segments = save.Segments.GetRange(first, save.Segments.Count - first);
+        save.Segments.RemoveRange(first, segments.Count);
+        return segments;
     }
 
     /// <summary>
@@ -93,26 +107,15 @@ public static partial class CloneEngine
             return true;
         }
 
-        if (NestedPayload((IModelSerializer)model, save.BytesLeft) is not { } payload)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"The saved {record.Owner.GetType().Name} does not have the weights of its {type.Name}, which are too large. " +
-                "Loading the file needs a network built with the same one.");
-            writer.Write((byte)SavedValueKind.ModelWithoutWeights);
-            writer.Write(SavedTypeName(type));
-            return true;
-        }
-
-        save.BytesLeft -= payload.LongLength;
         record.Written.Add(model);
         // The payload of a network says how the network was built, with the weights of the networks inside it.
-        byte[] description = DescribesItself(payload) ? Array.Empty<byte>() : NestedConstruction(model) ?? Array.Empty<byte>();
+        byte[] description = model is INestedWeightOwner ? Array.Empty<byte>() : NestedConstruction(model) ?? Array.Empty<byte>();
         writer.Write((byte)SavedValueKind.ModelWithWeights);
         writer.Write(SavedTypeName(type));
         writer.Write(description.Length);
         writer.Write(description);
-        writer.Write(payload.Length);
-        writer.Write(payload);
+        writer.Write(save.Segments.Count);
+        save.Segments.Add(destination => WriteNested((IModelSerializer)model, destination));
         return true;
     }
 
@@ -144,19 +147,21 @@ public static partial class CloneEngine
         }
     }
 
-    private static byte[]? NestedPayload(IModelSerializer model, long limit)
+    private static void WriteNested(IModelSerializer model, Stream destination)
     {
+        if (t_nestedModels >= MaxNestedModels) throw new NotSupportedException($"A {model.GetType().Name} nests more than {MaxNestedModels} networks.");
         t_nestedModels++;
         try
         {
             using var scope = ModelPersistenceGuard.InternalOperation();
-            var payload = model.Serialize();
-            return payload.LongLength <= limit ? payload : null;
-        }
-        catch (NotSupportedException)
-        {
-            // More than an array can hold.
-            return null;
+            if (model is IStreamingModelSerializer streaming)
+            {
+                streaming.Serialize(destination);
+                return;
+            }
+
+            var bytes = model.Serialize();
+            destination.Write(bytes, 0, bytes.Length);
         }
         finally
         {
@@ -176,30 +181,22 @@ public static partial class CloneEngine
             return true;
         }
 
-        using var buffer = new ChunkedMemoryStream();
-        using (var state = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) part.Save(state);
-        if (buffer.Length > save.BytesLeft)
-        {
-            writer.Write((byte)SavedValueKind.ModelWithoutWeights);
-            writer.Write(SavedTypeName(part.GetType()));
-            return true;
-        }
-
-        save.BytesLeft -= buffer.Length;
         record.Written.Add(part);
         writer.Write((byte)SavedValueKind.PartWithWeights);
         writer.Write(SavedTypeName(part.GetType()));
-        writer.Write((int)buffer.Length);
-        writer.Flush();
-        buffer.Position = 0;
-        buffer.CopyTo(writer.BaseStream);
+        writer.Write(save.Segments.Count);
+        save.Segments.Add(destination =>
+        {
+            using var state = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
+            part.Save(state);
+        });
         return true;
     }
 
     private static SavedReference ReadPartWithWeights(BinaryReader reader)
     {
         var part = new SavedReference(SavedValueKind.PartWithWeights, reader.ReadString());
-        part.Payload = ReadBlock(reader);
+        part.Segment = ReadSegment(reader);
         (t_readNetworks ??= new()).Add(part);
         return part;
     }
@@ -212,8 +209,8 @@ public static partial class CloneEngine
             ? type.GetConstructor(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null, new[] { typeof(BinaryReader) }, null)
             : null;
         if (constructor is null) throw NotHeld(path, type.FullName ?? type.Name);
-        using var buffer = new MemoryStream(saved.Payload, writable: false);
-        using var reader = new BinaryReader(buffer);
+        using var segment = OpenSegment(saved);
+        using var reader = new BinaryReader(segment);
         try
         {
             return saved.Restored = constructor.Invoke(new object[] { reader });
@@ -229,18 +226,22 @@ public static partial class CloneEngine
         ? restored
         : throw new InvalidOperationException($"{path} was saved as a {restored.GetType().Name}, which is not a {target.Name}.");
 
+    private static int ReadSegment(BinaryReader reader)
+    {
+        int index = reader.ReadInt32();
+        return index >= 0 ? index : throw new InvalidDataException($"A construction record names nested network {index}.");
+    }
+
+    private static Stream OpenSegment(SavedReference saved)
+        => t_segments is { } segments && saved.Segment < segments.Count
+            ? segments.Open(saved.Segment)
+            : throw new InvalidDataException($"The file does not hold nested network {saved.Segment}, a {saved.TypeName.Split(',')[0]}.");
+
     private static byte[] ReadBlock(BinaryReader reader)
     {
         int length = ReadCount(reader);
         var bytes = reader.ReadBytes(length);
         return bytes.Length == length ? bytes : throw new InvalidDataException("A construction record ends inside a network.");
-    }
-
-    private static bool DescribesItself(byte[] payload)
-    {
-        using var stream = new MemoryStream(payload, writable: false);
-        return ModelStateEnvelope.FindEntry(stream, ModelStateEnvelope.ConstructionEntry) is { Length: > 5 } record
-            && BitConverter.ToInt32(record, 1) >= 0;
     }
 
     /// <summary>Whether a model has weights that its construction does not give back.</summary>
@@ -253,7 +254,7 @@ public static partial class CloneEngine
     {
         var model = new SavedReference(SavedValueKind.ModelWithWeights, reader.ReadString());
         model.Descriptor = ReadBlock(reader);
-        model.Payload = ReadBlock(reader);
+        model.Segment = ReadSegment(reader);
         (t_readNetworks ??= new()).Add(model);
         return model;
     }
@@ -270,27 +271,29 @@ public static partial class CloneEngine
     {
         if (saved.Restored is { } restored) return Shared(restored, target, path);
 
-        var construction = saved.Descriptor;
-        if (construction.Length == 0)
-        {
-            using var stream = new MemoryStream(saved.Payload, writable: false);
-            construction = ModelStateEnvelope.FindEntry(stream, ModelStateEnvelope.ConstructionEntry)
-                ?? throw new InvalidDataException($"The saved {path} does not say how it was built.");
-        }
-
-        var described = new SavedReference(SavedValueKind.Model, saved.TypeName) { Descriptor = construction };
-        object model = RestoreModel(described, target, path);
+        var type = ResolveSavedType(saved, target, path);
+        if (t_restoredModels >= MaxNestedModels) throw new InvalidDataException($"{path} nests more than {MaxNestedModels} networks.");
+        t_restoredModels++;
+        object? model = null;
         try
         {
-            MarkBuiltWithWeights(model);
-            using var scope = ModelPersistenceGuard.InternalOperation();
+            using var segment = OpenSegment(saved);
+            var record = saved.Descriptor.Length > 0
+                ? saved.Descriptor
+                : ModelStateEnvelope.FindEntry(segment, ModelStateEnvelope.ConstructionEntry)
+                    ?? throw new InvalidDataException($"The saved {path} does not say how it was built.");
+            model = BuildFromFile(record, type, segment) ?? throw NotHeld(path, type.FullName ?? type.Name);
             using var adoption = SerializedArchitectureAdoption.Begin();
-            ((IModelSerializer)model).Deserialize(saved.Payload);
+            LoadNested(model, segment);
         }
         catch
         {
             (model as IDisposable)?.Dispose();
             throw;
+        }
+        finally
+        {
+            t_restoredModels--;
         }
 
         saved.Restored = model;
@@ -308,11 +311,16 @@ public static partial class CloneEngine
     /// <exception cref="InvalidOperationException">
     /// The network was built with something the file does not hold, such as a network whose weights it lacks.
     /// </exception>
-    internal static object? BuildFromFile(byte[] record, Type type)
+    /// <param name="record">The construction record.</param>
+    /// <param name="type">The type to build.</param>
+    /// <param name="payload">The payload the record is from, which has the weights of the networks it names.</param>
+    internal static object? BuildFromFile(byte[] record, Type type, Stream payload)
     {
         object? built;
         bool outer = t_diffusionFile;
+        var outerSegments = t_segments;
         t_diffusionFile = Implements(type, typeof(IDiffusionModel<>));
+        t_segments = NestedNetworkSegments.Of(payload);
         try
         {
             using var buffer = new MemoryStream(record, writable: false);
@@ -322,6 +330,7 @@ public static partial class CloneEngine
         finally
         {
             t_diffusionFile = outer;
+            t_segments = outerSegments;
         }
 
         if (built is null) return null;
@@ -396,7 +405,17 @@ public static partial class CloneEngine
         if (ModelStateEnvelope.FindEntry(source, ModelStateEnvelope.ConstructionEntry) is not { } record) return false;
 
         var loaded = new List<object>();
-        LoadNestedWeights(record, model, onUndo, loaded);
+        var outer = t_segments;
+        t_segments = NestedNetworkSegments.Of(source);
+        try
+        {
+            LoadNestedWeights(record, model, onUndo, loaded);
+        }
+        finally
+        {
+            t_segments = outer;
+        }
+
         return loaded.Count > 0;
     }
 
@@ -412,37 +431,38 @@ public static partial class CloneEngine
                 continue;
             }
 
-            if (saved.Payload.Length == 0 || live is null
+            if (saved.Segment < 0 || live is null
                 || !string.Equals(SavedTypeName(live.GetType()), saved.TypeName, StringComparison.Ordinal)
                 || loaded.Exists(earlier => ReferenceEquals(earlier, live))) continue;
-            byte[] before = SaveNested(live);
+            var before = SaveNested(live);
             onUndo(() => LoadNested(live, before));
-            LoadNested(live, saved.Payload);
+            using (var segment = OpenSegment(saved)) LoadNested(live, segment);
             loaded.Add(live);
         }
     }
 
-    private static byte[] SaveNested(object nested)
+    private static Stream SaveNested(object nested)
     {
         using var scope = ModelPersistenceGuard.InternalOperation();
-        if (nested is IModelSerializer network) return network.Serialize();
-        using var buffer = new MemoryStream();
-        using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) ((ISavedWithOwner)nested).Save(writer);
-        return buffer.ToArray();
+        var buffer = new ChunkedMemoryStream();
+        if (nested is IModelSerializer network) WriteNested(network, buffer);
+        else using (var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true)) ((ISavedWithOwner)nested).Save(writer);
+        return buffer;
     }
 
-    private static void LoadNested(object nested, byte[] saved)
+    private static void LoadNested(object nested, Stream saved)
     {
         using var scope = ModelPersistenceGuard.InternalOperation();
-        if (nested is IModelSerializer network)
+        saved.Position = 0;
+        if (nested is IStreamingModelSerializer streaming)
         {
-            network.Deserialize(saved);
+            streaming.Deserialize(saved);
             return;
         }
 
-        using var buffer = new MemoryStream(saved, writable: false);
-        using var reader = new BinaryReader(buffer);
-        ((ISavedWithOwner)nested).Load(reader);
+        using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (nested is IModelSerializer network) network.Deserialize(reader.ReadBytes(checked((int)saved.Length)));
+        else ((ISavedWithOwner)nested).Load(reader);
     }
 
     /// <summary>Every network a construction record holds, with the one in its place in <paramref name="model"/>.</summary>

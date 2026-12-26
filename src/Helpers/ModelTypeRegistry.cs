@@ -263,7 +263,7 @@ internal static class ModelTypeRegistry
             return CreateInstance<T>(openGenericType);
         }
 
-        return (IModelSerializer?)AiDotNet.Models.CloneEngine.BuildFromFile(record, type) ?? CreateInstance<T>(openGenericType);
+        return (IModelSerializer?)AiDotNet.Models.CloneEngine.BuildFromFile(record, type, payload) ?? CreateInstance<T>(openGenericType);
     }
 
     /// <summary>
