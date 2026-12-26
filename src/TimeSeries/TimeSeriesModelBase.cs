@@ -925,8 +925,10 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         // Create a linked CancellationTokenSource that combines:
         // 1. The caller's token (for external cancellation)
         // 2. A wall-clock timeout from MaxTrainingTimeSeconds (safety net)
+        // 3. The running build or AutoML trial
         // Whichever fires first wins.
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
+        var build = BuildCancellation.Token;
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(callerToken, build);
         if (Options.MaxTrainingTimeSeconds > 0)
         {
             linkedCts.CancelAfter(TimeSpan.FromSeconds(Options.MaxTrainingTimeSeconds));
@@ -958,8 +960,9 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
 
             // Perform model-specific training (implemented by derived classes)
             TrainCore(x, y);
+            build.ThrowIfCancellationRequested(); // A loop may also have ended by itself on the token.
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (!build.IsCancellationRequested)
         {
             // Training was cancelled by MaxTrainingTimeSeconds timeout.
             // The model may have partial training — mark as trained with whatever

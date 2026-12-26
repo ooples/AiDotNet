@@ -166,6 +166,10 @@ public partial class FastSAM<T> : Common.PromptableSegmentationBase<T>
     /// names) into the native network.</summary>
     internal void LoadTorchWeights(TorchTensorSource source) => Runtime.LoadTorchWeights(source);
 
+    /// <summary>FastSAM trains YOLOv8-seg with the Ultralytics trainer.
+    /// Ultralytics 8.4.257, engine/trainer.py, optimizer_step: clip_grad_norm_(max_norm=10.0).</summary>
+    private protected override double PaperGradientClipNorm => 10.0;
+
     /// <inheritdoc/>
     protected override Tensor<T> Forward(Tensor<T> input)
     {

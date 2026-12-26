@@ -259,8 +259,7 @@ public static partial class CloneEngine
         }
 
         Assign(type, clone, pending);
-        if (clone is Options.NeuralNetworkOptions clonedOptions && source is Options.NeuralNetworkOptions sourceOptions)
-            clonedOptions.CopyMaxGradNormOriginFrom(sourceOptions);
+        CopyMaxGradNormOrigin(source, clone);
         if (clone is IConfigurationCopyCompletion completion) completion.CompleteConfigurationCopy(source);
         RebindSourceBoundOptimizers(source, clone);
         return clone;
@@ -431,8 +430,38 @@ public static partial class CloneEngine
                 foreach (var entry in optionPlan.Entries)
                     pending.Add((entry, entry.Property.GetValue(sourceValue)));
                 Assign(sourceValue.GetType(), destinationValue, pending);
+                CopyMaxGradNormOrigin(sourceValue, destinationValue);
             }
         }
+    }
+
+    /// <summary>
+    /// Carries whether the gradient-norm bound was chosen, which the bound's value does not tell: a caller can choose
+    /// the default.
+    /// </summary>
+    private static void CopyMaxGradNormOrigin(object source, object destination)
+    {
+        if (source is Options.NeuralNetworkOptions from && destination is Options.NeuralNetworkOptions to)
+            to.CopyMaxGradNormOriginFrom(from);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="assign"/>, which gives <paramref name="options"/> saved or copied settings. The setter of the
+    /// gradient-norm bound takes every assignment for a choice; giving an untouched bound the value it already has is
+    /// none, and counting it as one would clip a supplied optimizer's looser steps.
+    /// </summary>
+    internal static void AssignSettings(object options, Action assign)
+    {
+        if (options is not Options.NeuralNetworkOptions { MaxGradNormWasSet: false } network)
+        {
+            assign();
+            return;
+        }
+
+        var bound = network.GetType().GetProperty(nameof(Options.ModelHyperparameterOptions.MaxGradNorm));
+        object? before = bound?.GetValue(network);
+        assign();
+        if (Equals(before, bound?.GetValue(network))) network.MaxGradNormWasSet = false;
     }
 
     /// <summary>
@@ -460,6 +489,9 @@ public static partial class CloneEngine
     /// </para>
     /// </remarks>
     private static void Assign(Type type, object clone, List<(ClonePlanEntry Entry, object? Value)> pending)
+        => AssignSettings(clone, () => AssignEach(type, clone, pending));
+
+    private static void AssignEach(Type type, object clone, List<(ClonePlanEntry Entry, object? Value)> pending)
     {
         var failures = new Dictionary<string, string>(StringComparer.Ordinal);
 

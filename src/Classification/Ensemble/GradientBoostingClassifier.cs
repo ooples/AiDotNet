@@ -239,6 +239,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
 
         for (int m = 0; m < Options.NEstimators; m++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Every output's gradient is taken from the scores as they stood at the start of the stage.
             if (outputs == 1)
             {
