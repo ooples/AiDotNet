@@ -2,7 +2,8 @@
 
 A forest's answer depends on its seed, so the test compares means over GROUP seeds. How far such a mean may lie from the
 reference's is measured on the reference itself: the largest distance between the mean of one group of GROUP seeds and the
-mean of all its other seeds.
+mean of all its other seeds. A model of AiDotNet that gives the same answer for every seed is compared as a single run, so
+its group is one seed.
 
 Run with the versions pinned below: python scripts/reference-fixtures/classifier_seed_means.py [model ...]
 """
@@ -16,14 +17,15 @@ import lightgbm as lgb
 import numpy as np
 from imblearn.ensemble import BalancedBaggingClassifier, BalancedRandomForestClassifier, EasyEnsembleClassifier
 from sklearn.calibration import CalibratedClassifierCV
-from sklearn.datasets import load_wine, make_classification
+from sklearn.datasets import load_breast_cancer, load_wine, make_classification
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (AdaBoostClassifier, BaggingClassifier, ExtraTreesClassifier, GradientBoostingClassifier,
                               HistGradientBoostingClassifier, RandomForestClassifier, StackingClassifier,
                               VotingClassifier)
 from sklearn.linear_model import LogisticRegression, Perceptron, RidgeClassifier, SGDClassifier
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.multiclass import OneVsOneClassifier, OneVsRestClassifier
+from sklearn.naive_bayes import GaussianNB
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.semi_supervised import SelfTrainingClassifier
 from sklearn.svm import SVC, LinearSVC, NuSVC
@@ -124,7 +126,10 @@ MODELS = {
     "PerceptronClassifier": (40, lambda s, k: Perceptron(random_state=s)),
     "SGDClassifier": (40, lambda s, k: SGDClassifier(random_state=s)),
     # The members these AiDotNet classifiers use when none are given.
-    "CalibratedClassifier": (20, lambda s, k: CalibratedClassifierCV(RF(random_state=s))),
+    # Platt (1999), section 2.2: one sigmoid for all held-out predictions and a machine trained on every row, so
+    # ensemble=False. AiDotNet deals the rows to the folds at random.
+    "CalibratedClassifier": (40, lambda s, k: CalibratedClassifierCV(
+        GaussianNB(), ensemble=False, cv=StratifiedKFold(5, shuffle=True, random_state=s))),
     "OneVsRestClassifier": (20, lambda s, k: OneVsRestClassifier(RF(random_state=s))),
     "OneVsOneClassifier": (20, lambda s, k: OneVsOneClassifier(RF(random_state=s))),
     "VotingClassifier": (20, lambda s, k: VotingClassifier(
@@ -135,6 +140,13 @@ MODELS = {
     "SelfTrainingClassifier": (20, lambda s, k: SelfTrainingClassifier(RF(random_state=s))),
 }
 
+# AiDotNet's trees break ties between equally good splits by feature order whatever the seed; scikit-learn draws lots.
+SINGLE = {"DecisionTreeClassifier"}
+# These give labels only, so their references do too.
+LABELS = {"BalancedBaggingClassifier", "BalancedRandomForestClassifier", "EasyEnsembleClassifier", "SelfTrainingClassifier"}
+# These take two classes only.
+TWO_CLASSES = {"EasyEnsembleClassifier", "ExplainableBoostingClassifier"}
+
 
 def data():
     X, y = load_wine(return_X_y=True)
@@ -142,11 +154,17 @@ def data():
     X, y = make_classification(n_samples=500, n_features=8, n_informative=5, n_redundant=0, flip_y=0.15, class_sep=0.8,
                                weights=[0.65], random_state=7)
     noisy = train_test_split(np.round(X, 3), y, test_size=0.3, random_state=0, stratify=y)
-    return {"wine": wine, "noisy": noisy}
+    X, y = load_breast_cancer(return_X_y=True)
+    tumours = train_test_split(X[:300, :8], y[:300], test_size=0.3, random_state=0, stratify=y[:300])
+    return {"wine": wine, "noisy": noisy, "tumours": tumours}
 
 
-def answer(model, X):
-    if hasattr(model, "predict_proba"):
+def sets_of(name):
+    return ("noisy", "tumours") if name in TWO_CLASSES else ("wine", "noisy")
+
+
+def answer(model, X, labels):
+    if hasattr(model, "predict_proba") and not labels:
         try:
             return model.predict_proba(X)
         except AttributeError:
@@ -173,19 +191,21 @@ def main(argv):
         differ = [key for key in header if old.get(key) != header[key]]
         if differ:
             sys.exit(f"the fixture was made with other {', '.join(differ)}: run without model names to make all of it again")
-        cases = {(c["model"], c["data"]): c for c in old["cases"]}
+        cases = {(c["model"], c["data"]): c for c in old["cases"] if c["data"] in sets_of(c["model"])}
     for name in argv or MODELS:
         seeds, create = MODELS[name]
-        for key, (X, Xt, y, yt) in sets.items():
+        size = 1 if name in SINGLE else GROUP
+        for key in sets_of(name):
+            X, Xt, y, yt = sets[key]
             try:
-                runs = np.array([answer(create(s, len(np.unique(y))).fit(X, y), Xt) for s in range(seeds)])
+                runs = np.array([answer(create(s, len(np.unique(y))).fit(X, y), Xt, name in LABELS) for s in range(seeds)])
             except ValueError as error:  # ngboost's categorical fit can diverge on separable classes
                 print(f"{name:32} {key:6} left out: {error}", flush=True)
                 continue
-            groups = [list(range(i, i + GROUP)) for i in range(0, seeds - GROUP + 1, GROUP)] if seeds > 1 else []
+            groups = [list(range(i, i + size)) for i in range(0, seeds - size + 1, size)] if seeds > 1 else []
             spread = max([distance(runs[g].mean(0), np.delete(runs, g, 0).mean(0)) for g in groups], default=0.0)
             mean = runs.mean(0)
-            cases[name, key] = {"model": name, "data": key, "seeds": seeds, "spread": spread,
+            cases[name, key] = {"model": name, "data": key, "seeds": seeds, "group": size, "spread": spread,
                                 "accuracy": float(np.mean([(r.argmax(1) == yt).mean() for r in runs])),
                                 "mean": np.round(mean, 10).tolist()}
             print(f"{name:32} {key:6} spread {spread:.5f} accuracy {cases[name, key]['accuracy']:.4f}", flush=True)
