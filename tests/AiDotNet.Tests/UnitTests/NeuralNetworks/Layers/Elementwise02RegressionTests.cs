@@ -261,6 +261,37 @@ public class Elementwise02RegressionTests
         Assert.Equal(new[] { -2f, 0f, 2f }, result.ToArray());
     }
 
+    /// <summary>The cast to double cut the tape: no gradient reached the layers before the cap.</summary>
+    [Theory]
+    [InlineData(30.0)]
+    [InlineData(1e5)]
+    public void Softcap_PassesTheGradientOfCapTimesTanh(double cap)
+    {
+        Check<double>(1e-12);
+        Check<float>(1e-6);
+        Check<Half>(2e-3);
+
+        void Check<T>(double tolerance)
+        {
+            var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+            double[] logits = { -60, -20, 0, 0.5, 10, 30 };
+            var input = new Tensor<T>(logits.Select(ops.FromDouble).ToArray(), new[] { 2, 3 });
+            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
+            var output = new LogitSoftcapLayer<T>(cap).Forward(input);
+            var sum = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(output, null);
+            var gradients = tape.ComputeGradients(sum, new[] { input });
+            Assert.True(gradients.TryGetValue(input, out var gradient), $"{typeof(T).Name}: no gradient reached the input.");
+            for (int i = 0; i < logits.Length; i++)
+            {
+                double tanh = Math.Tanh(logits[i] / cap);
+                Assert.True(Math.Abs(ops.ToDouble(output.GetFlat(i)) - cap * tanh) <= tolerance * Math.Max(1, Math.Abs(cap * tanh)) + 1e-15 * cap,
+                    $"{typeof(T).Name}: value {output.GetFlat(i)} at {logits[i]}, expected {cap * tanh}.");
+                Assert.True(Math.Abs(ops.ToDouble(gradient!.GetFlat(i)) - (1 - tanh * tanh)) <= tolerance,
+                    $"{typeof(T).Name}: gradient {gradient.GetFlat(i)} at {logits[i]}, expected {1 - tanh * tanh}.");
+            }
+        }
+    }
+
     [Fact]
     public void SsmQuantization_Half16Bits_LeavesRepresentableValuesFinite()
     {
