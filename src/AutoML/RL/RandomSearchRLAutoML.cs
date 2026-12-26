@@ -64,13 +64,17 @@ internal sealed class RandomSearchRLAutoML<T>
             throw new InvalidOperationException("No candidate RL agents are configured for AutoML.");
         }
 
-        var deadline = startedUtc.UtcDateTime.Add(_timeLimit);
+        var deadline = SearchLimit.DeadlineAfter(_timeLimit);
+        var outer = BuildCancellation.Token;
+        using var limit = SearchLimit.LimitTo(deadline, outer, CancellationToken.None);
+        int stoppedByLimit = 0;
         Dictionary<string, object>? bestParams = null;
         RLAutoMLAgentType bestAgentType = candidateAgents[0];
 
         int trialId = 0;
-        while (DateTime.UtcNow < deadline && trialId < _trialLimit)
+        while (!limit.IsCancellationRequested && DateTime.UtcNow < deadline && trialId < _trialLimit)
         {
+            outer.ThrowIfCancellationRequested();
             trialId++;
             var trialStart = DateTime.UtcNow;
 
@@ -85,8 +89,8 @@ internal sealed class RandomSearchRLAutoML<T>
 
                 // Train briefly, then evaluate without exploration.
                 var trainedAgent = CreateAgent(agentType, parameters, forTrial: true);
-                TrainEpisodes(trainedAgent, Math.Max(1, _options.TrainingEpisodesPerTrial));
-                var score = EvaluateEpisodes(trainedAgent, Math.Max(1, _options.EvaluationEpisodesPerTrial));
+                TrainEpisodes(trainedAgent, Math.Max(1, _options.TrainingEpisodesPerTrial), limit.Token);
+                var score = EvaluateEpisodes(trainedAgent, Math.Max(1, _options.EvaluationEpisodesPerTrial), limit.Token);
 
                 var duration = DateTime.UtcNow - trialStart;
                 summary.Trials.Add(new AutoMLTrialSummary
@@ -104,6 +108,12 @@ internal sealed class RandomSearchRLAutoML<T>
                     bestParams = parameters;
                     bestAgentType = agentType;
                 }
+            }
+            catch (OperationCanceledException ex) when (limit.IsCancellationRequested && !outer.IsCancellationRequested)
+            {
+                // The agent played only part of its episodes, so it gets no score.
+                stoppedByLimit++;
+                RecordFailedTrial(summary, trialId, trialStart, SearchLimit.Stopped(ex));
             }
             catch (ArgumentException ex)
             {
@@ -123,9 +133,11 @@ internal sealed class RandomSearchRLAutoML<T>
             }
         }
 
+        outer.ThrowIfCancellationRequested();
         if (bestParams is null)
         {
-            throw new InvalidOperationException("RL AutoML failed to find a valid agent configuration within the given budget.");
+            var trials = summary.Trials.Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
+            throw SearchLimit.NoFinishedTrial(trials, stoppedByLimit, _timeLimit, "lower the episodes or the steps per episode of a trial");
         }
 
         summary.SearchEndedUtc = DateTimeOffset.UtcNow;
@@ -461,11 +473,11 @@ internal sealed class RandomSearchRLAutoML<T>
         }
     }
 
-    private void TrainEpisodes(IRLAgent<T> agent, int episodes)
+    private void TrainEpisodes(IRLAgent<T> agent, int episodes, CancellationToken limit)
         => new AiDotNet.ReinforcementLearning.Training.RLTrainingLoop<T>(
-            new RLTrainingOptions<T> { Environment = _environment, MaxStepsPerEpisode = _maxStepsPerEpisode }, agent).Run(episodes);
+            new RLTrainingOptions<T> { Environment = _environment, MaxStepsPerEpisode = _maxStepsPerEpisode }, agent, limit: limit).Run(episodes);
 
-    private double EvaluateEpisodes(IRLAgent<T> agent, int episodes)
+    private double EvaluateEpisodes(IRLAgent<T> agent, int episodes, CancellationToken limit)
     {
         double totalReward = 0.0;
         for (int episode = 0; episode < episodes; episode++)
@@ -475,6 +487,7 @@ internal sealed class RandomSearchRLAutoML<T>
             bool done = false;
             for (int step = 0; step < _maxStepsPerEpisode && !done; step++)
             {
+                limit.ThrowIfCancellationRequested();
                 var (nextState, reward, isDone, _) = _environment.Step(agent.SelectAction(state, explore: false));
                 totalReward += _numOps.ToDouble(reward);
                 state = nextState;

@@ -550,6 +550,7 @@ public partial class QuantileRegression<T> : RegressionBase<T>
         int degenerateSteps = 0;
         while (true)
         {
+            BuildCancellation.ThrowIfRequested();
             bool bland = degenerateSteps >= degenerateStepsBeforeBland;
             int entering = -1;
             double enteringDirection = 0.0, bestScore = 0.0;

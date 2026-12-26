@@ -702,6 +702,7 @@ internal static class RegressionEngineOps
                 ref double pd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outMat.AsWritableSpan()));
                 for (int i = 0; i < m; i++)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     int lOff = i * d;
                     int dOff = i * n;
                     for (int j = 0; j < n; j++)
@@ -732,6 +733,7 @@ internal static class RegressionEngineOps
                 ref float pd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outMat.AsWritableSpan()));
                 for (int i = 0; i < m; i++)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     int lOff = i * d;
                     int dOff = i * n;
                     for (int j = 0; j < n; j++)
@@ -765,6 +767,7 @@ internal static class RegressionEngineOps
         var rowBlocks = new List<Tensor<T>>();
         for (int rowStart = 0; rowStart < left.Rows; rowStart += blockRows)
         {
+            BuildCancellation.ThrowIfRequested();
             int rowCount = Math.Min(blockRows, left.Rows - rowStart);
             var leftBlock = rowCount == left.Rows ? left : left.GetSubMatrix(rowStart, 0, rowCount, dim);
             var columnBlocks = new List<Tensor<T>>();

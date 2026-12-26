@@ -24,6 +24,10 @@ public class AutoMLSearchSpace
     /// candidate set for the resolved task family. Each type must implement the model
     /// interface expected by the owning <c>AutoMLOptions&lt;T, TInput, TOutput&gt;</c>.
     /// </summary>
+    /// <remarks>
+    /// The defaults leave out kernel ridge and Gaussian process regression above 5,000 training rows: one step of their
+    /// training takes time with the cube of the rows and cannot be stopped at the time limit. Name them here to try them anyway.
+    /// </remarks>
     public List<Type>? CandidateModels { get; set; }
 
     /// <summary>

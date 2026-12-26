@@ -216,6 +216,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
 
         while (iterations < _options.MaxIterations)
         {
+            BuildCancellation.ThrowIfRequested();
             if (active is not null && --counter == 0)
             {
                 counter = Math.Min(n, 1000);

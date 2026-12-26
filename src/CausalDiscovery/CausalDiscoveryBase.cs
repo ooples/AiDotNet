@@ -1098,6 +1098,14 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
         return dag.Reshape(new[] { d, d }).ToMatrix();
     }
 
+    /// <summary>Whether the directed graph, whose row-major entry [i, j] is the edge i -> j, has a cycle.</summary>
+    internal static bool HasCycle(bool[] graph, int d)
+    {
+        var edges = new bool[d, d];
+        for (int e = 0; e < graph.Length; e++) edges[e / d, e % d] = graph[e];
+        return Enumerable.Range(0, graph.Length).Any(e => graph[e] && HasDirectedPath(edges, e % d, e / d));
+    }
+
     private protected static bool HasDirectedPath(bool[,] graph, int start, int target)
     {
         if (start == target) return true;

@@ -316,7 +316,7 @@ public class RLAgentTrainingBehaviourTests
 
     /// <summary>
     /// The agent's option alone decides how a network's step is clipped: A3C at 1 (its paper clips but gives no norm),
-    /// TRPO's baseline and MADDPG not at all, and any norm the caller sets.
+    /// TRPO's baseline not at all, MADDPG at the 0.5 of the authors' code, and any norm the caller sets.
     /// </summary>
     [Theory]
     [InlineData("A3C", null, 1.0)]
@@ -324,7 +324,8 @@ public class RLAgentTrainingBehaviourTests
     [InlineData("A3C", 5.0, 5.0)]
     [InlineData("TRPO", null, 0.0)]
     [InlineData("TRPO", 5.0, 5.0)]
-    [InlineData("MADDPG", null, 0.0)]
+    [InlineData("MADDPG", null, 0.5)]
+    [InlineData("MADDPG", 0.0, 0.0)]
     [InlineData("MADDPG", 5.0, 5.0)]
     public void MaxGradientNorm_IsTheNormTheNetworksStepsClipAt(string agent, double? set, double expected)
     {
@@ -353,8 +354,11 @@ public class RLAgentTrainingBehaviourTests
 
         Assert.NotEmpty(networks);
         foreach (var network in networks.Cast<NeuralNetworkBase<double>>())
-            Assert.Equal(expected, network.StepMaxGradNorm(network.TrainingOptimizer
-                ?? throw new InvalidOperationException($"{agent}: a network has no training optimizer.")));
+        {
+            var optimizer = network.TrainingOptimizer
+                ?? throw new InvalidOperationException($"{agent}: a network has no training optimizer.");
+            Assert.Equal(expected, NeuralNetworkBase<double>.EffectiveGlobalGradNormClip(optimizer, network.StepMaxGradNorm(optimizer)));
+        }
     }
 
     // ── Configured critic losses ──────────────────────────────────────────────────────────────────────────────

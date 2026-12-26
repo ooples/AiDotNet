@@ -211,6 +211,18 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <summary>
+    /// Resolves the wrapped layer from the input shape a composite layer computed for it, and seeds the vectors: they
+    /// are part of the parameter vector, so they must exist before saved values are restored.
+    /// </summary>
+    internal void ResolveInnerFromShape(int[] inputShape)
+    {
+        if (_innerLayer is not LayerBase<T> inner) return;
+        inner.ResolveFromShape(inputShape);
+        if (!IsShapeResolved) ResolveShapes(inner.GetInputShape(), inner.GetOutputShape());
+        if (_u is null) SeedPowerIteration();
+    }
+
+    /// <summary>
     /// The weight as the matrix whose largest singular value is normalized: the output-channel axis first, the rest
     /// flattened (torch.nn.utils.spectral_norm's <c>dim</c>). That is axis 0 for dense and convolution weights
     /// ([out, in, kh, kw]) and axis 1 for transposed convolutions, whose kernels are [in, out, kh, kw] (torch uses
@@ -260,19 +272,24 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
     }
 
     /// <summary>
-    /// Initializes or reinitializes the power iteration vectors when dimensions change.
+    /// Initializes or reinitializes the power iteration vectors when dimensions change; true when it drew new ones.
     /// </summary>
-    private void EnsurePowerIterationVectors(int rows, int cols)
+    private bool EnsurePowerIterationVectors(int rows, int cols)
     {
         if (_u is null || _v is null || _u.Shape[0] != rows || _v.Shape[0] != cols)
         {
+            // The vectors outlive the training step whose arena may be active here.
+            using var noArena = TensorArena.Suspend();
             var u = Engine.TensorRandomUniformRange<T>([rows], NumOps.FromDouble(-1.0), NumOps.FromDouble(1.0), Random.Next());
             var v = Engine.TensorRandomUniformRange<T>([cols], NumOps.FromDouble(-1.0), NumOps.FromDouble(1.0), Random.Next());
             NormalizeVector(ref u);
             NormalizeVector(ref v);
             _u = u;
             _v = v;
+            return true;
         }
+
+        return false;
     }
 
     /// <summary>
@@ -404,13 +421,14 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
         int rows = matrix.Shape[0];
         int cols = matrix.Shape[1];
 
-        EnsurePowerIterationVectors(rows, cols);
+        bool seeded = EnsurePowerIterationVectors(rows, cols);
 
         // Power iteration refines u and v from the CURRENT weights and, per the paper and every
         // reference implementation, contributes no gradient of its own: it is an estimate of the
         // singular vectors, not a function being differentiated. Detaching keeps sigma's gradient to
-        // the weight alone. Updated only while training, so inference is reproducible.
-        RefinePowerIterationVectors(matrix);
+        // the weight alone. Updated only while training, so inference is reproducible; freshly drawn
+        // vectors are refined once in any mode, for the reason SeedPowerIteration gives.
+        RefinePowerIterationVectors(matrix, force: seeded);
 
         var u = _u ?? throw new InvalidOperationException("Power iteration vector u has not been initialized.");
         var v = _v ?? throw new InvalidOperationException("Power iteration vector v has not been initialized.");
@@ -464,6 +482,7 @@ public partial class SpectralNormalizationLayer<T> : LayerBase<T>, IShapeContrac
         if (u is null || v is null) return;
 
         // Values only: a detached copy, so nothing here reaches the tape.
+        using var noArena = TensorArena.Suspend();
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var detached = Engine.StopGradient(matrix);
         var transposed = Engine.TensorTranspose(detached);

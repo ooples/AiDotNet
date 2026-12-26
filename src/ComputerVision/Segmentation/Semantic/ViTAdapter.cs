@@ -78,6 +78,10 @@ public partial class ViTAdapter<T> : Common.SemanticSegmentationBase<T>
 {
     private readonly ViTAdapterOptions _options;
 
+    /// <summary>No clipping: czczup/ViT-Adapter fd64a51, whose ADE20K UperNet configurations use MMSegmentation's
+    /// schedule_160k with an empty optimizer_config.</summary>
+    private protected override double PaperGradientClipNorm => 0.0;
+
     /// <inheritdoc />
     protected override double DefaultLearningRate => _options.LearningRate;
     /// <inheritdoc />

@@ -176,6 +176,7 @@ public partial class RobustRegression<T> : RegressionBase<T>
         var design = Options.UseIntercept ? x.AddConstantColumn(NumOps.One) : x;
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             Vector<T> residuals = y.Subtract(Predict(x));
             T scale = NormalizedMedianAbsoluteDeviation(residuals);
             if (IsZero(scale))
@@ -186,8 +187,11 @@ public partial class RobustRegression<T> : RegressionBase<T>
             Vector<T> weights = WeightFunctionHelper<T>.CalculateWeights(
                 Engine.Divide(residuals, scale), _options.WeightFunction, _options.TuningConstant);
             var sqrtWeights = Engine.Sqrt(weights);
-            var solution = RegressionEngineOps2.SolveLeastSquares(
-                sqrtWeights.CreateDiagonal().Multiply(design), y.PointwiseMultiply(sqrtWeights));
+            // Row by row, not through a diagonal matrix, which would have an entry per pair of rows.
+            var weightedDesign = Engine.TensorMultiply(
+                Tensor<T>.FromMatrix(design),
+                Engine.TensorBroadcastTo(new Tensor<T>(new[] { design.Rows, 1 }, sqrtWeights), new[] { design.Rows, design.Columns })).ToMatrix();
+            var solution = RegressionEngineOps2.SolveLeastSquares(weightedDesign, y.PointwiseMultiply(sqrtWeights));
             var (newCoefficients, newIntercept) = SplitSolution(solution, p);
 
             bool converged = IsConverged(Coefficients, newCoefficients, Intercept, newIntercept);

@@ -375,6 +375,7 @@ internal sealed class GeneralizedLinearFit
         var response = new double[_rows];
         for (int iteration = 1; iteration <= maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < _rows; i++)
             {
                 double weight = WorkingWeight(family, link, i, means[i]);

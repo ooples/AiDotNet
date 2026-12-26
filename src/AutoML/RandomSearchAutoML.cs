@@ -65,7 +65,7 @@ public class RandomSearchAutoML<T, TInput, TOutput> : BuiltInSupervisedAutoMLMod
             EnsureDefaultOptimizationMetric(targets);
             EnsureDefaultCandidateModels(inputs, targets);
 
-            var deadline = DateTime.UtcNow.Add(timeLimit);
+            var deadline = BeginSearch(timeLimit);
             int trialCount = 0;
 
             while (DateTime.UtcNow < deadline && trialCount < TrialLimit)
@@ -89,23 +89,7 @@ public class RandomSearchAutoML<T, TInput, TOutput> : BuiltInSupervisedAutoMLMod
 
             if (BestModel is null)
             {
-                var history = GetTrialHistory();
-                int totalTrials = history.Count;
-                int failedTrials = history.Count(t => !t.Success);
-                int successfulTrials = totalTrials - failedTrials;
-
-                var errorSamples = history
-                    .Where(t => !t.Success && !string.IsNullOrWhiteSpace(t.ErrorMessage))
-                    .Select(t => t.ErrorMessage)
-                    .Distinct(StringComparer.Ordinal)
-                    .Take(3)
-                    .ToArray();
-
-                var details = errorSamples.Length == 0
-                    ? $"Trials: {totalTrials} (success: {successfulTrials}, failed: {failedTrials})."
-                    : $"Trials: {totalTrials} (success: {successfulTrials}, failed: {failedTrials}). Sample errors: {string.Join(" | ", errorSamples)}";
-
-                throw new InvalidOperationException($"AutoML failed to find a valid model configuration within the given budget. {details}");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);

@@ -500,8 +500,9 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         return axes;
     }
 
-    private readonly ConvolutionalLayer<T> _conv1;
-    private readonly ConvolutionalLayer<T> _conv2;
+    // Spectral normalization on every convolution but the discriminator's first and last (Wang et al. 2021).
+    private readonly SpectralNormalizationLayer<T> _conv1;
+    private readonly SpectralNormalizationLayer<T> _conv2;
     private readonly LeakyReLUActivation<T> _leakyReLU;
     private readonly bool _downsample;
 
@@ -515,20 +516,20 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
         _leakyReLU = new LeakyReLUActivation<T>(0.2);
 
         // First conv (with optional stride for downsampling)
-        _conv1 = new ConvolutionalLayer<T>(
+        _conv1 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
             outputDepth: outChannels,
             kernelSize: 3,
             stride: downsample ? 2 : 1,
             padding: 1,
-            activationFunction: null);
+            activationFunction: null));
 
         // Second conv (always stride 1)
-        _conv2 = new ConvolutionalLayer<T>(
+        _conv2 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
             outputDepth: outChannels,
             kernelSize: 3,
             stride: 1,
             padding: 1,
-            activationFunction: null);
+            activationFunction: null));
 
         // No manual RegisterSubLayer here — the source generator's
         // EnsureSubLayersRegistered (called from EnsureInitialized) auto-
@@ -548,8 +549,8 @@ public partial class UNetConvBlock<T> : LayerBase<T>, IShapeContract
 
         int outH = _downsample ? (inH + 1) / 2 : inH;
         int outW = _downsample ? (inW + 1) / 2 : inW;
-        _conv1.ResolveFromShape(new[] { inC, inH, inW });
-        _conv2.ResolveFromShape(new[] { _outChannels, outH, outW });
+        _conv1.ResolveInnerFromShape(new[] { inC, inH, inW });
+        _conv2.ResolveInnerFromShape(new[] { _outChannels, outH, outW });
         _conv1.SetTrainingMode(IsTrainingMode);
         _conv2.SetTrainingMode(IsTrainingMode);
 
@@ -663,8 +664,9 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
     }
 
     private readonly UpsamplingLayer<T> _upsample;
-    private readonly ConvolutionalLayer<T> _conv1;
-    private readonly ConvolutionalLayer<T> _conv2;
+    // Spectral normalization on every convolution but the discriminator's first and last (Wang et al. 2021).
+    private readonly SpectralNormalizationLayer<T> _conv1;
+    private readonly SpectralNormalizationLayer<T> _conv2;
     private readonly LeakyReLUActivation<T> _leakyReLU;
     private readonly int _skipChannels;
 
@@ -689,19 +691,19 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         _upsample = new UpsamplingLayer<T>(scaleFactor: 2);
 
         // Conv after concatenation (inChannels + skipChannels -> outChannels)
-        _conv1 = new ConvolutionalLayer<T>(
+        _conv1 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
             outputDepth: outChannels,
             kernelSize: 3,
             stride: 1,
             padding: 1,
-            activationFunction: null);
+            activationFunction: null));
 
-        _conv2 = new ConvolutionalLayer<T>(
+        _conv2 = new SpectralNormalizationLayer<T>(new ConvolutionalLayer<T>(
             outputDepth: outChannels,
             kernelSize: 3,
             stride: 1,
             padding: 1,
-            activationFunction: null);
+            activationFunction: null));
 
         // No manual RegisterSubLayer — the source generator's
         // EnsureSubLayersRegistered (called from EnsureInitialized) auto-
@@ -722,8 +724,8 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         int upW = inW * 2;
         _upsample.ResolveFromShape(new[] { inC, inH, inW });
         // After concat with skip the channel count is inC + skipChannels.
-        _conv1.ResolveFromShape(new[] { inC + _skipChannels, upH, upW });
-        _conv2.ResolveFromShape(new[] { _outChannels, upH, upW });
+        _conv1.ResolveInnerFromShape(new[] { inC + _skipChannels, upH, upW });
+        _conv2.ResolveInnerFromShape(new[] { _outChannels, upH, upW });
         _upsample.SetTrainingMode(IsTrainingMode);
         _conv1.SetTrainingMode(IsTrainingMode);
         _conv2.SetTrainingMode(IsTrainingMode);

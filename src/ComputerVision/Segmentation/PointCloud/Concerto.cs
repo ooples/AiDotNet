@@ -91,6 +91,10 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
     /// <remarks>Read from the layer list, so it follows a deserialized or cloned model.</remarks>
     internal PointTransformerV3Encoder<T>? Encoder => _useNativeMode && Layers.Count > 0 ? Layers[0] as PointTransformerV3Encoder<T> : null;
 
+    /// <summary>Pointcept 77f87ab, configs/concerto/pretrain-concerto-v1m1-0-base.py and the base model's segmentation
+    /// configurations: clip_grad = 3.0.</summary>
+    private protected override double PaperGradientClipNorm => 3.0;
+
     /// <inheritdoc />
     /// <remarks>
     /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's
@@ -233,12 +237,12 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
         if (samples.Count == 0)
             throw new ArgumentException("At least one pretraining sample is required.", nameof(samples));
 
-        var opt = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        var opt = optimizer ?? WithGradientClip(new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
-                InitialLearningRate = _options.LearningRate
-            });
+                InitialLearningRate = _options.LearningRate,
+            }), OwnOptimizerClipNorm);
 
         var teacher = new Vector<T>(GetParameters().ToArray());
         Tensor<T>? center = null;
@@ -279,7 +283,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
                             StagePretrainingObjective(sample, teacherLogits, center), opt, EncoderParameters);
                         MarkTrainMutationStarted();
                         sampleLosses[sampleIndex] = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                            EncoderParameters, staged, opt);
+                            EncoderParameters, staged, opt, modelGradientClip: StepMaxGradNorm(opt));
                     }
                     else
                     {
@@ -311,6 +315,7 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
                             CollectModelTrainableTensors,
                             StudentObjective,
                             opt,
+                            modelGradientClip: StepMaxGradNorm(opt),
                             beforeUpdate: MarkTrainMutationStarted);
                         sampleLosses[sampleIndex] = lossValue;
                     }

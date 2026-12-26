@@ -238,8 +238,13 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </summary>
     private protected virtual double PaperGradientClipNorm => DefaultMaxGradNorm;
 
-    // A norm the options state is applied by the network, and the paper's must not tighten it.
-    private double OwnOptimizerClipNorm => MaxGradNormValue == DefaultMaxGradNorm ? PaperGradientClipNorm : 0.0;
+    // A norm the options state holds for every model, also for one whose constructor does not read it.
+    private protected override double OwnMaxGradNorm
+        => GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } own ? own.MaxGradNorm : base.OwnMaxGradNorm;
+
+    // A norm the options state, also one equal to the default, is applied by the network, and the paper's must not stand in for it.
+    private protected double OwnOptimizerClipNorm
+        => MaxGradNormValue == DefaultMaxGradNorm && !OptionsAssignMaxGradNorm ? PaperGradientClipNorm : 0.0;
 
     /// <summary>
     /// The global gradient-norm bound the default optimizer clips at, or NaN to keep the optimizer's own setting. A
@@ -255,7 +260,7 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
         return double.IsNaN(norm) ? optimizer : WithGradientClip(optimizer, norm);
     }
 
-    private static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithGradientClip(
+    private protected static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> WithGradientClip(
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, double norm)
     {
         if (optimizer.GetOptions() is not GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> options)

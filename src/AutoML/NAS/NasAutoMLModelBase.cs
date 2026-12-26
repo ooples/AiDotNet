@@ -55,6 +55,8 @@ namespace AiDotNet.AutoML.NAS
             CancellationToken cancellationToken = default)
         {
             Status = AutoMLStatus.Running;
+            ForgetEarlierSearch();
+            BestArchitecture = null;
 
             try
             {

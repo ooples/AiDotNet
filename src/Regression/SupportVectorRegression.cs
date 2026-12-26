@@ -379,10 +379,6 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     {
         int m = x.Rows;
 
-        // Precompute the kernel matrix; SMO reads each entry many times.
-        // Kernel matrix is symmetric: keep the lower triangle and mirror it.
-        var K = RegressionEngineOps2.SymmetricFromLower(RegressionEngineOps2.KernelMatrix(x, x, Options));
-
         // The epsilon-insensitive regression dual (Smola and Scholkopf, 2004; LIBSVM's formulation)
         // uses TWO multipliers per training point, one for each side of the epsilon-tube:
         //
@@ -415,15 +411,29 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
             : 1_000_000L;
         int iterationBudget = (int)Math.Min(requestedIterations, int.MaxValue);
 
-        var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(
-            new SequentialMinimalOptimizationOptions
-            {
-                MaxIterations = iterationBudget,
-                Tolerance = _options.Tolerance,
-            });
+        var solverOptions = new SequentialMinimalOptimizationOptions
+        {
+            MaxIterations = iterationBudget,
+            Tolerance = _options.Tolerance,
+        };
+        var solver = new AiDotNet.Solvers.QuadraticProgramming.SequentialMinimalOptimizationSolver<T>(solverOptions);
+
+        // SMO reads each kernel entry many times, so the whole matrix is worked out first when it fits into the memory of
+        // the solver's cache (it is symmetric: keep the lower triangle and mirror it). It has an entry per pair of rows, so
+        // beyond that LIBSVM's way applies: a row is worked out when the solver asks for it, and the solver's cache keeps it.
+        Func<int, int, T> kernel;
+        if ((double)m * m * System.Runtime.CompilerServices.Unsafe.SizeOf<T>() <= solverOptions.KernelCacheMegabytes * 1024.0 * 1024.0)
+        {
+            var all = RegressionEngineOps2.SymmetricFromLower(RegressionEngineOps2.KernelMatrix(x, x, Options));
+            kernel = (a, b) => all[a, b];
+        }
+        else
+        {
+            kernel = new KernelRows(x, Options).Entry;
+        }
 
         var (dual, bias, _) = solver.Solve(
-            (a, b) => K[a, b], labels, linear, upperBounds, kernelIndex: i => i % m);
+            kernel, labels, linear, upperBounds, kernelIndex: i => i % m);
 
         // Collapse the two-sided multipliers back into the signed form the prediction path uses:
         // f(x) = sum_i (a_i - a*_i)·K(x_i, x) + b.
@@ -431,6 +441,26 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
 
         B = bias;
         SetSupportVectorState(x, signedAlphas);
+    }
+
+    /// <summary>The kernel of the training rows with one row at a time in memory: the solver reads it row by row.</summary>
+    private sealed class KernelRows(Matrix<T> x, NonLinearRegressionOptions options)
+    {
+        private int _row = -1;
+        private T[] _entries = Array.Empty<T>();
+
+        internal T Entry(int a, int b)
+        {
+            if (a != _row)
+            {
+                var row = x.GetSubMatrix(a, 0, 1, x.Columns);
+                if (a == b) return RegressionEngineOps2.KernelMatrix(row, row, options)[0, 0]; // The solver's pass over the diagonal.
+                _entries = RegressionEngineOps2.KernelMatrix(row, x, options).AsSpan().ToArray();
+                _row = a;
+            }
+
+            return _entries[b];
+        }
     }
 
     /// <summary>

@@ -60,6 +60,10 @@ namespace AiDotNet.NeuralNetworks;
                 Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4.")]
 public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => InferenceForwardDeclaredBy(typeof(ResidualNeuralNetwork<T>)) && LayersKeepRowsApart(sampleRank);
+
     private readonly ResidualNeuralNetworkOptions _options;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 

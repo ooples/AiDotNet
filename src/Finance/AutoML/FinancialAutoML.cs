@@ -16,7 +16,9 @@ namespace AiDotNet.Finance.AutoML;
 /// <remarks>
 /// <para>
 /// FinancialAutoML searches across a curated set of finance models while preserving
-/// the facade pattern. You provide the architecture and budget; AutoML selects the model.
+/// the facade pattern. You provide the data and a budget; AutoML selects the model. Forecasting inputs are
+/// [samples, time steps, features], risk inputs [samples, features]. Without an architecture in the options the
+/// models are sized from the data.
 /// </para>
 /// <para>
 /// <b>For Beginners:</b> This class is a "model picker" for finance tasks.
@@ -25,9 +27,10 @@ namespace AiDotNet.Finance.AutoML;
 /// </remarks>
 /// <example>
 /// <code>
-/// var trainInputs = Tensor&lt;float&gt;.CreateRandom(64, 8);
+/// // 64 samples of a window of 8 time steps with 1 feature each
+/// var trainInputs = Tensor&lt;float&gt;.CreateRandom(64, 8, 1);
 /// var trainTargets = Tensor&lt;float&gt;.CreateRandom(64, 1);
-/// var valInputs = Tensor&lt;float&gt;.CreateRandom(16, 8);
+/// var valInputs = Tensor&lt;float&gt;.CreateRandom(16, 8, 1);
 /// var valTargets = Tensor&lt;float&gt;.CreateRandom(16, 1);
 ///
 /// var automl = new FinancialAutoML&lt;float&gt;();
@@ -53,6 +56,9 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
     private readonly FinancialSearchSpace _financeSearchSpace;
     private readonly FinancialModelFactory<T> _modelFactory;
 
+    // Without an architecture of the caller's, each search takes the shape from its data.
+    private readonly bool _architectureGiven;
+
     /// <summary>
     /// Initializes a new FinancialAutoML instance.
     /// </summary>
@@ -70,8 +76,8 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         : base(random)
     {
         _options = options ?? new FinancialAutoMLOptions<T>();
-        _options.Architecture ??= CreateDefaultArchitecture();
-        _options.Validate();
+        _architectureGiven = _options.Architecture is not null;
+        var architecture = _options.Architecture ?? CreateDefaultArchitecture();
 
         if (_options.SearchStrategy != AutoMLSearchStrategy.RandomSearch)
         {
@@ -81,7 +87,7 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         }
 
         _financeSearchSpace = new FinancialSearchSpace(_options.Domain);
-        _modelFactory = new FinancialModelFactory<T>(_options.Architecture);
+        _modelFactory = new FinancialModelFactory<T>(architecture);
 
         ApplyBudget(_options.Budget);
 
@@ -112,6 +118,56 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         inputSize: 16,
         outputSize: 1);
 
+    // Every trial would fail on such data. Without an architecture the shape of a sample must be readable too.
+    private static void RequireOneTargetPerSample(Tensor<T> inputs, Tensor<T> targets, int leastRank)
+    {
+        if (inputs.Rank < leastRank || inputs.Shape[0] == 0 || targets.Rank < 1 || targets.Shape[0] != inputs.Shape[0])
+        {
+            throw new ArgumentException(
+                $"FinancialAutoML needs one row of inputs and one of targets per sample, got inputs of shape " +
+                $"[{string.Join(", ", inputs.Shape.ToArray())}] and targets of shape [{string.Join(", ", targets.Shape.ToArray())}].",
+                nameof(inputs));
+        }
+    }
+
+    /// <summary>
+    /// Sizes the candidates for this data: a risk model takes a row of features, a forecaster a window of time steps by
+    /// features (a two-dimensional table is one feature per time step). A risk model gives what a row of the targets holds, a
+    /// forecaster as many steps as the targets' second axis.
+    /// </summary>
+    private void TakeShapeFrom(Tensor<T> inputs, Tensor<T> targets)
+    {
+        int samples = inputs.Shape[0];
+        int outputs = Math.Max(1, targets.Length / samples);
+        if (_options.Domain == FinancialDomain.Forecasting)
+        {
+            int steps = inputs.Shape[1];
+            int features = Math.Max(1, inputs.Length / samples / Math.Max(1, steps));
+            // Targets are [samples, horizon] or [samples, horizon, features], and a forecaster forecasts every feature it reads.
+            if (targets.Rank > 3 || (targets.Rank == 3 && targets.Shape[2] != 1 && targets.Shape[2] != features))
+            {
+                throw new ArgumentException(
+                    $"A forecaster of {features} features needs targets of shape [samples, horizon] or [samples, horizon, {features}], " +
+                    $"got [{string.Join(", ", targets.Shape.ToArray())}].", nameof(targets));
+            }
+
+            var window = new NeuralNetworkArchitecture<T>(
+                InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+                inputHeight: steps, inputWidth: features, outputSize: targets.Rank == 3 ? Math.Max(1, targets.Shape[1]) : outputs);
+            _modelFactory.UseWindow(window, rowsAreFlat: inputs.Rank == 2);
+        }
+        else
+        {
+            _modelFactory.Use(new NeuralNetworkArchitecture<T>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: inputs.Length / samples, outputSize: outputs));
+        }
+    }
+
+    // A forecaster reads [samples, time steps, features], and takes a table for one window.
+    private static Tensor<T> OneFeaturePerStep(Tensor<T> table)
+        => table.Rank == 2 ? table.Reshape(new[] { table.Shape[0], table.Shape[1], 1 }) : table;
+
     /// <summary>
     /// Runs the AutoML search loop.
     /// </summary>
@@ -127,6 +183,11 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
     /// <b>For Beginners:</b> AutoML repeatedly tries candidate models until
     /// it runs out of time or reaches the trial limit.
     /// </para>
+    /// <para>
+    /// Without an architecture, a forecasting search reads a two-dimensional table as one feature per time step. The
+    /// forecaster it returns takes <c>[samples, time steps, 1]</c>.
+    /// </para>
+    /// <para>An instance runs one search at a time; use one instance per search to run several at once.</para>
     /// </remarks>
     public override async Task<IFullModel<T, Tensor<T>, Tensor<T>>> SearchAsync(
         Tensor<T> inputs,
@@ -143,8 +204,11 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
         {
             EnsureDefaultOptimizationMetric();
             EnsureDefaultCandidateModels();
+            RequireOneTargetPerSample(inputs, targets, leastRank: _architectureGiven ? 1 : 2);
+            if (!_architectureGiven) TakeShapeFrom(inputs, targets);
 
-            var deadline = DateTime.UtcNow.Add(timeLimit);
+            var deadline = BeginSearch(timeLimit);
+            bool tableOfWindows = !_architectureGiven && _options.Domain == FinancialDomain.Forecasting && inputs.Rank == 2;
             int trialCount = 0;
 
             while (DateTime.UtcNow < deadline && trialCount < TrialLimit)
@@ -162,13 +226,18 @@ public partial class FinancialAutoML<T> : SupervisedAutoMLModelBase<T, Tensor<T>
                     throw new InvalidOperationException("AutoML trial parameters must include a ModelType entry.");
                 }
 
-                _ = await ExecuteTrialAsync(modelType, parameters, inputs, targets, validationInputs, validationTargets, cancellationToken).ConfigureAwait(false);
+                bool asWindows = tableOfWindows && !FinancialModelFactory<T>.ReadsRows(modelType);
+                _ = await ExecuteTrialAsync(
+                    modelType, parameters,
+                    asWindows ? OneFeaturePerStep(inputs) : inputs, targets,
+                    asWindows ? OneFeaturePerStep(validationInputs) : validationInputs, validationTargets,
+                    cancellationToken).ConfigureAwait(false);
                 trialCount++;
             }
 
             if (BestModel is null)
             {
-                throw new InvalidOperationException("FinancialAutoML did not find a valid model within the given budget.");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);

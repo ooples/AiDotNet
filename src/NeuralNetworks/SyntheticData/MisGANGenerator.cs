@@ -900,34 +900,37 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         if (_transformer is null) return output;
 
-        var flat = output.Rank == 1 ? output : Engine.Reshape(output, new[] { output.Length });
+        // Every row of a [rows, width] output on its own; a vector is one row.
+        int width = SyntheticTensorOps<T>.FeatureCount(output);
+        int rowCount = width == 0 ? 0 : output.Length / width;
+        var rows = Engine.Reshape(output, new[] { rowCount, width });
         var blocks = new List<Tensor<T>>();
         int idx = 0;
-        for (int col = 0; col < _columns.Count && idx < flat.Length; col++)
+        for (int col = 0; col < _columns.Count && idx < width; col++)
         {
             var transform = _transformer.GetTransformInfo(col);
             if (transform.IsContinuous)
             {
                 // tanh on the normalized value scalar.
-                blocks.Add(Engine.TensorTanh(Engine.TensorSlice(flat, new[] { idx }, new[] { 1 })));
+                blocks.Add(Engine.TensorTanh(Engine.TensorSlice(rows, new[] { 0, idx }, new[] { rowCount, 1 })));
                 idx++;
                 int numModes = transform.Width - 1;
                 if (numModes > 0)
                 {
-                    blocks.Add(Engine.TensorSoftmax(Engine.TensorSlice(flat, new[] { idx }, new[] { numModes }), axis: 0));
+                    blocks.Add(Engine.TensorSoftmax(Engine.TensorSlice(rows, new[] { 0, idx }, new[] { rowCount, numModes }), axis: 1));
                     idx += numModes;
                 }
             }
             else
             {
-                blocks.Add(Engine.TensorSoftmax(Engine.TensorSlice(flat, new[] { idx }, new[] { transform.Width }), axis: 0));
+                blocks.Add(Engine.TensorSoftmax(Engine.TensorSlice(rows, new[] { 0, idx }, new[] { rowCount, transform.Width }), axis: 1));
                 idx += transform.Width;
             }
         }
 
-        if (blocks.Count == 0) return flat;
-        if (idx < flat.Length) blocks.Add(Engine.TensorSlice(flat, new[] { idx }, new[] { flat.Length - idx }));
-        return Engine.TensorConcatenate(blocks.ToArray(), axis: 0);
+        if (blocks.Count == 0) return output;
+        if (idx < width) blocks.Add(Engine.TensorSlice(rows, new[] { 0, idx }, new[] { rowCount, width - idx }));
+        return SyntheticTensorOps<T>.RestoreRows(Engine.TensorConcatenate(blocks.ToArray(), axis: 1), output);
     }
 
 
@@ -1065,6 +1068,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     private Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b)
     {
+        if (a.Rank == 2 && b.Rank == 2 && a.Shape[0] == b.Shape[0]) return Engine.TensorConcatenate(new[] { a, b }, axis: 1);
         var a1 = a.Rank == 1 ? a : Engine.Reshape(a, new[] { a.Length });
         var b1 = b.Rank == 1 ? b : Engine.Reshape(b, new[] { b.Length });
         return Engine.TensorConcatenate(new[] { a1, b1 }, axis: 0);

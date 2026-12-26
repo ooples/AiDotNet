@@ -169,6 +169,9 @@ public partial class EoMT<T> : Common.PanopticSegmentationBase<T>
         if (architecture.InputWidth <= 0) _width = 640;
     }
 
+    /// <summary>tue-mps/eomt aa017c3, main.py: gradient_clip_val 0.01, by norm.</summary>
+    private protected override double PaperGradientClipNorm => 0.01;
+
     /// <summary>EoMT's AdamW learning rate (1e-4, <c>MaskClassificationPanoptic</c>'s default).</summary>
     protected override double DefaultLearningRate => 1e-4;
 

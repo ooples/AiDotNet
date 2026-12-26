@@ -110,6 +110,15 @@ namespace AiDotNet.AutoML
         protected double _earlyStoppingMinDelta = 0.001;
         protected int _trialsSinceImprovement = 0;
 
+        // Whether the candidates are the defaults for the data of an earlier search, so that the next one chooses again.
+        private protected bool _candidateModelsAreDefaults;
+
+        // The trials in the history when the current search began.
+        private int _trialsBeforeSearch;
+
+        // The models earlier searches returned. Their callers may still use them, so they are released with this instance.
+        private readonly List<IDisposable> _modelsOfEarlierSearches = new();
+
         /// <summary>
         /// Gets the optimization metric used to rank trials.
         /// </summary>
@@ -170,6 +179,31 @@ namespace AiDotNet.AutoML
             CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Drops what an earlier search found, which may be for other data: a search returns a model of its own trials or none.
+        /// The trial history stays.
+        /// </summary>
+        private protected void ForgetEarlierSearch()
+        {
+            lock (_lock)
+            {
+                if (BestModel is IDisposable earlier) _modelsOfEarlierSearches.Add(earlier);
+                BestModel = null;
+                BestScore = _maximize ? double.NegativeInfinity : double.PositiveInfinity;
+                _trialsSinceImprovement = 0;
+                _trialsBeforeSearch = _trialHistory.Count;
+            }
+        }
+
+        /// <summary>The outcomes of the trials since <see cref="ForgetEarlierSearch"/>.</summary>
+        private protected List<(bool Success, string? Error)> TrialsOfThisSearch()
+        {
+            lock (_lock)
+            {
+                return _trialHistory.Skip(_trialsBeforeSearch).Select(t => (t.Success, (string?)t.ErrorMessage)).ToList();
+            }
+        }
+
+        /// <summary>
         /// Sets the search space for hyperparameters
         /// </summary>
         public virtual void SetSearchSpace(Dictionary<string, ParameterRange> searchSpace)
@@ -207,6 +241,7 @@ namespace AiDotNet.AutoML
             {
                 _candidateModels.Clear();
                 _candidateModels.AddRange(modelTypes);
+                _candidateModelsAreDefaults = false;
             }
         }
 
@@ -1053,6 +1088,8 @@ namespace AiDotNet.AutoML
                     copy._candidateModels.Add(model);
                 }
 
+                copy._candidateModelsAreDefaults = _candidateModelsAreDefaults;
+
                 // Deep copy constraints
                 // SearchConstraint implements ICloneable, so we always call Clone()
                 foreach (var constraint in _constraints)
@@ -1502,6 +1539,8 @@ namespace AiDotNet.AutoML
                     disposableBest.Dispose();
                 }
                 BestModel = null;
+                foreach (var earlier in _modelsOfEarlierSearches) earlier.Dispose();
+                _modelsOfEarlierSearches.Clear();
             }
             _disposed = true;
         }

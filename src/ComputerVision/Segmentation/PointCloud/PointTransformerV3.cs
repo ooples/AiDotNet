@@ -117,6 +117,10 @@ public partial class PointTransformerV3<T> : Common.SemanticSegmentationBase<T>
     /// <remarks>Read from the layer list, so it follows a deserialized or cloned model.</remarks>
     internal PointTransformerV3Encoder<T>? Encoder => _useNativeMode && Layers.Count > 0 ? Layers[0] as PointTransformerV3Encoder<T> : null;
 
+    /// <summary>No clipping: Pointcept 77f87ab, configs/_base_/default_runtime.py, clip_grad = None, which
+    /// semseg-pt-v3m1-0-base.py keeps.</summary>
+    private protected override double PaperGradientClipNorm => 0.0;
+
     /// <inheritdoc />
     /// <remarks>
     /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's

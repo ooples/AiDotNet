@@ -138,6 +138,10 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
 
     internal PointTransformerV3Encoder<T>? Teacher => _teacher;
 
+    /// <summary>Pointcept 77f87ab, configs/sonata: clip_grad = 3.0, in pretraining (<see cref="SonataOptions.GradientClip"/>)
+    /// as in fine-tuning.</summary>
+    private protected override double PaperGradientClipNorm => 3.0;
+
     /// <inheritdoc />
     /// <remarks>
     /// Voxels, serialized orders, attention patches and pooling cells follow from the coordinates and this step's

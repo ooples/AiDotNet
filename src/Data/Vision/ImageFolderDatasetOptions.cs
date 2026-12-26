@@ -62,4 +62,12 @@ public sealed class ImageFolderDatasetOptions
     /// Whether to search subdirectories recursively. Default is false (one level of class dirs).
     /// </summary>
     public bool Recursive { get; set; }
+
+    /// <summary>
+    /// Axis order of the image tensor. Default is <see cref="AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout.NCHW"/>
+    /// (<c>[N, C, H, W]</c>), the order the convolutional networks expect. Set to
+    /// <see cref="AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout.NHWC"/> for <c>[N, H, W, C]</c>.
+    /// </summary>
+    public AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout Layout { get; set; } =
+        AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout.NCHW;
 }

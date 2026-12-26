@@ -65,7 +65,8 @@ namespace AiDotNet.Regression;
 public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
 {
     /// <summary>
-    /// The kernel matrix (also known as the covariance matrix) that represents the similarity between all training points.
+    /// Empty: the kernel matrix has an entry per pair of training rows and is needed only for the solve, so a trained model
+    /// does not hold it. The field stays because the files of earlier versions carry the matrix.
     /// </summary>
     [AiDotNet.Attributes.Buffer]
     private Matrix<T> _kernelMatrix;
@@ -194,17 +195,8 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         // Sync Gamma with LengthScale for the RBF kernel: gamma = 1/(2*lengthScale²)
         Options.Gamma = 1.0 / (2.0 * Options.LengthScale * Options.LengthScale);
 
-        int n = x.Rows;
-
-        // Compute the kernel matrix using GP-specific RBF kernel with LengthScale
         double ls = Options.LengthScale;
         double sv = Options.SignalVariance;
-        _kernelMatrix = RBFKernelMatrix(x, x, ls, sv);
-
-        // Add noise to the diagonal for numerical stability (vectorized)
-        T noise = NumOps.FromDouble(Options.NoiseLevel);
-        _kernelMatrix = Engine.MatrixAdd(_kernelMatrix, Matrix<T>.CreateDiagonal(Engine.Fill(n, noise)));
-
         if (Options.OptimizeHyperparameters)
         {
             OptimizeHyperparameters(x, y);
@@ -213,17 +205,18 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
             ls = Options.LengthScale;
             sv = Options.SignalVariance;
             Options.Gamma = 1.0 / (2.0 * ls * ls);
-            _kernelMatrix = Engine.MatrixAdd(
-                RBFKernelMatrix(x, x, ls, sv), Matrix<T>.CreateDiagonal(Engine.Fill(n, noise)));
         }
+
+        // The GP-specific RBF kernel with LengthScale, and the noise on its diagonal for numerical stability
+        var kernel = RBFKernelMatrix(x, x, ls, sv);
+        GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(kernel, NumOps.FromDouble(Options.NoiseLevel));
 
         // Note: GP regularization is already handled via noise level added to the diagonal.
         // Ridge-type regularization can be added by using the regularization strength.
         var regularizationStrength = Regularization?.GetOptions().Strength ?? 0.0;
         if (regularizationStrength > 0)
         {
-            T regTerm = NumOps.FromDouble(regularizationStrength);
-            _kernelMatrix = Engine.MatrixAdd(_kernelMatrix, Matrix<T>.CreateDiagonal(Engine.Fill(n, regTerm)));
+            GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(kernel, NumOps.FromDouble(regularizationStrength));
         }
 
         // Solve (K + σ²I) α = y. Rasmussen & Williams 2006 §2.2 requires
@@ -237,7 +230,8 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
         // retries fail, fall back to a rank-revealing QR that does NOT
         // require PD — slower, but guaranteed to produce a least-squares
         // solution on any full-rank kernel matrix.
-        _alpha = SolveWithJitterRetry(_kernelMatrix, y, Options.DecompositionType);
+        _alpha = SolveWithJitterRetry(kernel, y, Options.DecompositionType);
+        _kernelMatrix = new Matrix<T>(0, 0);
 
         // Store x as support vectors for prediction
         SupportVectors = x;
@@ -255,10 +249,10 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     private Vector<T> SolveWithJitterRetry(Matrix<T> K, Vector<T> y, MatrixDecompositionType preferredType)
     {
         const int maxRetries = 6;
-        int n = K.Rows;
         double baseNoise = Options.NoiseLevel;
         for (int attempt = 0; attempt <= maxRetries; attempt++)
         {
+            BuildCancellation.ThrowIfRequested();
             try
             {
                 return MatrixSolutionHelper.SolveLinearSystem(K, y, preferredType);
@@ -290,7 +284,7 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
                 double targetTotalJitter   = baseNoise * Math.Pow(10, attempt + 1);
                 double previousTotalJitter = baseNoise * Math.Pow(10, attempt);
                 T delta = NumOps.FromDouble(targetTotalJitter - previousTotalJitter);
-                Engine.MatrixAdd(K, Matrix<T>.CreateDiagonal(Engine.Fill(n, delta))).AsSpan().CopyTo(K.AsWritableSpan());
+                GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(K, delta);
             }
         }
         // Unreachable — loop either returns or falls back to QR above.
@@ -455,15 +449,16 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     private (double value, double[] gradient) NegativeLogLikelihoodAndGradient(Matrix<T> x, Vector<T> y, double[] theta)
     {
+        BuildCancellation.ThrowIfRequested();
         double lengthScale = Math.Exp(theta[0]);
         double signalVariance = Math.Exp(theta[1]);
         Matrix<T> K = ComputeKernelMatrix(x, lengthScale, signalVariance);
-        T noise = NumOps.FromDouble(Options.NoiseLevel);
-        K = Engine.MatrixAdd(K, Matrix<T>.CreateDiagonal(Engine.Fill(K.Rows, noise)));
+        GaussianProcesses.GaussianProcessEngineOps.AddToDiagonalInPlace(K, NumOps.FromDouble(Options.NoiseLevel));
 
         try
         {
             double logLikelihood = ComputeLogLikelihood(K, y);
+            BuildCancellation.ThrowIfRequested();
             (double gradLengthScale, double gradSignalVariance) = ComputeGradients(x, y, K, lengthScale, signalVariance);
             return (-logLikelihood, new[] { -gradLengthScale * lengthScale, -gradSignalVariance * signalVariance });
         }
@@ -521,8 +516,8 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// <returns>The [left.Rows, right.Rows] kernel matrix.</returns>
     private Matrix<T> RBFKernelMatrix(Matrix<T> left, Matrix<T> right, double lengthScale, double signalVariance)
     {
-        return RBFKernelFromSquaredDistances(
-            RegressionEngineOps.PairwiseSquaredDistances(left, right), lengthScale, signalVariance);
+        return RegressionEngineOps2.InRowBlocks(left, right, rows => RBFKernelFromSquaredDistances(
+            RegressionEngineOps.PairwiseSquaredDistances(rows, right), lengthScale, signalVariance));
     }
 
     /// <summary>

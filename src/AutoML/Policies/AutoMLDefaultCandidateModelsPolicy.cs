@@ -24,6 +24,38 @@ namespace AiDotNet.AutoML.Policies;
 /// </remarks>
 internal static class AutoMLDefaultCandidateModelsPolicy
 {
+    /// <summary>
+    /// Training rows up to which kernel ridge and Gaussian process regression are tried by default. Both solve a system with
+    /// a row and a column per training row in one step that no time limit can interrupt: twice the rows take eight times
+    /// as long and four times the memory (200 MB for the matrix at this size, in double precision).
+    /// </summary>
+    internal const int MaxRowsForKernelSolves = 5000;
+
+    /// <summary>
+    /// The default candidates for a training set of <paramref name="rowCount"/> rows. A model left out because of the rows
+    /// is named in a trace warning.
+    /// </summary>
+    public static IReadOnlyList<Type> GetDefaultCandidates(
+        AutoMLTaskFamily taskFamily, int featureCount, AutoMLBudgetPreset preset, int rowCount)
+    {
+        var candidates = GetDefaultCandidates(taskFamily, featureCount, preset);
+        if (rowCount <= MaxRowsForKernelSolves) return candidates;
+
+        var tried = candidates.Where(c => !SolvesAMatrixOfAllRows(c)).ToList();
+        if (tried.Count < candidates.Count)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"AutoML does not try {string.Join(" and ", candidates.Where(SolvesAMatrixOfAllRows).Select(c => c.Name.Split('`')[0]))} " +
+                $"by default on {rowCount} training rows (the limit is {MaxRowsForKernelSolves}), because their training cannot be " +
+                "stopped at the time limit. Name them in AutoMLSearchSpace.CandidateModels or SetCandidateModels to try them anyway.");
+        }
+
+        return tried;
+    }
+
+    private static bool SolvesAMatrixOfAllRows(Type candidate)
+        => candidate == typeof(KernelRidgeRegression<>) || candidate == typeof(GaussianProcessRegression<>);
+
     public static IReadOnlyList<Type> GetDefaultCandidates(AutoMLTaskFamily taskFamily, int featureCount)
     {
         return GetDefaultCandidates(taskFamily, featureCount, AutoMLBudgetPreset.Standard);

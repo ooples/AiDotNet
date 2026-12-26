@@ -284,6 +284,7 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
 
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Assign points to nearest center (first nearest on ties, like a strict < scan)
             var distances = RegressionEngineOps2.PairwiseDistances(x, centers);
             var nearest = Engine.TensorArgMin(Tensor<T>.FromMatrix(distances), 1).ToArray();

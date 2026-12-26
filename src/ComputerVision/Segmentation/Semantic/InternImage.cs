@@ -178,8 +178,10 @@ public partial class InternImage<T> : Common.SemanticSegmentationBase<T>
             {
                 InitialLearningRate = 6e-5,
                 WeightDecay = 0.05,
-                EnableGradientClipping = true,
-                MaxGradientNorm = 5.0,
+                // OpenGVLab/InternImage 31c962d, segmentation/configs/ade20k: the UperNet configurations of XL and H clip
+                // at norm 0.1; those of T, S and B keep MMSegmentation's schedule, which does not clip.
+                EnableGradientClipping = _modelSize is InternImageModelSize.XL or InternImageModelSize.Huge,
+                MaxGradientNorm = 0.1,
             });
 
     /// <summary>

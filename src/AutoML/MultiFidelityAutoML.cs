@@ -87,7 +87,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
             EnsureDefaultOptimizationMetric(targets);
             EnsureDefaultCandidateModels(inputs, targets);
 
-            var deadline = DateTime.UtcNow.Add(timeLimit);
+            var deadline = BeginSearch(timeLimit);
 
             var fidelityFractions = ResolveFidelityFractions(_options);
             if (TrialLimit < fidelityFractions.Length)
@@ -228,7 +228,7 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
             if (BestModel is null)
             {
-                throw new InvalidOperationException("AutoML failed to find a valid model configuration within the given budget.");
+                throw NoFinishedTrial();
             }
 
             await TrySelectEnsembleAsBestAsync(inputs, targets, validationInputs, validationTargets, deadline, cancellationToken).ConfigureAwait(false);
@@ -315,14 +315,13 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
 
         foreach (var config in trialConfigs)
         {
-            if (DateTime.UtcNow >= deadline)
+            // The trials already running are awaited below also after a cancel: they use the semaphore and the data.
+            if (DateTime.UtcNow >= deadline || cancellationToken.IsCancellationRequested)
             {
                 break;
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await semaphore.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
             var task = Task.Run(async () =>
             {
@@ -366,12 +365,13 @@ public sealed class MultiFidelityAutoML<T, TInput, TOutput> : BuiltInSupervisedA
                 {
                     semaphore.Release();
                 }
-            }, cancellationToken);
+            }, CancellationToken.None);
 
             tasks.Add(task);
         }
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Return the best model and score found
         return (localBestModel, localBestScore);

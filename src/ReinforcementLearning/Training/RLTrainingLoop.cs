@@ -42,6 +42,8 @@ internal sealed class RLTrainingLoop<T>
     private readonly PotentialBasedRewardShaper<T>? _shaper;
     private readonly CheckpointManager<T, Vector<T>, Vector<T>>? _checkpoints;
     private readonly Action<string>? _log;
+    // Ends the run with an exception at the next step.
+    private readonly CancellationToken _limit;
 
     private readonly RunningMoments _observations = new();
     private readonly RunningMoments _returns = new();
@@ -74,7 +76,7 @@ internal sealed class RLTrainingLoop<T>
     internal RLTrainingLoop(
         RLTrainingOptions<T> options, IRLAgent<T> agent, IExplorationStrategy<T>? exploration = null,
         IIntrinsicRewardModule<T>? curiosity = null, double curiosityWeight = 0.0, PotentialBasedRewardShaper<T>? shaper = null,
-        CheckpointManager<T, Vector<T>, Vector<T>>? checkpoints = null, Action<string>? log = null)
+        CheckpointManager<T, Vector<T>, Vector<T>>? checkpoints = null, Action<string>? log = null, CancellationToken limit = default)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _environment = options.Environment ?? throw new InvalidOperationException("RLTrainingOptions.Environment is not set.");
@@ -86,6 +88,7 @@ internal sealed class RLTrainingLoop<T>
         _shaper = shaper;
         _checkpoints = checkpoints;
         _log = log;
+        _limit = limit;
 
         RequirePositive(options.MaxStepsPerEpisode, nameof(options.MaxStepsPerEpisode));
         if (options.EvaluationConfig is { } evaluation)
@@ -232,6 +235,7 @@ internal sealed class RLTrainingLoop<T>
 
     private void TakeStep(Episode played)
     {
+        _limit.ThrowIfCancellationRequested();
         var action = ChooseAction(played.State);
         var (rawNext, reward, ended, info) = _environment.Step(action);
         played.Steps++;

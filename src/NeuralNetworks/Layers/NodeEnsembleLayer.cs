@@ -109,8 +109,8 @@ public partial class NodeEnsembleLayer<T> : LayerBase<T>, IShapeContract
     /// <c>Fixed</c> rather than <c>Scaled</c>, because the output width has nothing to do with the input
     /// width. Each of the <c>_numTrees</c> trees maps the WHOLE feature vector to <c>_treeOutputDim</c>
     /// values and the results are concatenated, so a 12-feature and a 200-feature input both leave this
-    /// layer at <c>numTrees * treeOutputDim</c>. That independence is exactly why the layer can rebuild
-    /// itself for a different fed width without changing its output shape.
+    /// layer at <c>numTrees * treeOutputDim</c>. That independence is exactly why the layer can build
+    /// itself for the width of its first input without changing its output shape.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
@@ -129,7 +129,7 @@ public partial class NodeEnsembleLayer<T> : LayerBase<T>, IShapeContract
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         int features = input.Shape[input.Rank - 1];
-        if (!_built || _numFeatures != features)
+        if (MustBuildForWidth(_built, _numFeatures, features))
         {
             BuildLateSubLayers(() => BuildComponents(features));
         }

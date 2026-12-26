@@ -1,4 +1,6 @@
+using AiDotNet.CausalDiscovery;
 using AiDotNet.CausalDiscovery.Functional;
+using AiDotNet.Enums;
 using AiDotNet.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
@@ -320,4 +322,56 @@ public class FunctionalCausalDiscoveryTests
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
     }
+
+    /// <summary>
+    /// x1 = exp((x0^2 + e) / 2), a post-nonlinear effect. Only the true direction leaves a disturbance that is independent
+    /// of the cause (Zhang and Hyvarinen 2009, Section 3).
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task PNL_OrientsPostNonlinearEffect(int seed)
+    {
+        await Task.Yield();
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            double cause = Gaussian(rng);
+            data[i, 0] = cause;
+            data[i, 1] = System.Math.Exp((cause * cause + 0.4 * Gaussian(rng)) / 2);
+        }
+
+        var graph = new PNLAlgorithm<double>().DiscoverStructure(data);
+
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Arrow), graph.GetEndpoints(0, 1));
+    }
+
+    /// <summary>
+    /// A linear effect of a Gaussian cause with Gaussian noise fits both ways (Section 3.3): the edge has to stay undirected
+    /// instead of being reported as two opposite effects.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task PNL_LeavesLinearGaussianEffectUndirected(int seed)
+    {
+        await Task.Yield();
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        var data = new Matrix<double>(500, 2);
+        for (int i = 0; i < data.Rows; i++)
+        {
+            data[i, 0] = Gaussian(rng);
+            data[i, 1] = data[i, 0] + Gaussian(rng);
+        }
+
+        var graph = new PNLAlgorithm<double>().DiscoverStructure(data);
+
+        Assert.Equal((EdgeEndpoint.Tail, EdgeEndpoint.Tail), graph.GetEndpoints(0, 1));
+    }
+
+    private static double Gaussian(System.Random rng)
+        => System.Math.Sqrt(-2 * System.Math.Log(1 - rng.NextDouble())) * System.Math.Cos(2 * System.Math.PI * rng.NextDouble());
 }
