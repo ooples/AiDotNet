@@ -68,9 +68,9 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
     private int _nRows;
 
     // The mean and the axes in a file of version 1, null otherwise. It has no axes when its low-rank part is zero.
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _mean;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _components;
     // Whether the score is the distance to the axes, as in version 1
     private bool _scoresDistanceToAxes;
@@ -96,7 +96,10 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
             throw new System.IO.InvalidDataException("RobustPCADetector: the saved mean and axes do not agree.");
         }
 
-        (_axes, _singularValues, _center) = (null, null, null);
+        // Not used by that score, but a fitted detector has them
+        _axes = _components is { Rows: > 0 } components ? components : new Matrix<T>(1, d);
+        _singularValues = new Vector<T>(_axes.Rows);
+        _center = mean;
         _scoresDistanceToAxes = true;
         AllowForRounding();
     }
