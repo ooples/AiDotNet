@@ -175,6 +175,8 @@ public partial class SuperLearner<T> : NonLinearRegressionBase<T>
     /// <inheritdoc/>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        RegressionTrainingRows.Validate(x, y);
+
         // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
         // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);

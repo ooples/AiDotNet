@@ -292,6 +292,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public void Train(Matrix<T> x, Vector<T> y)
     {
         ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
+        RegressionTrainingRows.Validate(x, y);
         ParallelProcessingHelper.WaitFor(() => TrainAsync(x, y));
     }
 
@@ -726,7 +727,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        return FittedTrees.Any(root => IsFeatureUsedInSubtree(root, featureIndex));
+        return FittedTrees.Any(root => TreeNodes.SplitFeatures(root).Contains(featureIndex));
     }
 
     /// <summary>

@@ -14,7 +14,7 @@ namespace AiDotNet.Generators;
 /// </remarks>
 internal static class OptionsFidelityBaselines
 {
-    /// <summary>ADNOPT001: options properties nothing in the library reads, 2222 entries, keyed DeclaringType.Property.</summary>
+    /// <summary>ADNOPT001: options properties nothing in the library reads, 2221 entries, keyed DeclaringType.Property.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> UnreadOptions =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {

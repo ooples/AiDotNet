@@ -20,6 +20,9 @@ public partial class DecisionTreeRegression<T>
     /// <summary>Replaces the fitted tree, keeping the model's settings.</summary>
     internal void SetRoot(DecisionTreeNode<T> root) => Root = root;
 
+    /// <summary>The fitted tree.</summary>
+    internal DecisionTreeNode<T>? FittedRoot => Root;
+
     /// <summary>Turns the features of a tree trained on some columns of a wider matrix into that matrix's own.</summary>
     internal void RenumberFeatures(int[] columns, int featureCount)
     {

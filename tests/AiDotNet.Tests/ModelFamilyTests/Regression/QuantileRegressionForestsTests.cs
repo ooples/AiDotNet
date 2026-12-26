@@ -24,8 +24,14 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
 
     protected override string? Reference => "Meinshausen (2006) quantile regression forest, median: leaf co-membership weights of the training targets over sklearn.ensemble.RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0)";
 
+    private const string AtDefaults = "Meinshausen (2006) quantile regression forest, median, at the paper's settings: RandomForestRegressor(n_estimators=1000, max_features=1/3, min_samples_leaf=11)";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { AtDefaults };
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
-        => new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
+        => reference.Reference == AtDefaults
+            ? new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { Seed = seed })
+            : new QuantileRegressionForests<double>(new QuantileRegressionForestsOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
 
     // Splits fall halfway between feature values, so the marked values themselves are in no threshold.
     private static (QuantileRegressionForests<double> Model, Matrix<double> X, Vector<double> Y) Fitted()

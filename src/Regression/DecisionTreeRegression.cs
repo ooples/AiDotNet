@@ -177,12 +177,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     {
         // Both builders index targets by feature row. A short y would leave the fast builder's copied
         // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException(
-                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
-        }
-
+        RegressionTrainingRows.Validate(x, y);
         TrainOnMatrix(x, y, null);
     }
 
