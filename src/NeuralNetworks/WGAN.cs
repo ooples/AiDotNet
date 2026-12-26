@@ -306,7 +306,7 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
         _criticIterations = _options.CriticIterations;
 
         Generator = CreateNetworkForInputType(generatorArchitecture, inputType);
-        Critic = CreateNetworkForInputType(criticArchitecture, inputType);
+        Critic = CreateNetworkForInputType(WithUnboundedScore(criticArchitecture), inputType);
         _lossFunction = lossFunction ?? new WassersteinLoss<T>();
 
         // Initialize optimizers (RMSProp with lr=0.00005 is the WGAN paper default).
@@ -316,6 +316,26 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
             new RootMeanSquarePropagationOptimizer<T, Tensor<T>, Tensor<T>>(Critic, CreateWganRmsPropOptions()));
 
         InitializeLayers();
+    }
+
+    // The critic scores without a sigmoid (Arjovsky et al. 2017, Sec. 3), whatever task its architecture names: default
+    // layers for a classification task would end in one. Layers the caller supplied are kept.
+    private static NeuralNetworkArchitecture<T> WithUnboundedScore(NeuralNetworkArchitecture<T> architecture)
+    {
+        if (architecture.Layers is { Count: > 0 } || architecture.TaskType == NeuralNetworkTaskType.Regression)
+            return architecture;
+        var critic = new NeuralNetworkArchitecture<T>(
+            inputType: architecture.InputType,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: architecture.Complexity,
+            inputSize: architecture.InputSize,
+            inputHeight: architecture.InputHeight,
+            inputWidth: architecture.InputWidth,
+            inputDepth: architecture.InputDepth,
+            outputSize: architecture.OutputSize,
+            inputFrames: architecture.InputFrames);
+        if (architecture.HasExplicitRandomSeed) critic.RandomSeed = architecture.RandomSeed;
+        return critic;
     }
 
     /// <summary>

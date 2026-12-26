@@ -46,25 +46,25 @@ public class RandomSurvivalForestOptions : SurvivalModelOptions
     /// <summary>
     /// Gets or sets how many splits deep a tree may grow.
     /// </summary>
-    /// <value>AiDotNet uses 10 by default.</value>
+    /// <value>No limit by default (<see cref="int.MaxValue"/>), as in scikit-survival's RandomSurvivalForest (max_depth=None).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> A smaller limit lets a tree make fewer successive decisions before it returns a prediction.</para>
     /// </remarks>
-    public int MaxDepth { get; set; } = 10;
+    public int MaxDepth { get; set; } = int.MaxValue;
 
     /// <summary>
     /// Gets or sets the fewest training rows a leaf may hold.
     /// </summary>
-    /// <value>AiDotNet uses 6 by default.</value>
+    /// <value>3 by default, as in scikit-survival's RandomSurvivalForest (min_samples_leaf=3, min_samples_split=6).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Larger leaves estimate each curve from more subjects and can smooth out random fluctuations.</para>
     /// </remarks>
-    public int MinSamplesLeaf { get; set; } = 6;
+    public int MinSamplesLeaf { get; set; } = 3;
 
     /// <summary>
     /// Gets or sets how many randomly chosen features each split considers.
     /// </summary>
-    /// <value>AiDotNet uses 0 by default to select the square root of the feature count, rounded up.</value>
+    /// <value>0 by default: the square root of the feature count, rounded down, as in scikit-survival (max_features="sqrt").</value>
     /// <remarks>
     /// A number above the number of features means all of them.
     /// <para><b>For Beginners:</b> Each split considers a random subset of features. Smaller subsets encourage trees to differ.</para>

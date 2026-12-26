@@ -65,9 +65,9 @@ public class HoeffdingTreeOptions<T> : OnlineClassifierOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> Limits tree growth to prevent overfitting.
     /// Set to 0 for unlimited depth.</para>
-    /// <para>Default: 20</para>
+    /// <para>Default: 0, no limit, as in Domingos and Hulten (2000) and river's HoeffdingTreeClassifier (max_depth=None).</para>
     /// </remarks>
-    public int MaxDepth { get; set; } = 20;
+    public int MaxDepth { get; set; }
 
     /// <summary>
     /// Gets or sets the number of bins for numeric attribute discretization.

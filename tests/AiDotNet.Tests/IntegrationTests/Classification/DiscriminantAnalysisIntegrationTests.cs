@@ -268,7 +268,7 @@ public class DiscriminantAnalysisIntegrationTests
         x[6, 0] = 10; x[6, 1] = 1; y[6] = 1;
         x[7, 0] = 10; x[7, 1] = 3; y[7] = 1;
 
-        var qda = new QuadraticDiscriminantAnalysis<double>();
+        var qda = new QuadraticDiscriminantAnalysis<double>(new DiscriminantAnalysisOptions<double> { RegularizationParam = 1e-4 });
         qda.Train(x, y);
 
         // Act: Test points
@@ -302,7 +302,7 @@ public class DiscriminantAnalysisIntegrationTests
             x[i + 6, 0] = 10 + i; x[i + 6, 1] = 0; y[i + 6] = 2;
         }
 
-        var qda = new QuadraticDiscriminantAnalysis<double>();
+        var qda = new QuadraticDiscriminantAnalysis<double>(new DiscriminantAnalysisOptions<double> { RegularizationParam = 1e-4 });
         qda.Train(x, y);
 
         // Act
@@ -631,7 +631,7 @@ public class DiscriminantAnalysisIntegrationTests
         x[4, 0] = 6; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 7; x[5, 1] = 0; y[5] = 1;
 
-        var qda = new QuadraticDiscriminantAnalysis<double>();
+        var qda = new QuadraticDiscriminantAnalysis<double>(new DiscriminantAnalysisOptions<double> { RegularizationParam = 1e-4 });
         qda.Train(x, y);
 
         var testPoint = new Matrix<double>(1, 2);
@@ -699,7 +699,7 @@ public class DiscriminantAnalysisIntegrationTests
         x[4, 0] = 6; x[4, 1] = 0; y[4] = 1;
         x[5, 0] = 7; x[5, 1] = 0; y[5] = 1;
 
-        var qda = new QuadraticDiscriminantAnalysis<double>();
+        var qda = new QuadraticDiscriminantAnalysis<double>(new DiscriminantAnalysisOptions<double> { RegularizationParam = 1e-4 });
         qda.Train(x, y);
 
         // Act
@@ -826,7 +826,7 @@ public class DiscriminantAnalysisIntegrationTests
             }
         }
 
-        var qda = new QuadraticDiscriminantAnalysis<double>();
+        var qda = new QuadraticDiscriminantAnalysis<double>(new DiscriminantAnalysisOptions<double> { RegularizationParam = 1e-4 });
         qda.Train(x, y);
 
         // Act

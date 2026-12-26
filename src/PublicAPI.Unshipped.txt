@@ -36698,3 +36698,21 @@ AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.get -> int
 AiDotNet.NER.Options.BiaffineNEROptions.FfnnDepth.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
+AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRateSchedule.get -> AiDotNet.OnlineLearning.LearningRateSchedule
+AiDotNet.Models.Options.LinearClassifierOptions<T>.LearningRateSchedule.set -> void
+AiDotNet.OnlineLearning.LearningRateSchedule.Optimal = 4 -> AiDotNet.OnlineLearning.LearningRateSchedule
+*REMOVED*AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, bool normalize = true) -> void
+AiDotNet.Classification.NaiveBayes.ComplementNaiveBayes<T>.ComplementNaiveBayes(AiDotNet.Models.Options.NaiveBayesOptions<T>? options = null, AiDotNet.Interfaces.IRegularization<T, AiDotNet.Tensors.LinearAlgebra.Matrix<T>!, AiDotNet.Tensors.LinearAlgebra.Vector<T>!>? regularization = null, bool normalize = false) -> void
+*REMOVED*AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.OnlineSGDClassifier(double learningRate = 0.01, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.InverseScaling, double l1Penalty = 0, double l2Penalty = 0.0001, bool fitIntercept = true) -> void
+AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.OnlineSGDClassifier(double learningRate = 0.01, AiDotNet.OnlineLearning.LearningRateSchedule learningRateSchedule = AiDotNet.OnlineLearning.LearningRateSchedule.Constant, double l1Penalty = 0, double l2Penalty = 0, bool fitIntercept = true) -> void
+override AiDotNet.Classification.SemiSupervised.LabelSpreading<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.SemiSupervised.LabelPropagation<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Classification.Linear.LinearClassifierBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVoxelCNNLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numConvBlocks = 3, int baseFilters = 32) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVoxelCNNLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numConvBlocks = 3, int baseFilters = 48) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.get -> bool
+AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.set -> void

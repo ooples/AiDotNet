@@ -945,7 +945,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ConvTasNetOptions",
             "AiDotNet.Models.Options.CopulaGANOptions<T>",
             "AiDotNet.Models.Options.CrossformerOptions<T>",
-            "AiDotNet.Models.Options.DARTClassifierOptions<T>",
             "AiDotNet.Models.Options.DCCRNOptions",
             "AiDotNet.Models.Options.DCRNNOptions<T>",
             "AiDotNet.Models.Options.DGCNNOptions",

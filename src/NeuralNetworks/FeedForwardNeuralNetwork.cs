@@ -23,6 +23,15 @@ namespace AiDotNet.NeuralNetworks;
 /// FFNNs great for many common tasks like classification (deciding which category something belongs to)
 /// or regression (predicting a numerical value).
 /// </para>
+/// <para>
+/// With default layers, <c>Predict</c> returns probabilities for classification: one per class adding up to 1 for
+/// multi-class tasks, one between 0 and 1 for a binary task, and one between 0 and 1 per label for multi-label tasks.
+/// It returns raw scores (any real number) only when a loss that reads raw scores is passed to the constructor:
+/// <see cref="AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss{T}"/>,
+/// <see cref="AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss{T}"/> or
+/// <see cref="AiDotNet.LossFunctions.CompositeLossWithLogits{T}"/>. Your own layers decide for themselves, and a
+/// network loaded from a file answers with the layers in that file.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -171,7 +180,7 @@ public partial class FeedForwardNeuralNetwork<T> : SequentialVectorModelLayoutBa
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFeedForwardLayers(Architecture, _options.HiddenLayers));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultFeedForwardLayers(Architecture, _options.HiddenLayers, LossFunction));
         }
     }
 
