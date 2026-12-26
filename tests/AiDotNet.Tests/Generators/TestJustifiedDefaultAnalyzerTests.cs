@@ -39,6 +39,7 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [Theory]
     [InlineData("// Halved so that MoreData_ShouldNotDegrade passes.\npublic double LearningRate { get; set; } = 0.0005;", "LearningRate")]
     [InlineData("/// <summary>Kept small for the 120 s gate.</summary>\npublic int Epochs { get; set; } = 3;", "Epochs")]
+    [InlineData("public int Epochs { get; set; } = (1); // unit test budget", "Epochs")]
     [InlineData("private const double Rate = 1e-4; // the generated tests diverge above this", "Rate")]
     [InlineData("public Model()\n{\n    // AMSGrad keeps MoreData stable.\n    _optimizer = new AMSGradOptimizer<T>(this);\n}\nprivate object _optimizer;", "ctor")]
     [InlineData("public Model()\n{\n    _o = new AdamOptimizerOptions<T>\n    {\n        // Training_ShouldReduceLoss needs this.\n        InitialLearningRate = 1e-5,\n    };\n}\nprivate object _o;", "ctor")]

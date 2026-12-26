@@ -96,11 +96,21 @@ public class CompiledPredictorStaleChoiceTests
     // The reversed input is refused, and the second input shares the value that the plan holds.
     [Fact]
     public void PlanWhoseReversedInputIsRefused_IsComparedWhereverAnInputDiffers()
-    {
-        using var network = new ReadsItsFirstValue();
-        var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
+        => AssertAnswersLikeTheNetwork(new ReadsRisingValues(values => values[0]),
+            new[] { 1f, 2, 3, 4 }, new[] { 1f, 3, 4, 5 }, new[] { 1f, 4, 5, 6 }, new[] { 2f, 3, 4, 5 }, new[] { 3f, 4, 5, 6 });
 
-        foreach (var row in new[] { new[] { 1f, 2, 3, 4 }, new[] { 1f, 3, 4, 5 }, new[] { 1f, 4, 5, 6 }, new[] { 2f, 3, 4, 5 }, new[] { 3f, 4, 5, 6 } })
+    // Each position alone leaves the value that the plan holds as it was; two together change it.
+    [Fact]
+    public void PlanWhoseReversedInputIsRefused_IsComparedForPositionsThatChangeTogether()
+        => AssertAnswersLikeTheNetwork(new ReadsRisingValues(values => 1 + (values[0] - 1) * (values[1] - 2)),
+            new[] { 1f, 2, 3, 10 }, new[] { 2f, 2, 3, 10 }, new[] { 1f, 3, 3, 10 }, new[] { 1f, 2, 4, 10 }, new[] { 1f, 2, 3, 11 },
+            new[] { 2f, 3, 3, 10 }, new[] { 3f, 4, 5, 11 });
+
+    private static void AssertAnswersLikeTheNetwork(NeuralNetworkBase<float> created, params float[][] rows)
+    {
+        using var network = created;
+        var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
+        foreach (var row in rows)
         {
             var input = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(row));
             var expected = network.Predict(input).ToArray();
@@ -231,15 +241,17 @@ public class CompiledPredictorStaleChoiceTests
     }
 
     // Takes rising values only, as a box takes its left edge before its right one.
-    private sealed class ReadsItsFirstValue : FeedForwardNeuralNetwork<float>
+    private sealed class ReadsRisingValues : FeedForwardNeuralNetwork<float>
     {
-        internal ReadsItsFirstValue() : base(Architecture()) { }
+        private readonly Func<float[], float> _scale;
+
+        internal ReadsRisingValues(Func<float[], float> scale) : base(Architecture()) => _scale = scale;
 
         protected override Tensor<float> PredictCore(Tensor<float> input)
         {
             var values = input.ToArray();
             if (values[0] > values[3]) throw new InputContractViolationException("The values must rise.");
-            return Engine.TensorMultiplyScalar(base.PredictCore(input), values[0]);
+            return Engine.TensorMultiplyScalar(base.PredictCore(input), _scale(values));
         }
     }
 

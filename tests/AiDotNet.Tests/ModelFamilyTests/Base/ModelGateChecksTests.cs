@@ -21,7 +21,7 @@ public sealed class ModelGateChecksTests
         Assert.Null(ModelLifecycleGate.Difference<double>(times, new[] { 1, double.PositiveInfinity }, 0, infinityIsAnAnswer: true));
         // The infinite time is no measure of how much the other one may round.
         string? difference = ModelLifecycleGate.Difference<double>(times, new[] { 2, double.PositiveInfinity }, 0, infinityIsAnAnswer: true);
-        Assert.DoesNotContain("rounding", difference, System.StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("other answers:", difference);
         Assert.NotNull(ModelLifecycleGate.Difference<double>(times, new double[] { 1, 5 }, 0, infinityIsAnAnswer: true));
     }
 
@@ -33,6 +33,17 @@ public sealed class ModelGateChecksTests
     {
         Assert.NotNull(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { after }, 1e-3, infinityIsAnAnswer: true));
         Assert.Null(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { before }, 1e-3, infinityIsAnAnswer: true));
+    }
+
+    /// <summary>After a failed program the other compiled plan still answers; after a wrong one nothing compiled does.</summary>
+    [Theory]
+    [InlineData("InvalidOperationException: no kernel.", false)]
+    [InlineData("the compiled program answers differently from the network on a new input. Predictions run uncompiled.", true)]
+    public void AFailedProgram_IsNoUncompiledPrediction(string reason, bool uncompiled)
+    {
+        using var listener = new ModelLifecycleGate.FallbackListener(typeof(ModelGateChecksTests));
+        listener.WriteLine($"Program tier disabled for {typeof(ModelGateChecksTests).FullName}: {reason}");
+        Assert.Equal(uncompiled, listener.First is not null);
     }
 
     /// <summary>The name of the array type stayed the same when a value changed, so the list did not see the change.</summary>
