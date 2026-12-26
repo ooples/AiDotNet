@@ -946,11 +946,13 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             _pendingSequenceBalanceLoss = Engine.TensorMultiply(balance, CurrentAuxiliaryLossWeight(balance));
         }
 
-        // Step 4: Get outputs from all experts (or only top-K if sparse on host eager CPU)
+        // Step 4: Get outputs from all experts (or, when predicting uncompiled on the CPU, only from the top-K)
         var expertOutputs = new List<Tensor<T>>(_experts.Count);
         _activeExpertsDuringBackward = [];
 
-        if (_topK > 0 && !useDevicePredicatedRouting)
+        // An expert that no row of a batch selects has a zero gradient, and Adam still moves it by its momentum, as a
+        // compiled step and PyTorch do. Skipping it while training would leave it without a gradient and so unmoved.
+        if (_topK > 0 && !useDevicePredicatedRouting && !IsTrainingMode)
         {
             // Sparse: Only compute outputs for top-K experts
             for (int i = 0; i < _experts.Count; i++)
