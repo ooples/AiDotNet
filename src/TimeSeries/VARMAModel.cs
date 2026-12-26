@@ -205,6 +205,9 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
         // fit's covariance (which would route predictions through the exact filter of a model never fitted).
         _innovationCovariance = Matrix<T>.Empty();
 
+        // A series the autoregression reproduces has no errors to average, and its likelihood has no maximum.
+        if (AutoregressionIsExact(rows, p)) return;
+
         // Hannan and Rissanen: a long autoregression stands in for the errors nobody observes, and each series is
         // then regressed on its lags and on the lagged errors together. (The moving-average part was a
         // regression of the autoregression's residuals on themselves, added to every prediction in a cycle.)
@@ -324,6 +327,24 @@ public partial class VARMAModel<T> : VectorAutoRegressionModel<T>
     private protected override void ClearStateBeforeRestore()
     {
         _innovationCovariance = Matrix<T>.Empty();
+    }
+
+    // Whether the least-squares autoregression leaves no more than rounding: a ten-billionth of the variance of each series.
+    // With no more rows than coefficients every autoregression is exact, which says nothing about the series.
+    private bool AutoregressionIsExact(double[][] rows, int p)
+    {
+        if (rows.Length - p <= rows[0].Length * p + 1) return false;
+        double[] intercepts = ArimaEstimation.ToDoubles(FittedIntercepts);
+        double[][] coefficients = RowsOf(Coefficients);
+        double[][] predicted = Enumerable.Range(p, rows.Length - p)
+            .Select(t => AutoregressiveStep(rows, t, intercepts, coefficients)).ToArray();
+        return Enumerable.Range(0, rows[0].Length).All(i =>
+        {
+            double mean = rows.Average(row => row[i]);
+            double variance = rows.Average(row => (row[i] - mean) * (row[i] - mean));
+            double error = predicted.Select((row, t) => (rows[t + p][i] - row[i]) * (rows[t + p][i] - row[i])).Average();
+            return error <= 1e-10 * variance;
+        });
     }
 
     // The covariance of the Hannan-Rissanen regression's residuals, the likelihood search's starting covariance.
