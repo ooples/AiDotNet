@@ -647,6 +647,21 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
     internal bool InTrainingMode => IsTrainingMode;
 
     /// <summary>
+    /// Whether the layer runs as in prediction also while its network trains, because its weights are not trained
+    /// (<see cref="AiDotNet.Enums.TrainedLayerScope.LastLayer"/>).
+    /// </summary>
+    internal bool KeptInInference { get; private set; }
+
+    /// <summary>Sets <see cref="KeptInInference"/> on this layer and every layer inside it.</summary>
+    internal void KeepInInference(bool keep)
+    {
+        KeptInInference = keep;
+        if (keep && IsTrainingMode) SetTrainingMode(false);
+        foreach (var child in GetSubLayers())
+            (child as LayerBase<T>)?.KeepInInference(keep);
+    }
+
+    /// <summary>
     /// When <c>true</c>, layers that have a faster but numerically-different inference path
     /// (e.g. <see cref="DenseLayer{T}"/>'s fused matmul+activation kernel, used only in eval mode)
     /// fall back to the same unfused path they use during training, so the eval-mode forward is
@@ -4694,6 +4709,7 @@ public abstract class LayerBase<T> : ILayer<T>, ITrainableLayer<T>, IParameterSo
         // Always set training mode, regardless of SupportsTraining.
         // Layers like GaussianNoiseLayer and DropoutLayer need training mode
         // to control their behavior even though they have no trainable parameters.
+        isTraining &= !KeptInInference;
         IsTrainingMode = isTraining;
         // Propagate to registered sub-layers so composite layers
         // (ResidualLayer, BasicBlock, BottleneckBlock, MultiHeadAttention,

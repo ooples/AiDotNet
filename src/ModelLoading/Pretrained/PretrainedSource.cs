@@ -73,6 +73,13 @@ public sealed class PretrainedSource
     /// When <c>null</c>, sibling tokenizer files next to the checkpoint are discovered automatically.
     /// </summary>
     public string? TokenizerLocator { get; private set; }
+
+    /// <summary>
+    /// The number of outputs the model gets in place of the checkpoint's own, or <c>null</c> to keep those of the
+    /// checkpoint. Set it with <see cref="WithOutputClasses"/>.
+    /// </summary>
+    public int? OutputClasses { get; private set; }
+
     /// <summary>Creates a source pointing at a Hugging Face Hub repository id.</summary>
     /// <param name="repoId">The repo id, e.g. <c>meta-llama/Llama-3.1-8B-Instruct</c>.</param>
     public static PretrainedSource HuggingFace(string repoId) =>
@@ -145,6 +152,28 @@ public sealed class PretrainedSource
         TokenizerLocator = locator;
         return this;
     }
+
+    /// <summary>
+    /// Gives the model a new last layer with one output for each of your own classes. Every other layer keeps the
+    /// published weights.
+    /// </summary>
+    /// <remarks>
+    /// The new layer starts untrained, so train the model before you use it: only that layer, with
+    /// <c>TrainedLayers = TrainedLayerScope.LastLayer</c> on the optimizer's options, or every layer. A checkpoint that
+    /// already has this number of outputs keeps its own last layer. Loading fails for an architecture that cannot change its
+    /// number of outputs, such as a language model.
+    /// <para><b>For Beginners:</b> A published picture network usually answers with one of 1000 groups. Give the number of
+    /// groups in your own pictures here to teach it those instead.</para>
+    /// </remarks>
+    /// <param name="count">The number of classes, 1 or more.</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="count"/> is less than 1.</exception>
+    public PretrainedSource WithOutputClasses(int count)
+    {
+        Guard.Positive(count, nameof(count));
+        OutputClasses = count;
+        return this;
+    }
+
     /// <inheritdoc/>
     public override string ToString() =>
         $"{Kind}:{Locator}" +

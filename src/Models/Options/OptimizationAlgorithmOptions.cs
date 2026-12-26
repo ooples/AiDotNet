@@ -36,6 +36,7 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
         DefaultMaxIterations = other.DefaultMaxIterations;
         UseEarlyStopping = other.UseEarlyStopping;
         RestoreBestModel = other.RestoreBestModel;
+        TrainedLayers = other.TrainedLayers;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
         MinimumFeatures = other.MinimumFeatures;
@@ -139,6 +140,24 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// to continue training it.</para>
     /// </remarks>
     public bool RestoreBestModel { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets which layers of a neural network the training changes.
+    /// </summary>
+    /// <value>Null by default, which trains every layer.</value>
+    /// <remarks>
+    /// <para>
+    /// With <see cref="TrainedLayerScope.LastLayer"/> the layers before the last keep their weights and their
+    /// batch-normalization statistics, whether the weights came from published ones or from an earlier training. It needs
+    /// a neural network that keeps all its weights in its layers and a gradient-based optimizer that takes the network's
+    /// own training step, such as Adam, AdamW or SGD; anything else is refused with an error. These steps run without the
+    /// compiled training plan.
+    /// </para>
+    /// <para><b>For Beginners:</b> Start from a network that was trained on a large data set, train only its last layer on
+    /// your own data, and you need far fewer examples. A second build with <see cref="TrainedLayerScope.AllLayers"/> and a
+    /// small learning rate can then adjust the whole network.</para>
+    /// </remarks>
+    public TrainedLayerScope? TrainedLayers { get; set; }
 
     /// <summary>
     /// Gets or sets the number of iterations to wait before stopping if no improvement is observed.

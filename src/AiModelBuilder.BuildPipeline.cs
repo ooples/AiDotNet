@@ -7208,6 +7208,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? _model.DeepCopy()
             : null;
 
+        ApplyTrainedLayersBeforeTraining(model, finalOptimizer, XTrain);
+
         OptimizationResult<T, TInput, TOutput> optimizationResult;
         FederatedLearningMetadata? federatedLearningMetadata = null;
 #pragma warning disable CS8604 // XVal/yVal/XTest/yTest assigned by DataSplitter.Split

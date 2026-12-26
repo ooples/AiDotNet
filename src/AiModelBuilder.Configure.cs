@@ -1544,6 +1544,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var engineScope = lease.Enter();
         ApplyForecastSampling();
         ThrowIfRowDataNeverReachesTraining();
+        ApplyTrainedLayers(_model, _optimizer);
         ReportAccelerationIfRequested();
         var result = await BuildOnSelectedEngineAsync(cancellationToken).ConfigureAwait(false);
         result.BindModelEngine(lease, _gpuAccelerationConfig?.EnableForInference ?? true);

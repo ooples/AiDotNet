@@ -1631,6 +1631,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         GradientOptions = options;
+        ApplyTrainedLayers(model);
         _currentMomentum = GradientOptions.InitialMomentum;
         _previousGradient = Vector<T>.Empty();
         _lastComputedGradients = Vector<T>.Empty();
@@ -1730,6 +1731,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             configuredNetwork.AdoptConfiguredOptimizer(tapeOptimizer);
         }
+
+        ApplyTrainedLayers(newModel);
 
         if (GradientOptions.LossFunctionExplicitlySet)
         {
@@ -2157,6 +2160,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         TOutput y)
     {
         RequireObjectiveIsTrained(solution, X, y);
+        RequireAllLayersTrained(solution);
         using var __trainingSet = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(_fitTrainingSetExamples, _fitToken, FitTrainingInput);
         bool applyRegularization = AppliesRegularizationTo(solution);
         // The cached gradient is the regularized one, so the key carries the regularization that went into it: two
@@ -2880,6 +2884,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         var yBatch = InputHelper<T, TOutput>.GetBatch(yTrain, batchIndices);
 
         RequireObjectiveIsTrained(solution, xBatch, yBatch);
+        RequireAllLayersTrained(solution);
         using var eagerStep = RecordEagerNetworkGradient(solution);
         var gradient = gradientComputable.ComputeGradients(xBatch, yBatch, LossFunction);
         _lastComputedGradients = gradient;
@@ -3038,6 +3043,23 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         while (model is DistributedTraining.IShardedModel<T, TInput, TOutput> sharded) model = sharded.WrappedModel;
         return model as NeuralNetworks.NeuralNetworkBase<T>;
+    }
+
+    // Without a choice the network keeps the layers it trains now; a build resets them (AiModelBuilder.ApplyTrainedLayers).
+    private void ApplyTrainedLayers(IFullModel<T, TInput, TOutput>? model)
+    {
+        if (GradientOptions.TrainedLayers is { } scope && model is NeuralNetworks.NeuralNetworkBase<T> network)
+            network.SetTrainedLayers(scope);
+    }
+
+    // The flat path updates one vector of all weights, where weight decay and regularization also move those without a
+    // gradient. A network that trains its last layer only therefore takes its own step or none.
+    private void RequireAllLayersTrained(IFullModel<T, TInput, TOutput> solution)
+    {
+        if (solution is not NeuralNetworks.NeuralNetworkBase<T> { TrainsLastLayerOnly: true }) return;
+        throw new NotSupportedException(
+            $"{GetType().Name.Split('`')[0]} cannot train the last layer only: "
+            + (LastModelStepDeclineReason ?? "it does not take the network's own training step") + ".");
     }
 
     private bool Decline(string reason)

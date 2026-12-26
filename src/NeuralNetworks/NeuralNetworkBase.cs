@@ -5873,6 +5873,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private bool HasCustomTrainableParameterSelection()
     {
+        if (TrainsLastLayerOnly) return true;
         if (_hasCustomTrainableParameterSelection.HasValue)
             return _hasCustomTrainableParameterSelection.Value;
 
@@ -5962,7 +5963,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         foreach (var tensor in TrainableComponentTensors())
             Add(tensor);
 
-        return SelectTrainableParametersForTraining(allParameters ?? layerParams);
+        return SelectTrainedParameters(allParameters ?? layerParams);
     }
 
     // The live tensors of registered parameter components whose role is Trainable. They are part of
@@ -14389,6 +14390,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // therefore always propagated eval mode, whatever mode the caller asks for.
             bool effectiveTraining = SupportsTraining && isTraining;
             IsTrainingMode = effectiveTraining;
+            if (TrainsLastLayerOnly) KeepUntrainedLayersInInference();
             // Propagate to stateful layers (Dropout, BatchNormalization,
             // GaussianNoise, etc.). LayerBase.IsTrainingMode defaults to
             // true at construction, so without this propagation a network
@@ -19227,7 +19229,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else if (_parameterBuffer is null)
         {
-            var initialParams = SelectTrainableParametersForTraining(
+            var initialParams = SelectTrainedParameters(
                 Training.TapeTrainingStep<T>.CollectParameters(Layers, structureVersion: -1));
             long totalParamCount = 0L;
             for (int i = 0; i < initialParams.Count; i++)
@@ -21271,6 +21273,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // until the compiler exposes a native multi-input persistence/cache-key contract.
         if (AuxiliaryInput is not null)
             return EmitFusedMissAndFallback("auxiliary-input training requires the eager tape");
+        if (TrainsLastLayerOnly)
+            return EmitFusedMissAndFallback("only the last layer is trained");
         // The plan takes one rate per parameter (LayerBase.LearningRateScale, the layer-wise decay). A rate cap or a rate
         // for part of a tensor (MaxLearningRate, LoRA+) must take the eager step, where GradientBasedOptimizerBase.Step
         // applies it.

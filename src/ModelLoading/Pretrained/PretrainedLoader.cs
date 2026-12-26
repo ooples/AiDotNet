@@ -64,6 +64,11 @@ public static class PretrainedLoader<T>
                 return await LoadFromHubWithEosTokenIdsAsync(source, loader, cancellationToken).ConfigureAwait(false);
             }
 
+            case PretrainedModelKind.Onnx when source.OutputClasses is not null:
+            case PretrainedModelKind.Gguf when source.OutputClasses is not null:
+                throw new NotSupportedException(
+                    $"{nameof(PretrainedSource.WithOutputClasses)} does not work with {source.Kind} files, whose last layer cannot be replaced.");
+
             case PretrainedModelKind.Onnx:
                 // Run the ONNX graph through the runtime, adapted to the IFullModel contract.
                 return (OnnxFullModelAdapter<T>.FromFile(source.Locator), Array.Empty<int>());
@@ -120,7 +125,7 @@ public static class PretrainedLoader<T>
             packageWeights = FindFile("model_weights.bin")
                 ?? throw new FileNotFoundException("Model package weights not found.", Path.Combine(directory, "model_weights.bin"));
         }
-        var config = HuggingFaceConfig.FromFile(configPath);
+        var config = HuggingFaceConfig.FromFile(configPath, source.OutputClasses);
 
         if (!PretrainedArchitectures<T>.TryResolve(config, source.ArchitectureOverride, out var factory))
         {
@@ -135,7 +140,20 @@ public static class PretrainedLoader<T>
         // The tensor source is only needed during construction (Build copies every weight into the
         // model's own tensors), so it is safe to dispose immediately afterwards.
         using var weights = ShardedSafetensorsSource.Open(directory, verifiedFiles, packageWeights);
-        return (factory(config, weights), config);
+        var model = factory(config, weights);
+        if (source.OutputClasses is { } classes) RequireOutputs(model, classes);
+        return (model, config);
+    }
+
+    // An architecture whose factory does not read the requested number would otherwise answer with the old classes.
+    private static void RequireOutputs(NeuralNetworkBase<T> model, int classes)
+    {
+        int[] shape = model.LastLayer?.GetOutputShape() ?? [];
+        if (shape.Length > 0 && shape[shape.Length - 1] == classes) return;
+        model.Dispose();
+        throw new NotSupportedException(
+            $"{model.GetType().Name.Split('`')[0]} cannot be loaded with {classes} output classes: its last layer keeps the " +
+            $"size it was published with. Remove {nameof(PretrainedSource.WithOutputClasses)}.");
     }
 
     /// <summary>

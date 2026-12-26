@@ -113,6 +113,12 @@ public sealed class HuggingFaceConfig
     /// absent (the architecture's own default applies: Mixtral always renormalizes, OLMoE and Qwen2-MoE do not).</summary>
     public bool? NormTopKProb { get; private init; }
 
+    /// <summary>
+    /// The number of outputs asked for with <see cref="PretrainedSource.WithOutputClasses"/>, or null to build the
+    /// checkpoint's own. An architecture's factory builds its last layer with this many outputs and leaves it untrained.
+    /// </summary>
+    public int? OutputClasses { get; private set; }
+
     /// <summary>Parses a <c>config.json</c> from its JSON text.</summary>
     /// <param name="json">The raw JSON contents.</param>
     /// <exception cref="ArgumentException">Thrown when <paramref name="json"/> is null/empty.</exception>
@@ -262,6 +268,24 @@ public sealed class HuggingFaceConfig
             throw new FileNotFoundException($"config.json not found: {path}", path);
 
         return Parse(File.ReadAllText(path));
+    }
+
+    /// <summary>
+    /// Reads the file as if the checkpoint had been published with <paramref name="outputClasses"/> labels, or as it is
+    /// for null.
+    /// </summary>
+    internal static HuggingFaceConfig FromFile(string path, int? outputClasses)
+    {
+        if (outputClasses is not { } count) return FromFile(path);
+
+        var root = JObject.Parse(File.ReadAllText(path));
+        root["num_labels"] = count;
+        // The names belong to the labels the checkpoint was trained on, and their number would contradict the new one.
+        root.Remove("id2label");
+        root.Remove("label2id");
+        var config = Parse(root.ToString());
+        config.OutputClasses = count;
+        return config;
     }
 
     private static int RequirePositive(JObject root, string key)

@@ -1788,6 +1788,8 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.NestedFusedStepArenaTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.DefaultNetworkTrainingTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.ReturnedEpochTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TransferLearningBuildTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TrainingBudgetBuildTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BestEpochRestoreTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BestEpochScoreTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TabularBuildTests.|
