@@ -114,15 +114,18 @@ public class ClassifierDefaultsReferenceTests
     [InlineData(false)]
     public void BalancedRandomForest_BootstrapDecidesWhetherRowsRepeat(bool bootstrap)
     {
-        // Two rows of each class: without repetition every tree sees all four and separates them.
+        // Two rows of each class: without repetition a tree sees all four and separates them, whatever the seed. With
+        // repetition most trees miss a row, and some of them then misplace it.
         var x = new Matrix<double>(4, 1);
         for (int i = 0; i < 4; i++) x[i, 0] = i;
         var y = new Vector<double>(new[] { 0.0, 1.0, 0.0, 1.0 });
-        var model = new BalancedRandomForestClassifier<double>(nEstimators: 30, bootstrap: bootstrap, seed: 3);
-        model.Train(x, y);
-        var probabilities = model.PredictProbabilities(x);
-        bool certain = Enumerable.Range(0, 4).All(i => Math.Abs(probabilities[i, (int)y[i]] - 1.0) < 1e-12);
-        Assert.Equal(!bootstrap, certain);
+        bool alwaysRight = Enumerable.Range(1, 20).All(seed =>
+        {
+            var model = new BalancedRandomForestClassifier<double>(nEstimators: 1, bootstrap: bootstrap, seed: seed);
+            model.Train(x, y);
+            return model.Predict(x).ToArray().SequenceEqual(y.ToArray());
+        });
+        Assert.Equal(!bootstrap, alwaysRight);
     }
 
     [Fact(Timeout = 600000)]
