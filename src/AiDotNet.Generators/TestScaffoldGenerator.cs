@@ -19959,17 +19959,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    }");
         }
 
-        // A function or a tokenizer the caller passes in is not in the network's file: loading must name it.
+        // A function or a tokenizer class of the caller is not in the network's file: loading must name it.
         string? unsavedPart = model.ClassName switch
         {
-            "Bark" or "ChatGLM3TextConditioner" or "CLIPTextConditioner" or "DistilledT5TextConditioner" or "GemmaTextConditioner"
-                or "Gpt4VisionNeuralNetwork" or "Qwen2TextConditioner" or "SigLIP2TextConditioner" or "SigLIPTextConditioner"
-                or "T5TextConditioner" => "tokenizer",
+            "Gpt4VisionNeuralNetwork" => "tokenizer",
             "DeepRitzMethod" => "energyFunctional",
             "UniversalDifferentialEquation" => "knownDynamics",
             "VariationalPINN" => "weakFormResidual",
             "ForwardTacotron" or "MatchaTTS" or "Piper" or "VITS" or "VITS2" or "VoiceCraft" or "YourTTS" => "options.TextPhonemizer",
-            "PointLLM" => "options.Tokenizer",
             "WhisperModel" => "resize",
             _ => null,
         };

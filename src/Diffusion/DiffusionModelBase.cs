@@ -700,7 +700,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         RegisterComponents();
     }
 
-    protected virtual void OnParametersRestored()
+    protected virtual void OnParametersRestored() => ForgetWhatOldWeightsComputed();
+
+    /// <summary>Drops results kept from the weights this model had before they were replaced, such as encoded prompts.</summary>
+    private protected virtual void ForgetWhatOldWeightsComputed()
     {
     }
 

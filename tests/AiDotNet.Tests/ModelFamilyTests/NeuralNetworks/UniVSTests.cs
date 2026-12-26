@@ -58,6 +58,10 @@ public class UniVSTests : SegmentationTestBase
     // wall clock. No tolerance is relaxed.
     protected override int MemorizationTaskIterations => 25;
 
+    // This fixture's optimizer has a warmup of its own, so it is not the one the constructor makes, and a file has only a
+    // digest of its rate per weight.
+    protected override string PartAFileCannotHold => "UniVS's optimizer's options.LearningRateMask";
+
     protected override INeuralNetworkModel<double> CreateNetwork()
     {
         var model = CreatePaperDefaultNetwork();
