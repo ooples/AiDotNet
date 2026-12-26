@@ -673,7 +673,6 @@ public class VideoMemoryAndInpaintingRegressionTests
         const int size = 16;
         var (model, _, _) = PixelCase(name);
         using var owned = model;
-        _ = model.GetParameters(); // Resolves the layer shapes with a pass that is not to be traced.
         var frames = new List<Tensor<float>>();
         var masks = new List<Tensor<float>>();
         for (int f = 0; f < 2; f++)
@@ -690,8 +689,9 @@ public class VideoMemoryAndInpaintingRegressionTests
         using var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<float>();
         _ = model is E2FGVI<float> e2fgvi ? e2fgvi.Inpaint(frames, masks) : ((ProPainter<float>)model).Inpaint(frames, masks);
 
-        // The frame joined with its mask is what the encoder reads; its first pixel is visible and white.
-        var encoded = trace.Calls.Select(call => call.Input).First(input => input.Rank == 4 && input.Shape[1] == 4);
+        // The frame joined with its mask is what the encoder reads; its first pixel is visible and white. The last such call
+        // is certainly one of this clip and not of a pass that resolves the layer shapes.
+        var encoded = trace.Calls.Select(call => call.Input).Last(input => input.Rank == 4 && input.Shape[1] == 4);
         Assert.Equal(1f, encoded[0]);
     }
 
