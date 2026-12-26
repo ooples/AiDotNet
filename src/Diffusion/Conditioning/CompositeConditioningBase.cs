@@ -34,8 +34,13 @@ namespace AiDotNet.Diffusion.Conditioning;
 /// future per-instance engine overrides remain a single-point change.
 /// </para>
 /// </remarks>
-public abstract class CompositeConditioningBase<T> : IConditioningModule<T>
+public abstract class CompositeConditioningBase<T> : IConditioningModule<T>, AiDotNet.Models.INestedWeightOwner
 {
+    // The weights are those of its encoders, which a file has in the record of how this module was built.
+    bool AiDotNet.Models.INestedWeightOwner.HasWeights => false;
+
+    bool AiDotNet.Models.INestedWeightOwner.SavesWeightsOf(object nested) => false;
+
     /// <summary>
     /// Provides numeric operations for the specific type T.
     /// </summary>

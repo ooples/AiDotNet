@@ -367,7 +367,7 @@ public static partial class CloneEngine
             return;
         }
 
-        if (value is IModelSerializer && !IsOptimizer(type) && TryWriteNestedModel(writer, value)) return;
+        if (value is IModelSerializer or INestedWeightOwner && !IsOptimizer(type) && TryWriteNestedModel(writer, value)) return;
         if (value is ISavedWithOwner part && TryWritePart(writer, part)) return;
 
         if (value is AiDotNet.NeuralNetworks.IArchitectureDescriptor architecture)
@@ -644,8 +644,9 @@ public static partial class CloneEngine
             // The constructor needs one of the parts left to it: put them back, or name the one the file does not hold.
             for (int i = 0; i < count; i++)
             {
-                if (ReferenceEquals(arguments[i], Type.Missing) && saved[i] is SavedReference part)
-                    arguments[i] = Restore(part, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                if (ReferenceEquals(arguments[i], Type.Missing) && saved[i] is SavedReference part
+                    && TryRestorePart(part, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}", out object? restored))
+                    arguments[i] = restored;
             }
 
             built = Invoke(constructor, (object?[])arguments.Clone());
@@ -659,7 +660,8 @@ public static partial class CloneEngine
                 if (!ReferenceEquals(arguments[i], Type.Missing) || saved[i] is not SavedReference component) continue;
                 TryReadMember(type, members[i], built, out object? current);
                 if (Matches(component, current)) continue;
-                arguments[i] = Restore(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                if (!TryRestorePart(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}", out object? restored)) continue;
+                arguments[i] = restored;
                 rebuild = true;
             }
         }
@@ -1003,7 +1005,7 @@ public static partial class CloneEngine
             if (value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest } component)
             {
                 if (Matches(component, entry.Property.GetValue(options))) continue;
-                value = CreateComponent(component, entry.Property.PropertyType, propertyPath);
+                if (!TryRestorePart(component, entry.Property.PropertyType, propertyPath, out value)) continue;
             }
             else
             {
@@ -1069,6 +1071,15 @@ public static partial class CloneEngine
                 var changing = settingsOnly
                     ? new HashSet<string>(ScalarFields(type).Where(field => !field.IsInitOnly).Select(field => field.Name), StringComparer.Ordinal)
                     : new HashSet<string>(StringComparer.Ordinal);
+                if (t_diffusionFile && IsWeightSource(type))
+                {
+                    // The weights are in the payload, which checks how many there are. A seed, or a field that changes while the
+                    // part runs, says nothing about what it computes.
+                    changing.UnionWith(InstanceFields(type).Where(field => !field.IsInitOnly
+                        || field.Name.IndexOf("seed", StringComparison.OrdinalIgnoreCase) >= 0).Select(field => field.Name));
+                    changing.Add("ParameterCount");
+                }
+
                 var values = ComponentValues(current);
                 return values.Count == reference.Properties.Count && values.Zip(reference.Properties, (value, saving) =>
                     value.Name == saving.Key && (changing.Contains(value.Name) || Matches(saving.Value, value.Value))).All(same => same);

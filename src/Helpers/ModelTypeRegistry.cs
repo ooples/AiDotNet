@@ -255,7 +255,8 @@ internal static class ModelTypeRegistry
             ? openGenericType.MakeGenericType(typeof(T))
             : openGenericType;
         if (!(typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
-                || typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>).IsAssignableFrom(type))
+                || typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>).IsAssignableFrom(type)
+                || typeof(AiDotNet.Diffusion.DiffusionModelBase<T>).IsAssignableFrom(type))
             || FindFactory(openGenericType) is not null
             || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
         {
