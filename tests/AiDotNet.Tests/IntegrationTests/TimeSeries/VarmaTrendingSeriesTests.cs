@@ -99,4 +99,20 @@ public class VarmaTrendingSeriesTests
             Assert.All(forecast.GetRow(h).ToArray(), value => Assert.InRange(value, low - range, high + range));
         }
     }
+    // A trend with a yearly cycle and no noise: the autoregression continues it, and there is no error to average.
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task Forecast_of_a_series_without_noise_continues_it()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        static double Value(int t) => 100.0 + (0.3 * t) + (10.0 * Math.Sin(t * Math.PI / 6.0));
+        double[] series = Enumerable.Range(0, 121).Select(Value).ToArray();
+        var model = new VARMAModel<double>(new VARMAModelOptions<double> { Lag = 12, MaLag = 1, OutputDimension = 1 });
+        var time = new Matrix<double>(series.Length, 1);
+        for (int t = 0; t < series.Length; t++) time[t, 0] = t;
+        model.Train(time, new Vector<double>(series));
+
+        Vector<double> forecast = model.Forecast(new Vector<double>(series), 12);
+
+        for (int h = 0; h < 12; h++) Assert.InRange(forecast[h], Value(121 + h) - 0.01, Value(121 + h) + 0.01);
+    }
 }
