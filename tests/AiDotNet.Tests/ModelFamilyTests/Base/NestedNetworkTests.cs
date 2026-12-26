@@ -279,7 +279,7 @@ public class NestedNetworkTests
                     new MedCLIPOptions
                     {
                         ImageSize = 32, TextEmbeddingDim = 16, ProjectionDim = 16, VocabSize = 200,
-                        NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32,
+                        NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32, DropoutRate = 0,
                     }),
                 () => SslFixtureParts.Encoder(),
             }
