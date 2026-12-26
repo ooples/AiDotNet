@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// The defaults are NVIDIA NeMo's Conformer-CTC Large: 18 blocks, width 512, 8 heads and a 31-wide depthwise kernel over 80 mel bins with 4x convolution subsampling; a linear CTC layer replaces the paper's RNN-T decoder. SpecAugment masks the features in training (section 3.1). The CTC layer trains with the CTC loss (Graves et al. 2006) and decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The defaults are NVIDIA NeMo's Conformer-CTC Large: 18 blocks, width 512, 8 heads and a 31-wide depthwise kernel over 80 mel bins with 4x convolution subsampling; a linear CTC layer replaces the paper's RNN-T decoder. SpecAugment masks the features in training (section 3.1). The CTC layer trains with the CTC loss (Graves et al. 2006) and decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -85,6 +84,13 @@ public partial class ConformerCTC<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
     public ConformerCTC(NeuralNetworkArchitecture<T> architecture, ConformerCTCOptions? options = null, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null) : base(architecture)
     {
         _options = options ?? new ConformerCTCOptions(); Options = _options; _useNativeMode = true;
+        if (_options.ModelPath is not null)
+        {
+            if (string.IsNullOrWhiteSpace(_options.ModelPath)) throw new ArgumentException("Model path required.", nameof(options));
+            if (!File.Exists(_options.ModelPath)) throw new FileNotFoundException($"ONNX model not found: {_options.ModelPath}", _options.ModelPath);
+            _useNativeMode = false;
+            OnnxEncoder = new OnnxModel<T>(_options.ModelPath, _options.OnnxOptions);
+        }
         _optimizer = optimizer
         ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.SampleRate = _options.SampleRate; base.NumMels = 0;
@@ -98,16 +104,17 @@ public partial class ConformerCTC<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for ConformerCTC.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = ConformerAsrNetwork<T>.GreedyCtc(_network.CtcLogits(encoded));
+            (tokens, confidence) = CtcGreedyDecoding.Decode(_network.CtcLogits(encoded), int.MaxValue);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

@@ -162,7 +162,15 @@ internal sealed record ConformerAsrConfiguration
     /// <summary>Whether each intermediate prediction is fed back into the next layer's input (self-conditioned CTC,
     /// Nozaki and Komatsu 2021, Equation 9).</summary>
     public bool SelfConditioning { get; init; }
-    /// <summary>Rotary base standing in for the relative positional encoding; zero for none.</summary>
+    /// <summary>Whether attention uses Transformer-XL relative positions (Dai et al. 2019), as Gulati et al. 2020 and NeMo's
+    /// <c>rel_pos</c> do, in place of <see cref="RopeTheta"/>.</summary>
+    public bool RelativePositions { get; init; }
+    /// <summary>With relative positions, whether the blocks' input is scaled by the square root of the width (NeMo's
+    /// <c>xscaling</c>, ESPnet's <c>rel_pos</c>).</summary>
+    public bool ScaleInput { get; init; } = true;
+    /// <summary>With relative positions, dropout on the blocks' input and in the Conformer blocks.</summary>
+    public double DropoutRate { get; init; }
+    /// <summary>Rotary base of the attention without relative positions; zero for none.</summary>
     public double RopeTheta { get; init; } = 10000.0;
     /// <summary>Encoder frames per attention chunk (streaming); zero attends over the whole input.</summary>
     public int AttentionChunkSize { get; init; }
@@ -204,8 +212,9 @@ internal sealed record ConformerAsrConfiguration
 /// </summary>
 /// <remarks>
 /// The subsampling is two 3x3 stride-2 2-D convolutions with ReLU (the convolution subsampling of Figure 1, as ESPnet and
-/// NeMo build it). The paper's blocks use Transformer-XL relative positional encoding; these use rotary position encoding,
-/// the relative scheme <see cref="ConformerBlockLayer{T}"/> provides. The layers are added to the owner's list.
+/// NeMo build it). With <see cref="ConformerAsrConfiguration.RelativePositions"/> the blocks use the paper's Transformer-XL
+/// relative positional encoding (<see cref="RelativeConformerLayer{T}"/>); otherwise they are
+/// <see cref="ConformerBlockLayer{T}"/>, with rotary positions or none. The layers are added to the owner's list.
 /// </remarks>
 internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 {
@@ -289,9 +298,17 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         }
         if (_subsampledBins <= 0) throw new ArgumentException("Too few mel bins for two stride-2 3x3 convolutions.", nameof(options));
         if (_o.Subsampling != ConformerAsrSubsampling.RawWaveformStem) InputProjection = Own(new DenseLayer<T>(d, identity));
+        if (_o.RelativePositions)
+        {
+            if (_o.Block == ConformerAsrBlock.Transformer) throw new ArgumentException("The Transformer block has no relative positions.", nameof(options));
+            if (_o.DropoutRate > 0) InputDropout = Own(new DropoutLayer<T>(_o.DropoutRate));
+        }
         for (int i = 0; i < _o.NumEncoderLayers; i++)
         {
-            if (_o.Block == ConformerAsrBlock.Conformer)
+            if (_o.Block == ConformerAsrBlock.Conformer && _o.RelativePositions)
+                Blocks.Add(Own(new RelativeConformerLayer<T>(d, _o.NumAttentionHeads, _o.FeedForwardUnits > 0 ? _o.FeedForwardUnits : d * _o.FeedForwardMultiplier,
+                    _o.ConvKernel, _o.DropoutRate, _o.AttentionChunkSize, _o.AttentionLeftChunks, _o.Causal, _o.CausalConvolution)));
+            else if (_o.Block == ConformerAsrBlock.Conformer)
                 Blocks.Add(Own(new ConformerBlockLayer<T>(d, _o.NumAttentionHeads, _o.FeedForwardMultiplier, _o.ConvKernel,
                     ropeTheta: _o.RopeTheta, attentionChunkSize: _o.AttentionChunkSize, causal: _o.Causal,
                     attentionLeftChunks: _o.AttentionLeftChunks, causalConvolution: _o.CausalConvolution,
@@ -372,7 +389,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public Conv2DLayer<T>? SecondConv { get; }
     public List<DepthwiseSeparableConvolutionalLayer<T>> DepthwiseStages { get; } = new();
     public DenseLayer<T>? InputProjection { get; }
-    public List<ConformerBlockLayer<T>> Blocks { get; } = new();
+    /// <summary>The dropout on the input of the blocks with relative positions (NeMo's <c>dropout_pre_encoder</c>).</summary>
+    public DropoutLayer<T>? InputDropout { get; }
+    public List<LayerBase<T>> Blocks { get; } = new();
     public List<BranchBlock> BranchBlocks { get; } = new();
 
     /// <summary>
@@ -401,9 +420,13 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                 FeedForwardProject = Own(new FullyConnectedLayer<T>(d * o.FeedForwardMultiplier, d, identity));
             }
             AttentionNorm = Own(new LayerNormalizationLayer<T>(d));
-            var attention = new MultiHeadAttentionLayer<T>(o.NumAttentionHeads, d / o.NumAttentionHeads);
-            if (o.RopeTheta > 0) attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, o.RopeTheta, 2048);
-            Attention = Own(attention);
+            if (o.RelativePositions) Attention = Own(new RelativePositionAttentionLayer<T>(d, o.NumAttentionHeads, o.DropoutRate));
+            else
+            {
+                var attention = new MultiHeadAttentionLayer<T>(o.NumAttentionHeads, d / o.NumAttentionHeads);
+                if (o.RopeTheta > 0) attention.ConfigurePositionalEncoding(PositionalEncodingType.Rotary, o.RopeTheta, 2048);
+                Attention = Own(attention);
+            }
             MlpNorm = Own(new LayerNormalizationLayer<T>(d));
             ChannelExpand = Own(new FullyConnectedLayer<T>(d, c, gelu));
             GateNorm = Own(new LayerNormalizationLayer<T>(c / 2));
@@ -426,7 +449,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         public FullyConnectedLayer<T>? FeedForwardExpand { get; }
         public FullyConnectedLayer<T>? FeedForwardProject { get; }
         public LayerNormalizationLayer<T> AttentionNorm { get; }
-        public MultiHeadAttentionLayer<T> Attention { get; }
+        public LayerBase<T> Attention { get; }
         public LayerNormalizationLayer<T> MlpNorm { get; }
         public FullyConnectedLayer<T> ChannelExpand { get; }
         public LayerNormalizationLayer<T> GateNorm { get; }
@@ -878,6 +901,12 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             h = InputProjection.Forward(steps);
         }
         if (!_o.NoPositions && ((_o.Block == ConformerAsrBlock.Transformer && _o.RopeTheta <= 0) || _o.AbsolutePositions)) h = _engine.TensorAdd(_engine.TensorMultiplyScalar(h, NumOps.FromDouble(Math.Sqrt(d))), Positions(length, d));
+        if (_o.RelativePositions && _o.ScaleInput) h = _engine.TensorMultiplyScalar(h, NumOps.FromDouble(Math.Sqrt(d)));
+        if (InputDropout is not null)
+        {
+            InputDropout.SetTrainingMode(training);
+            h = InputDropout.Forward(h);
+        }
         int count = Math.Max(Blocks.Count, Math.Max(BranchBlocks.Count, TransformerBlocks.Count));
         for (int i = 0; i < count; i++)
         {
@@ -1005,9 +1034,25 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>Greedy transducer decoding: at each frame emit the most likely symbol until it is the blank (at most
     /// <paramref name="maxSymbolsPerFrame"/> labels per frame).</summary>
-    public List<int> GreedyTransducer(Tensor<T> encoded, int maxSymbolsPerFrame = 10)
+    public List<int> GreedyTransducer(Tensor<T> encoded, int maxSymbolsPerFrame = 10) => GreedyTransducer(encoded, out _, maxSymbolsPerFrame);
+
+    /// <summary>Greedy transducer decoding with the mean probability the joint network gave the emitted labels as
+    /// <paramref name="confidence"/> (0 when nothing is emitted).</summary>
+    public List<int> GreedyTransducer(Tensor<T> encoded, out double confidence, int maxSymbolsPerFrame = 10)
     {
-        if (_o.Decoder == ConformerAsrDecoder.TokenAndDuration) return GreedyTokenAndDuration(encoded, maxSymbolsPerFrame);
+        // The log-probabilities [1, 1, VocabSize] each label was chosen from. The most likely symbol is the one emitted.
+        var choices = new List<Tensor<T>>();
+        var labels = _o.Decoder == ConformerAsrDecoder.TokenAndDuration
+            ? GreedyTokenAndDuration(encoded, maxSymbolsPerFrame, choices)
+            : GreedyLabels(encoded, maxSymbolsPerFrame, choices);
+        confidence = choices.Count == 0 ? 0.0 : NumOps.ToDouble(_engine.ReduceMean(
+            _engine.TensorExp(_engine.ReduceMax(_engine.TensorConcatenate(choices.ToArray(), 0), new[] { 2 }, keepDims: false)),
+            new[] { 0, 1 }, keepDims: false).ToArray()[0]);
+        return labels;
+    }
+
+    private List<int> GreedyLabels(Tensor<T> encoded, int maxSymbolsPerFrame, List<Tensor<T>> choices)
+    {
         var labels = new List<int>();
         int frames = encoded.Shape[0], d = encoded.Shape[1];
         for (int t = 0; t < frames; t++)
@@ -1017,10 +1062,11 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             {
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
-                var logProbs = Joint(frame, last);
-                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
+                var symbols = _engine.TensorSlice(Joint(frame, last), new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize });
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, symbols);
                 if (best == 0) break;
                 labels.Add(best);
+                choices.Add(symbols);
             }
         }
         return labels;
@@ -1028,7 +1074,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     // TDT greedy decoding (Xu et al. 2023, Algorithm 1): the most likely token and duration at the current frame; a token
     // is emitted and the frame advances by the duration (a blank advances at least one frame).
-    private List<int> GreedyTokenAndDuration(Tensor<T> encoded, int maxSymbolsPerFrame)
+    private List<int> GreedyTokenAndDuration(Tensor<T> encoded, int maxSymbolsPerFrame, List<Tensor<T>> choices)
     {
         var labels = new List<int>();
         int frames = encoded.Shape[0], d = encoded.Shape[1], v = _o.VocabSize, symbols = 0;
@@ -1037,10 +1083,11 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             var g = Predict(labels);
             var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
             var logProbs = Joint(_engine.TensorSlice(encoded, new[] { t, 0 }, new[] { 1, d }), last);
-            int token = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, v }));
+            var tokens = _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, v });
+            int token = AudioEngineOps.FirstArgMaxSequential(_engine, tokens);
             int duration = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, v }, new[] { 1, 1, _o.Durations.Length }));
             int step = _o.Durations[duration];
-            if (token != 0) { labels.Add(token); symbols++; }
+            if (token != 0) { labels.Add(token); symbols++; choices.Add(tokens); }
             if (token == 0 || step > 0 || symbols >= maxSymbolsPerFrame) { t += Math.Max(step, 1); symbols = 0; }
         }
         return labels;

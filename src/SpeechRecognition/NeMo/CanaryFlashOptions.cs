@@ -31,7 +31,7 @@ public class CanaryFlashOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         NumDecoderLayers = other.NumDecoderLayers;
         DecoderFeedForwardDim = other.DecoderFeedForwardDim;
         MaxTextLength = other.MaxTextLength;
@@ -71,9 +71,9 @@ public class CanaryFlashOptions : ModelOptions
     /// <summary>Depthwise convolution kernel (Fast Conformer, section 3.1: 9).</summary>
     public int ConvKernel { get; set; } = 9;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Transformer decoder layers.</summary>
     public int NumDecoderLayers { get; set; } = 4;
@@ -118,7 +118,7 @@ public class CanaryFlashOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         Decoder = ConformerAsrDecoder.Attention, AttentionDecoderLayers = NumDecoderLayers, AttentionDecoderFeedForward = DecoderFeedForwardDim, CtcWeight = 0, LabelSmoothing = 0, Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = SubsamplingChannels, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };

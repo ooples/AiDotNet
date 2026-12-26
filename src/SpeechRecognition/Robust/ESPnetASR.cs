@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.Robust;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// ESPnet trains an encoder with a CTC layer and a Transformer decoder jointly (hybrid CTC/attention, Watanabe et al. 2017). The defaults are its LibriSpeech recipe (train_asr_conformer10_hop_length160): a 12-block Conformer, width 512, 8 heads, 2048 feed-forward units, a 31-wide depthwise kernel, a 6-layer decoder with 2048 feed-forward units, CTC weight 0.3, label smoothing 0.1 and a 5000-token BPE vocabulary. Transcription decodes the attention decoder greedily. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// ESPnet trains an encoder with a CTC layer and a Transformer decoder jointly (hybrid CTC/attention, Watanabe et al. 2017). The defaults are its LibriSpeech recipe (train_asr_conformer10_hop_length160): a 12-block Conformer, width 512, 8 heads, 2048 feed-forward units, a 31-wide depthwise kernel, a 6-layer decoder with 2048 feed-forward units, CTC weight 0.3, label smoothing 0.1 and a 5000-token BPE vocabulary. Transcription decodes the attention decoder greedily. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as ESPnet computes them.
 /// </para>
 /// </remarks>
 /// <example>

@@ -20,7 +20,7 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// <remarks>
 /// <para><b>For Beginners:</b> This model turns 16 kHz audio into an 80-band log-mel spectrogram, shortens it 4x with two convolutions and encodes it with Conformer blocks. A linear layer gives every frame a probability for each phoneme; collapsing repeats and blanks gives the phoneme sequence.</para>
 /// <para>
-/// This is a stand-in, not Speechmatics' production model. Speechmatics has disclosed that Ursa is a self-supervised "body model" (an efficient Transformer variant, about 2 billion parameters) trained on unlabeled audio, followed by an acoustic model trained on transcribed audio that maps its representations to phoneme probabilities, with a language model turning phonemes into words. Layer counts and widths are not published. The stand-in keeps the disclosed shape at trainable size: a Conformer encoder (Gulati et al. 2020) in place of the efficient Transformer, 18 blocks of width 512 with 8 heads and a 31-wide kernel, and a CTC layer (Graves et al. 2006) over the 39 ARPAbet phonemes and a word boundary. The self-supervised pre-training, the lexicon and the language model are not modelled, so transcriptions are phoneme strings. The paper's blocks use relative positional encoding; these use rotary position encoding.
+/// This is a stand-in, not Speechmatics' production model. Speechmatics has disclosed that Ursa is a self-supervised "body model" (an efficient Transformer variant, about 2 billion parameters) trained on unlabeled audio, followed by an acoustic model trained on transcribed audio that maps its representations to phoneme probabilities, with a language model turning phonemes into words. Layer counts and widths are not published. The stand-in keeps the disclosed shape at trainable size: a Conformer encoder (Gulati et al. 2020) in place of the efficient Transformer, 18 blocks of width 512 with 8 heads and a 31-wide kernel, and a CTC layer (Graves et al. 2006) over the 39 ARPAbet phonemes and a word boundary. The self-supervised pre-training, the lexicon and the language model are not modelled, so transcriptions are phoneme strings. The attention uses Transformer-XL relative positions (Dai et al. 2019), as the paper's does.
 /// </para>
 /// </remarks>
 /// <example>
@@ -90,16 +90,17 @@ public partial class SpeechmaticsASR<T> : AudioNeuralNetworkBase<T>, ISpeechReco
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for SpeechmaticsASR.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = ConformerAsrNetwork<T>.GreedyCtc(_network.CtcLogits(encoded));
+            (tokens, confidence) = CtcGreedyDecoding.Decode(_network.CtcLogits(encoded), int.MaxValue);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

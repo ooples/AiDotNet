@@ -155,7 +155,7 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim, NumEncoderLayers = o.NumEncoderLayers,
             NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.EncoderFeedForwardDim / o.EncoderDim, ConvKernel = o.ConvKernel,
-            RopeTheta = o.RopeTheta, Conv4xChannels = 32, VocabSize = 1,
+            RelativePositions = true, ScaleInput = false, DropoutRate = o.DropoutRate, Conv4xChannels = 32, VocabSize = 1,
         }, o.AdapterFrameSplicingFactor, new LlamaConfiguration
         {
             VocabSize = o.VocabSize, Hidden = o.LlmDim, Layers = o.NumLlmLayers, Heads = o.NumLlmAttentionHeads, KeyValueHeads = o.NumLlmKvHeads,

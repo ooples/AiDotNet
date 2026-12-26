@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// Each block wraps the Branchformer attention and convolutional gating MLP branches in half-step feed-forward modules and merges the branches through a 31-wide depthwise convolution with a residual before the projection (section 3). The defaults are the E-Branchformer of the ESPnet LibriSpeech recipe (train_asr_e_branchformer): 17 blocks, width 512, 8 heads, 3072 gating-MLP units, 1024 feed-forward units, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// Each block wraps the Branchformer attention and convolutional gating MLP branches in half-step feed-forward modules and merges the branches through a 31-wide depthwise convolution with a residual before the projection (section 3). The defaults are the E-Branchformer of the ESPnet LibriSpeech recipe (train_asr_e_branchformer): 17 blocks, width 512, 8 heads, 3072 gating-MLP units, 1024 feed-forward units, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as ESPnet computes them.
 /// </para>
 /// </remarks>
 /// <example>

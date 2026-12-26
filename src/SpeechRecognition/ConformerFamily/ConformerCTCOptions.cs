@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -23,6 +24,7 @@ public class ConformerCTCOptions : ModelOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        Seed = other.Seed;
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;
@@ -31,7 +33,7 @@ public class ConformerCTCOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         FrequencyMasks = other.FrequencyMasks;
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
@@ -50,37 +52,46 @@ public class ConformerCTCOptions : ModelOptions
     public int MaxAudioLengthSeconds { get; set; } = 30;
 
     /// <summary>Log-mel bins (section 3.1: 80-channel filterbanks over 25 ms windows with a 10 ms stride).</summary>
+    [PaperDefault(80, Source = "Sec. 3.1: 80-channel filterbanks")]
     public int NumMels { get; set; } = 80;
 
     /// <summary>Conformer width.</summary>
+    [PaperDefault(512, Source = "Table 1, Conformer (L), encoder dim")]
     public int EncoderDim { get; set; } = 512;
 
     /// <summary>Conformer blocks.</summary>
     public int NumEncoderLayers { get; set; } = 18;
 
     /// <summary>Attention heads per block.</summary>
+    [PaperDefault(8, Source = "Table 1, Conformer (L), attention heads")]
     public int NumAttentionHeads { get; set; } = 8;
 
     /// <summary>Expansion of each half-step feed-forward module (section 2.3: 4).</summary>
+    [PaperDefault(4, Source = "Sec. 2.3: expansion factor 4")]
     public int FeedForwardMultiplier { get; set; } = 4;
 
     /// <summary>Depthwise convolution kernel (Table 1: 32).</summary>
     public int ConvKernel { get; set; } = 31;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    [PaperDefault(0.1, Source = "Sec. 3.2: residual dropout of 0.1")]
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>SpecAugment frequency masks (section 3.1: 2).</summary>
+    [PaperDefault(2, Source = "Sec. 3.1: SpecAugment")]
     public int FrequencyMasks { get; set; } = 2;
 
     /// <summary>Largest frequency mask, in mel bins (section 3.1: F = 27).</summary>
+    [PaperDefault(27, Source = "Sec. 3.1: F = 27")]
     public int FrequencyMaskWidth { get; set; } = 27;
 
     /// <summary>SpecAugment time masks (section 3.1: 10).</summary>
+    [PaperDefault(10, Source = "Sec. 3.1: ten time masks")]
     public int TimeMasks { get; set; } = 10;
 
     /// <summary>Largest time mask as a fraction of the utterance (section 3.1: pS = 0.05).</summary>
+    [PaperDefault(0.05, Source = "Sec. 3.1: pS = 0.05")]
     public double TimeMaskRatio { get; set; } = 0.05;
 
     /// <summary>Output vocabulary size, blank (token 0) included.</summary>
@@ -102,7 +113,7 @@ public class ConformerCTCOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };

@@ -21698,46 +21698,6 @@ public static partial class LayerHelper<T>
         yield return new FullyConnectedLayer<T>(vocabSize, (IActivationFunction<T>?)null);
     }
 
-    /// <summary>Creates default layers for Fast Conformer (8x downsampled Conformer).</summary>
-    public static IEnumerable<ILayer<T>> CreateDefaultFastConformerLayers(
-        int encoderDim = 512, int numLayers = 17,
-        int numHeads = 8, int feedForwardDim = 2048,
-        int convKernelSize = 9, int downsampleFactor = 8,
-        int numMels = 80, int vocabSize = 5000,
-        double dropoutRate = 0.1)
-    {
-        var geluActivation = (IActivationFunction<T>)new GELUActivation<T>();
-
-        // 8x depthwise-separable convolution downsampling front-end
-        yield return new FullyConnectedLayer<T>(encoderDim / 2, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-        yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-        yield return new LayerNormalizationLayer<T>();
-
-        // Conformer encoder layers (macaron-style: FF / Attention / Conv / FF)
-        for (int i = 0; i < numLayers; i++)
-        {
-            // First half-step feed-forward
-            yield return new FullyConnectedLayer<T>(feedForwardDim, geluActivation);
-            yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            // Multi-head self-attention
-            yield return new MultiHeadAttentionLayer<T>(numHeads, (encoderDim) / (numHeads));
-            yield return new LayerNormalizationLayer<T>();
-
-            // Second half-step feed-forward
-            yield return new FullyConnectedLayer<T>(feedForwardDim, geluActivation);
-            yield return new FullyConnectedLayer<T>(encoderDim, geluActivation);
-            yield return new LayerNormalizationLayer<T>();
-
-            if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // CTC output projection
-        yield return new FullyConnectedLayer<T>(vocabSize, (IActivationFunction<T>?)null);
-    }
-
     #endregion
 
     #region Effects Batch 26

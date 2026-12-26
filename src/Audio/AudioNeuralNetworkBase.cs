@@ -4,6 +4,7 @@ using AiDotNet.Diffusion.Audio;
 // scope. Without it the attribute resolves to the wrong type and ADNSHAPE003 reports this contract as
 // having no input layout.
 using AiDotNet.Attributes;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
@@ -695,5 +696,22 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
                 cif.TargetTokenCount = tokenCount;
             }
         }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidDataException">The model's Conformer blocks have relative positions, and the file holds the blocks
+    /// of an earlier version. Some of those files would load without an error and answer wrongly.</exception>
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
+    {
+        base.ValidateCheckpointBeforeRestore(source);
+        if (!Layers.Any(layer => layer is RelativeConformerLayer<T> or RelativePositionAttentionLayer<T>)) return;
+        var (architectureLayers, saved) = ReadSavedLayers(source);
+        // A model the loader created itself takes the caller's own layers from the file.
+        if (SerializedArchitectureAdoption.IsActive && architectureLayers > 0) return;
+        bool Holds(params string[] types) => saved.Any(layer => Array.IndexOf(types, layer.TypeName) >= 0);
+        if (Holds(typeof(RelativeConformerLayer<>).Name, typeof(RelativePositionAttentionLayer<>).Name)
+            || !Holds(typeof(ConformerBlockLayer<>).Name, typeof(MultiHeadAttentionLayer<>).Name)) return;
+        throw SavedModelFormat.EarlierVersion(GetType(),
+            "The attention in that version used another position encoding, so its weights cannot be converted.");
     }
 }

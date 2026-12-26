@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.LLMIntegrated;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// The defaults are FireRedASR-AED-L (section 2.1 and Table 1): 80-dimensional log-mel features, two stride-2 3x3 convolutions of 32 channels with ReLU, 16 Conformer blocks of width 1280 with relative attention and a 33-wide depthwise kernel, and a 16-layer pre-norm Transformer decoder with fixed sinusoidal positions whose output layer shares the token embedding. The vocabulary is 7,832 tokens (1,000 English BPE tokens, 6,827 Chinese characters and 5 special tokens) and training is cross-entropy. The paper does not state the head count or feed-forward width; these use 20 heads (64 dimensions each) and four times the width. FireRedASR-LLM, the paper's encoder-adapter-LLM variant, is a separate class. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The defaults are FireRedASR-AED-L (section 2.1 and Table 1): 80-dimensional log-mel features, two stride-2 3x3 convolutions of 32 channels with ReLU, 16 Conformer blocks of width 1280 with relative attention and a 33-wide depthwise kernel, and a 16-layer pre-norm Transformer decoder with fixed sinusoidal positions whose output layer shares the token embedding. The vocabulary is 7,832 tokens (1,000 English BPE tokens, 6,827 Chinese characters and 5 special tokens) and training is cross-entropy. The paper does not state the head count or feed-forward width; these use 20 heads (64 dimensions each) and four times the width. FireRedASR-LLM, the paper's encoder-adapter-LLM variant, is a separate class. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
