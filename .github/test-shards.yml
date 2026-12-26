@@ -1556,6 +1556,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.ZlibDeflateTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Lfm2ReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.BidirectionalLayerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.ClassicNetworksReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.FloRNNPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ConformanceWindowTableTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.StableModelShardingTests.|
