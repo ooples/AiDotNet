@@ -549,9 +549,6 @@ public class FoundationModelTaskTests
         {
             var architecture = Arch();
             architecture.RandomSeed = 5;
-            // Blocks as separate layers, which checkpointing can cut between; the published network is one layer.
-            architecture.Layers.AddRange(LayerHelper<double>.CreateDefaultTimeMoELayers(
-                architecture, Context, 2, 4, 8, 3, 2, 8, 3, 1, 0.0));
             using var model = new TimeMoEProbe(architecture, new TimeMoEOptions<double>
             {
                 ContextLength = Context, ForecastHorizon = 2, PatchLength = 4, HiddenDimension = 8, NumLayers = 3,

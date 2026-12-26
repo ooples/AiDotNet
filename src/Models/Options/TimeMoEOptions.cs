@@ -37,8 +37,7 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
     /// </summary>
     public TimeMoEOptions()
     {
-        // attention_dropout of the released configurations (Maple728/TimeMoE-50M and -200M, config.json).
-        DropoutRate = 0;
+        DropoutRate = 0.1;
     }
 
     /// <summary>
@@ -62,8 +61,8 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the context length.
     /// </summary>
-    /// <value>Defaults to 4096, the longest sequence of the released configurations (max_position_embeddings).</value>
-    public int ContextLength { get; set; } = 4096;
+    /// <value>Defaults to 2048.</value>
+    public int ContextLength { get; set; } = 2048;
 
     /// <summary>
     /// Gets or sets the forecast horizon.
@@ -74,32 +73,32 @@ public class TimeMoEOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the patch length.
     /// </summary>
-    /// <value>Defaults to 1: every value is one token (input_size 1; Shi et al. 2024, Sec. 3.2.1).</value>
-    public int PatchLength { get; set; } = 1;
+    /// <value>Defaults to 32.</value>
+    public int PatchLength { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the hidden dimension.
     /// </summary>
-    /// <value>Defaults to 768, as in the released TimeMoE-200M (config.json; Shi et al. 2024, Table 2).</value>
-    public int HiddenDimension { get; set; } = 768;
+    /// <value>Defaults to 1024.</value>
+    public int HiddenDimension { get; set; } = 1024;
 
     /// <summary>
     /// Gets or sets the number of transformer layers.
     /// </summary>
-    /// <value>Defaults to 12, as in the released TimeMoE-200M (config.json; Shi et al. 2024, Table 2).</value>
-    public int NumLayers { get; set; } = 12;
+    /// <value>Defaults to 24.</value>
+    public int NumLayers { get; set; } = 24;
 
     /// <summary>
     /// Gets or sets the number of attention heads.
     /// </summary>
-    /// <value>Defaults to 12, as in the released TimeMoE-200M (config.json; Shi et al. 2024, Table 2).</value>
-    public int NumHeads { get; set; } = 12;
+    /// <value>Defaults to 16.</value>
+    public int NumHeads { get; set; } = 16;
 
     /// <summary>
     /// Gets or sets the intermediate size per expert.
     /// </summary>
-    /// <value>Defaults to 3072, as in the released TimeMoE-200M (config.json; Shi et al. 2024, Table 2).</value>
-    public int IntermediateSize { get; set; } = 3072;
+    /// <value>Defaults to 4096.</value>
+    public int IntermediateSize { get; set; } = 4096;
 
     /// <summary>
     /// Gets or sets the model size variant.
