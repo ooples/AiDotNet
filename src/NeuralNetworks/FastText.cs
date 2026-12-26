@@ -210,11 +210,20 @@ namespace AiDotNet.NeuralNetworks
             }
             else
             {
-                Layers.AddRange(LayerHelper<T>.CreateDefaultFastTextLayers(
+                var layers = LayerHelper<T>.CreateDefaultFastTextLayers(
                     Architecture,
                     _vocabSize,
                     _bucketSize,
-                    _embeddingDimension));
+                    _embeddingDimension).ToList();
+
+                // A loss that applies the softmax itself reads raw scores, so the network then predicts raw scores.
+                if (NeuralNetworkHelper<T>.GetHeadActivation(
+                        NeuralNetworkTaskType.MultiClassClassification, _lossFunction, new SoftmaxActivation<T>()) is IdentityActivation<T>)
+                {
+                    layers.RemoveAt(layers.Count - 1);
+                }
+
+                Layers.AddRange(layers);
             }
         }
 
