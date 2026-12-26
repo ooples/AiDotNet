@@ -558,13 +558,14 @@ public class PointCloudCompiledTrainingTests
     // A scene whose points all lie within a few cells: each cell's mean position depends on which points a view has, so no
     // cell of a local view is within the tiny matching radius of one of the global view. In the sparse scene every cell
     // holds one point, whose position is the same in every view.
-    private static (Run Run, int Fused, int Hybrid, StateEntry[] State, long GradientPlanSteps, string? Miss) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum)
+    private static (Run Run, int Fused, int Hybrid, StateEntry[] State, long GradientPlanSteps, string? Miss) PretrainSonataWithAnUnmatchedScene(bool compile, bool endsUnmatched, bool momentum, bool adaptiveRate)
     {
         GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = momentum
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
-                    InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, UseAdaptiveMomentum = false
+                    // A plan cannot adapt the rate, so it leaves the update to this optimizer. No loss history is given here to adapt it by.
+                    InitialLearningRate = 0.01, UseAdaptiveLearningRate = adaptiveRate, UseAdaptiveMomentum = false
                 })
             : new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -623,23 +624,25 @@ public class PointCloudCompiledTrainingTests
     }
 
     [Theory(Timeout = 120000)]
-    // Plans have no momentum update for double weights: the matched scenes compute their gradients on a plan and the eager
+    // Plans have no update with an adaptive rate: the matched scenes compute their gradients on a plan and the eager
     // optimizer applies them. A normal step after the unmatched one also reads the velocity that one must have left alone.
-    [InlineData(true, false)]
+    [InlineData(true, false, true)]
+    // At a fixed rate the plan also makes the momentum update, and must leave the same weights.
+    [InlineData(true, false, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
-    [InlineData(false, true)]
+    [InlineData(false, true, false)]
     // And its bias correction afterwards counts the head's own updates, not the optimizer's steps.
-    [InlineData(false, false)]
-    public async Task SonataPretraining_AStepWithoutLocalMatches_LeavesThatHeadAloneAsEagerDoes(bool momentum, bool endsUnmatched)
+    [InlineData(false, false, false)]
+    public async Task SonataPretraining_AStepWithoutLocalMatches_LeavesThatHeadAloneAsEagerDoes(bool momentum, bool endsUnmatched, bool adaptiveRate)
     {
         await Task.Yield();
-        var eager = PretrainSonataWithAnUnmatchedScene(false, endsUnmatched, momentum);
-        var compiled = PretrainSonataWithAnUnmatchedScene(true, endsUnmatched, momentum);
+        var eager = PretrainSonataWithAnUnmatchedScene(false, endsUnmatched, momentum, adaptiveRate);
+        var compiled = PretrainSonataWithAnUnmatchedScene(true, endsUnmatched, momentum, adaptiveRate);
         Assert.Equal(0, eager.Fused + eager.Hybrid);
-        Assert.Equal(momentum ? 0 : 1, compiled.Hybrid);
-        Assert.Equal(momentum ? 0 : endsUnmatched ? 1 : 2, compiled.Fused);
+        Assert.Equal(adaptiveRate ? 0 : 1, compiled.Hybrid);
+        Assert.Equal(adaptiveRate ? 0 : endsUnmatched ? 1 : 2, compiled.Fused);
         Assert.Equal(0, eager.GradientPlanSteps);
-        Assert.True(compiled.GradientPlanSteps == (momentum ? 2 : 0),
+        Assert.True(compiled.GradientPlanSteps == (adaptiveRate ? 2 : 0),
             $"{compiled.GradientPlanSteps} steps took their gradients from a plan; last miss: {compiled.Miss}");
         AssertSameLoss("Sonata", eager.Run.Losses[0], compiled.Run.Losses[0], SinglePrecisionLossTolerance);
         AssertSameValues("student", eager.Run.Parameters[0], compiled.Run.Parameters[0], LaterLossTolerance);

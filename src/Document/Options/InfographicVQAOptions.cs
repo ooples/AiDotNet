@@ -27,6 +27,8 @@ public class InfographicVQAOptions : DocumentNeuralNetworkOptions
     {
         if (other is null)
             throw new ArgumentNullException(nameof(other));
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
             Seed = other.Seed;
         ImageSize = other.ImageSize;
         MaxSequenceLength = other.MaxSequenceLength;

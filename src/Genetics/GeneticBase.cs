@@ -563,8 +563,9 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             TrainingSet = trainingSet,
             ValidationSet = validationSet ?? new DataSetStats<T, TInput, TOutput>(),
             TestSet = inputData.XTest is not null && inputData.YTest is not null
-                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
+                // First: the empty tensor of a search without test data has no batch axis to read.
                 && InputHelper<T, TInput>.GetInputSize(inputData.XTest) > 0
+                && InputHelper<T, TInput>.GetBatchSize(inputData.XTest) > 0
                 ? CalculateDataSetStatsForGenetics(model, inputData.XTest, inputData.YTest, predictionType)
                 : new DataSetStats<T, TInput, TOutput>(),
             ModelStats = ModelStats<T, TInput, TOutput>.Empty()
@@ -635,6 +636,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
             Predicted = predictions,
             Features = X,
             Actual = y,
+            HoldsClassLabels = Optimizers.OptimizerBase<T, TInput, TOutput>.PredictsClassLabels(model),
             IsDataProvided = true
         };
     }
@@ -1661,10 +1663,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <param name="data">The byte array containing the serialized model.</param>
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
+        // Strips and applies the declared-state trailer. Without declared state none was written, and a trailer at the
+        // end belongs to the model data, which comes last.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+        if (DeclaredState.Count > 0)
+            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         using (MemoryStream ms = new MemoryStream(data))
         using (BinaryReader reader = new BinaryReader(ms))
         {

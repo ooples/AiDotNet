@@ -5,6 +5,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -21,8 +22,18 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 /// Fit + Generate path — plus the paper-faithfulness invariants that pin the
 /// Synthetic POC's findings (divergence on small data, worse with more epochs).
 /// </summary>
-public class CTGANGeneratorTests
+public class CTGANGeneratorTests : ISavedAnswersFixture
 {
+    Task<string?> ISavedAnswersFixture.CompareSavedAnswersAsync()
+    {
+        var (data, columns) = BuildBimodalDataset(perMode: 40);
+        using var trained = CreateGenerator();
+        trained.Fit(data, columns, epochs: 2);
+        var noise = ModelTestHelpers.CreateSeededRandom();
+        var probe = new Tensor<double>(new[] { 2, 34 }, new Vector<double>(Enumerable.Range(0, 2 * 34).Select(_ => (noise.NextDouble() * 2) - 1).ToArray()));
+        return Task.FromResult(SavedAnswersTests.CompareAnswers(trained, () => CreateGenerator(), new[] { probe }));
+    }
+
     private const int Seed = 1729;
 
     private static CTGANGenerator<double> CreateGenerator(CTGANOptions<double>? options = null)

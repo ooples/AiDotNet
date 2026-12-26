@@ -127,13 +127,6 @@ public partial class ImprovedConsistencyModel<T> : LatentDiffusionModelBase<T>
                 // learning rate of 0.0001. The diffusion default (Adam at 1e-3) blew the averaged
                 // noise-prediction error up from 1.36 to 5.4e6 on the nightly heavy lane (#2087).
                 LearningRate = ICT_LEARNING_RATE,
-                OptimizerFactory = () => new RAdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    null,
-                    new RAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                    {
-                        InitialLearningRate = ICT_LEARNING_RATE,
-                        UseAdaptiveLearningRate = false,
-                    }),
             },
             scheduler ?? new DDIMScheduler<T>(SchedulerConfig<T>.CreateStableDiffusion()),
             architecture)
@@ -142,6 +135,16 @@ public partial class ImprovedConsistencyModel<T> : LatentDiffusionModelBase<T>
         InitializeLayers(predictor, vae, seed);
         SetGuidanceScale(ICT_DEFAULT_GUIDANCE);
     }
+
+    /// <remarks>RAdam, as the paper trains every model (App. C).</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultTrainingOptimizer()
+        => new RAdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            null,
+            new RAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(LearningRate),
+                UseAdaptiveLearningRate = false,
+            });
 
     #endregion
 

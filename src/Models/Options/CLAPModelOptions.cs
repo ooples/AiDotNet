@@ -77,6 +77,8 @@ public class CLAPModelOptions : AudioNeuralNetworkOptions
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         // Inherited properties — copy explicitly because none of the base classes expose a copy constructor.
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         ReturnTimestamps = other.ReturnTimestamps;
         SampleRate = other.SampleRate;

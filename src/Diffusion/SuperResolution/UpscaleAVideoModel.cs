@@ -1136,20 +1136,32 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         return metadata;
     }
 
+    /// <remarks>The conditioner's weights are among this model's, so the stored prompts are encodings of the old ones.</remarks>
+    private protected override void ForgetWhatOldWeightsComputed()
+    {
+        base.ForgetWhatOldWeightsComputed();
+        ForgetEncodedPrompts();
+    }
+
+    private void ForgetEncodedPrompts()
+    {
+        lock (_conditioningCacheLock)
+        {
+            _cachedPromptConditioning?.Dispose();
+            _cachedPromptConditioning = null;
+            _cachedPrompt = null;
+            _cachedNegativeConditioning?.Dispose();
+            _cachedNegativeConditioning = null;
+            _cachedNegativePrompt = null;
+        }
+    }
+
     /// <inheritdoc />
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
-            lock (_conditioningCacheLock)
-            {
-                _cachedPromptConditioning?.Dispose();
-                _cachedPromptConditioning = null;
-                _cachedPrompt = null;
-                _cachedNegativeConditioning?.Dispose();
-                _cachedNegativeConditioning = null;
-                _cachedNegativePrompt = null;
-            }
+            ForgetEncodedPrompts();
         }
 
         base.Dispose(disposing);

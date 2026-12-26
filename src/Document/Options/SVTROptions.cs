@@ -18,6 +18,8 @@ public class SVTROptions : DocumentNeuralNetworkOptions
     {
         if (other is null)
             throw new ArgumentNullException(nameof(other));
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         InputHeight = other.InputHeight;
         InputWidth = other.InputWidth;

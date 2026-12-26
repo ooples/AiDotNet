@@ -240,7 +240,7 @@ public class SavedDiffusionModelTests
     }
 
     /// <summary>An untrained network's output layer is zero, so its predictions would not show whether the weights were loaded.</summary>
-    private static LatentDiffusionModelBase<float> WithNonzeroWeights(LatentDiffusionModelBase<float> model)
+    internal static LatentDiffusionModelBase<float> WithNonzeroWeights(LatentDiffusionModelBase<float> model)
     {
         int offset = 0;
         model.SetParameterChunks(model.GetParameterChunks().Select(chunk =>
@@ -255,14 +255,14 @@ public class SavedDiffusionModelTests
 
     private static int Channels(string family) => family is "unet" or "dit" ? 4 : 16;
 
-    private static Tensor<float> Latents(string family)
+    internal static Tensor<float> Latents(string family)
     {
         int channels = Channels(family);
         return new Tensor<float>(new[] { 2, channels, 8, 8 }, new Vector<float>(
             Enumerable.Range(0, 2 * channels * 64).Select(i => (float)Math.Sin(0.37 * i)).ToArray()));
     }
 
-    private static LatentDiffusionModelBase<float> Create(
+    internal static LatentDiffusionModelBase<float> Create(
         string family, int seed = 1, int hiddenSize = 32, INoiseScheduler<float>? scheduler = null)
     {
         int channels = Channels(family);

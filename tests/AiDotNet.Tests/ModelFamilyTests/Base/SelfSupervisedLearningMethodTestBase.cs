@@ -60,7 +60,7 @@ public static class SslFixtureParts
 /// reports a real (finite, non-zero) loss and moves the encoder, and encoding is a deterministic read that changes
 /// nothing.
 /// </remarks>
-public abstract class SelfSupervisedLearningMethodTestBase
+public abstract partial class SelfSupervisedLearningMethodTestBase
 {
     /// <summary>Subclasses return their concrete method, built from <see cref="SslFixtureParts"/>.</summary>
     protected abstract ISelfSupervisedLearningMethod<double> CreateMethod();

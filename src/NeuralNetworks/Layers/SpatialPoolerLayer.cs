@@ -527,6 +527,8 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         // forward (TensorMaxValue/range = Inf → Inf/Inf). That was a root cause of
         // the HTM "Predict became non-finite after N Train calls" failures.
         Connections = Engine.TensorClamp(Connections, NumOps.Zero, NumOps.One);
+        // Learning replaced the tensor; save, copy and the engine follow the registered one.
+        RegisterBuffer(Connections, nameof(Connections), PersistentTensorRole.Weights);
     }
 
 

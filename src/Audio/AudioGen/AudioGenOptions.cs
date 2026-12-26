@@ -57,6 +57,8 @@ public class AudioGenOptions : AudioNeuralNetworkOptions
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         ModelSize = other.ModelSize;
         SampleRate = other.SampleRate;

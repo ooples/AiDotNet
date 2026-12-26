@@ -392,30 +392,7 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
 
     #region Forward Passes
 
-    private Tensor<T> GeneratorForward(Vector<T> noise)
-    {
-        var inputTensor = VectorToTensor(noise);
-
-        if (_usingCustomLayers)
-        {
-            var current = inputTensor;
-            foreach (var layer in Layers) current = layer.Forward(current);
-            return current;
-        }
-
-        var h = inputTensor;
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0) h = ConcatTensors(h, inputTensor);
-            h = Layers[i].Forward(h);
-            h = _genBNLayers[i].Forward(h);
-            h = ApplyReLU(h);
-        }
-
-        h = ConcatTensors(h, inputTensor);
-        h = Layers[^1].Forward(h);
-        return h;
-    }
+    private Tensor<T> GeneratorForward(Vector<T> noise) => PredictCore(VectorToTensor(noise));
 
 
     #endregion
@@ -837,47 +814,13 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// Mirrors <see cref="GeneratorForward(Vector{T})"/>'s noise-skip pattern.
-    /// Per Park et al. 2018 §3.2 the TableGAN generator concatenates the
-    /// original noise back into each hidden layer's input (a residual-style
-    /// skip from <c>z</c>): layer 0 takes raw <c>z</c>, but layers 1..N-1
-    /// take <c>[h_{i-1}; z]</c>. The previous naïve <c>foreach</c>
-    /// implementation worked at construction time (when the layer chain
-    /// hadn't yet been re-sized by Fit) but broke after Fit, because Fit
-    /// re-creates the chain with the noise-concatenated input dims —
-    /// running raw <c>foreach</c> through it produces the shape mismatch
-    /// (<c>[1, 256] × [356, 256]</c>) seen on
-    /// <c>TableGANGeneratorTests.Fit_TinyDataset_MarksGeneratorAsFitted</c>.
+    /// Rows of noise <c>[rows, EmbeddingDimension]</c> give one generated row each, as in training
+    /// (<see cref="GeneratorForwardBatched"/>).
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
-    {
-        if (_usingCustomLayers)
-        {
-            // User-supplied architecture: no implicit noise-skip
-            // contract; respect the caller's chain verbatim.
-            var current = input;
-            foreach (var layer in Layers) current = layer.Forward(current);
-            return current;
-        }
-
-        // Default Park et al. 2018 architecture — noise concatenated
-        // into every hidden-layer input. Mirrors GeneratorForward.
-        var inputTensor = input;
-        var h = inputTensor;
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0) h = ConcatTensors(h, inputTensor);
-            h = Layers[i].Forward(h);
-            // Inference: BatchNorm in eval mode, ReLU activation.
-            if (i < _genBNLayers.Count) h = _genBNLayers[i].Forward(h);
-            h = ApplyReLU(h);
-        }
-
-        h = ConcatTensors(h, inputTensor);
-        h = Layers[^1].Forward(h);
-        return h;
-    }
+        // One noise vector is a batch of one row; a supplied chain gets the input as it is.
+        => GeneratorForwardBatched(input.Rank == 1 && !_usingCustomLayers ? Engine.Reshape(input, new[] { 1, input.Length }) : input);
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
@@ -934,8 +877,6 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
 
     #region Activation Functions
 
-    private Tensor<T> ApplyReLU(Tensor<T> input) => SyntheticTensorOps<T>.ReLU(input);
-
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
@@ -950,8 +891,6 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
         => SeededNoiseTensors.StandardNormalVector<T>(size, _random, guard: BoxMullerGuard.Floored);
 
     private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
-
-    private static Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b) => SyntheticTensorOps<T>.Concat1D(a, b);
 
     #endregion
 

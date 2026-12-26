@@ -44,7 +44,8 @@ internal enum ClosureGraphBreakPolicy
 /// <summary>One training step as the fused session sees it: what to train, on what, and how.</summary>
 internal sealed class FusedTrainingStepRequest<T>
 {
-    // A rejected closure's draws belong only to this request's immediate eager retry.
+    // The draws of a refused first step (an unsignable closure, a trace that read a traced value on the host) belong
+    // only to this request's immediate eager retry.
     internal CompiledStepRandom<T>.CaptureScope? RetryDraws { get; set; }
 
     internal IDisposable? BeginEagerRetry()
@@ -326,6 +327,8 @@ internal sealed class FusedTrainingSession<T>
         else CompiledTapeTrainingStep<T>.Invalidate(_owner, _stateKey);
         IsDisabled = stickyDisable;
         IsCommitted = false;
+        _compiledShapes.Clear();
+        _refusedShapes.Clear();
         _persistenceVerified = false;
         _verifiedPlan = null;
         _stepsSincePersistenceCheck = 0;
@@ -347,6 +350,8 @@ internal sealed class FusedTrainingSession<T>
     {
         IsDisabled = disabled;
         IsCommitted = false;
+        _compiledShapes.Clear();
+        _refusedShapes.Clear();
         _persistenceVerified = false;
         _verifiedPlan = null;
         _stepsSincePersistenceCheck = 0;
@@ -606,15 +611,29 @@ internal sealed class FusedTrainingSession<T>
                     ?? new InvalidOperationException("The configured optimizer refused the declared graph break.");
                 return FusedStepOutcome.CommittedFailure;
             }
-            LastStepRanOutsidePlan = true;
-            LastMissReason = request.GraphBreakReason;
-            lossTensor = hybridLoss!;
-            loss = hybridLoss!.Length > 0 ? hybridLoss[0] : NumOps.Zero;
-            InvalidateDerivedWeightCaches();
-            if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> hybridScheduled)
-                hybridScheduled.OnBatchEnd();
-            return FusedStepOutcome.Stepped;
+            return SteppedOutsidePlan(optimizer, request.GraphBreakReason, hybridLoss!, out loss, out lossTensor);
         }
+
+        // A batch shape whose trace was refused trains outside the plan: the plan's optimizer applies its eager gradients.
+        string? shape = request.ClosureObjective is null && !isDistributed
+            ? string.Join(",", request.Input._shape) + "|" + string.Join(",", request.Target._shape)
+            : null;
+        bool RunsOutsidePlan(string? why, out T outsideLoss, out Tensor<T>? outsideLossTensor)
+        {
+            outsideLoss = NumOps.Zero;
+            outsideLossTensor = null;
+            if (!CompiledTapeTrainingStep<T>.TryDeclaredGraphBreak(_owner, _stateKey, request, config,
+                    l2, l2AfterClip, clip, groupPolicy, out var outside) || outside is null) return false;
+            SteppedOutsidePlan(optimizer, why, outside, out outsideLoss, out outsideLossTensor);
+            return true;
+        }
+        if (shape is not null && IsCommitted && _refusedShapes.TryGetValue(shape, out string? refusedBefore))
+        {
+            if (RunsOutsidePlan(refusedBefore, out loss, out lossTensor)) return FusedStepOutcome.Stepped;
+            LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException();
+            return FusedStepOutcome.CommittedFailure;
+        }
+        bool newShape = shape is not null && IsCommitted && !_compiledShapes.Contains(shape);
 
         bool verifyPersistence = !isDistributed && ((!_persistenceVerified && !IsCommitted)
             || ++_stepsSincePersistenceCheck >= PersistenceRecheckInterval);
@@ -719,12 +738,31 @@ internal sealed class FusedTrainingSession<T>
         deferredLoss.Value = null;
         // A step that may be undone keeps its per-step draws and seed counters, so the eager step that then runs the
         // same batch reuses them instead of consuming the generators a second time.
-        // A closure objective's first step may prove unsignable after its trace has drawn, so it keeps them too.
+        // A plan's first step may be refused after its trace has drawn (a closure objective that proves unsignable, a
+        // forward that read a traced value on the host), so it keeps them too.
         bool firstClosureStep = request.ClosureObjective is not null && !IsCommitted;
-        // The trace may update running buffers before the signature check rejects it.
-        var closureState = firstClosureStep ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
-        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstClosureStep)
+        bool firstStep = !IsCommitted && !isDistributed;
+        // The trace may update running buffers before the step is refused; the eager step then counts the batch once.
+        var closureState = firstStep || firstClosureStep || newShape ? Capture(LiveStepState(request, LiveTrainedTensors(request))) : null;
+        var stepDraws = !isDistributed && (trace is not null || snapshot is not null || firstStep || newShape)
             ? CompiledStepRandom<T>.CaptureDraws() : null;
+        // The step may first size lazy layers. The buffers this creates (a batch norm's running statistics) exist from
+        // then on, so the state is captured again before the trace can update them.
+        var layersAfterSizing = request.LayersAfterLazyInitialization;
+        if (firstStep)
+        {
+            layersAfterSizing = () =>
+            {
+                var sized = request.LayersAfterLazyInitialization?.Invoke();
+                using var suspend = TensorArena.Suspend();
+                closureState = Capture(LiveStepState(sized is { Count: > 0 } ? sized : request.Layers, request.StepState,
+                    LiveTrainedTensors(request)));
+                if (AiDotNet.Tensors.Engines.TensorScope.Current is { } scope)
+                    foreach (var (_, saved) in closureState) scope.Keep(saved);
+                return sized ?? request.Layers;
+            };
+        }
+
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
@@ -762,9 +800,9 @@ internal sealed class FusedTrainingSession<T>
                 distributedReplayTolerance: ReplayAgreementTolerance,
                 closureObjective: request.ClosureObjective,
                 mixedPrecision: _mixedPrecision,
-                layersAfterLazyInitialization: request.LayersAfterLazyInitialization,
+                layersAfterLazyInitialization: layersAfterSizing,
                 groupPolicy: groupPolicy);
-            if (!ran && firstClosureStep && stepDraws is not null)
+            if (!ran && (firstStep || newShape) && stepDraws is not null)
             {
                 // Copy before releasing the trace arena. The caller can have an outer arena too.
                 using var suspend = TensorArena.Suspend();
@@ -788,6 +826,19 @@ internal sealed class FusedTrainingSession<T>
             }
 
             LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException();
+            // Only this batch shape's forward reads its values on the host. The plan of the earlier shapes keeps the
+            // optimizer's state and applies the gradients of such steps from now on.
+            if (newShape && shape is not null && _pendingTrace is null && _mixedPrecision is null
+                && CompiledTapeTrainingStep<T>.HostReadRefusal(LastFallbackException) is { } refusal)
+            {
+                _refusedShapes[shape] = refusal.Message;
+                bool stepped;
+                using (request.BeginEagerRetry())
+                    stepped = RunsOutsidePlan(refusal.Message, out loss, out lossTensor);
+                if (stepped) return FusedStepOutcome.Stepped;
+                LastFallbackException = CompiledTapeTrainingStep<T>.GetLastFallbackException() ?? LastFallbackException;
+                return FusedStepOutcome.CommittedFailure;
+            }
             // The first replay after the trace could not run (a closure objective whose next step no guarded plan can
             // replay): the traced step is undone and redone eagerly, as for a disagreeing replay.
             if (IsCommitted && _pendingTrace is not null)
@@ -941,6 +992,12 @@ internal sealed class FusedTrainingSession<T>
         }
 
         IsCommitted = true;
+        if (shape is not null && !_compiledShapes.Contains(shape))
+        {
+            // The step retires its plans at this count and traces their shapes again.
+            if (_compiledShapes.Count >= CompiledTapeTrainingStep<T>.MaxCompiledBatchShapes) _compiledShapes.Clear();
+            _compiledShapes.Add(shape);
+        }
         if (trace is not null)
         {
             // Copied: the plan refills these tensors in place on its next replay.
@@ -966,6 +1023,22 @@ internal sealed class FusedTrainingSession<T>
         AiDotNet.Configuration.TrainingDiagnosticsConfig.RecordFusedOptimizerPath(hit: true, reason: null);
         // The ranks of a distributed step agree on this in SynchronizeUnscaleClipAndStep.
         if (!isDistributed) EagerTrainingLog.RecordGradients(_lossReachesWeights);
+        return FusedStepOutcome.Stepped;
+    }
+
+    // The batch shapes with a compiled plan, and those whose trace was refused, with the reason.
+    private readonly HashSet<string> _compiledShapes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _refusedShapes = new(StringComparer.Ordinal);
+
+    private FusedStepOutcome SteppedOutsidePlan(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer, string? reason, Tensor<T> stepLoss, out T loss, out Tensor<T>? lossTensor)
+    {
+        LastStepRanOutsidePlan = true;
+        LastMissReason = reason;
+        lossTensor = stepLoss;
+        loss = stepLoss.Length > 0 ? stepLoss[0] : NumOps.Zero;
+        InvalidateDerivedWeightCaches();
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> scheduled) scheduled.OnBatchEnd();
         return FusedStepOutcome.Stepped;
     }
 
@@ -1286,7 +1359,7 @@ internal sealed class FusedTrainingSession<T>
     private static Tensor<T>[] LiveStepState(FusedTrainingStepRequest<T> request, Tensor<T>[] trained)
         => LiveStepState(request.Layers, request.StepState, trained);
 
-    private static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
+    internal static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
         Func<IReadOnlyList<Tensor<T>>>? requestState, Tensor<T>[] trained)
     {
         var seen = new HashSet<Tensor<T>>(trained, TensorReferenceComparer<Tensor<T>>.Instance);
@@ -1319,7 +1392,7 @@ internal sealed class FusedTrainingSession<T>
         return new StepSnapshot { Weights = Capture(trained), State = Capture(LiveStepState(request, trained)) };
     }
 
-    private static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
+    internal static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
     {
         var saved = TensorCheckpoint<T>.Capture(live);
         return live.Select((tensor, i) => (tensor, saved[i])).ToArray();
@@ -1377,7 +1450,7 @@ internal sealed class FusedTrainingSession<T>
         return () => TapeTrainingStepper<T>.EagerStep(redo);
     }
 
-    private static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
+    internal static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
         => TensorCheckpoint<T>.Restore(snapshot.Select(p => p.Live).ToArray(), snapshot.Select(p => p.Saved).ToArray());
 
     // The tensors the request trains, by the walk the plan's own collection and the eager step use

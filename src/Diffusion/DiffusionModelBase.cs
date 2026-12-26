@@ -128,6 +128,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                _declaredState.DeclareConstruction(this);
             }
             return _declaredState;
         }
@@ -699,7 +700,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         RegisterComponents();
     }
 
-    protected virtual void OnParametersRestored()
+    protected virtual void OnParametersRestored() => ForgetWhatOldWeightsComputed();
+
+    /// <summary>Drops results kept from the weights this model had before they were replaced, such as encoded prompts.</summary>
+    private protected virtual void ForgetWhatOldWeightsComputed()
     {
     }
 
@@ -2088,14 +2092,20 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
         return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke()
-            ?? DefaultWeightDecay switch
-            {
-                > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
-                0 => CreateAdamOptimizer(),
-                _ => throw new InvalidOperationException(
-                    $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
-            };
+            ?? CreateDefaultTrainingOptimizer();
     }
+
+    /// <summary>The optimizer of a model whose options name none.</summary>
+    /// <remarks>A model whose paper trains with another optimizer overrides this rather than setting the factory in its
+    /// default options: a file cannot hold a factory, so such a model could not be loaded from its file alone.</remarks>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultTrainingOptimizer()
+        => DefaultWeightDecay switch
+        {
+            > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
+            0 => CreateAdamOptimizer(),
+            _ => throw new InvalidOperationException(
+                $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
+        };
 
     /// <summary>The weight decay of the default optimizer; anything above 0 makes it AdamW.</summary>
     private protected virtual double DefaultWeightDecay => 0.0;
@@ -2318,17 +2328,31 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         SaveState(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
 
     private void ReadSerializedPayload(Stream payload)
     {
-        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
-        // where the trailer begins -- what the array form did by copying the payload without its trailer.
-        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
-        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
-        LoadState(window);
+        var undo = new List<Action>();
+        int? ownSeed = UsedSeed;
+        try
+        {
+            // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+            // where the trailer begins -- what the array form did by copying the payload without its trailer.
+            long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+            using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
+            LoadState(window);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add)) OnNestedWeightsLoaded();
+        }
+        catch
+        {
+            // A refused file leaves the model its own seed.
+            UsedSeed = ownSeed;
+            for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
+            throw;
+        }
     }
 
     // The file header uses an empty shape when the dimensions are unavailable. A

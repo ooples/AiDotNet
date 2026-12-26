@@ -219,6 +219,7 @@ public abstract partial class ModelBase<T, TInput, TOutput> : IRecordsUsedSeed, 
         {
             if (!_stateRegistered)
             {
+                if (_stateRegistry is null) throw Helpers.ModelTypeRegistry.NotConstructed(GetType());
                 _stateRegistered = true;
                 RegisterLayoutState(_stateRegistry);
                 RegisterGeneratedState(_stateRegistry);
