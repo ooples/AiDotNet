@@ -11,6 +11,7 @@ using AiDotNet.Configuration;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Inference;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -76,14 +77,8 @@ internal static class ModelLifecycleGate
             return single;
         }
 
-        // Without a seed every fit draws a new one, so two models trained again differ whatever was loaded.
-        static void FixSeed(IFullModel<T, Matrix<T>, TOutput> model)
-        {
-            if (model is IConfigurableModel<T> configurable && configurable.GetOptions() is { Seed: null } options) options.Seed = 1;
-        }
-
         Func<int, Matrix<T>>? singleRow = rowsAreIndependent ? Row : null;
-        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow, FixSeed);
+        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow, checkSeed: true);
     }
 
     /// <summary>Checks a network through AiModelBuilder and AiModelResult, trained with its own optimizer for a few passes.</summary>
@@ -111,7 +106,7 @@ internal static class ModelLifecycleGate
 
     private static async Task CheckThroughBuilderAsync<T, TInput, TOutput>(Type fixture, string testMethod, string prefix,
         Func<IFullModel<T, TInput, TOutput>> create, IDataLoader<T> loader, TInput probe, int rows, Func<int, TInput>? singleRow,
-        Action<IFullModel<T, TInput, TOutput>>? beforeTraining = null)
+        Action<IFullModel<T, TInput, TOutput>>? beforeTraining = null, bool checkSeed = false)
     {
         using var first = create();
         var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
@@ -167,6 +162,28 @@ internal static class ModelLifecycleGate
             using var copy = model.DeepCopy();
             return Difference<T>(original, Values<T, TOutput>(copy.Predict(probe)), 0);
         });
+        const int seed = 20;
+        static ModelOptions? OptionsOf(IFullModel<T, TInput, TOutput>? model) => (model as IConfigurableModel<T>)?.GetOptions();
+        if (checkSeed && OptionsOf(trained.Model) is { } original)
+        {
+            run.Attempt("Seed", () => run.InSavedFile(path =>
+            {
+                if (trained.Model is not { } model) return "the result holds no model";
+                int? configured = original.Seed;
+                try
+                {
+                    original.Seed = seed;
+                    trained.SaveModel(path);
+                    using var copy = model.DeepCopy();
+                    int? copied = OptionsOf(copy)?.Seed;
+                    int? loaded = OptionsOf(AiModelResult<T, TInput, TOutput>.LoadModel(path, _ => create()).Model)?.Seed;
+                    return copied == seed && loaded == seed ? null
+                        : $"the seed {seed} is {copied?.ToString() ?? "gone"} in a copy and {loaded?.ToString() ?? "gone"} in a loaded model";
+                }
+                finally { original.Seed = configured; }
+            }));
+        }
+
         await run.AttemptAsync("TrainAfterLoad", async () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
@@ -174,6 +191,9 @@ internal static class ModelLifecycleGate
             async Task<double[]> TrainAgain(IFullModel<T, TInput, TOutput> start)
             {
                 beforeTraining?.Invoke(start);
+                // Without a seed every fit draws a new one, so two models trained again differ whatever was loaded.
+                // Whether a configured seed survives is the step above.
+                if (checkSeed && OptionsOf(start) is { Seed: null } unseeded) unseeded.Seed = seed;
                 var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
                 return Values<T, TOutput>(again.Predict(probe));
             }
