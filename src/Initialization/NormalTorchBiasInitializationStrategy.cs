@@ -13,6 +13,10 @@ internal sealed class NormalTorchBiasInitializationStrategy<T> : InitializationS
 
     public NormalTorchBiasInitializationStrategy(double standardDeviation) => _standardDeviation = standardDeviation;
 
+    /// <summary>The deviation of the weights. A saved layer rebuilds its strategy from the public properties named like the
+    /// constructor's parameters.</summary>
+    public double StandardDeviation => _standardDeviation;
+
     /// <inheritdoc/>
     public override bool IsLazy => false;
 

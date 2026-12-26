@@ -1,9 +1,11 @@
 using System;
 using System.Linq;
 using AiDotNet.Finance.Forecasting.Neural;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Serialization;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -77,6 +79,31 @@ public class TCNReferenceTests
         model.Train(Window(), Target());
         using var empty = Model();
         ForecasterReferenceFixture.AssertSavesAndClones(model, empty, Window());
+    }
+
+    // A saved layer names the strategy of its starting weights, which a load builds again with its own settings.
+    [Fact]
+    [Trait("category", "unit")]
+    public void TheStartingWeightsOfASavedLayerAreBuiltAgain()
+    {
+        foreach (var strategy in new IInitializationStrategy<double>[]
+        {
+            new NormalTorchBiasInitializationStrategy<double>(0.03), new TruncatedNormalInitializationStrategy<double>(0.03, 0.5),
+            new ConstantInitializationStrategy<double>(0.3), new TorchDefaultInitializationStrategy<double>(),
+            new GlorotUniformInitializationStrategy<double>(), new HeInitializationStrategy<double>(),
+            new LeCunInitializationStrategy<double>(), new NormalInitializationStrategy<double>(),
+            new UniformInitializationStrategy<double>(), new OrthogonalInitializationStrategy<double>(),
+            new NormalizedColumnsInitializationStrategy<double>(), new XavierTorchBiasInitializationStrategy<double>(),
+            new OctaveBandpassInitializationStrategy<double>(), new EagerInitializationStrategy<double>(),
+            new LazyInitializationStrategy<double>(), new ZeroInitializationStrategy<double>(),
+        })
+        {
+            var saved = new System.Collections.Generic.Dictionary<string, object> { ["strategy"] = LayerStateBag.FormatType(strategy) };
+            var loaded = new LayerStateBag(saved, "Conv1DLayer").Component<IInitializationStrategy<double>>("strategy");
+
+            Assert.IsType(strategy.GetType(), loaded);
+            foreach (var setting in strategy.GetType().GetProperties()) Assert.Equal(setting.GetValue(strategy), setting.GetValue(loaded));
+        }
     }
 
     [Fact]
