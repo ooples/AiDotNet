@@ -111,7 +111,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         options ??= DefaultOptionsFor<NeuralVaROptions<T>>(architecture);
         _options = options;
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         options.Validate();
 
         _lossFunction = ResolveTrainingLoss(_options, lossFunction);
@@ -142,7 +141,6 @@ public partial class NeuralVaR<T> : RiskModelBase<T>
         options ??= DefaultOptionsFor<NeuralVaROptions<T>>(architecture);
         _options = options;
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         options.Validate();
 
         _lossFunction = LossFunction;

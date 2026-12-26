@@ -185,4 +185,19 @@ public sealed class RiskModelsReferenceTests
         var options = new TabTransformerOptions<double>();
         Assert.Equal((32, 32, 6, 8), (options.EmbeddingDimension, options.HiddenDimension, options.NumLayers, options.NumHeads));
     }
+
+    // The width and the outputs come from the file: a model saved with the earlier default width of 128 opens in a new one.
+    [Fact]
+    public void TabTransformer_TakesItsSizesFromTheFile()
+    {
+        var input = new Tensor<double>(new[] { 2, 4 }, new Vector<double>(new[] { 0.1, -0.4, 0.7, 0.2, -0.3, 0.5, 0.9, -0.8 }));
+        using var saved = new TabTransformer<double>(Architecture(4, 2),
+            new TabTransformerOptions<double> { NumFeatures = 4, HiddenDimension = 128 });
+        double[] expected = saved.Predict(input).ToArray();
+        using var loaded = new TabTransformer<double>(Architecture(4, 1), new TabTransformerOptions<double> { NumFeatures = 4 });
+        loaded.Deserialize(saved.Serialize());
+        double[] actual = loaded.Predict(input).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 12);
+    }
 }

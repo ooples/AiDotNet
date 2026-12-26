@@ -108,6 +108,10 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private readonly Tensor<T>? _temperature;
 
+    // Set while a file is read: whether it predates the learned logarithm of plain trading options.
+    [AiDotNet.Attributes.Scratch]
+    private bool _savedTemperatureIsAlpha;
+
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _actorOptimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic1Optimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic2Optimizer;
@@ -306,16 +310,24 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        // Older files of an agent with plain trading options hold the temperature itself; this version learns its logarithm.
-        state.DeclareLayoutVersion("FinancialSACAgent.$temperature", 1, saved =>
-        {
-            if (saved != 0 || _temperature is null || TradingOptions is FinancialSACAgentOptions<T>) return;
-            double alpha = NumOps.ToDouble(_temperature[0]);
-            if (!(alpha > 0))
-                throw new InvalidDataException(
-                    $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
-            _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
-        });
+        state.DeclareLayoutVersion("FinancialSACAgent.$temperature", 1, saved => _savedTemperatureIsAlpha = saved == 0);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Older files of an agent with plain trading options hold the temperature itself; this version learns its logarithm.
+    /// An agent reads its declared state before its parameters, so the value is converted here.
+    /// </remarks>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (!RestoringSavedState || !_savedTemperatureIsAlpha || _temperature is null
+            || TradingOptions is FinancialSACAgentOptions<T>) return;
+        double alpha = NumOps.ToDouble(_temperature[0]);
+        if (!(alpha > 0))
+            throw new InvalidDataException(
+                $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
+        _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
     }
 
     #endregion

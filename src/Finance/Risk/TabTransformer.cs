@@ -130,7 +130,6 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
@@ -178,7 +177,6 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
