@@ -262,7 +262,7 @@ function Get-ListPoint([string] $Model, $Inventory) {
         foreach ($file in $listLines.Keys) {
             $count = 0
             foreach ($line in $candidates) { if ($line.File -ceq $file -and $line.Text -cmatch $pattern) { $count++ } }
-            if ($count -gt 0) { $found.Add("$([IO.Path]::GetFileName($file)): $count for $($type.Split('.')[-1])") }
+            if ($count -gt 0) { $found.Add("${file}: $count for $($type.Split('.')[-1])") }
         }
     }
     return New-Point $found.ToArray()
@@ -473,7 +473,7 @@ try {
     if ($BaseCommit) {
         $baseFiles = @(& git -C $Repository ls-tree -r --name-only $BaseCommit -- src tests)
         if ($LASTEXITCODE -ne 0) { throw "git ls-tree exited $LASTEXITCODE" }
-        $newLists = @($listLines.Keys | Where-Object { $_ -cnotin $baseFiles } | ForEach-Object { [IO.Path]::GetFileName($_) + ':' })
+        $newLists = @($listLines.Keys | Where-Object { $_ -cnotin $baseFiles } | ForEach-Object { $_ + ':' })
         $names = @(& git -C $Repository ls-tree --name-only $BaseCommit -- "$recordFolder/")
         if ($LASTEXITCODE -ne 0) { throw "git ls-tree exited $LASTEXITCODE" }
         foreach ($name in ($names | Where-Object { $_.EndsWith('.json', [StringComparison]::Ordinal) })) {
@@ -505,7 +505,7 @@ try {
         }
         if ($before.ContainsKey($model)) {
             foreach ($point in ($points | Where-Object { $_ -cne 'speed' })) {
-                if ($point -ceq 'lists' -and $newLists.Count -gt 0 -and
+                if ($point -ceq 'lists' -and $newLists.Count -gt 0 -and -not $record.points.lists.proven -and
                     @($record.points.lists.missing | Where-Object { "$_".Split(' ')[0] -cnotin $newLists }).Count -eq 0) { continue }
                 if ($before[$model].points.$point.proven -and -not (Test-Settled $record.points[$point])) {
                     $problems.Add("${model}: '$point' was proven and no longer is: $($record.points[$point].missing -join '; ')")

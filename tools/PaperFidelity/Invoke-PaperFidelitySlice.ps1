@@ -85,6 +85,7 @@ $env:AIDOTNET_LIFECYCLE_DIRECTORY = Join-Path ([IO.Path]::GetTempPath()) "lifecy
 
 $rows = [Collections.Generic.List[object]]::new()
 $failed = 0
+$matched = 0
 for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     $chunk = @($classes[$i..([Math]::Min($i + $ChunkSize, $classes.Count) - 1)])
     $label = 'chunk{0:d3}' -f ($rows.Count + 1)
@@ -117,6 +118,7 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
             $counters = ([xml](Get-Content -Raw $trx)).TestRun.ResultSummary.Counters
             if ($counters) { $total = [int]$counters.total }
         }
+        $matched += $total
         if ($total -eq 0 -and $Tests.Count -eq 0) {
             Write-Host "::error::$label matched no paper-fidelity test (filter: $filter)"
             $exit = 3
@@ -156,6 +158,12 @@ for ($i = 0; $i -lt $classes.Count; $i += $ChunkSize) {
     if ($exit -ne 0) { $failed++ }
     $rows.Add([pscustomobject]@{ chunk = $label; classes = $chunk; exit = $described; seconds = $seconds })
     Write-Host "$label -> exit $described in ${seconds}s"
+}
+
+# With -Tests a chunk may hold none of the named tests, but a slice without any has a misspelled or renamed name.
+if ($Tests.Count -gt 0 -and $classes.Count -gt 0 -and $matched -eq 0 -and $failed -eq 0) {
+    Write-Host "::error::slice $Slice matched none of the tests $($Tests -join ', ')"
+    $failed++
 }
 
 $wall = [int]((Get-Date) - $sliceStarted).TotalSeconds

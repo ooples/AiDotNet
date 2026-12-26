@@ -179,6 +179,14 @@ public partial class Zonos<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>The optimizer reads the options when it is built, so restored options rebuild it.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _optimizer = null;
+    }
+
+    /// <inheritdoc />
     /// <remarks>Training updates the backbone, the code tables, the heads and the conditioners; DAC and the speaker model are
     /// frozen, and the Fourier frequencies are fixed buffers.</remarks>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)

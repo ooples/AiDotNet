@@ -275,6 +275,7 @@ internal static class ModelLifecycleGate
 
     private static string? Difference<T>(double[] expected, double[] actual, double tolerance)
     {
+        if (expected.Length == 0 || actual.Length == 0) return NoAnswers;
         if (expected.Length != actual.Length) return $"{AnswersDiffer}{expected.Length} answers against {actual.Length}";
         int count = 0, worst = 0;
         double largest = 0;

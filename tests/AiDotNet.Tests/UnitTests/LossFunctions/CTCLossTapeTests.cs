@@ -74,6 +74,11 @@ public class CTCLossTapeTests
 
         Assert.Throws<ArgumentException>(() => Score(both, 2, new Tensor<double>(new double[] { 1, 2, 3 }, new[] { 1, 3 })));
         Assert.Throws<ArgumentException>(() => Score(both, 2, new Tensor<double>(new double[] { 1, 0 }, new[] { 2, 1 })));
+        // No int holds these; converted, they read as padding or as any class.
+        foreach (double label in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity, 1e12 })
+            Assert.Throws<ArgumentException>(() => Score(both, 2, new Tensor<double>(new[] { 1, label }, new[] { 2, 1 })));
+        var farBelowZero = Score(both, 2, new Tensor<double>(new double[] { 1, 2, 3, 2, -1e12, -1 }, new[] { 2, 3 }));
+        Assert.Equal(rows.Loss, farBelowZero.Loss);
     }
 
     [Fact]

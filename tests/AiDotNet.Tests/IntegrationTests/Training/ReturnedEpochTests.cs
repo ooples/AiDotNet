@@ -277,8 +277,8 @@ public sealed class ReturnedEpochTests
     }
 
     // Counts its calls and calls every epoch worse, or better, than the one before.
-    private sealed class OrderedCalculator(bool improves)
-        : AiDotNet.FitnessCalculators.FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    private sealed class OrderedCalculator(bool improves, DataSetType split = DataSetType.Validation)
+        : AiDotNet.FitnessCalculators.FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true, split)
     {
         public List<int> ScoredRows { get; } = new();
 
@@ -321,6 +321,22 @@ public sealed class ReturnedEpochTests
         Assert.Equal(System.Linq.Enumerable.Repeat(Rows, Epochs), calculator.ScoredRows);
         Assert.Equal(Epochs, scores.Count);
         Assert.Empty(result.TrainingNotices);
+    }
+
+    /// <summary>A calculator for another split was given the validation rows, as if they were the ones it asked for.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(DataSetType.Training)]
+    [InlineData(DataSetType.Testing)]
+    public async Task StreamingTraining_DoesNotScoreValidationRowsForACalculatorOfAnotherSplit(DataSetType split)
+    {
+        var calculator = new OrderedCalculator(improves: false, split);
+        IAiModelBuilder<float, Tensor<float>, Tensor<float>> builder = new Builder().ConfigureModel(new PlainNetwork(Optimizer(Epochs)));
+
+        var result = await Build(builder.ConfigureFitnessCalculator(calculator), streaming: true);
+
+        Assert.Empty(calculator.ScoredRows);
+        Assert.Contains(result.TrainingNotices, notice => notice.Contains("OrderedCalculator was not used")
+            && notice.Contains(split.ToString().ToLowerInvariant()));
     }
 
     [Theory(Timeout = 120000)]

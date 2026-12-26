@@ -252,11 +252,15 @@ public class CTCLoss<T> : LossFunctionBase<T>, ISequenceLossFunction<T>
             throw new ArgumentException($"The CTC targets have {rows.Shape[0]} rows for {batchSize} sequences.", nameof(rows));
 
         int width = rows.Shape[1];
-        int[] ids = rows.Contiguous().Cast<double>().ToArray().Select(id => (int)Math.Round(id, MidpointRounding.ToEven)).ToArray();
-        foreach (int id in ids)
+        double[] labels = rows.Contiguous().Cast<double>().ToArray();
+        var ids = new int[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
         {
-            if (id == _blankIndex || id >= _numClasses)
-                throw new ArgumentException($"CTC label {id} is the blank or outside the {_numClasses} classes.", nameof(rows));
+            // Checked before the conversion, which gives any number for a value no int can hold.
+            double id = Math.Round(labels[i], MidpointRounding.ToEven);
+            if (double.IsNaN(id) || double.IsInfinity(id) || id == _blankIndex || id >= _numClasses)
+                throw new ArgumentException($"CTC label {labels[i]} is the blank or outside the {_numClasses} classes.", nameof(rows));
+            ids[i] = id < 0 ? -1 : (int)id;
         }
 
         var targets = Enumerable.Range(0, batchSize)

@@ -128,6 +128,7 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
     {
         if (target.AncestorsAndSelf().OfType<PropertyDeclarationSyntax>().FirstOrDefault() is not { } property) return false;
         return property.Identifier.ValueText.StartsWith("Test", StringComparison.Ordinal)
+                && property.Parent is ClassDeclarationSyntax { Identifier.ValueText: "LayerPropertyAttribute" }
             || property.AttributeLists.SelectMany(list => list.Attributes).Any(attribute =>
                 attribute.Name.ToString().Split('.').Last() is "PaperDefault" or "PaperDefaultAttribute"
                 && attribute.ArgumentList is { } arguments
@@ -172,11 +173,12 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
                 return field.Declaration.Variables.Any(v => v.Initializer is { } value && IsSettingValue(value.Value));
             case PropertyDeclarationSyntax property:
                 return property.Initializer is { } initializer && IsSettingValue(initializer.Value)
-                    || property.ExpressionBody is { } body && body.Expression is LiteralExpressionSyntax;
+                    || property.ExpressionBody is { } body && IsSettingValue(body.Expression);
             case ParameterSyntax parameter:
                 return parameter.Default is { } fallback && IsSettingValue(fallback.Value);
             case ConstructorDeclarationSyntax constructor:
-                return constructor.ParameterList.Parameters.Any(p => p.Default is { } value && IsNumber(value.Value));
+                return constructor.ParameterList.Parameters.Any(p => p.Default is { } value && IsNumber(value.Value))
+                    || BuildsSettings(constructor);
             case MethodDeclarationSyntax method:
                 return method.Identifier.ValueText.IndexOf("Default", StringComparison.Ordinal) >= 0
                         && BuildsSettings(method)

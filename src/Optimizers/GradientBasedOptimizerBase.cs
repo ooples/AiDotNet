@@ -2706,7 +2706,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
                 using var trial = Training.EagerTrainingLog.Trial();
-                var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
+                Vector<T> newGradient;
+                // A step that is only tried trains on no batch, so its loss is not one of the epoch's.
+                _triesStep = true;
+                try { newGradient = CalculateGradient(newSolution, xTrain, yTrain); }
+                finally { _triesStep = false; }
                 var newSlope = newGradient.DotProduct(direction);
 
                 if (SatisfiesCurvature(newSlope, initialSlope, c2))
