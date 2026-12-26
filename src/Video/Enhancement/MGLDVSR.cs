@@ -172,6 +172,11 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _lpips is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _lpips?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -540,7 +545,10 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunVideo(PreprocessFrames(input), InferenceRandom());
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunVideo(PreprocessFrames(input), InferenceRandom());
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> PaperAdamW()
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -735,7 +743,7 @@ public partial class MGLDVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjectiv
     private Tensor<T> ReconstructionLoss(Tensor<T> reconstruction, Tensor<T> truth)
     {
         var loss = Mean(Engine.TensorAbs(Engine.TensorSubtract(truth, reconstruction)));
-        if (_lpips is not null)
+        if (_lpips is not null && UsesPerceptualTerm("LPIPS", _options.PerceptualWeight))
             loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(_lpips.Loss(Engine, Layers, reconstruction, truth), NumOps.FromDouble(_options.PerceptualWeight)));
         return Engine.TensorMultiplyScalar(loss, NumOps.FromDouble(1.0 / truth.Shape[0]));
     }
