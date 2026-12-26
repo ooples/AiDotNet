@@ -848,14 +848,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
-    public virtual double MaxGradNormValue => ResolveClippingNorm(NumOps.ToDouble(MaxGradNorm));
+    public virtual double MaxGradNormValue => ResolveClippingNorm(OwnMaxGradNorm);
+
+    /// <summary>The model's own norm, before the optimizer or an override replaces it.</summary>
+    private protected virtual double OwnMaxGradNorm => NumOps.ToDouble(MaxGradNorm);
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)
         => ScopedMaxGradNormOverrideValue ?? (LeavesDefaultClippingToOptimizer && own == DefaultMaxGradNorm && !OptionsAssignMaxGradNorm ? 0.0 : own);
 
     // A norm of exactly the default that someone chose is not the default: it must not give way to the optimizer's.
-    private bool OptionsAssignMaxGradNorm => GetOptions() is NeuralNetworkOptions { MaxGradNormWasSet: true };
+    private protected bool OptionsAssignMaxGradNorm => GetOptions() is NeuralNetworkOptions { MaxGradNormWasSet: true };
 
     /// <summary>The norm a network clips at when its model sets none.</summary>
     internal const double DefaultMaxGradNorm = 1.0;
@@ -5832,7 +5835,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <remarks>Some papers clip parts of a model independently — Grad-TTS clips its encoder's and its decoder's
     /// gradients to norm 1 each. Each group's norm is computed over that group alone and only its gradients are scaled.</remarks>
     protected virtual IReadOnlyList<IReadOnlyList<Tensor<T>>>? GradientClippingGroups(IReadOnlyList<Tensor<T>> trainableParameters)
-        => null;
+        => ClipsEachParameterSeparately
+            ? trainableParameters.Select(parameter => (IReadOnlyList<Tensor<T>>)new[] { parameter }).ToArray()
+            : null;
+
+    /// <summary>
+    /// Whether every parameter's gradient is clipped to the step's norm on its own, like TensorFlow's
+    /// <c>clip_by_norm</c> on each gradient. The optimizer still decides the norm.
+    /// </summary>
+    internal bool ClipsEachParameterSeparately { get; set; }
+
+    private bool HasGradientClippingGroups() => ClipsEachParameterSeparately || HasCustomGradientClippingGroups();
 
     /// <summary>
     /// A bound applied to every gradient component after the norm clip in a custom-objective training step, or 0 for
@@ -8155,7 +8168,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     /// <inheritdoc />
-    public virtual Tensor<T> Predict(Tensor<T> input) => PredictFunnel(input, differentiable: false);
+    public virtual Tensor<T> Predict(Tensor<T> input)
+    {
+        if (PredictionBatchRows(input) is not int rows) return PredictFunnel(input, differentiable: false);
+        // Also for an override of PredictInBatches that calls Predict, which would split the same input again.
+        using var chosen = new ChosenBatchSize(this);
+        return PredictInBatches(input, rows);
+    }
 
     /// <summary>
     /// Runs the same inference forward as <see cref="Predict(Tensor{T})"/> (evaluation mode: dropout off, batch
@@ -8655,6 +8674,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (batchSize < 1) batchSize = 1;
+        using var chosen = new ChosenBatchSize(this);
 
         // A rank-0 / unbatched-leading tensor has no meaningful axis-0
         // chunking semantics — fall through to plain Predict and let the
@@ -8678,7 +8698,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         int n = input.Shape[0];
         int nChunks = (n + batchSize - 1) / batchSize;
-        var perChunkOutputs = new Tensor<T>[nChunks];
 
         // Per-chunk forwards route through plain Predict (which uses
         // PredictEager by default). Two attempts to engage the compile
@@ -8707,16 +8726,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // and are taken out for the call, so a nested call allocates its own.
         bool reuseChunkBuffers = ReleasesPredictResults && input.IsContiguous && !input.HasPendingGpuData
             && Engine is not DirectGpuTensorEngine;
-        if (!reuseChunkBuffers)
-        {
-            for (int chunkIdx = 0; chunkIdx < nChunks; chunkIdx++)
-            {
-                int start = chunkIdx * batchSize;
-                int end = Math.Min(start + batchSize, n);
-                perChunkOutputs[chunkIdx] = Predict(SliceAlongAxis0(input, start, end));
-            }
-            return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
-        }
+        if (!reuseChunkBuffers) return PredictBatches(input, batchSize, Predict);
 
         var fullBuffer = t_predictChunkBuffer; t_predictChunkBuffer = null;
         var tailBuffer = t_predictTailBuffer; t_predictTailBuffer = null;
@@ -8737,14 +8747,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     if (output.Rank == 0 || output.Shape[0] != end - start || !output.IsContiguous
                         || output.HasPendingGpuData)
                     {
-                        // An output not laid out one row per sample: collect the chunks and concatenate them.
-                        perChunkOutputs[chunkIdx] = output.Clone();
-                        for (int rest = chunkIdx + 1; rest < nChunks; rest++)
-                        {
-                            int restStart = rest * batchSize;
-                            perChunkOutputs[rest] = Predict(SliceAlongAxis0(input, restStart, Math.Min(restStart + batchSize, n)));
-                        }
-                        return Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
+                        // An output not laid out one row per sample (the first one): collect the chunks and concatenate them.
+                        return PredictBatches(input, batchSize, Predict, first: output.Clone());
                     }
                     var resultShape = output.Shape.ToArray();
                     resultShape[0] = n;
@@ -8764,7 +8768,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                         .CopyTo(result.AsWritableSpanUnmarked().Slice(start * resultRowSize, (end - start) * resultRowSize));
                 }
             }
-            return result ?? Tensor<T>.Concatenate(perChunkOutputs, axis: 0);
+            return result ?? throw new InvalidOperationException("PredictInBatches: the input has no rows.");
         }
         finally
         {
@@ -8806,6 +8810,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (consume is null) throw new ArgumentNullException(nameof(consume));
         if (batchSize < 1) batchSize = 1;
+        using var chosen = new ChosenBatchSize(this);
 
         int expectedUnbatchedRank = GetExpectedUnbatchedInputRank();
         bool appearsUnbatched = IsOneSample(input)
@@ -8884,6 +8889,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             RunWithOptimizerStepHooks(() => TrainRankInvariantStep(microBatches, ResolveAccumulatedOptimizer(learningRate, optimizer)));
         else
             RunWithOptimizerStepHooks(() => TrainWithTapeAccumulatedCore(microBatches, learningRate, optimizer, normalizeAndPrepareInputs: true));
+        foreach (var (batchInput, _) in microBatches) NoteTrainedBatch(batchInput);
     }
 
     private struct AccumulationStepState
@@ -9282,7 +9288,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         double maxGradNorm = StepMaxGradNorm(optimizer);
         double accumGroupClipNorm = EffectiveGlobalGradNormClip(optimizer, maxGradNorm);
         IReadOnlyList<IReadOnlyList<Tensor<T>>>? accumClipGroups =
-            accumGroupClipNorm > 0.0 && gradients.Count > 0 && HasCustomGradientClippingGroups()
+            accumGroupClipNorm > 0.0 && gradients.Count > 0 && HasGradientClippingGroups()
                 ? GradientClippingGroups(parameters)
                 : null;
         Action<Dictionary<Tensor<T>, Tensor<T>>>? accumModelClip = null;
@@ -11726,8 +11732,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// True when this model's <see cref="Predict(Tensor{T})"/> is the base funnel and its <see cref="PredictCore"/>
     /// is the one <paramref name="type"/> declares: a type whose <see cref="PredictCore"/> runs the layer chain uses
     /// this to keep <see cref="InferenceForwardIsLayerChain"/> false for a subclass that overrides it again.
-    /// The base <see cref="PredictCore"/> runs <see cref="PredictEager"/>, so for the base type an override of
-    /// <see cref="PredictEager"/> also makes the forward something other than the layer chain.
+    /// <see cref="PredictCore"/> may run <see cref="PredictEager"/>, so an override of that below
+    /// <paramref name="type"/> also makes the forward something other than the one the type knows.
     /// </summary>
     private protected bool InferenceForwardDeclaredBy(Type type)
     {
@@ -11743,7 +11749,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ?? typeof(object);
         }
         return _predictDeclarer == typeof(NeuralNetworkBase<T>) && _predictCoreDeclarer == type
-            && (type != typeof(NeuralNetworkBase<T>) || _predictEagerDeclarer == typeof(NeuralNetworkBase<T>));
+            && _predictEagerDeclarer is { } eager && !eager.IsSubclassOf(type);
     }
 
     /// <summary>
@@ -18940,6 +18946,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         try
         {
             TrainWithTapeCore(input, expected, optimizer);
+            NoteTrainedBatch(input);
         }
         finally
         {
@@ -19838,7 +19845,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             double maxGradNorm = StepMaxGradNorm(opt);
             double groupClipNorm = EffectiveGlobalGradNormClip(opt, maxGradNorm);
             IReadOnlyList<IReadOnlyList<Tensor<T>>>? clipGroups =
-                groupClipNorm > 0.0 && HasCustomGradientClippingGroups()
+                groupClipNorm > 0.0 && HasGradientClippingGroups()
                     ? GradientClippingGroups(stepParameters)
                     : null;
             Action<Dictionary<Tensor<T>, Tensor<T>>>? eagerModelClip = null;
@@ -21279,7 +21286,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return EmitFusedMissAndFallback("a layer declares its own learning rate");
         }
         if (EffectiveGlobalGradNormClip(resolvedOptimizer, EffectiveMaxGradNormValue) > 0.0
-            && HasCustomGradientClippingGroups()
+            && HasGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is { Count: > 1 })
             return EmitFusedMissAndFallback("model declares multiple gradient clipping groups");
         // PR #319 fused-optimizer double-kernel support — paired with the
@@ -22098,7 +22105,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return RefuseUnsupportedDeclaredBreak("The declared closure step clips model gradients by value.");
         // Group boundaries matter only when the model actually clips by norm. An override may select a GAN's
         // active parameter group even when its paper disables clipping; refusing it then prevents any fused attempt.
-        if (EffectiveMaxGradNormValue > 0.0 && HasCustomGradientClippingGroups()
+        if (EffectiveMaxGradNormValue > 0.0 && HasGradientClippingGroups()
             && GradientClippingGroups(CollectModelTrainableTensors()) is not null)
             return RefuseUnsupportedDeclaredBreak("The declared closure step uses custom gradient clipping groups.");
         // Settled here, before anything runs, so a step that will decline costs the objective nothing extra (no
@@ -25131,6 +25138,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         rebuild?.Finish(true);
+        MarkWeightsInUse();
         OnDeserialized();
     }
 
@@ -25668,7 +25676,29 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // resident GPU buffers must never survive a bulk restore.
         InvalidateWeightCachesAfterSuccessfulWeightUpdate();
         // A load that can still be rolled back drops the old weights' training state once it has succeeded.
-        if (rollback is null) OnDeserialized();
+        if (rollback is null)
+        {
+            MarkWeightsInUse();
+            OnDeserialized();
+        }
+    }
+
+    /// <summary>Tells the network that its weight tensors were written from outside, so nothing derived from them is reused.</summary>
+    internal void WeightsWrittenInPlace() => InvalidateWeightCachesAfterSuccessfulWeightUpdate();
+
+    // The layers hold weights someone gave them, so none may draw them again for another input width.
+    private void MarkWeightsInUse()
+    {
+        foreach (var layer in _layers) Mark(layer);
+        foreach (var layer in GetExtraTrainableLayers())
+            if (layer is not null) Mark(layer);
+
+        static void Mark(ILayer<T> layer)
+        {
+            if (layer is not Layers.LayerBase<T> known) return;
+            known.WeightsInUse = true;
+            foreach (var inner in known.GetSubLayers()) Mark(inner);
+        }
     }
 
     /// <summary>
@@ -26638,7 +26668,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         if (copy is NeuralNetworkBase<T> maskedCopy)
+        {
             GiveCopyItsOwnMaskedOptimizers(maskedCopy);
+            maskedCopy.ClipsEachParameterSeparately = ClipsEachParameterSeparately;
+        }
 
         return copy;
     }
@@ -28057,6 +28090,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
 
         dstBase.RandomSeed = srcBase.RandomSeed;
+        // A copy of a model that was never used may still size itself on its first input, as the model itself may.
+        dstBase.WeightsInUse = srcBase.WeightsInUse;
 
         var srcSubs = srcBase.GetSubLayers();
         var dstSubs = dstBase.GetSubLayers();
@@ -28972,6 +29007,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // collected-parameter cache + CompiledTapeTrainingStep's compiled
         // plans). Without invalidating the tape side, the next training step
         // would replay against parameters that no longer exist.
+        MarkWeightsInUse();
         InvalidateCachesAfterParameterWrite();
     }
 
