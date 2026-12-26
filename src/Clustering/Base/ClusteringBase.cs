@@ -252,6 +252,26 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     /// </summary>
     protected Random? Random { get; set; }
 
+    // The seed the random streams started from: a file keeps the streams, and with them this seed's place in the options
+    private int? _streamSeed;
+
+    /// <summary>
+    /// Starts the random streams again when the seed in the options is no longer the one they started from, as after
+    /// <c>GetOptions().Seed = 7</c>. Training calls it first, and saving, so that a file or copy continues from the new seed.
+    /// </summary>
+    private protected void ApplyChangedSeed()
+    {
+        if (Options.Seed is not int seed || seed == _streamSeed) return;
+        _streamSeed = seed;
+        Random = RandomHelper.CreateSeededRandom(seed);
+        RestartOwnStream(seed);
+    }
+
+    /// <summary>Starts the stream of a model that keeps one of its own from the seed.</summary>
+    private protected virtual void RestartOwnStream(int seed)
+    {
+    }
+
     /// <summary>
     /// Initializes a new instance of the ClusteringBase class.
     /// </summary>
@@ -263,6 +283,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         Regularization = regularization ?? new NoRegularization<T, Matrix<T>, Vector<T>>();
         NumOps = MathHelper.GetNumericOperations<T>();
         Options = options ?? new ClusteringOptions<T>();
+        _streamSeed = Options.Seed;
         _defaultLossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         Random = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
@@ -397,6 +418,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
+        ApplyChangedSeed();
         var modelData = new Dictionary<string, object?>
         {
             { "NumClusters", NumClusters },
@@ -425,6 +447,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         int payloadLength = modelData.Length;
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
         ShareOptions();
+        _streamSeed = Options.Seed;
         // The declared state carries IsTrained itself; only a payload written before that existed needs it inferred.
         bool stateCarriedTrainedFlag = modelData.Length != payloadLength;
         var jsonString = Encoding.UTF8.GetString(modelData);

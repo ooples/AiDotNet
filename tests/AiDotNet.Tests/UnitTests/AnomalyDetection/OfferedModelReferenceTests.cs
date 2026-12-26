@@ -33,6 +33,7 @@ namespace AiDotNet.Tests.UnitTests.AnomalyDetection;
 public class OfferedModelReferenceTests
 {
     private const int Seeds = 20;
+    private const int GroupSeeds = 60;
 
     private static readonly Lazy<JsonElement> Fixture = new(Load);
 
@@ -280,7 +281,7 @@ public class OfferedModelReferenceTests
             var x = Table(data);
             var expected = Fixture.Value.GetProperty("clusterings").GetProperty(data).GetProperty("groups");
             double[] inertia = Numbers(expected.GetProperty("inertia")), silhouette = Numbers(expected.GetProperty("silhouette"));
-            double[] worst = Numbers(expected.GetProperty("worst"));
+            double[] mean = Numbers(expected.GetProperty("mean")), sd = Numbers(expected.GetProperty("sd"));
             int best = 0;
             double highest = double.NegativeInfinity;
             double[] labels = Array.Empty<double>();
@@ -290,10 +291,20 @@ public class OfferedModelReferenceTests
                 var found = model.FitPredict(x);
                 double score = new SilhouetteScore<double>().Compute(x, found);
 
-                // Ten starts end between the library's best and worst of twenty seeds. Only the best has the reference silhouette.
-                double reached = Convert.ToDouble(model.Inertia);
-                Assert.InRange(reached, inertia[k - 2] * (1 - 1e-6), Math.Max(worst[k - 2], inertia[k - 2]) * (1 + 1e-6));
-                if (reached <= inertia[k - 2] * (1 + 1e-6)) Assert.Equal(silhouette[k - 2], score, 1e-6);
+                // Only the library's best grouping has the reference silhouette, and ten starts do not always reach it. Over the seeds
+                // the inertia averages what the library's 1000 seeds average.
+                if (Math.Abs(Convert.ToDouble(model.Inertia) - inertia[k - 2]) <= 1e-6 * inertia[k - 2])
+                    Assert.Equal(silhouette[k - 2], score, 1e-6);
+                var reached = Enumerable.Range(0, GroupSeeds).Select(seed =>
+                {
+                    var other = new KMeans<double>(new KMeansOptions<double> { NumClusters = k, NumInitializations = 10, Seed = seed });
+                    other.Train(x);
+                    return Convert.ToDouble(other.Inertia);
+                }).ToArray();
+                double ours = reached.Average(), spread = reached.Sum(v => (v - ours) * (v - ours)) / (GroupSeeds - 1);
+                double error = Math.Sqrt(spread / GroupSeeds + sd[k - 2] * sd[k - 2] / 1000);
+                Assert.True(Math.Abs(ours - mean[k - 2]) <= 5 * error + 1e-6 * mean[k - 2],
+                    $"{data}, {k} groups: mean inertia {ours}, {mean[k - 2]} in scikit-learn, standard error {error}");
                 if (score <= highest) continue;
                 (best, highest, labels) = (k, score, found.ToArray());
             }

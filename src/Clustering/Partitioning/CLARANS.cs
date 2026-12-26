@@ -113,6 +113,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;

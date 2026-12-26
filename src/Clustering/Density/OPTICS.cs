@@ -173,7 +173,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
                 : infinity);
         }
 
-        _coreDistances = Vector<T>.FromList(coreDistances);
+        _coreDistances = Rounded(Vector<T>.FromList(coreDistances).AsTensor()).ToVector();
         var isCore = ClusteringTensorOps.LessThanFlags(_coreDistances, infinity);
 
         // OPTICS ordering algorithm (seeds ordered by reachability, then index)
@@ -233,6 +233,20 @@ public partial class OPTICS<T> : ClusteringBase<T>
         return sorted[Math.Min(_options.MinSamples - 1, sorted.Length - 1)];
     }
 
+    /// <summary>
+    /// Distances to the decimals the type holds (15 for double, 6 for float), as scikit-learn rounds them: distances that are equal
+    /// but for the rounding of their sums tie, and the row number decides the order.
+    /// </summary>
+    private static Tensor<T> Rounded(Tensor<T> distances)
+    {
+        int decimals = typeof(T) == typeof(Half) ? 3 : typeof(T) == typeof(float) ? 6 : 15;
+        double[] values = AiDotNet.AnomalyDetection.AnomalyTensorOps.ToDoubles(distances);
+        double undefined = Convert.ToDouble(MathHelper.GetNumericOperations<T>().MaxValue);
+        for (int i = 0; i < values.Length; i++)
+            if (values[i] < undefined) values[i] = Math.Round(values[i], decimals);
+        return AiDotNet.AnomalyDetection.AnomalyTensorOps.FromDoubles<T>(values, distances.Shape.ToArray());
+    }
+
     /// <summary>Seed order: reachability, then index.</summary>
     private int CompareSeeds((T Reachability, int Index) a, (T Reachability, int Index) b)
     {
@@ -261,7 +275,7 @@ public partial class OPTICS<T> : ClusteringBase<T>
         // reach(o) = max(core(center), d(center, o)); keep the smaller of the old and new reachability
         T coreDist = _coreDistances[centerIdx];
         var distances = ClusteringTensorOps.DistancesToPoint(metric, ClusteringTensorOps.SelectRows(x, candidates), centerPoint);
-        var reach = Engine.TensorMax(distances.AsTensor(), coreDist);
+        var reach = Rounded(Engine.TensorMax(distances.AsTensor(), coreDist));
         var current = ClusteringTensorOps.SelectElements(_reachabilityDistances, candidates).AsTensor();
         var improved = ClusteringTensorOps.ToBoolArray(Engine.TensorLessThan(reach, current).ToVector());
 
