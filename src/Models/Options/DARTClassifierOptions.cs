@@ -72,9 +72,14 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>, AiDotNet.Models.IS
     /// </summary>
     /// <value>Default is true.</value>
     /// <remarks>
+    /// <para>
     /// When the draws select no tree, a random one is dropped (XGBoost's one_drop). A round that skips dropout
     /// (<see cref="SkipDropRate"/>) still drops none, and a <see cref="DropoutRate"/> of 0 turns dropout off. Set it to
     /// false for LightGBM's behaviour.
+    /// </para>
+    /// <para><b>For Beginners:</b> Each round forgets some earlier trees at random. With few trees and a low rate, chance
+    /// often picks none, and the round is then ordinary boosting. This setting makes sure at least one tree is
+    /// forgotten.</para>
     /// </remarks>
     [PaperDefault(true, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1: if no tree was selected, a random one is dropped")]
     public bool OneDrop { get; set; } = true;

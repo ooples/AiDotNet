@@ -68,6 +68,12 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>, AiDotNet.Models.
     private double? _tolerance;
     private double _defaultTolerance = 1e-3;
 
+    /// <summary>
+    /// A copy for one classifier, which gives it its own defaults. It keeps which settings the caller has set, so one
+    /// options object can configure several classifiers.
+    /// </summary>
+    internal LinearClassifierOptions<T> Own() => (LinearClassifierOptions<T>)MemberwiseClone();
+
     /// <summary>Sets what the settings are while nobody has set them.</summary>
     internal void UseDefaults(double learningRate, LinearPenalty penalty, double tolerance,
         LearningRateSchedule schedule = LearningRateSchedule.Constant)

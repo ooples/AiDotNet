@@ -136,6 +136,19 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
     /// </summary>
 
     /// <summary>
+    /// True for a model from a file saved when the covariance was divided by n - 1 and always inverted directly. It keeps
+    /// that rule when it is trained again.
+    /// </summary>
+    private bool _keepsEarlierCovariance;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("QuadraticDiscriminantAnalysis._keepsEarlierCovariance", () => _keepsEarlierCovariance = true);
+    }
+
+    /// <summary>
     /// Trains the QDA classifier on the provided data.
     /// </summary>
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -173,7 +186,7 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                 _classCovariances[c] = AddRegularization(_classCovariances[c]);
             }
 
-            (_classCovarianceInverses[c], logDets[c]) = Options.RegularizationParam > 0
+            (_classCovarianceInverses[c], logDets[c]) = _keepsEarlierCovariance || Options.RegularizationParam > 0
                 ? (ComputeInverse(_classCovariances[c]), ComputeLogDeterminant(_classCovariances[c]))
                 : InvertClass(SpreadOfClass(all, classes, c, out int rows), c, rows);
         }
@@ -243,21 +256,19 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         int[] members = Enumerable.Range(0, classes.Length).Where(r => classes[r] == classIndex).ToArray();
         rows = members.Length;
         var values = new double[checked(rows * NumFeatures)];
-        var largest = new double[NumFeatures];
         for (int c = 0; c < NumFeatures; c++)
         {
             double mean = 0.0;
             for (int i = 0; i < rows; i++)
             {
                 double value = values[i * NumFeatures + c] = all[members[i] * NumFeatures + c];
-                largest[c] = Math.Max(largest[c], Math.Abs(value));
                 mean += (value - mean) / (i + 1);
             }
 
             for (int i = 0; i < rows; i++) values[i * NumFeatures + c] -= mean;
         }
 
-        return new WithinClassCovariance(values, largest, NumFeatures);
+        return new WithinClassCovariance(values, NumFeatures);
     }
 
     /// <summary>
@@ -282,9 +293,10 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         var mean = Tensor<T>.FromMatrix(_classMeans.GetSubMatrix(classIndex, 0, 1, NumFeatures));
         var centered = engine.TensorMultiply(engine.TensorSubtract(Tensor<T>.FromMatrix(x), mean), inClass);
 
-        // Sum of outer products divided by (n - 1) for unbiased estimate; the deviations are scaled by
-        // 1 / sqrt(n - 1) before the products, so the sums only overflow Half when the covariance does
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, count - 1))));
+        // Sum of outer products divided by n, as scikit-learn's QuadraticDiscriminantAnalysis does since 1.9; the deviations
+        // are scaled by 1 / sqrt(n) before the products, so the sums only overflow Half when the covariance does
+        int divisor = _keepsEarlierCovariance ? count - 1 : count;
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, divisor))));
         return engine.TensorMatMul(engine.TensorTranspose(scaled), scaled).ToMatrix();
     }
 

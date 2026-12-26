@@ -224,7 +224,7 @@ public partial class ResidualNeuralNetwork<T> : VectorModelLayoutBase<T>
         else
         {
             // Use default layer configuration if no layers are provided
-            Layers.AddRange(LayerHelper<T>.CreateDefaultResNetLayers(Architecture, _options.NumResidualBlocks));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultResNetLayers(Architecture, _options.NumResidualBlocks, blockSize: 2, LossFunction));
         }
     }
 

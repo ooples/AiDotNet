@@ -108,31 +108,33 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// Nelson-Aalen cumulative hazard of every terminal node at the training event times, one row per leaf. Only a forest
     /// from a file saved before the leaves kept their steps has it.
     /// </summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _leafCumulativeHazards;
 
     /// <summary>
     /// Kaplan-Meier survival of every terminal node at the training event times, one row per leaf. Only a forest from a
     /// file saved before the leaves kept their steps has it.
     /// </summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _leafSurvival;
 
+    // A forest has either the whole curves above or the steps below, and neither without an event in the training rows.
+    // The absent ones are Conditional, or the forest would count as not fitted and could not be saved or copied.
     // The curves of the leaves, kept only where they change: leaf i has the steps _leafStarts[i] to _leafStarts[i + 1] - 1.
     // A leaf holds a few rows, so its curves have a few steps, while the training data can have an event time per row.
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private int[]? _leafStarts;
 
     /// <summary>The position of each step among the training event times.</summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private int[]? _leafStepTimes;
 
     /// <summary>The cumulative hazard from each step on.</summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _leafStepHazards;
 
     /// <summary>The survival from each step on.</summary>
-    [FittedParameter]
+    [FittedParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _leafStepSurvival;
 
     /// <summary>
@@ -613,6 +615,9 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
 
         // A file from before the leaves kept their steps has the whole curves instead.
         state.ResetWhenAbsent("RandomSurvivalForest._leafStarts", () => _leafStarts = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepTimes", () => _leafStepTimes = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepHazards", () => _leafStepHazards = null);
+        state.ResetWhenAbsent("RandomSurvivalForest._leafStepSurvival", () => _leafStepSurvival = null);
         state.ResetWhenAbsent("RandomSurvivalForest._leafCumulativeHazards", () => _leafCumulativeHazards = null);
         state.ResetWhenAbsent("RandomSurvivalForest._leafSurvival", () => _leafSurvival = null);
     }

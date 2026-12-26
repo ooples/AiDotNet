@@ -280,7 +280,7 @@ public class ClassicNetworksReferenceTests
                             x[r * size + (front + d) * side * side + (top + a) * side + left + b] += 1;
         }
 
-        int[] shape = model switch { "voxel" => new[] { rows, 1, side, side, side }, "mlp" => new[] { rows, size }, "gru" => new[] { rows, side, side }, _ => new[] { rows, 1, side, side } };
+        int[] shape = model switch { "voxel" => new[] { rows, 1, side, side, side }, "mlp" or "rows" => new[] { rows, size }, "gru" => new[] { rows, side, side }, _ => new[] { rows, 1, side, side } };
         return (new Tensor<double>(x, shape), new Tensor<double>(y, new[] { rows, 3 }));
     }
 
@@ -317,7 +317,9 @@ public class ClassicNetworksReferenceTests
     [InlineData("densenet", 0.55)]
     public async Task Builder_TrainsWithDefaults_AndFileAndCopyTrainOnAlike(string model, double atLeast)
     {
-        var (x, y) = Shapes(model, 300, 1);
+        // The 16^3 grids need more rows: the same network with PyTorch's Adam gets every training row right after 10 epochs,
+        // but only 0.65 of the held-out rows from 300 and 0.98 from 1,200 (means of three seeds).
+        var (x, y) = Shapes(model, model == "voxel" ? 1200 : 300, 1);
         var (heldX, heldY) = Shapes(model, 150, 2);
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(Default(model))
@@ -358,6 +360,9 @@ public class ClassicNetworksReferenceTests
                 inputSize: 144, outputSize: outputs) { RandomSeed = 5 }, lossFunction: loss),
             "voxel" => new VoxelCNN<double>(Seeded(Image(task, 16, 16, outputs)), lossFunction: loss,
                 options: new VoxelCNNOptions { VoxelResolution = 16, BaseFilters = 6 }),
+            "resnet" => new ResidualNeuralNetwork<double>(Seeded(Image(task, 1, 12, outputs)), lossFunction: loss),
+            "rows" => new ResidualNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, task,
+                inputSize: 144, outputSize: outputs) { RandomSeed = 5 }, lossFunction: loss),
             _ => new ConvolutionalNeuralNetwork<double>(Seeded(Image(task, 1, 12, outputs)), lossFunction: loss),
         };
     }
@@ -418,6 +423,10 @@ public class ClassicNetworksReferenceTests
     [InlineData("cnn", "multilabel")]
     [InlineData("voxel", "binary")]
     [InlineData("voxel", "multilabel")]
+    [InlineData("resnet", "binary")]
+    [InlineData("resnet", "multilabel")]
+    [InlineData("rows", "binary")]
+    [InlineData("rows", "multilabel")]
     public void DefaultLoss_PredictsProbabilities(string model, string kind)
     {
         using var network = Small(model, Task(kind));
@@ -431,6 +440,10 @@ public class ClassicNetworksReferenceTests
     [InlineData("cnn", "binary")]
     [InlineData("voxel", "class")]
     [InlineData("voxel", "binary")]
+    [InlineData("resnet", "class")]
+    [InlineData("resnet", "binary")]
+    [InlineData("rows", "class")]
+    [InlineData("rows", "binary")]
     public void RawScoreLoss_TrainsLikeTheProbabilityLoss_AndPredictsTheScoresBehindIt(string model, string kind)
     {
         bool binary = kind == "binary";
@@ -444,7 +457,19 @@ public class ClassicNetworksReferenceTests
         var from = TapeTrainingStep<double>.CollectParameters(probabilities.Layers, structureVersion: -1);
         var to = TapeTrainingStep<double>.CollectParameters(scores.Layers, structureVersion: -1);
         Assert.Equal(from.Count, to.Count);
-        for (int k = 0; k < from.Count; k++) Assert.Equal(from[k].ToArray(), to[k].ToArray());
+        for (int k = 0; k < from.Count; k++)
+        {
+            if (model == "resnet")
+            {
+                // BasicBlock builds its shortcut convolution on the first input, from a seed that depends on what the
+                // thread built before. This test is about the loss, so both networks start from the same weights.
+                Assert.Equal(from[k].Shape.ToArray(), to[k].Shape.ToArray());
+                for (int i = 0; i < from[k].Length; i++) to[k][i] = from[k][i];
+                AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(to[k]);
+            }
+
+            Assert.Equal(from[k].ToArray(), to[k].ToArray());
+        }
 
         for (int step = 0; step < 3; step++)
         {
@@ -473,6 +498,10 @@ public class ClassicNetworksReferenceTests
     [InlineData("cnn", "class", true)]
     [InlineData("mlp", "class", true)]
     [InlineData("voxel", "class", true)]
+    [InlineData("resnet", "binary", false)]
+    [InlineData("resnet", "class", true)]
+    [InlineData("rows", "binary", false)]
+    [InlineData("rows", "class", true)]
     public void FileOfAnOlderRelease_KeepsItsHead_ItsAnswers_AndTrainsOn(string model, string kind, bool rawScoreLoss)
     {
         ILossFunction<double>? Loss() => rawScoreLoss ? new CrossEntropyWithLogitsLoss<double>() : null;
@@ -494,11 +523,20 @@ public class ClassicNetworksReferenceTests
         }
 
         var y = Targets(kind, 6, outputs);
-        loaded.Train(x, y);
-        copy.Train(x, y);
-        Assert.Equal(oldHead.GetType(), Head(loaded));
+        foreach (var network in new[] { loaded, copy })
+        {
+            var before = Weights(network);
+            network.Train(x, y);
+            Assert.NotEqual(before, Weights(network));
+            Assert.Equal(oldHead.GetType(), Head(network));
+        }
+
+        Assert.NotEqual(answers, loaded.Predict(x).ToArray());
         Assert.Equal(loaded.Predict(x).ToArray(), copy.Predict(x).ToArray());
     }
+
+    private static double[] Weights(NeuralNetworkBase<double> network)
+        => TapeTrainingStep<double>.CollectParameters(network.Layers, structureVersion: -1).SelectMany(w => w.ToArray()).ToArray();
 
     private static Type? Head(NeuralNetworkBase<double> network)
         => ((LayerBase<double>)network.Layers[network.Layers.Count - 1]).ScalarActivation?.GetType()

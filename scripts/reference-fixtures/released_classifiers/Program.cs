@@ -1,5 +1,6 @@
 // Saves classifiers and a survival forest with a released AiDotNet package, as that release writes them, with their
 // answers before saving and after training the same model again on other rows. OlderClassifierFilesTests reads the result.
+// In this folder: dotnet run -c Release -p:ReleasedVersion=<version> -- <output.json>
 using System.IO.Compression;
 using System.Text.Json;
 using AiDotNet.Classification.Boosting;
@@ -119,7 +120,7 @@ try
         baseline = f.GetBaselineSurvival(asked).ToArray(),
     };
 
-    var forest = new RandomSurvivalForest<double>(new RandomSurvivalForestOptions { NumTrees = 5, Seed = 1 });
+    var forest = new RandomSurvivalForest<double>(numTrees: 5, seed: 1);
     var (times, events) = Outcomes(x);
     forest.FitSurvival(x, times, events);
     var before = Curves(forest);
