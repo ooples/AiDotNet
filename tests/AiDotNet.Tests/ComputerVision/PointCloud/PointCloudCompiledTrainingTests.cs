@@ -564,7 +564,8 @@ public class PointCloudCompiledTrainingTests
             ? new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>
                 {
-                    InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, UseAdaptiveMomentum = false
+                    // A plan cannot adapt the rate, so it leaves the update to this optimizer. No loss history is given here to adapt it by.
+                    InitialLearningRate = 0.01, UseAdaptiveLearningRate = true, UseAdaptiveMomentum = false
                 })
             : new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
                 new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
@@ -623,7 +624,7 @@ public class PointCloudCompiledTrainingTests
     }
 
     [Theory(Timeout = 120000)]
-    // Plans have no momentum update for double weights: the matched scenes compute their gradients on a plan and the eager
+    // Plans have no update with an adaptive rate: the matched scenes compute their gradients on a plan and the eager
     // optimizer applies them. A normal step after the unmatched one also reads the velocity that one must have left alone.
     [InlineData(true, false)]
     // The default optimizer: weight decay and the moments must not reach the head without a loss.
