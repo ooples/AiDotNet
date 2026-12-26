@@ -263,7 +263,10 @@ public partial class AMT<T> : FrameInterpolationBase<T>, ITrainingObjectiveProvi
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunPairs(PreprocessFrames(input), 0.5);
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunPairs(PreprocessFrames(input), 0.5);
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>The flow fields, masks and output of the midpoint synthesis.</remarks>

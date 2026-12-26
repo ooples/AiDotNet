@@ -265,7 +265,10 @@ public partial class VFIformer<T> : FrameInterpolationBase<T>, ITrainingObjectiv
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunInput(PreprocessInput(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunInput(PreprocessInput(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>IFNet's three flows, the refined flows and the midpoint frame, on the padded frames.</remarks>

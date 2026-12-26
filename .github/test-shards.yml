@@ -1828,6 +1828,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.BasicVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealBasicVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealBasicVSRSharpPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.PerceptualTermPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.IconVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealESRGANReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealESRGANVideoPaperTests.|
