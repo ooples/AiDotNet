@@ -25238,6 +25238,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _declaredStateSaved = true;
             var state = model.DeclaredState;
             if (state.Count == 0) return;
+            var (seed, seedIsRestored) = (model._restoredUsedSeed, model._usedSeedIsRestored);
             var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
             using (ModelPersistenceGuard.InternalOperation())
             using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -25252,6 +25253,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 using var guard = ModelPersistenceGuard.InternalOperation();
                 using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
                 state.ReadAll(reader);
+
+                // Reading the state marks the seed as one that came from a file.
+                model._restoredUsedSeed = seed;
+                model._usedSeedIsRestored = seedIsRestored;
             });
         }
 
