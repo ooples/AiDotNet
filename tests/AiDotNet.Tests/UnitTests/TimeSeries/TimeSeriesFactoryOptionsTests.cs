@@ -68,16 +68,48 @@ public class TimeSeriesFactoryOptionsTests
         TOptions Options<TOptions>(TimeSeriesModelType type) => Assert.IsType<TOptions>(
             Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(Create(type, 3)).GetOptions());
 
-        Assert.Equal(3, Options<ARIMAOptions<double>>(TimeSeriesModelType.ARIMA).P);
-        Assert.Equal(3, Options<SARIMAOptions<double>>(TimeSeriesModelType.SARIMA).P);
-        Assert.Equal(3, Options<ARMAOptions<double>>(TimeSeriesModelType.ARMA).AROrder);
-        Assert.Equal(3, Options<MAModelOptions<double>>(TimeSeriesModelType.MA).MAOrder);
         Assert.Equal(3, Options<VARModelOptions<double>>(TimeSeriesModelType.VAR).Lag);
         Assert.Equal(3, Options<VARMAModelOptions<double>>(TimeSeriesModelType.VARMA).Lag);
         Assert.Equal(3, Options<ARIMAXModelOptions<double>>(TimeSeriesModelType.ARIMAX).AROrder);
         Assert.Equal(3, Options<NeuralNetworkARIMAOptions<double>>(TimeSeriesModelType.NeuralNetworkARIMA).AROrder);
         Assert.Equal(new[] { 12 }, Options<TBATSModelOptions<double>>(TimeSeriesModelType.TBATS).SeasonalPeriods);
         Assert.True(Options<ARModelOptions<double>>(TimeSeriesModelType.AutoRegressive).AutoDetectSeasonality);
+    }
+
+    [Theory]
+    [InlineData(TimeSeriesModelType.ARIMA)]
+    [InlineData(TimeSeriesModelType.SARIMA)]
+    public void Base_options_keep_the_automatic_orders_whatever_the_lag_order(TimeSeriesModelType type)
+    {
+        const int n = 96;
+        double[] Forecast(int lags)
+        {
+            ITimeSeriesModel<double> model = Create(type, lags);
+            model.Train(Times(n), new Vector<double>(Monthly(n)));
+            return Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(model).Forecast(new Vector<double>(Monthly(n)), 12).ToArray();
+        }
+
+        Assert.Equal(Forecast(1), Forecast(12));
+    }
+
+    [Fact]
+    public void A_saved_model_with_a_setting_that_training_now_refuses_still_loads_and_predicts()
+    {
+        const int n = 60;
+        void Check(TimeSeriesModelBase<double> model, TimeSeriesModelBase<double> restored, Action<TimeSeriesRegressionOptions<double>> set)
+        {
+            model.Train(Times(n), new Vector<double>(Monthly(n)));
+            double[] expected = model.Forecast(new Vector<double>(Monthly(n)), 6).ToArray();
+            set(Assert.IsAssignableFrom<TimeSeriesRegressionOptions<double>>(model.GetOptions()));
+            restored.Deserialize(model.Serialize());
+            double[] actual = restored.Forecast(new Vector<double>(Monthly(n)), 6).ToArray();
+            for (int h = 0; h < 6; h++) Assert.Equal(expected[h], actual[h], 8);
+        }
+
+        Check(new ARIMAModel<double>(new ARIMAOptions<double> { P = 1 }), new ARIMAModel<double>(), o => o.LagOrder = 5);
+        Check(new SARIMAModel<double>(new SARIMAOptions<double> { P = 1 }), new SARIMAModel<double>(), o => o.LagOrder = 5);
+        Check(new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>()),
+            new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>()), o => o.SeasonalPeriod = 12);
     }
 
     [Fact]

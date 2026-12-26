@@ -136,17 +136,17 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
         return modelType switch
         {
             TimeSeriesModelType.ARIMA when options is ARIMAOptions<T> => options,
-            // Base options name no differencing and no seasonal orders, so the model chooses them from the data.
+            // Base options name no orders, so the model chooses its differencing and season from the data. LagOrder is not
+            // an ARIMA order (that is ARIMAOptions.P) and is not passed on as one.
             TimeSeriesModelType.ARIMA => new ARIMAOptions<T>
             {
-                P = lags,
+                P = 1,
                 D = -1,
                 Q = 1,
                 SeasonalP = 1,
                 SeasonalD = -1,
                 SeasonalQ = 1,
                 AutoDetectSeasonality = true,
-                LagOrder = lags,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod,
                 AutocorrelationCorrection = options.AutocorrelationCorrection
@@ -155,21 +155,19 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.SARIMA when options is SARIMAOptions<T> => options,
             TimeSeriesModelType.SARIMA => new SARIMAOptions<T>
             {
-                P = lags,
+                P = 1,
                 D = -1,
                 Q = 1,
                 SeasonalP = 1,
                 SeasonalD = -1,
                 SeasonalQ = 1,
-                LagOrder = lags,
                 SeasonalPeriod = options.SeasonalPeriod > 0 ? options.SeasonalPeriod : 12
             },
 
             TimeSeriesModelType.ARMA when options is ARMAOptions<T> => options,
             TimeSeriesModelType.ARMA => new ARMAOptions<T>
             {
-                AROrder = lags,
-                LagOrder = lags,
+                LagOrder = options.LagOrder,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod
             },
@@ -187,8 +185,7 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.MA when options is MAModelOptions<T> => options,
             TimeSeriesModelType.MA => new MAModelOptions<T>
             {
-                MAOrder = lags,
-                LagOrder = lags,
+                LagOrder = options.LagOrder,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod
             },
