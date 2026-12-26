@@ -178,6 +178,41 @@ public class WordCharBiLSTMCRFTests
         Assert.True(smithId > 1, $"Expected 'smith' to be a real vocabulary entry, got id {smithId}.");
     }
 
+    [Fact]
+    public async Task Rank3BatchedInput_TrainsAndPredictsThroughAiModelBuilder()
+    {
+        var model = BuildModel();
+        int width = 1 + model.Encoder.MaxWordLength;
+        int batchSize = Sentences.Length;
+
+        var batchX = new Tensor<double>([batchSize, MaxSeqLen, width]);
+        var batchY = new Tensor<double>([batchSize, MaxSeqLen]);
+        for (int s = 0; s < batchSize; s++)
+        {
+            var enc = model.EncodeSentence(Sentences[s]);
+            enc.Data.Span.CopyTo(batchX.Data.Span.Slice(s * MaxSeqLen * width, MaxSeqLen * width));
+            for (int t = 0; t < Gold[s].Length; t++)
+                batchY[s, t] = Gold[s][t];
+        }
+
+        var builder = new AiDotNet.AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(batchX, batchY));
+
+        var result = await builder.BuildAsync();
+        var preds = result.Predict(batchX);
+        Assert.Equal(new[] { batchSize, MaxSeqLen }, preds.Shape.ToArray());
+
+        // Also verify rank-3 direct Predict matches shape and produces valid label indices
+        var directPreds = model.Predict(batchX);
+        Assert.Equal(new[] { batchSize, MaxSeqLen }, directPreds.Shape.ToArray());
+        for (int i = 0; i < directPreds.Length; i++)
+        {
+            double v = directPreds[i];
+            Assert.True(v >= 0 && v < Labels.Length, $"Expected valid label index, got {v}.");
+        }
+    }
+
     private static void AssertBioValid(string[] tags)
     {
         string prevType = "";
