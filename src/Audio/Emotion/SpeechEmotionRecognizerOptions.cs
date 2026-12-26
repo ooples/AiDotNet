@@ -83,6 +83,7 @@ public class SpeechEmotionRecognizerOptions : ModelHyperparameterOptions
     /// <summary>
     /// Gets or sets the sample rate, in hertz, that input audio is expected to have. Default: 16000.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only raw-waveform mel-spectrogram extraction reads it; pre-extracted spectrogram Predict and Train take mel tensors directly. Covered by SpeechEmotionRecognizerTimeSeriesPayloadTests.")]
     public int SampleRate { get; set; }
 
     /// <summary>
@@ -92,11 +93,13 @@ public class SpeechEmotionRecognizerOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> How many horizontal bands the spectrogram picture has. More
     /// bands means finer pitch detail and a taller picture for the network to process.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only raw-waveform mel-spectrogram extraction reads it; pre-extracted spectrogram Predict and Train take mel tensors directly. Covered by SpeechEmotionRecognizerTimeSeriesPayloadTests.")]
     public int NumMels { get; set; }
 
     /// <summary>
     /// Gets or sets the FFT window size, in samples. Default: 1024.
     /// </summary>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only raw-waveform mel-spectrogram extraction reads it; pre-extracted spectrogram Predict and Train take mel tensors directly. Covered by SpeechEmotionRecognizerTimeSeriesPayloadTests.")]
     public int NFft { get; set; }
 
     /// <summary>
@@ -106,6 +109,7 @@ public class SpeechEmotionRecognizerOptions : ModelHyperparameterOptions
     /// <para><b>For Beginners:</b> How far the analysis window slides between frames, which sets
     /// how wide the spectrogram picture is: a smaller hop gives more columns.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Only raw-waveform mel-spectrogram extraction reads it; pre-extracted spectrogram Predict and Train take mel tensors directly. Covered by SpeechEmotionRecognizerTimeSeriesPayloadTests.")]
     public int HopLength { get; set; }
 
     /// <summary>
