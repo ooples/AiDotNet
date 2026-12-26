@@ -740,6 +740,15 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             {
                 if (reader.TokenType != JsonToken.PropertyName) continue;
                 string? name = (string?)reader.Value;
+                if (name == nameof(SplitThreshold) && typeof(T) == typeof(decimal))
+                {
+                    // Read() would parse the number as a double and lose its last digits.
+                    decimal exact = reader.ReadAsDecimal()
+                        ?? throw new JsonSerializationException("The saved survival tree has a split without a threshold.");
+                    SplitThreshold = (T)(object)exact;
+                    continue;
+                }
+
                 reader.Read();
                 switch (name)
                 {

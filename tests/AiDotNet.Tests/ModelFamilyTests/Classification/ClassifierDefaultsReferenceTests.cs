@@ -288,6 +288,37 @@ public class ClassifierDefaultsReferenceTests
         Assert.Equal(before, ((RandomSurvivalForest<double>)model.DeepCopy()).Predict(some).ToArray());
     }
 
+    /// <summary>The rows differ only after the 17th digit, so a threshold read as a double sends them all to one side.</summary>
+    [Fact]
+    public void RandomSurvivalForest_OfDecimals_KeepsEveryDigitOfItsThresholds()
+    {
+        const int n = 24;
+        const decimal step = 0.0000000000000000001m;
+        var x = new Matrix<decimal>(n, 1);
+        var times = new Vector<decimal>(n);
+        var events = new Vector<int>(n);
+        for (int i = 0; i < n; i++)
+        {
+            x[i, 0] = 1m + (2 * i + 1) * step;
+            times[i] = i + 1;
+            events[i] = 1;
+        }
+
+        var model = new RandomSurvivalForest<decimal>(new RandomSurvivalForestOptions { NumTrees = 3, Seed = 1 });
+        model.FitSurvival(x, times, events);
+        decimal[] Curves(RandomSurvivalForest<decimal> forest) => forest.PredictSurvivalProbability(x, times).ToRowVector().ToArray();
+        var before = Curves(model);
+        Assert.NotEqual(before.Take(n), before.Skip((n - 1) * n));
+
+        var loaded = new RandomSurvivalForest<decimal>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(before, Curves(loaded));
+        Assert.Equal(before, Curves((RandomSurvivalForest<decimal>)model.DeepCopy()));
+
+        model.SetParameters(model.GetParameters());
+        Assert.Equal(before, Curves(model));
+    }
+
     /// <summary>
     /// Labels that alternate along one sorted column make the deepest tree there is: scikit-learn 1.10.0 reaches depth
     /// n - 1 with n leaves too.
