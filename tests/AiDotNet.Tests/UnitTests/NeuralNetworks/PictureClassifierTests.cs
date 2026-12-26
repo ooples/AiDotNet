@@ -158,9 +158,27 @@ public class PictureClassifierTests
 
         network.Predict(images);
         var shapes = reference.GetProperty("shapes").EnumerateArray().Select(e => e.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray();
-        Assert.Equal(string.Join(" ", shapes.Select(e => string.Join("x", e))),
-            string.Join(" ", network.GetParameterChunks().Select(e => string.Join("x", e.Shape.ToArray()))));
-        network.SetParameters(new Vector<double>(shapes.SelectMany(Weights).ToArray()));
+        // The trained tensors in layer order; the parameter chunks also hold running statistics and other state.
+        var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(network.Layers).ToArray();
+        string wanted = string.Join(" ", shapes.Select(e => string.Join("x", e)));
+        string found = string.Join(" ", parameters.Select(e => string.Join("x", e.Shape.ToArray())));
+        Assert.True(wanted == found, $"{name}: expected parameters {wanted}, found {found}.");
+        for (int p = 0; p < parameters.Length; p++)
+        {
+            var weights = Weights(shapes[p], p).ToArray();
+            if (parameters[p] is SparseTensor<double> full)
+            {
+                Assert.Equal(weights.Length, full.Values.Length); // Sparsity 0: every weight is there.
+                for (int i = 0; i < weights.Length; i++)
+                    full.Values[i] = weights[full.RowIndices[i] * shapes[p][1] + full.ColumnIndices[i]];
+            }
+            else
+            {
+                for (int i = 0; i < weights.Length; i++) parameters[p][i] = weights[i];
+            }
+
+            AiDotNetEngine.Current.InvalidatePersistentTensor(parameters[p]);
+        }
 
         var expected = reference.GetProperty("output").EnumerateArray().Select(v => v.GetDouble()).ToArray();
         var predicted = network.Predict(images).ToArray();
@@ -169,7 +187,6 @@ public class PictureClassifierTests
 
         network.SetTrainingMode(false);
         var lossFunction = (LossFunctionBase<double>)network.DefaultLossFunction;
-        var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(network.Layers);
         Dictionary<Tensor<double>, Tensor<double>> gradients;
         using (var tape = new GradientTape<double>())
         {
