@@ -1076,6 +1076,9 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         var (testX, _) = ModelTestHelpers.GenerateLinearData(TestSamples, Features, rng);
 
         using var model = CreateModel();
+        // Without a seed every fit draws its own, as scikit-learn's random_state=None does. Only this model gets one, so the
+        // copy and the file must bring it along.
+        if (model is IConfigurableModel<T> configurable && configurable.GetOptions() is { Seed: null } options) options.Seed = 0;
         model.Train(ToT(firstX), ToTarget(firstY));
         var copy = model.Clone();
         using var loaded = CreateModel();
