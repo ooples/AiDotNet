@@ -73,8 +73,6 @@ internal sealed class LpipsVgg16<T> : LazyWeightModule<T>
 
     // The layers whose ReLU output is compared; the next one follows a 2x2 max pooling.
     private static readonly int[] StageEnds = { 1, 3, 6, 9, 12 };
-    private static readonly double[] Shift = { -0.030, -0.088, -0.188 };
-    private static readonly double[] Scale = { 0.458, 0.448, 0.450 };
     private readonly MgldConv2d<T>[] _convs;
     private readonly LazyWeight<T>[] _lin;
 
@@ -95,10 +93,14 @@ internal sealed class LpipsVgg16<T> : LazyWeightModule<T>
 
     private List<Tensor<T>> Features(Tensor<T> images)
     {
-        var channels = Enumerable.Range(0, 3).Select(c => Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Engine.TensorNarrow(images, 1, c, 1), NumOps.FromDouble(-Shift[c])),
-            NumOps.FromDouble(1.0 / Scale[c]))).ToArray();
-        var x = Engine.TensorConcatenate(channels, 1);
+        // LPIPS's ScalingLayer: (x - shift) / scale for each colour channel.
+        var shift = new Tensor<T>([1, 3, 1, 1], new Vector<T>(
+            new[] { NumOps.FromDouble(-0.030), NumOps.FromDouble(-0.088), NumOps.FromDouble(-0.188) }));
+        var perScale = new Tensor<T>([1, 3, 1, 1], new Vector<T>(
+            new[] { NumOps.FromDouble(1 / 0.458), NumOps.FromDouble(1 / 0.448), NumOps.FromDouble(1 / 0.450) }));
+        int[] full = images.Shape.ToArray();
+        var x = Engine.TensorMultiply(
+            Engine.TensorSubtract(images, Engine.TensorBroadcastTo(shift, full)), Engine.TensorBroadcastTo(perScale, full));
         var features = new List<Tensor<T>>();
         for (int i = 0; i < _convs.Length; i++)
         {
