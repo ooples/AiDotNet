@@ -79,6 +79,10 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// </summary>
     private readonly PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
 
+    // The pipeline as the last fit left it. The coefficients belong to its output, so it is saved with them, and Predict
+    // sends every row through it. The configured pipeline itself stays unfitted, because copies of the model may share it.
+    private string? _fittedPipelineJson;
+
     /// <summary>
     /// The best model found by the genetic algorithm.
     /// </summary>
@@ -207,9 +211,10 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
         TrainingFeatureCount = x.Columns;
 
         // Preprocess the data if pipeline is configured
-        var preprocessedX = _preprocessingPipeline is not null
-            ? _preprocessingPipeline.FitTransform(x)
-            : x;
+        var pipeline = _preprocessingPipeline?.CopyToFit();
+        var preprocessedX = pipeline is null ? x : pipeline.FitTransform(x);
+        _fittedPipelineJson = pipeline?.ToJson();
+        if (pipeline is not null) AiDotNet.Helpers.RegressionTrainingRows.Validate(preprocessedX, y);
         var preprocessedY = y;
 
         int totalSamples = preprocessedX.Rows;
@@ -406,8 +411,11 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
         AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(x, _bestModel is not null, TrainingFeatureCount, missingFeaturesAllowed: true);
         if (_bestModel is null) throw new InvalidOperationException("Model must be trained before making predictions.");
 
-        // The model holds the caller-unit coefficients and intercept (zero without one)
-        return _bestModel.Predict(x);
+        // The coefficients are in the units of the rows the fit saw, which are the pipeline's output if there is one
+        var rows = _fittedPipelineJson is { Length: > 0 } json
+            ? PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json).Transform(x)
+            : x;
+        return _bestModel.Predict(rows);
     }
 
     /// <summary>

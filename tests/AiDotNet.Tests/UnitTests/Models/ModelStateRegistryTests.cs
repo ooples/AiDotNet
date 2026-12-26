@@ -311,6 +311,76 @@ public sealed class ModelStateRegistryTests
         Assert.Contains(nameof(CollectionOptions.Ids), notice);
     }
 
+    /// <summary>
+    /// The wrapped model's file ends in a state block of its own. A wrapper that declares no state wrote none, and used to
+    /// take that block off when loading.
+    /// </summary>
+    [Fact]
+    public void ShardedModel_LoadsTheWrappedModelsState()
+    {
+        var (x, y) = Line();
+        AiDotNet.Regression.MultilayerPerceptronRegression<double> Network() => new(
+            new AiDotNet.Models.Options.MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>>
+            {
+                LayerSizes = new List<int> { 2, 4, 1 },
+                MaxEpochs = 5,
+            });
+        AiDotNet.DistributedTraining.DDPModel<double, Matrix<double>, Vector<double>> Sharded(
+            AiDotNet.Regression.MultilayerPerceptronRegression<double> network)
+        {
+            var backend = new AiDotNet.DistributedTraining.InMemoryCommunicationBackend<double>(0, 1, Guid.NewGuid().ToString());
+            backend.Initialize();
+            return new(network, new AiDotNet.DistributedTraining.ShardingConfiguration<double>(backend));
+        }
+
+        var trained = Network();
+        trained.Train(x, y);
+        var saved = Sharded(trained);
+        double[] expected = saved.Predict(x).ToArray();
+        var loaded = Sharded(Network());
+        loaded.Deserialize(saved.Serialize());
+
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+    }
+
+    [Fact]
+    public void GeneticAlgorithm_LoadsItsBestModel()
+    {
+        var (x, y) = Line();
+        AiDotNet.Genetics.StandardGeneticAlgorithm<double, Matrix<double>, Vector<double>> Search() => new(
+            () => new VectorModel<double>(new Vector<double>(2)),
+            new AiDotNet.FitnessCalculators.MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>());
+        var search = Search();
+        var parameters = search.GetGeneticParameters();
+        parameters.PopulationSize = 6;
+        search.ConfigureGeneticParameters(parameters);
+        search.Evolve(2, new AiDotNet.Models.Inputs.OptimizationInputData<double, Matrix<double>, Vector<double>>
+        {
+            XTrain = x, YTrain = y, XValidation = x, YValidation = y, XTest = x, YTest = y,
+        });
+        double[] expected = search.Predict(x).ToArray();
+
+        var loaded = Search();
+        loaded.Deserialize(search.Serialize());
+
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+    }
+
+    private static (Matrix<double> X, Vector<double> Y) Line()
+    {
+        var random = new Random(3);
+        var x = new Matrix<double>(40, 2);
+        var y = new Vector<double>(40);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            x[i, 0] = random.NextDouble();
+            x[i, 1] = random.NextDouble();
+            y[i] = 1 + (2 * x[i, 0]) - x[i, 1];
+        }
+
+        return (x, y);
+    }
+
     public sealed class CollectionOptions
     {
         public string Label { get; set; } = string.Empty;

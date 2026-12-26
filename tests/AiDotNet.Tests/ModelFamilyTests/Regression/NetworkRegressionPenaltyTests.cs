@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -188,5 +189,84 @@ public class NetworkRegressionPenaltyTests
         double after = Error(trained);
         Assert.True(Math.Abs(after - before) < 0.1 * (newNetwork - before),
             $"mean squared error {before} before, {after} after, {newNetwork} for a new network");
+    }
+}
+
+/// <summary>A pipeline handed to the model itself applies to the rows it answers as well as to those it learns from.</summary>
+public class GeneticAlgorithmRegressionPipelineTests
+{
+    private static (Matrix<double> X, Vector<double> Y) Data()
+    {
+        // Far from zero, so coefficients of the scaled features are far off on the raw ones.
+        var random = new Random(8);
+        var x = new Matrix<double>(200, 2);
+        var y = new Vector<double>(200);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            x[i, 0] = 100 + (5 * random.NextDouble());
+            x[i, 1] = -40 + (20 * random.NextDouble());
+            y[i] = 1 + (2 * x[i, 0]) - x[i, 1];
+        }
+
+        return (x, y);
+    }
+
+    private static GeneticAlgorithmRegression<double> Scaled()
+        => new(
+            gaOptions: new GeneticAlgorithmOptimizerOptions<double, Matrix<double>, Vector<double>>
+            {
+                MaxGenerations = 300,
+                MaxGenerationsWithoutImprovement = 300,
+                MaxIterations = 300,
+                Seed = 0,
+            },
+            preprocessingPipeline: new AiDotNet.Preprocessing.PreprocessingPipeline<double, Matrix<double>, Matrix<double>>()
+                .Add("scale", new AiDotNet.Preprocessing.Scalers.StandardScaler<double>()));
+
+    private static double R2(Vector<double> y, Vector<double> predicted)
+    {
+        double mean = y.ToArray().Average(), error = 0, spread = 0;
+        for (int i = 0; i < y.Length; i++)
+        {
+            error += (y[i] - predicted[i]) * (y[i] - predicted[i]);
+            spread += (y[i] - mean) * (y[i] - mean);
+        }
+
+        return 1 - (error / spread);
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Builder_AnswersRowsAsItLearnedThem()
+    {
+        var (x, y) = Data();
+        var result = await new AiDotNet.AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y))
+            .ConfigureModel(Scaled())
+            .BuildAsync();
+
+        double r2 = R2(y, result.Predict(x));
+        Assert.True(r2 > 0.95, $"R2 = {r2:F4}");
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task CopyAndLoadedModel_KeepTheFittedPipeline()
+    {
+        await Task.Yield();
+        var (x, y) = Data();
+        var model = Scaled();
+        model.Train(x, y);
+        double[] expected = model.Predict(x).ToArray();
+        var copy = model.Clone();
+        var loaded = new GeneticAlgorithmRegression<double>();
+        loaded.Deserialize(model.Serialize());
+
+        Assert.Equal(expected, copy.Predict(x).ToArray());
+        Assert.Equal(expected, loaded.Predict(x).ToArray());
+
+        // Training the copy on other rows leaves the first model's pipeline alone.
+        var shifted = x.Clone();
+        for (int i = 0; i < x.Rows; i++) shifted[i, 0] += 1000;
+        copy.Train(shifted, y);
+        Assert.Equal(expected, model.Predict(x).ToArray());
     }
 }
