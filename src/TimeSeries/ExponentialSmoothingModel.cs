@@ -110,6 +110,18 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     // The Box-Cox exponent of the fit; used only with UseBoxCox.
     private double _boxCoxLambda = 1.0;
 
+    // What a file of an earlier version holds instead of the training series: the state after it, the one-step
+    // predictions inside it and its length. Such a model keeps forecasting from these; a new fit replaces them.
+    private T _trainedLevel;
+    private T _trainedTrend;
+    private Vector<T> _trainedSeasonalFactors = Vector<T>.Empty();
+    private Vector<T> _fittedValues = Vector<T>.Empty();
+    private int _trainingLength;
+
+    private bool HoldsStateOnly => _trainingSeries.Length == 0 && _trainingLength > 0;
+
+    private int TrainedLength => HoldsStateOnly ? _trainingLength : _trainingSeries.Length;
+
     private ExponentialSmoothingOptions<T> EsOptions => (ExponentialSmoothingOptions<T>)Options;
 
     /// <summary>
@@ -127,13 +139,24 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         _gamma = options.Seasonality is not null ? NumOps.FromDouble(options.InitialGamma) : NumOps.Zero;
         _phi = NumOps.One;
         _initialValues = Vector<T>.Empty();
+        _trainedLevel = NumOps.Zero;
+        _trainedTrend = NumOps.Zero;
     }
 
-    // The length of the season; 0 for a model without one.
-    private int Period => EsOptions.Seasonality is null ? 0 : EsOptions.SeasonalPeriod;
+    private HoltWintersForm OptionsForm(bool additiveSeason) => new(
+        EsOptions.TrendComponent, EsOptions.DampedTrend, EsOptions.Seasonality is null ? 0 : EsOptions.SeasonalPeriod, additiveSeason);
 
-    private HoltWintersForm Form(bool additiveSeason)
-        => new(EsOptions.TrendComponent, EsOptions.DampedTrend, Period, additiveSeason);
+    // The form that was fitted. An earlier version named its settings differently, so its files are read by their state.
+    private HoltWintersForm FittedForm()
+    {
+        if (!HoldsStateOnly) return OptionsForm(_additiveSeasonal);
+        bool hasTrend = !NumOps.Equals(_beta, NumOps.Zero) || !NumOps.Equals(_trainedTrend, NumOps.Zero)
+            || (_initialValues.Length > 1 && !NumOps.Equals(_initialValues[1], NumOps.Zero));
+        return new HoltWintersForm(
+            hasTrend ? TrendComponent.Additive : TrendComponent.None, damped: false, _initialValues.Length - 2, _additiveSeasonal);
+    }
+
+    private bool UsesBoxCox => EsOptions.UseBoxCox && !HoldsStateOnly;
 
     /// <inheritdoc/>
     /// <exception cref="ArgumentException">
@@ -147,6 +170,14 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         {
             throw new ArgumentException(
                 $"Seasonality is set but SeasonalPeriod is {EsOptions.SeasonalPeriod}. Set SeasonalPeriod to the number of steps in one season, at least 2.");
+        }
+
+        // statsmodels' seasonal_periods is likewise read only with seasonal set; here it is refused rather than dropped.
+        if (EsOptions.Seasonality is null && EsOptions.SeasonalPeriod >= 2)
+        {
+            throw new ArgumentException(
+                $"SeasonalPeriod is {EsOptions.SeasonalPeriod} but Seasonality is not set, so the model would have no season. " +
+                "Set Seasonality to Additive, Multiplicative or Auto, or leave SeasonalPeriod at 0 for a model without a season.");
         }
 
         if (EsOptions.DampedTrend && EsOptions.TrendComponent == TrendComponent.None)
@@ -195,7 +226,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         // The smoothing factors and the starting level, trend and seasonal factors are chosen together to
         // minimise the squared forecast error over the series.
         HoltWintersEstimation.Fit FitWith(bool additive) => HoltWintersEstimation.Estimate(
-            series, Form(additive), EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta,
+            series, OptionsForm(additive), EsOptions.GridSearchStep, EsOptions.InitialAlpha, EsOptions.InitialBeta,
             EsOptions.InitialGamma, EsOptions.FitHorizon);
 
         HoltWintersEstimation.Fit fit = FitWith(EsOptions.Seasonality != SeasonalComponent.Multiplicative);
@@ -213,6 +244,14 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         _initialValues = ArimaEstimation.ToVector<T>(
             new[] { fit.Start.Level, fit.Start.Trend }.Concat(fit.Start.Seasonal).ToArray());
         _trainingSeries = y.Clone();
+        ForgetSavedState();
+    }
+
+    private void ForgetSavedState()
+    {
+        _trainedLevel = _trainedTrend = NumOps.Zero;
+        _trainedSeasonalFactors = _fittedValues = Vector<T>.Empty();
+        _trainingLength = 0;
     }
 
     // The smoothing factors and the state before training, as the forecasts read them.
@@ -224,7 +263,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             Alpha = NumOps.ToDouble(_alpha),
             Beta = NumOps.ToDouble(_beta),
             Gamma = NumOps.ToDouble(_gamma),
-            Phi = NumOps.ToDouble(_phi),
+            Phi = HoldsStateOnly ? 1.0 : NumOps.ToDouble(_phi),
             Level = initial[0],
             Trend = initial[1],
             Seasonal = initial.Skip(2).ToArray(),
@@ -242,17 +281,36 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         if (_trainingSeries.Length == 0 || _initialValues.Length < 2)
         {
             throw new InvalidOperationException(
-                "This model has no training series to forecast from. A file saved by an earlier version does not carry it: " +
-                "train the model again and save it.");
+                "This model was saved by an earlier version, whose files do not carry the training series that intervals and " +
+                "fit statistics need. It still forecasts; train the model again for the rest.");
         }
 
-        return HoltWintersEstimation.StateFrom(Transformed(ArimaEstimation.ToDoubles(_trainingSeries)), Form(_additiveSeasonal), Start());
+        return HoltWintersEstimation.StateFrom(Transformed(ArimaEstimation.ToDoubles(_trainingSeries)), FittedForm(), Start());
     }
 
-    private double[] Transformed(double[] values) => EsOptions.UseBoxCox ? BoxCoxTransform.Forward(values, _boxCoxLambda) : values;
+    // The fit as a file of an earlier version holds it, without the errors.
+    private HoltWintersEstimation.Fit SavedFit()
+    {
+        HoltWintersPoint start = Start();
+        return new HoltWintersEstimation.Fit
+        {
+            Form = FittedForm(),
+            Start = start,
+            End = new HoltWintersPoint
+            {
+                Alpha = start.Alpha, Beta = start.Beta, Gamma = start.Gamma, Phi = start.Phi,
+                Level = NumOps.ToDouble(_trainedLevel),
+                Trend = NumOps.ToDouble(_trainedTrend),
+                Seasonal = ArimaEstimation.ToDoubles(_trainedSeasonalFactors),
+            },
+            Fitted = ArimaEstimation.ToDoubles(_fittedValues),
+        };
+    }
+
+    private double[] Transformed(double[] values) => UsesBoxCox ? BoxCoxTransform.Forward(values, _boxCoxLambda) : values;
 
     private Vector<T> Restored(double[] values)
-        => ArimaEstimation.ToVector<T>(EsOptions.UseBoxCox ? BoxCoxTransform.Inverse(values, _boxCoxLambda) : values);
+        => ArimaEstimation.ToVector<T>(UsesBoxCox ? BoxCoxTransform.Inverse(values, _boxCoxLambda) : values);
 
     // How many steps after training each row asks about; 0 and below are times inside training. Without a time index
     // to go by, as many rows as the training series had are the training series itself, and any other number of rows
@@ -260,7 +318,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     private int[] StepsAfterTraining(Matrix<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        int trained = _trainingSeries.Length;
+        int trained = TrainedLength;
         if (HasTimeAxis) return StepsAhead(input);
         int first = input.Rows == trained ? 1 - trained : 1;
         return Enumerable.Range(first, input.Rows).ToArray();
@@ -280,11 +338,11 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// <returns>One value per row: a forecast, or for a time inside training the one-step prediction made for it.</returns>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        HoltWintersEstimation.Fit fit = Trained();
+        HoltWintersEstimation.Fit fit = IsTrained && HoldsStateOnly && _initialValues.Length >= 2 ? SavedFit() : Trained();
         int[] steps = StepsAfterTraining(input);
         if (steps.Length == 0) return Vector<T>.Empty();
         double[] forecast = HoltWintersEstimation.Forecast(
-            fit.Form, fit.End, _trainingSeries.Length, ArimaEstimation.EnsureHorizon(steps.Max()));
+            fit.Form, fit.End, TrainedLength, ArimaEstimation.EnsureHorizon(steps.Max()));
         return Restored(Pick(steps, forecast, fit.Fitted));
     }
 
@@ -395,6 +453,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
         _initialValues = Vector<T>.Empty();
         _trainingSeries = Vector<T>.Empty();
         _boxCoxLambda = 1.0;
+        ForgetSavedState();
     }
 
     /// <inheritdoc/>
@@ -404,6 +463,7 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc/>
     public override ModelMetadata<T> GetModelMetadata()
     {
+        HoltWintersForm form = FittedForm();
         var info = new Dictionary<string, object>
         {
             { "Alpha", NumOps.ToDouble(_alpha) },
@@ -411,10 +471,10 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             { "Gamma", NumOps.ToDouble(_gamma) },
             { "Phi", NumOps.ToDouble(_phi) },
             { "InitialValues", _initialValues.Clone() },
-            { "TrendComponent", EsOptions.TrendComponent.ToString() },
-            { "DampedTrend", EsOptions.DampedTrend },
-            { "Seasonality", Period == 0 ? "None" : _additiveSeasonal ? "Additive" : "Multiplicative" },
-            { "SeasonalPeriod", Period },
+            { "TrendComponent", (!form.HasTrend ? TrendComponent.None : form.MultiplicativeTrend ? TrendComponent.Multiplicative : TrendComponent.Additive).ToString() },
+            { "DampedTrend", HoldsStateOnly ? false : EsOptions.DampedTrend },
+            { "Seasonality", form.Period == 0 ? "None" : _additiveSeasonal ? "Additive" : "Multiplicative" },
+            { "SeasonalPeriod", form.Period },
         };
         if (IsTrained && _trainingSeries.Length > 0)
         {
@@ -471,12 +531,14 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
 
         double[] values = ArimaEstimation.ToDoubles(history);
         EnsureFinite(values, nameof(history));
-        if (EsOptions.TrendComponent == TrendComponent.Multiplicative) EnsurePositive(values, "A multiplicative trend", nameof(history));
-        if (Period > 0 && !_additiveSeasonal) EnsurePositive(values, "A multiplicative season", nameof(history));
-        if (EsOptions.UseBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
-        HoltWintersForm form = Form(_additiveSeasonal);
+        HoltWintersForm form = FittedForm();
+        if (form.MultiplicativeTrend) EnsurePositive(values, "A multiplicative trend", nameof(history));
+        // An earlier version forecast from any history.
+        if (form.Period > 0 && !_additiveSeasonal && !HoldsStateOnly) EnsurePositive(values, "A multiplicative season", nameof(history));
+        if (UsesBoxCox) EnsurePositive(values, "The Box-Cox transform", nameof(history));
         double[] transformed = Transformed(values);
-        bool continues = _trainingSeries.Length > 0 && values.Length >= _trainingSeries.Length
+        // An earlier version took a history as long as the training series to start where that did.
+        bool continues = HoldsStateOnly ? values.Length == _trainingLength && _initialValues.Length >= 2 : _trainingSeries.Length > 0 && values.Length >= _trainingSeries.Length
             && values.Take(_trainingSeries.Length).SequenceEqual(ArimaEstimation.ToDoubles(_trainingSeries));
         HoltWintersEstimation.Fit fit = continues
             ? HoltWintersEstimation.StateFrom(transformed, form, Start())

@@ -40,13 +40,19 @@ public class AutoregressiveTrendForecastTests
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name) => name switch
     {
-        "AR" => new ARModel<double>(),
+        "AR" => DataChosenAr(),
         "ARIMA" => DataChosenArima(),
         _ => new SARIMAModel<double>(new SARIMAOptions<double>
         {
             P = 1, D = 1, Q = 1, SeasonalP = 1, SeasonalD = 1, SeasonalQ = 1, SeasonalPeriod = 12,
         }),
     };
+
+    // The trend and the season are read off the data; the default is a constant alone, as statsmodels' AutoReg has it.
+    private static ARModel<double> DataChosenAr() => new(new ARModelOptions<double>
+    {
+        Trend = AutoRegressiveTrend.Auto, AutoDetectSeasonality = true,
+    });
 
     // One of everything, with the differencing and the season read off the data.
     private static ARIMAModel<double> DataChosenArima() => new(new ARIMAOptions<double>
@@ -234,11 +240,11 @@ public class AutoregressiveTrendForecastTests
 
         var constant = new ARModel<double>(new ARModelOptions<double> { Trend = AutoRegressiveTrend.Constant, AutoDetectSeasonality = false });
         constant.Train(x, y);
-        var automatic = new ARModel<double>();
+        var automatic = DataChosenAr();
         automatic.Train(x, y);
 
-        // Two years out, a level-only AR(1) has moved from the last value toward the training mean; the default
-        // keeps rising with the series.
+        // Two years out, a level-only AR(1) has moved from the last value toward the training mean; the data-chosen
+        // trend keeps rising with the series.
         double levelOnly = PredictAt(constant, Airline.Length - 1);
         Assert.InRange(levelOnly, mean, Airline[TrainLength - 1]);
         Assert.True(PredictAt(automatic, Airline.Length - 1) > Airline[TrainLength - 1]);
@@ -254,7 +260,7 @@ public class AutoregressiveTrendForecastTests
         // one row per step (TimeSeriesRegression) got that observation's prediction for every step.
         var y = new Vector<double>(TrainLength);
         for (int i = 0; i < TrainLength; i++) y[i] = Airline[i];
-        var model = new ARModel<double>();
+        var model = DataChosenAr();
         model.Train(new Matrix<double>(TrainLength, 1), y);
         var forecast = model.Forecast(y, 3);
 

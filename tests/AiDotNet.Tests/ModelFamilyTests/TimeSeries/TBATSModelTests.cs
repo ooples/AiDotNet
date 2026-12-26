@@ -15,8 +15,7 @@ public class TBATSModelTests : TimeSeriesModelTestBase
         });
 
     public override ReferenceExemption? ReferenceExemption => new(
-        "No library in the reference environment (statsmodels/scipy/sklearn/numpy) implements TBATS; the R forecast " +
-        "and Python tbats packages are not installed. The exact-answer tests train on series that are exactly " +
+        "The fit with ARMA errors is compared with the Python package tbats in JointEstimationReferenceTests. The exact-answer tests train on series that are exactly " +
         "Box-Cox(level + trend + trigonometric season) for lambda 1, 0.5 and 0 and check the forecast equals the " +
         "hand-stepped state recursion (level += trend, harmonics rotated by 2*pi*j/m) to 1e-9.",
         typeof(TBATSModelExactAnswerTests));

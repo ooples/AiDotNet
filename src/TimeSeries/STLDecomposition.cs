@@ -1221,11 +1221,13 @@ public partial class STLDecomposition<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException($"The STL decomposition overflowed {typeof(T).Name}. Rescale the series.");
         }
 
-        // The seasonally adjusted series is what gets forecast: a level or a line chosen by the shared baseline, and an
-        // autoregression on the rest.
+        // The seasonally adjusted series is what gets forecast: a level or a line chosen by the shared baseline, with AR(1)
+        // errors, fitted together by exact maximum likelihood. This is statsmodels' STLForecast(y, ARIMA, order=(1, 0, 0),
+        // trend='c' or 'ct'). (A separate least-squares coefficient was shrunk when it came close to 1, as it does for
+        // most economic series, and the forecast then dropped back to the line at once.)
         double[] adjusted = ArimaEstimation.ToDoubles((Vector<T>)Engine.Subtract(fitted, _seasonal));
         _adjusted = ArimaEstimation.ToVector<T>(adjusted);
-        double[] ar = ArimaEstimation.FitArma(FitBaselineAndRemove(adjusted, 1), new[] { 1 }, Array.Empty<int>(), constant: false).Ar;
+        double[] ar = FitBaselineWithArmaErrors(adjusted, 1, 0, null, ArmaFitMaxIterations, ArmaFitTolerance).Ar;
         _adjustedAr = new[] { ar.Length > 0 ? ar[0] : 0.0 };
 
         // The autoregression is the one coefficient a forecast reads; the components are fitted state, not parameters.
