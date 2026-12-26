@@ -1199,7 +1199,11 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         targets = PredictionTargetOf(model, targets);
         var stats = SurvivalStats.TryScore(model, inputs, targets, predictions)
-            ?? StatsOfPredictions(inputs, targets, predictions, PredictionTypeInference.InferFromTargets<T, TOutput>(targets));
+            ?? StatsOfPredictions(inputs, targets, predictions, PredictionTypeInference.InferFromTargets<T, TOutput>(targets),
+                // A calculator that reads the targets and predictions themselves still scores them.
+                withoutPairs: "The predictions do not match the targets value by value, for example class scores against " +
+                    "class indices, so these statistics cannot be calculated. Choose a fitness calculator that compares such " +
+                    "outputs, or give the targets the shape of the predictions.");
         stats.HoldsClassLabels = PredictsClassLabels(model);
         return calculator.CalculateFitnessScore(new ModelEvaluationData<T, TInput, TOutput>
         {
@@ -1627,8 +1631,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             ? StatsOfPredictions(stats.Features, stats.Actual, stats.Predicted, predictionType)
             : stats;
 
+    // withoutPairs: why there are no scores when predictions and targets do not pair up; null leaves empty statistics.
     private DataSetStats<T, TInput, TOutput> StatsOfPredictions(
-        TInput X, TOutput y, TOutput predictions, PredictionType predictionType)
+        TInput X, TOutput y, TOutput predictions, PredictionType predictionType, string? withoutPairs = null)
     {
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -1643,6 +1648,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             return new DataSetStats<T, TInput, TOutput>
             {
+                NoScoreReason = withoutPairs,
                 ErrorStats = ErrorStats<T>.Empty(),
                 ActualBasicStats = BasicStats<T>.Empty(),
                 PredictedBasicStats = BasicStats<T>.Empty(),
@@ -2842,13 +2848,14 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return false;
     }
 
-    private bool TryErrorOf(DataSetStats<T, TInput, TOutput>? set, out T error)
+    internal static bool TryErrorOf(DataSetStats<T, TInput, TOutput>? set, out T error)
     {
-        error = NumOps.Zero;
-        if (set is not { IsDataProvided: true, NoScoreReason: null }) return false;
+        error = MathHelper.GetNumericOperations<T>().Zero;
+        // How far a wrong class label is from the right one is no loss.
+        if (set is not { IsDataProvided: true, NoScoreReason: null, HoldsClassLabels: false }) return false;
         if (set.SurvivalStats is { } survival)
         {
-            error = NumOps.FromDouble(survival.Loss);
+            error = MathHelper.GetNumericOperations<T>().FromDouble(survival.Loss);
             return true;
         }
 

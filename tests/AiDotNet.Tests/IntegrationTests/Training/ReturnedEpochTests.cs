@@ -319,7 +319,7 @@ public sealed class ReturnedEpochTests
         Assert.Equal(improves ? Epochs : 1, result.ReturnedEpoch);
         // All validation rows together, once per epoch.
         Assert.Equal(System.Linq.Enumerable.Repeat(Rows, Epochs), calculator.ScoredRows);
-        Assert.Equal(Epochs, scores.Count);
+        Assert.Equal(System.Linq.Enumerable.Range(1, Epochs).Select(epoch => (float)(improves ? epoch : -epoch)), scores);
         Assert.Empty(result.TrainingNotices);
     }
 

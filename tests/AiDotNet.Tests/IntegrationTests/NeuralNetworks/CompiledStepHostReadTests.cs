@@ -10,6 +10,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Training;
 using Xunit;
 
@@ -32,9 +33,12 @@ public class CompiledStepHostReadTests
     {
         internal HostMeanCenteringLayer() : base((IActivationFunction<double>)new IdentityActivation<double>()) { }
 
+        internal bool Reads { get; set; } = true;
+
         protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
             var x = base.ForwardTraced(input);
+            if (!Reads) return x;
             double mean = x.ToArray().Average();
             return Engine.TensorAddScalar(x, -mean);
         }
@@ -88,7 +92,7 @@ public class CompiledStepHostReadTests
 
     private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss, double[] Statistics);
 
-    private static Run Train(bool readsOnHost, bool compile, bool drawsAndCounts = false, bool fused = true)
+    private static Run Train(bool readsOnHost, bool compile, bool drawsAndCounts = false, bool fused = true, bool sized = true)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -97,8 +101,8 @@ public class CompiledStepHostReadTests
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
             using var network = new Network(readsOnHost, drawsAndCounts, fused);
-            network.Predict(Batch(0, 6));
-            var start = network.GetParameters().ToArray();
+            if (sized) network.Predict(Batch(0, 6));
+            var start = sized ? network.GetParameters().ToArray() : Array.Empty<double>();
             var losses = new double[Steps];
             var parameters = new double[Steps][];
             for (int step = 0; step < Steps; step++)
@@ -175,6 +179,86 @@ public class CompiledStepHostReadTests
         RequireSameTraining(eager, compiled);
         Assert.NotEmpty(eager.Statistics);
         for (int i = 0; i < eager.Statistics.Length; i++) Assert.Equal(eager.Statistics[i], compiled.Statistics[i], 9);
+    }
+
+    /// <summary>
+    /// Without a prediction before it, the first step sizes the lazy layers. The running statistics this creates were not
+    /// put back after a refused trace.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task ARefusedFirstStep_CountsItsBatchOnce_WhenItAlsoSizesTheLayers(bool fused)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var eager = Train(readsOnHost: true, compile: false, drawsAndCounts: true, fused, sized: false);
+        var compiled = Train(readsOnHost: true, compile: true, drawsAndCounts: true, fused, sized: false);
+
+        Assert.Contains("on the host while the compiled plan was traced", compiled.Miss);
+        Assert.NotEmpty(eager.Statistics);
+        double[] expected = eager.Losses.Concat(eager.Parameters[Steps - 1]).Concat(eager.Statistics).ToArray();
+        double[] actual = compiled.Losses.Concat(compiled.Parameters[Steps - 1]).Concat(compiled.Statistics).ToArray();
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
+    }
+
+    /// <summary>
+    /// Dropped plans are traced again. The step still counted their shapes as traced, so when the new trace was refused its
+    /// draws and statistics stayed.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ATraceRefusedAfterThePlansWereDropped_IsUndoneToo()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+                reader.Reads = false;
+                network.Predict(Batch(0, 6));
+                network.SetTrainingMode(true);
+                var layers = network.Layers.OfType<ITrainableLayer<double>>().ToList();
+                var loss = new MeanSquaredErrorLoss<double>();
+                void Step(int batch) => CompiledTapeTrainingStep<double>.Step(layers, Batch(batch, 6), Batch(batch + 7, 2), 0.01,
+                    x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
+                Step(0);
+                CompiledTapeTrainingStep<double>.Invalidate();
+                reader.Reads = true;
+                Step(1);
+                return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
+            }).ToArray();
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    /// <summary>The settings gate compared an uncompiled step with itself and recorded that the compiled one agrees.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true, "NotMeasured")]
+    [InlineData(false, "Matches")]
+    public async System.Threading.Tasks.Task TheSettingsGate_SaysWhenTheStepWasNotCompiled(bool readsOnHost, string outcome)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var outcomes = ChangedSettingsGate.CheckNetwork<double>(GetType(), nameof(TheSettingsGate_SaysWhenTheStepWasNotCompiled),
+            () =>
+            {
+                var network = new Network(readsOnHost);
+                network.Predict(Batch(0, 6));
+                return network;
+            },
+            network => network.Train(Batch(0, 6), Batch(7, 2)));
+
+        Assert.Contains("Double.LearningRate", outcomes.Keys);
+        Assert.All(outcomes, entry => Assert.Equal(entry.Key + " " + outcome, entry.Key + " " + entry.Value));
     }
 
     /// <summary>The same for the plain compiled SGD step.</summary>

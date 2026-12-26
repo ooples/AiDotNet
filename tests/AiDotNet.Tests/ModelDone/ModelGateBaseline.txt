@@ -4729,7 +4729,7 @@
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.ForecastHorizon=24
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.HiddenLayerSize=512
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.IncludeTrend=True
-1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.InterpolationModes=NHiTSInterpolationMode[]
+1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.InterpolationModes=[Linear, Linear, Linear]
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.LagOrder=1
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.LookbackWindow=48
@@ -4742,7 +4742,7 @@
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.NumHiddenLayers=2
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.NumStacks=3
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.PoolingKernelSizes=[8, 4, 1]
-1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.PoolingModes=NHiTSPoolingMode[]
+1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.PoolingModes=[MaxPool, AvgPool, AvgPool]
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.SeasonalPeriod=0
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.Trend=Auto
 1	Defaults|AiDotNet.TimeSeries.NHiTSModel`1|Options.UseEarlyStopping=False

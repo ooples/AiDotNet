@@ -46,8 +46,10 @@ internal static class ChangedSettingsGate
     /// <param name="testMethod">The calling test.</param>
     /// <param name="create">Builds the network with its layers sized, always the same one.</param>
     /// <param name="step">One training step on the fixture's batch.</param>
-    internal static void CheckNetwork<T>(Type fixture, string testMethod, Func<NeuralNetworkBase<T>> create, Action<NeuralNetworkBase<T>> step)
+    /// <returns>What was recorded for each setting.</returns>
+    internal static IReadOnlyDictionary<string, string> CheckNetwork<T>(Type fixture, string testMethod, Func<NeuralNetworkBase<T>> create, Action<NeuralNetworkBase<T>> step)
     {
+        var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
         string model;
         List<PropertyInfo> properties;
         List<string> layerValues;
@@ -59,7 +61,8 @@ internal static class ChangedSettingsGate
             {
                 PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, fixture, model, "All", "NotMeasured",
                     $"{sample.ParameterCount} parameters, more than {MaximumParameters}", testMethod);
-                return;
+                outcomes["All"] = "NotMeasured";
+                return outcomes;
             }
 
             properties = Changeable<T>(sample.GetType()).Where(p => p.DeclaringType != typeof(NeuralNetworkBase<T>)).ToList();
@@ -72,6 +75,8 @@ internal static class ChangedSettingsGate
         var failures = new Dictionary<string, string>(StringComparer.Ordinal);
         var measured = new HashSet<string>(StringComparer.Ordinal);
         string precision = typeof(T).Name;
+        // Why a step that was to run compiled did not, during the current check.
+        string? uncompiledReason = null;
 
         List<double[]> Train(bool compile, Action<NeuralNetworkBase<T>>? change)
         {
@@ -84,7 +89,10 @@ internal static class ChangedSettingsGate
                 CompiledTapeTrainingStep<T>.Invalidate(network);
                 for (int i = 0; i < StepsBefore; i++) step(network);
                 change?.Invoke(network);
+                var log = EagerTrainingLog.Collect();
                 for (int i = 0; i < StepsAfter; i++) step(network);
+                if (compile && (log.StepCount > 0 || !log.AnyGradient))
+                    uncompiledReason ??= log.Reason ?? "the training step does not say that it ran";
                 return Weights(network);
             }
             finally
@@ -97,14 +105,17 @@ internal static class ChangedSettingsGate
         void Report(string setting, Func<string?> check)
         {
             string name = precision + "." + setting;
-            measured.Add(name);
+            uncompiledReason = null;
             string? failure;
             try { failure = check(); }
             // Any exception is this setting's result; the test reports it by name.
             catch (Exception error) { failure = $"{error.GetType().Name}: {error.Message}"; }
             if (failure is not null) failures[name] = failure;
-            PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, fixture, model, name,
-                failure is null ? "Matches" : "Failed", failure, testMethod);
+            // Two uncompiled runs agree whatever a compiled step would do.
+            string? notMeasured = failure is null && uncompiledReason is { } reason ? "the step did not run compiled: " + reason : null;
+            if (notMeasured is null) measured.Add(name);
+            outcomes[name] = failure is not null ? "Failed" : notMeasured is not null ? "NotMeasured" : "Matches";
+            PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, fixture, model, name, outcomes[name], failure ?? notMeasured, testMethod);
         }
 
         List<double[]>? unchanged = null, unchangedCompiled = null;
@@ -152,6 +163,7 @@ internal static class ChangedSettingsGate
         }
 
         ModelGateRecords.Enforce(ModelGateRecords.ChangedSettingsGate, model, failures, measured.Contains);
+        return outcomes;
     }
 
     private static IEnumerable<PropertyInfo> Changeable<T>(Type type) => type.GetProperties(BindingFlags.Instance | BindingFlags.Public)

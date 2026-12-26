@@ -63,7 +63,10 @@ public class CompiledPredictorStaleChoiceTests
         using var trace = new CompiledTrace();
         for (int k = 0; k < rows.Length; k++)
         {
+            int compiled = predictor.CompiledPredictionCount;
             var answer = predictor.Predict(new[] { rows[k] })[0].ToArray();
+            // The first two inputs may still be answered uncompiled, to check the plan. No warning says so when more are.
+            if (k >= 2) Assert.Equal(compiled + 1, predictor.CompiledPredictionCount);
             Assert.Equal(expected[k].Length, answer.Length);
             for (int i = 0; i < answer.Length; i++) Assert.InRange(answer[i], expected[k][i] - 5e-5f, expected[k][i] + 5e-5f);
         }

@@ -195,7 +195,9 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
                     || BuildsSettings(assignment.Right);
             case ExpressionStatementSyntax { Expression: AssignmentExpressionSyntax set } statement:
                 return BuildsSettings(set.Right)
-                    || IsNumber(set.Right) && statement.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is not null;
+                    || StatesAValue(set.Right) && statement.FirstAncestorOrSelf<ConstructorDeclarationSyntax>() is not null;
+            case LocalDeclarationStatementSyntax { IsConst: true } constant:
+                return constant.Declaration.Variables.Any(v => v.Initializer is { } value && StatesAValue(value.Value));
             case LocalDeclarationStatementSyntax or ReturnStatementSyntax or IfStatementSyntax or ArgumentSyntax
                 or ConstructorInitializerSyntax or ExpressionStatementSyntax:
                 return BuildsSettings(target);
@@ -206,6 +208,19 @@ public sealed class TestJustifiedDefaultAnalyzer : DiagnosticAnalyzer
 
     private static bool IsSettingValue(ExpressionSyntax value)
         => value is LiteralExpressionSyntax or MemberAccessExpressionSyntax || IsNumber(value) || BuildsSettings(value);
+
+    /// <summary>
+    /// A value written out in a statement: a number, text, a truth value or a named constant such as
+    /// <c>OptimizerKind.Sgd</c>. Null resets a field, and <c>options.Rate</c> copies a value that is set elsewhere.
+    /// </summary>
+    private static bool StatesAValue(ExpressionSyntax value) => value switch
+    {
+        LiteralExpressionSyntax literal => !literal.IsKind(SyntaxKind.NullLiteralExpression),
+        MemberAccessExpressionSyntax member => member.DescendantNodes().OfType<SimpleNameSyntax>().First().Identifier.ValueText is var first
+            && first.Length > 0 && char.IsUpper(first[0]) && !first.EndsWith("Options", StringComparison.Ordinal)
+            && member.DescendantNodes().All(node => node is SimpleNameSyntax or MemberAccessExpressionSyntax),
+        _ => IsNumber(value),
+    };
 
     private static bool IsNumberOrSettings(ExpressionSyntax value) => IsNumber(value) || BuildsSettings(value);
 

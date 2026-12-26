@@ -62,9 +62,13 @@ $statusOf = @{
     paper = 'VerifiedAgainstPaperOnly'; approximation = 'Approximation'
 }
 
+$openPointsFile = 'open-points.jsonl'
+
 function Read-Evidence([string] $Directory) {
     $lines = [Collections.Generic.List[object]]::new()
-    foreach ($file in (Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.jsonl' | Sort-Object FullName)) {
+    foreach ($file in (Get-ChildItem -LiteralPath $Directory -Recurse -File -Filter '*.jsonl' |
+            # An earlier scoreboard in the same directory is a result of the evidence, not evidence.
+            Where-Object { $_.Name -cne $openPointsFile } | Sort-Object FullName)) {
         foreach ($line in [IO.File]::ReadAllLines($file.FullName)) {
             if ($line.Trim()) { $lines.Add(($line | ConvertFrom-Json)) }
         }
@@ -122,6 +126,12 @@ function Get-PointState($Point) {
     return 'no evidence'
 }
 
+# A test without a result proves nothing, but it did not fail either.
+function Get-TestGap([string] $Name) {
+    if ($testResults.ContainsKey($Name)) { return "$Name did not pass" }
+    return Get-Unmeasured "$Name has no result"
+}
+
 function Get-Rows($Index, [string] $Key) {
     if ($Key -and $Index.ContainsKey($Key)) { return $Index[$Key].ToArray() }
     return @()
@@ -142,7 +152,8 @@ function Get-MeasuredPoint([string] $Point, [object[]] $Evidence) {
     $covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $fixtures = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($row in $rows) {
-        if ($row.outcome -cne 'Passed' -or -not (Test-Passed $row.test)) { $missing.Add("$($row.test) did not pass"); continue }
+        if ($row.outcome -cne 'Passed') { $missing.Add("$($row.test) did not pass"); continue }
+        if (-not (Test-Passed $row.test)) { $missing.Add((Get-TestGap $row.test)); continue }
         if ($Point -cne 'builder') {
             $kind = Get-Field $row 'referenceKind'
             $fixture = Get-Field $row 'fixture'
@@ -183,7 +194,13 @@ function Get-LifecyclePoint([object[]] $Evidence) {
     $covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($row in $rows) {
         if ($row.outcome -cne 'Matches') { $missing.Add("$($row.property): $(Get-Field $row 'failure')"); continue }
-        if (-not (Test-Passed (Get-Field $row 'test'))) { $missing.Add("$($row.property): $(Get-Field $row 'test') did not pass"); continue }
+        $test = [string] (Get-Field $row 'test')
+        if (-not (Test-Passed $test)) {
+            $reason = "$($row.property): $(Get-TestGap $test)"
+            if (-not $testResults.ContainsKey($test)) { $reason = Get-Unmeasured $reason }
+            $missing.Add($reason)
+            continue
+        }
         foreach ($group in $groups) {
             if ($row.property.StartsWith($group, [StringComparison]::Ordinal)) { [void] $covered.Add($row.property.Substring($group.Length)) }
         }
@@ -219,7 +236,10 @@ function Get-OptionPoint($Inventory, [object[]] $Evidence) {
     }
     $rows = @(Get-Rows $defaultRows $Inventory.optionsType)
     foreach ($row in $rows) {
-        if (-not (Test-Passed (Get-Field $row 'test'))) { $missing.Add('defaults: test missing or did not pass') }
+        $test = [string] (Get-Field $row 'test')
+        if (Test-Passed $test) { continue }
+        if ($testResults.ContainsKey($test)) { $missing.Add('defaults: test did not pass') }
+        else { $missing.Add((Get-Unmeasured 'defaults: test has no result')) }
     }
     $defaults = @($rows | ForEach-Object { $_.outcome } | Sort-Object -Unique)
     if ($defaults.Count -eq 0) { $missing.Add((Get-Unmeasured 'defaults: not shown to match the paper')) }
@@ -397,7 +417,7 @@ function Write-Scoreboard([string] $Directory) {
     $folder = (Resolve-Path -LiteralPath $Directory).Path
     [IO.File]::WriteAllText((Join-Path $folder 'scoreboard.tsv'), ($lines -join "`n") + "`n")
     [IO.File]::WriteAllText((Join-Path $folder 'scoreboard.md'), ($summary -join "`n") + "`n")
-    [IO.File]::WriteAllText((Join-Path $folder 'open-points.jsonl'),
+    [IO.File]::WriteAllText((Join-Path $folder $openPointsFile),
         (($details | ForEach-Object { ConvertTo-Json -InputObject $_ -Depth 6 -Compress }) -join "`n") + "`n")
     if ($SummaryFile) { Add-Content -LiteralPath $SummaryFile -Value $summary -Encoding utf8 }
     Write-Host ($summary -join "`n")

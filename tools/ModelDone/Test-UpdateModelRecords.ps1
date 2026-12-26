@@ -244,10 +244,18 @@ exit $LASTEXITCODE
     Assert-Board 'a model that lacks only speed is correct' "A $model proven proven proven proven proven - proven proven Correct" { }
     Assert-Board 'a feature test that did not run is no evidence' "A $model proven proven proven - proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = '' } }
     Assert-Board 'a feature test that failed is failing' "A $model proven proven proven failing proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
+    Assert-Board 'a reference test without a result is no evidence' "A $model - proven proven proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Output = '' } }
+    Assert-Board 'a reference test that failed is failing' "A $model failing proven proven proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Output = 'Failed' } }
+    Assert-Board 'a builder test without a result is no evidence' "A $model proven proven proven proven - - proven proven Open" { Write-Run (New-Evidence) @{ Builder = '' } }
+    Assert-Board 'defaults without a result are no evidence' "A $model proven proven - proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Defaults = '' } }
+    Assert-Board 'defaults whose test failed are failing' "A $model proven proven failing proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Defaults = 'Failed' } }
+    Assert-Board 'an earlier scoreboard among the evidence is not read' "A $model proven proven proven proven proven - proven proven Correct" {
+        Write-File 'run/model-scoreboard/open-points.jsonl' "{`"model`":`"$model`",`"point`":`"output`"}`n" }
     Assert-Board 'a model without a reference test is enrolled with no evidence' "A $other - - - - - - proven - Open" { Add-Other }
     Assert-Board 'a dead option is failing' "A $other - - failing - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'Insensitive'; test = 'N.T.Options(option: "Rate")' } }
     Assert-Board 'an option the harness could not measure is no evidence' "A $other - - - - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'NonDeterministic'; test = 'N.T.Options(option: "Rate")' } }
     Assert-Board 'the family check proves the builder point' "A $other - - - - proven - proven - Open" { Add-Other @($steps | ForEach-Object { New-Lifecycle $_ }) }
+    Assert-Board 'a family check whose test has no result is no evidence' "A $other - - - - - - proven - Open" { Add-Other @($steps | ForEach-Object { (New-Lifecycle $_) + @{ } } | ForEach-Object { $_.test = 'N.T.Absent'; $_ }) }
     Assert-Board 'a family check without a second training is incomplete' "A $other - - - - - - proven - Open" { Add-Other @($steps[0..2] | ForEach-Object { New-Lifecycle $_ }) }
     Assert-Board 'different answers after loading are failing' "A $other - - - - failing - proven - Open" { Add-Other @((New-Lifecycle 'Train'), (New-Lifecycle 'Reload' 'Failed')) }
     Assert-Board 'a list entry is failing' "A $other - - - - - - failing - Open" { Add-Other; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Other<T>`",`n" }

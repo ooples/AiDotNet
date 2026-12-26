@@ -271,14 +271,14 @@ internal static class TrainingDefaultsGate
     }
 
     /// <summary>A setting as text: a number, a name, a short list, or the type of a component such as an inner model.</summary>
-    private static string? Describe(object? value)
+    internal static string? Describe(object? value)
     {
         if (value is null) return "null";
         var type = value.GetType();
         if (value is string text) return Printable(text);
         if (type.IsEnum || type.IsPrimitive || value is decimal) return Printable(ModelGateRecords.Text(value));
         if (value is Delegate) return null;
-        if (value is IEnumerable items && type.Namespace?.StartsWith("AiDotNet", StringComparison.Ordinal) != true)
+        if (value is IEnumerable items && (type.IsArray || type.Namespace?.StartsWith("AiDotNet", StringComparison.Ordinal) != true))
         {
             var parts = items.Cast<object?>().Take(17).Select(Describe).ToList();
             return parts.Count > 16 ? null : "[" + string.Join(", ", parts) + "]";

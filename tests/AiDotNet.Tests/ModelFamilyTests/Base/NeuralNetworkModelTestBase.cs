@@ -3080,7 +3080,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         var probes = new[] { input, CreateRandomTensor(EffectiveInputShape, rng), CreateRandomTensor(EffectiveInputShape, rng) };
         if (!ModelLifecycleGate.LoadOnly && !TrainingInvariantsNotApplicable(created))
         {
-            var target = CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng);
+            var target = ResolveTrainingObjectiveTarget(created, input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
             int iterations = ResolveConformanceTrainingIterations(created, TrainingIterations);
             for (int i = 0; i < iterations; i++) TrainOn(created, input, target);
         }
@@ -3156,7 +3156,7 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         {
             if (created is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(created)) return;
             input = CreateRandomTensor(EffectiveInputShape, rng);
-            target = CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng);
+            target = ResolveTrainingObjectiveTarget(created, input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
         }
 
         ChangedSettingsGate.CheckNetwork(GetType(), nameof(ChangedSetting_ReachesTheCompiledStep),
