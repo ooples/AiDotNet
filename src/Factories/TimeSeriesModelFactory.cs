@@ -129,21 +129,24 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
 
     private static TimeSeriesRegressionOptions<T> ConvertStructuralOptions(TimeSeriesModelType modelType, TimeSeriesRegressionOptions<T> options)
     {
+        // Base options say how many past values a model reads; each model has its own name for that (ARIMA's P, VAR's Lag).
+        int lags = Math.Max(1, options.LagOrder);
+
         // If options is already the correct specific type, return as-is
         return modelType switch
         {
             TimeSeriesModelType.ARIMA when options is ARIMAOptions<T> => options,
-            // Base options name no orders, so the model chooses its differencing and season from the data.
+            // Base options name no differencing and no seasonal orders, so the model chooses them from the data.
             TimeSeriesModelType.ARIMA => new ARIMAOptions<T>
             {
-                P = 1,
+                P = lags,
                 D = -1,
                 Q = 1,
                 SeasonalP = 1,
                 SeasonalD = -1,
                 SeasonalQ = 1,
                 AutoDetectSeasonality = true,
-                LagOrder = options.LagOrder,
+                LagOrder = lags,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod,
                 AutocorrelationCorrection = options.AutocorrelationCorrection
@@ -152,20 +155,21 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.SARIMA when options is SARIMAOptions<T> => options,
             TimeSeriesModelType.SARIMA => new SARIMAOptions<T>
             {
-                P = 1,
+                P = lags,
                 D = -1,
                 Q = 1,
                 SeasonalP = 1,
                 SeasonalD = -1,
                 SeasonalQ = 1,
-                LagOrder = options.LagOrder,
+                LagOrder = lags,
                 SeasonalPeriod = options.SeasonalPeriod > 0 ? options.SeasonalPeriod : 12
             },
 
             TimeSeriesModelType.ARMA when options is ARMAOptions<T> => options,
             TimeSeriesModelType.ARMA => new ARMAOptions<T>
             {
-                LagOrder = options.LagOrder,
+                AROrder = lags,
+                LagOrder = lags,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod
             },
@@ -174,6 +178,7 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.AutoRegressive => new ARModelOptions<T>
             {
                 AROrder = options.LagOrder,
+                AutoDetectSeasonality = true,
                 LagOrder = options.LagOrder,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod
@@ -182,7 +187,8 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
             TimeSeriesModelType.MA when options is MAModelOptions<T> => options,
             TimeSeriesModelType.MA => new MAModelOptions<T>
             {
-                LagOrder = options.LagOrder,
+                MAOrder = lags,
+                LagOrder = lags,
                 IncludeTrend = options.IncludeTrend,
                 SeasonalPeriod = options.SeasonalPeriod
             },
@@ -213,6 +219,123 @@ public class TimeSeriesModelFactory<T, TInput, TOutput>
                 TrendComponent = AiDotNet.Enums.TrendComponent.Additive,
                 Seasonality = AiDotNet.Enums.SeasonalComponent.Auto,
                 SeasonalPeriod = options.SeasonalPeriod > 0 ? options.SeasonalPeriod : 12
+            },
+
+            TimeSeriesModelType.ARIMAX when options is ARIMAXModelOptions<T> => options,
+            TimeSeriesModelType.ARIMAX => new ARIMAXModelOptions<T>
+            {
+                AROrder = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+                ExogenousVariables = options.NumFeatures,
+            },
+
+            TimeSeriesModelType.DynamicRegressionWithARIMAErrors when options is DynamicRegressionWithARIMAErrorsOptions<T> => options,
+            TimeSeriesModelType.DynamicRegressionWithARIMAErrors => new DynamicRegressionWithARIMAErrorsOptions<T>
+            {
+                AROrder = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.TransferFunctionModel when options is TransferFunctionOptions<T, Matrix<T>, Vector<T>> => options,
+            TimeSeriesModelType.TransferFunctionModel => new TransferFunctionOptions<T, Matrix<T>, Vector<T>>
+            {
+                AROrder = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.InterventionAnalysis when options is InterventionAnalysisOptions<T, Matrix<T>, Vector<T>> => options,
+            TimeSeriesModelType.InterventionAnalysis => new InterventionAnalysisOptions<T, Matrix<T>, Vector<T>>
+            {
+                AROrder = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.VAR when options is VARModelOptions<T> => options,
+            TimeSeriesModelType.VAR => new VARModelOptions<T>
+            {
+                Lag = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+                OutputDimension = options.NumFeatures,
+            },
+
+            TimeSeriesModelType.VARMA when options is VARMAModelOptions<T> => options,
+            TimeSeriesModelType.VARMA => new VARMAModelOptions<T>
+            {
+                Lag = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+                OutputDimension = options.NumFeatures,
+            },
+
+            // The variance moves around the values an ARIMA chosen from the data expects, not around a flat level.
+            TimeSeriesModelType.GARCH when options is GARCHModelOptions<T> => options,
+            TimeSeriesModelType.GARCH => new GARCHModelOptions<T>
+            {
+                MeanModel = CreateModel(TimeSeriesModelType.ARIMA, options),
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.NeuralNetworkARIMA when options is NeuralNetworkARIMAOptions<T> => options,
+            TimeSeriesModelType.NeuralNetworkARIMA => new NeuralNetworkARIMAOptions<T>
+            {
+                AROrder = lags,
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.UnobservedComponentsModel when options is UnobservedComponentsOptions<T, TInput, TOutput> => options,
+            TimeSeriesModelType.UnobservedComponentsModel => new UnobservedComponentsOptions<T, TInput, TOutput>
+            {
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.BayesianStructuralTimeSeriesModel when options is BayesianStructuralTimeSeriesOptions<T> => options,
+            TimeSeriesModelType.BayesianStructuralTimeSeriesModel => new BayesianStructuralTimeSeriesOptions<T>
+            {
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.TBATS when options is TBATSModelOptions<T> => options,
+            TimeSeriesModelType.TBATS => new TBATSModelOptions<T>
+            {
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+                SeasonalPeriods = options.SeasonalPeriod >= 2 ? new[] { options.SeasonalPeriod } : Array.Empty<int>(),
+            },
+
+            TimeSeriesModelType.STLDecomposition when options is STLDecompositionOptions<T> => options,
+            TimeSeriesModelType.STLDecomposition => new STLDecompositionOptions<T>
+            {
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
+            },
+
+            TimeSeriesModelType.SpectralAnalysis when options is SpectralAnalysisOptions<T> => options,
+            TimeSeriesModelType.SpectralAnalysis => new SpectralAnalysisOptions<T>
+            {
+                LagOrder = lags,
+                IncludeTrend = options.IncludeTrend,
+                SeasonalPeriod = options.SeasonalPeriod,
             },
 
             // For all other model types, return as-is (they should provide correct options)

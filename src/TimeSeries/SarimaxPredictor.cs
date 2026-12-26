@@ -127,6 +127,16 @@ internal sealed class SarimaxPredictor
         internal bool Linear { get; }
     }
 
+    // Every time series option type inherits LagOrder; an ARIMA's lags are its order P (statsmodels' order=(p, d, q)).
+    internal static void RefuseUnusedLagOrder(int lagOrder, int p)
+    {
+        if (lagOrder > 1 && lagOrder != p)
+        {
+            throw new ArgumentException(
+                $"LagOrder is {lagOrder}, but this model reads the number of past values from P, which is {p}. Set P instead.");
+        }
+    }
+
     /// <summary>Settles the orders and the trend, and fits the model.</summary>
     /// <exception cref="ArgumentException">The settings contradict each other or do not suit the series.</exception>
     internal static Result Fit(SarimaxSettings settings, double[] series, double[][] exogenous, CancellationToken cancellation)

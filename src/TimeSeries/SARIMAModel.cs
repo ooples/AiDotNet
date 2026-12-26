@@ -462,6 +462,7 @@ public partial class SARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMo
     /// <param name="y">The series; NaN where a value is missing.</param>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
+        SarimaxPredictor.RefuseUnusedLagOrder(_sarimaOptions.LagOrder, _sarimaOptions.P);
         double[] series = ArimaEstimation.ToDoubles(y);
         double[][] regressors = SarimaxPredictor.Exogenous(x, _sarimaOptions.ExogenousCount, nameof(x));
         SarimaxPredictor.Result fit = SarimaxPredictor.Fit(Settings(), series, regressors, TrainingCancellationToken);

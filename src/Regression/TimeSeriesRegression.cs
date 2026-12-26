@@ -204,6 +204,14 @@ public partial class TimeSeriesRegression<T> : RegressionBase<T>
             options.IncludeTrend = true;
         }
 
+        // The design already holds LagOrder lagged values, so these error models keep one lag of their own.
+        if (options.LagOrder > 1 && options.ModelType is (TimeSeriesModelType.ARIMA or TimeSeriesModelType.SARIMA
+            or TimeSeriesModelType.ARMA or TimeSeriesModelType.MA))
+        {
+            options = TimeSeriesRegressionOptions<T>.CopyForModel(options);
+            options.LagOrder = 1;
+        }
+
         var model = TimeSeriesModelFactory<T, Matrix<T>, Vector<T>>.CreateModel(options.ModelType, options);
         if (model is AiDotNet.TimeSeries.TimeSeriesModelBase<T> component) component.IsCombinedComponent = true;
         return model;

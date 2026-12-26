@@ -149,6 +149,14 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
                 $"Seasonality is set but SeasonalPeriod is {EsOptions.SeasonalPeriod}. Set SeasonalPeriod to the number of steps in one season, at least 2.");
         }
 
+        // statsmodels' seasonal_periods is likewise read only with seasonal set; here it is refused rather than dropped.
+        if (EsOptions.Seasonality is null && EsOptions.SeasonalPeriod >= 2)
+        {
+            throw new ArgumentException(
+                $"SeasonalPeriod is {EsOptions.SeasonalPeriod} but Seasonality is not set, so the model would have no season. " +
+                "Set Seasonality to Additive, Multiplicative or Auto, or leave SeasonalPeriod at 0 for a model without a season.");
+        }
+
         if (EsOptions.DampedTrend && EsOptions.TrendComponent == TrendComponent.None)
         {
             throw new ArgumentException("DampedTrend needs a trend: set TrendComponent to Additive or Multiplicative.");
