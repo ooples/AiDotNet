@@ -126,7 +126,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
         });
 
     /// <summary>The paper's losses, with the discriminator they need.</summary>
-    internal VideoGigaGanLosses<T> Losses => _losses ??= new VideoGigaGanLosses<T>(FrameChannels);
+    internal VideoGigaGanLosses<T> Losses => _losses ??= CreateTrainingNetwork(() => new VideoGigaGanLosses<T>(FrameChannels));
 
     /// <inheritdoc/>
     internal override bool HasPerceptualNetwork => _useNativeMode && _options.PerceptualWeight > 0 && FrameChannels == 3;

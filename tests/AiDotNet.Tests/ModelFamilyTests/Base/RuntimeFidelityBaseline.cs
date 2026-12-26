@@ -2645,7 +2645,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::TemporalWindowOverlap", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::TemporalWindowSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.StableVideoSR`1::Variant", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Video.Enhancement.VideoGigaGAN`1::GANWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.VideoGigaGAN`1::PerceptualWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.Enhancement.VideoGigaGAN`1::Variant", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Video.FrameInterpolation.DynamiCrafter`1::GuidanceScale", OptionSensitivityOutcome.Insensitive },

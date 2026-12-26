@@ -5717,8 +5717,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private int PublishParameterGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, bool sourcesOutliveStep)
         => PublishParameterGradients(grads, sourcesOutliveStep ? GradientSourceOwnership.Plan : GradientSourceOwnership.Caller);
 
+    // Set while a declared objective steps tensors it names itself.
+    private bool _objectiveNamesItsParameters;
+
     private int PublishParameterGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, GradientSourceOwnership ownership)
     {
+        // A discriminator that exists only for training is no part of the model: its step must not erase the gradients the
+        // model's own step has just published.
+        if (_objectiveNamesItsParameters && grads is { Count: > 0 } && !CollectModelTrainableTensors().Any(grads.ContainsKey))
+            return 0;
+
         _gradientSurfaceUnavailable = false;
         _publishedExtraTensorGradients = null;
         _publishedFlatParameterGradients = null;
@@ -16559,21 +16567,30 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // The settings the loss reads are frozen into a plan like the layout, so they are numbered with it.
         var layoutTarget = ObjectiveTarget(
             string.Join(";", shapes.Select(shape => string.Join(",", shape))) + "/" + objective.Settings);
-        return TrainCustomTapeStep(
-            packed,
-            layoutTarget,
-            step =>
-            {
-                var views = new Tensor<T>[shapes.Length];
-                for (int i = 0; i < views.Length; i++)
-                    views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
-                return objective.Loss(views);
-            },
-            static (loss, _) => loss,
-            objective.Optimizer,
-            objective.Parameters,
-            sessionPerOptimizer: true,
-            eagerReason: objective.EagerReason);
+        bool outer = _objectiveNamesItsParameters;
+        _objectiveNamesItsParameters = objective.Parameters is not null;
+        try
+        {
+            return TrainCustomTapeStep(
+                packed,
+                layoutTarget,
+                step =>
+                {
+                    var views = new Tensor<T>[shapes.Length];
+                    for (int i = 0; i < views.Length; i++)
+                        views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
+                    return objective.Loss(views);
+                },
+                static (loss, _) => loss,
+                objective.Optimizer,
+                objective.Parameters,
+                sessionPerOptimizer: true,
+                eagerReason: objective.EagerReason);
+        }
+        finally
+        {
+            _objectiveNamesItsParameters = outer;
+        }
     }
 
     /// <summary>

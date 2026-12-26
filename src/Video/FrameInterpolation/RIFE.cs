@@ -342,7 +342,7 @@ public partial class RIFE<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
     private RifeTeacher<T>? _teacher;
 
     // It only takes part in training, so it isn't one of the model's parameters.
-    internal RifeTeacher<T> Teacher => _teacher ??= new RifeTeacher<T>(_channels);
+    internal RifeTeacher<T> Teacher => _teacher ??= CreateTrainingNetwork(() => new RifeTeacher<T>(_channels));
 
     /// <inheritdoc/>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
