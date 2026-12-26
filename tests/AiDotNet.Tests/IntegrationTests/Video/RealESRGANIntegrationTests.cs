@@ -497,6 +497,10 @@ public class RealESRGANIntegrationTests
             trained.TrainStep(input, target);
             AssertMostlyChanged(generator, GeneratorWeights(trained));
             AssertMostlyChanged(discriminator, DiscriminatorWeights(trained));
+
+            // Adam's first step moves a weight by the learning rate: the supplied one, not the paper's 1e-4.
+            Assert.Equal(SuppliedLearningRate, LargestChange(generator, GeneratorWeights(trained)), 6);
+            Assert.Equal(SuppliedLearningRate, LargestChange(discriminator, DiscriminatorWeights(trained)), 6);
         }
 
         Assert.Equal(generatorState, generatorOptimizer.Serialize());
@@ -504,12 +508,17 @@ public class RealESRGANIntegrationTests
         Assert.Equal(generator, GeneratorWeights(model));
         Assert.Equal(discriminator, DiscriminatorWeights(model));
 
-        // The settings came along: both copies started from the same weights with new moments.
+        // Both copies started from the same weights with new moments.
         Assert.Equal(GeneratorWeights(copy), GeneratorWeights(second));
     }
 
+    private const double SuppliedLearningRate = 1e-3;
+
     private static AdamOptimizer<double, Tensor<double>, Tensor<double>> SuppliedAdam() =>
-        new(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
+        new(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = SuppliedLearningRate });
+
+    private static double LargestChange(double[] before, double[] after) =>
+        before.Zip(after, (b, a) => Math.Abs(a - b)).Max();
 
     [Fact]
     public void TrainStep_TargetWithOtherChannelsOrOrder_IsRefused()
