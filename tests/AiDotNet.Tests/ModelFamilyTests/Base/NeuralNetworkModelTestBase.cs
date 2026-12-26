@@ -8319,7 +8319,9 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 AiDotNet.Tests.UnitTests.Finance.DeepFactorReferenceTests.AssertDatasetOption<T>(GetType(), option);
                 return;
             }
-            if (shapeProbe is AiDotNet.Finance.Forecasting.Neural.TCN<T> && option is "Epochs" or "BatchSize")
+            if (shapeProbe is AiDotNet.Finance.Forecasting.Neural.TCN<T> or AiDotNet.Finance.Forecasting.Neural.MQCNN<T>
+                    or AiDotNet.Finance.Forecasting.Neural.LSTNet<T> or AiDotNet.Finance.Forecasting.Neural.WaveNet<T>
+                && option is "Epochs" or "BatchSize")
             {
                 ForecasterOptionFixture.AssertFitSchedule(GetType(), option, CreateNetwork, EffectiveInputShape);
                 return;
