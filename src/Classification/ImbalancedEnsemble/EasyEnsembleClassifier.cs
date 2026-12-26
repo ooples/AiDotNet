@@ -562,13 +562,14 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         var classOne = new Tensor<T>(new[] { rows });
         var classZero = new Tensor<T>(new[] { rows });
         T two = NumOps.FromDouble(2.0);
+        T secondLabel = ClassLabels[1];
 
         foreach (var member in _members)
         {
             // P(class 1), or 1 where the member predicts class 1
             var support = _softVoting
                 ? member.PredictProbabilities(input).GetColumn(1).AsTensor()
-                : engine.TensorEquals(member.Predict(input).AsTensor(), ClassLabels[1]);
+                : engine.TensorEquals(member.Predict(input).AsTensor(), secondLabel);
             classOne = engine.TensorAdd(classOne, support);
             classZero = engine.TensorAdd(classZero, engine.ScalarMinusTensor(NumOps.One, support));
         }

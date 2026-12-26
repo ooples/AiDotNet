@@ -224,7 +224,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
                 for (int i = 0; i < n; i++) sampleWeights[i] /= total;
         }
 
-        _estimatorWeights = new Vector<T>(estimatorWeights.Select(w => NumOps.FromDouble(w)).ToArray());
+        _estimatorWeights = new Tensor<double>(estimatorWeights.ToArray(), [estimatorWeights.Count]).Cast<T>().ToVector();
 
         AggregateFeatureImportances();
     }
