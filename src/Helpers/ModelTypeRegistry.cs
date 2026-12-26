@@ -418,6 +418,20 @@ internal static class ModelTypeRegistry
     }
 
     /// <summary>
+    /// The error for a file whose model no constructor could make: the file does not hold what its constructor requires.
+    /// </summary>
+    internal static InvalidOperationException NotConstructed(Type type)
+    {
+        var required = type.GetConstructors()
+            .Select(constructor => constructor.GetParameters().Where(parameter => !parameter.IsOptional).Select(parameter => parameter.Name).ToArray())
+            .OrderBy(names => names.Length).FirstOrDefault() ?? Array.Empty<string?>();
+        return new InvalidOperationException(
+            $"{type.Name.Split('`')[0]} cannot be loaded from its file alone: its constructor needs {string.Join(", ", required)}, "
+            + "which the file does not hold. Build the model in code with them, and pass it to AiModelBuilder.ConfigureModel "
+            + "before LoadModel, or return it from the factory given to AiModelResult.LoadModel.");
+    }
+
+    /// <summary>
     /// Gets the number of registered model types.
     /// </summary>
     public static int RegisteredTypeCount => TypesByName.Count;
