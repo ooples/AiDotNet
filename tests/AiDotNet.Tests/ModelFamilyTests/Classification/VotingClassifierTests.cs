@@ -10,7 +10,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class VotingClassifierTests : ClassificationModelTestBase
 {
-    protected override string Reference => "sklearn.ensemble.VotingClassifier(estimators=[('gnb', sklearn.naive_bayes.GaussianNB(var_smoothing=0.0)), ('lda', sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='lsqr', covariance_estimator=PooledWithinCovariance(n_samples=124, n_classes=3))), ('knn', sklearn.neighbors.KNeighborsClassifier())], voting='soft')";
+    protected override string Reference => "sklearn.ensemble.VotingClassifier(estimators=[('gnb', sklearn.naive_bayes.GaussianNB(var_smoothing=1e-09)), ('lda', sklearn.discriminant_analysis.LinearDiscriminantAnalysis(solver='svd', tol=0.0001)), ('knn', sklearn.neighbors.KNeighborsClassifier())], voting='soft')";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
         => new VotingClassifier<double>(
