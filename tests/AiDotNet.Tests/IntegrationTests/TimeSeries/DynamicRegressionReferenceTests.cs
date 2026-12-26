@@ -191,11 +191,11 @@ public class DynamicRegressionReferenceTests
             .ConfigureModel(ModelFor<double>(c))
             .BuildAsync();
 
-        // The builder keeps the last rows for its own checks, so the same model is trained on the rows it used.
-        int used = Assert.IsType<Vector<double>>(result.OptimizationResult.TrainingResult.Y).Length;
+        // The builder keeps the last rows for its scores, and then trains the returned model on all rows.
+        Assert.True(Assert.IsType<Vector<double>>(result.OptimizationResult.TrainingResult.Y).Length < y.Length);
         DynamicRegressionWithARIMAErrors<double> alone = ModelFor<double>(c);
-        alone.Train(Rows(c, 0, used, value => value), new Vector<double>(y.Take(used).ToArray()));
-        Matrix<double> future = Rows(c, used, 12, value => value);
+        alone.Train(all, new Vector<double>(y));
+        Matrix<double> future = Rows(c, y.Length, 12, value => value);
         AssertClose(alone.ForecastWithExogenous(future).ToArray(), result.Predict(future).ToArray(), 1e-9, "forecast");
     }
 

@@ -76,6 +76,9 @@ public class TemporalSpatialSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Temporal-Spatial split (time={_temporalWeight:F2}, space={_spatialWeight:F2}, {_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

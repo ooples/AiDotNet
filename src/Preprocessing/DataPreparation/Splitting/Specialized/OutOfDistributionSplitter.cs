@@ -61,6 +61,9 @@ public class OutOfDistributionSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Out-of-Distribution split ({_testSize * 100:F0}% test, top {(1 - _oodPercentile) * 100:F0}% OOD)";
 
     /// <inheritdoc/>

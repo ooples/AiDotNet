@@ -1976,7 +1976,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             dropLast: dropLast,
             seed: DataParallel?.ShuffleSeed ?? GradientOptions.Seed ?? UsedSeed,
             sampler: DataParallel is { } processes ? processes.ShareOrder(sampler) : sampler,
-            epoch: epoch);
+            epoch: epoch)
+        {
+            // Processes that train together must all take the same number of batches.
+            StopToken = DataParallel is null ? BuildCancellation.Token : CancellationToken.None,
+        };
     }
 
     private protected override int? ShuffleSeed => GradientOptions.Seed ?? UsedSeed;

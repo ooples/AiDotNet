@@ -322,12 +322,20 @@ public partial class WordCharBiLSTMCRF<T> : SequenceLabelingNERBase<T>
     /// </remarks>
     protected override Tensor<T> PreprocessTokens(Tensor<T> rawIndices)
     {
+        int maxLen = _options.MaxSequenceLength;
+        if (rawIndices.Rank == 3)
+        {
+            int width3 = rawIndices.Shape[2];
+            int seqLen3 = rawIndices.Shape[1];
+            if (seqLen3 == maxLen) return rawIndices;
+            return NERTensorOps.FitSequence(rawIndices, maxLen, width3);
+        }
+
         if (rawIndices.Rank != 2)
             throw new ArgumentException(
-                $"WordCharBiLSTMCRF expects rank-2 packed index input [seqLen, 1 + maxWordLength]; got rank {rawIndices.Rank}.",
+                $"WordCharBiLSTMCRF expects rank-2 [seqLen, 1 + maxWordLength] or rank-3 [batch, seqLen, 1 + maxWordLength] packed index input; got rank {rawIndices.Rank}.",
                 nameof(rawIndices));
 
-        int maxLen = _options.MaxSequenceLength;
         int width = rawIndices.Shape[1];
         int seqLen = rawIndices.Shape[0];
         if (seqLen == maxLen) return rawIndices;

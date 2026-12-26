@@ -81,6 +81,11 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
     }
 
     /// <summary>
+    /// Ends the epoch before its next batch once cancelled. The first batch is always given, so that an epoch has a loss.
+    /// </summary>
+    internal CancellationToken StopToken { get; init; }
+
+    /// <summary>
     /// Gets the total number of samples in the training data.
     /// </summary>
     public int DataSize => _dataSize;
@@ -127,6 +132,8 @@ public class OptimizationDataBatcher<T, TInput, TOutput>
 
         for (int b = 0; b < numBatches; b++)
         {
+            if (b > 0 && StopToken.IsCancellationRequested) yield break;
+
             int startIdx = b * _batchSize;
             int endIdx = Math.Min(startIdx + _batchSize, indices.Length);
 

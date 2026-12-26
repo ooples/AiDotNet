@@ -48,6 +48,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         /// </summary>
         public int EpochsObserved { get; private set; }
 
+        /// <summary>The planned number of epochs the callbacks were last told, both fits of a forecaster included.</summary>
+        public int PlannedEpochs { get; private set; }
+
         /// <summary>Loss reported for the last epoch observed.</summary>
         public T LastLoss { get; private set; }
 
@@ -71,6 +74,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _monitorSessionId = monitorSessionId;
             _cancellationToken = cancellationToken;
             _totalEpochs = totalEpochs;
+            PlannedEpochs = totalEpochs;
             _start = DateTime.UtcNow;
             LastLoss = zeroLoss;
         }
@@ -135,13 +139,39 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return ops.MaxValue;
         }
 
+        /// <summary>Drives one completed epoch of a model that has no loss to report for it.</summary>
+        public bool OnEpochWithoutLoss(int epoch, int totalEpochs, string reason)
+        {
+            NoLossReason = reason;
+            return OnEpoch(epoch, totalEpochs, NoLoss(), null, reason);
+        }
+
+        private int _firstFitEpochs;
+        private int _finalFitEpochs;
+
+        /// <summary>
+        /// Counts the epochs from here on after those already reported: the model starts over on all rows, for
+        /// <paramref name="epochs"/> epochs, or 0 when the model knows how many.
+        /// </summary>
+        public void StartFinalFit(int epochs)
+        {
+            _firstFitEpochs = EpochsObserved > 0 ? LastEpoch + 1 : 0;
+            _finalFitEpochs = epochs;
+            // A criterion compares the losses of one fit.
+            _owner._stoppingLossHistory.Clear();
+        }
+
         private bool OnEpoch(
             int epoch, int totalEpochs, T epochLoss, IReadOnlyDictionary<string, T>? extraMetrics, string? noLossReason)
         {
+            epoch += _firstFitEpochs;
+            if (_finalFitEpochs > 0) totalEpochs = _firstFitEpochs + _finalFitEpochs;
+            else if (_firstFitEpochs > 0 && totalEpochs > 0) totalEpochs += _firstFitEpochs;
             LastEpoch = epoch;
             LastLoss = epochLoss;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
+            PlannedEpochs = effectiveTotal;
             bool shouldContinue = _owner.InvokeTrainingEpoch(
                 epoch, effectiveTotal, epochLoss, _monitorSessionId, Elapsed, _cancellationToken, out var reason,
                 extraMetrics: extraMetrics, noLossReason: noLossReason);
@@ -3069,7 +3099,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         int horizon = 1;
-        if (ReadMostDerivedProperty(_model, "Options") is { } options)
+        if (_model is Finance.Base.ForecastingModelBase<T> forecaster)
+        {
+            horizon = forecaster.PredictionHorizon;
+        }
+        else if (ReadMostDerivedProperty(_model, "Options") is { } options)
         {
             foreach (var name in new[] { "ForecastHorizon", "Horizon", "OutputHorizon" })
             {
@@ -3192,7 +3226,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = (TOutput)(object)(r.yTest ?? Vector<T>.Empty());
             return true;
@@ -3238,7 +3272,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' is too small to split again.");
+                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
             xVal = (TInput)(object)r.XTest;
             yVal = yTest;
             return true;
@@ -3275,8 +3309,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        var inner = splitter.Split(trainX, trainY);
-        if (inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
+        if (!TryInner(splitter, () => splitter.Split(trainX, trainY), out var inner)
+            || inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
         {
             return false;
         }
@@ -3286,6 +3320,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
         valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
         return true;
+    }
+
+    /// <summary>
+    /// Runs a splitter on its own training partition; false when its rule cannot be applied there, because
+    /// too few rows are left for its folds or because its groups were given for all rows.
+    /// </summary>
+    private static bool TryInner<TSplit>(
+        IDataSplitter<T> splitter, Func<TSplit> split,
+        [System.Diagnostics.CodeAnalysis.MaybeNullWhen(false)] out TSplit result)
+    {
+        try
+        {
+            result = split();
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            System.Diagnostics.Trace.TraceWarning(
+                $"Splitter '{splitter.Description}' could not subdivide its training partition for a validation set " +
+                $"({ex.Message}).");
+            result = default;
+            return false;
+        }
     }
 
     /// <summary>
@@ -3310,8 +3367,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return false;
         }
 
-        var inner = splitter.SplitTensor(trainX, trainY);
-        if (Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
+        if (!TryInner(splitter, () => splitter.SplitTensor(trainX, trainY), out var inner)
+            || Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
         {
             return false;
         }
@@ -5565,7 +5622,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         EpochProgressBridge? epochBridge = null,
         IOptimizer<T, TInput, TOutput>? resolvedOptimizer = null,
         OptimizationInputData<T, TInput, TOutput>? evaluationData = null,
-        long? maxSteps = null)
+        long? maxSteps = null,
+        bool finalFit = false)
     {
         var effectiveOpt = (resolvedOptimizer ?? _optimizer) as IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>;
         if (effectiveOpt is not null
@@ -5595,7 +5653,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge);
+        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
         neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
@@ -5629,6 +5687,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 lossSum = AddLossScalars(lossSum, neuralNetwork.GetLastLoss());
                 batches++;
                 iterations++;
+                // Processes that train together must all take the same number of batches.
+                if (processes is null && BuildCancellation.Token.IsCancellationRequested) break;
             }
 
             T meanLoss = numOps.Divide(lossSum, numOps.FromDouble(Math.Max(1, batches)));
@@ -5993,6 +6053,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             return null;
         }
+
+        if (_model is ISyntheticTabularGenerator<T>) return null;
 
         if (model is ITrainingInputContract { TrainsOnPredictInputs: false })
         {
@@ -6689,7 +6751,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Disable shuffling for time-series tasks to preserve chronological ordering.
             // Disable shuffling for time-series models to preserve chronological ordering.
             // Random shuffling destroys the sequential dependencies that TS models rely on.
-            bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T>
+            // A forecasting network's rows are windows that overlap their neighbours, so shuffled held-out rows would repeat
+            // most of what it was trained on.
+            bool isTimeSeriesModel = _model is TimeSeries.TimeSeriesModelBase<T> or Finance.Base.ForecastingModelBase<T>
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesForecasting
                 || _autoMLOptions?.TaskFamilyOverride == AutoMLTaskFamily.TimeSeriesAnomalyDetection;
             bool shuffleBeforeSplit = !isTimeSeriesModel;
@@ -7255,6 +7319,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // dispatch throws (federated trainer.Train, finalOptimizer.Optimize, a batch await foreach, etc.).
         bool earlyStopTriggered = false;
         string? stopReason = null;
+        string? ownStopReason = null;
+        string? firstFitStopReason = null;
+        NetworkFinalFit? networkFinalFit = null;
+        if (UnwrapOptimizer(finalOptimizer) is { } stoppingOptimizer) stoppingOptimizer.EarlyStopReason = null;
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
         // dispatch throws we never reach that, so track completion and close the session in the finally.
         bool trainingDispatchCompleted = false;
@@ -7433,7 +7501,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     || (_model is SurvivalAnalysis.SurvivalModelBase<T> survivalTarget
                         && survivalTarget.HasSuppliedEvents)
                     || (_model is CausalInference.CausalModelBase<T> causalTarget
-                        && causalTarget.HasSuppliedTreatment);
+                        && causalTarget.HasSuppliedTreatment)
+                    || _model is ISyntheticTabularGenerator<T>;
                 // Clustering models need ALL data points for correct density estimation.
                 // Use preparedX/preparedY (the full dataset before train/test split) when
                 // the preprocessing pipeline is not configured. When it IS configured,
@@ -7478,6 +7547,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     });
                 }
 
+                var ownSeries = _model is ISyntheticTabularGenerator<T> ? null : model as TimeSeries.TimeSeriesModelBase<T>;
+                var allSeriesRows = ownSeries is null ? null : RowsForFinalFit(model, preparedX, preparedY, directX);
+                var firstFitTime = System.Diagnostics.Stopwatch.StartNew();
+                if (ownSeries is not null && allSeriesRows is { } seriesRows
+                    && ModelForFirstFit(ownSeries, seriesRows, (directX, directY), (XTest, yTest)) is IFullModel<T, TInput, TOutput> firstFitModel)
+                {
+                    model = firstFitModel;
+                }
+
                 // Models on this path run their own epoch loop inside Train(), so the facade cannot see
                 // their epochs. Hand the bridge to any model that can report them, so
                 // ConfigureTrainingCallback/ConfigureTrainingMonitor observe real per-epoch progress and
@@ -7489,22 +7567,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (epochReporter is not null && epochBridge is not null)
                 {
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
-                    // Forward the reporter's own epoch budget (progress.TotalEpochs) so the reported total reflects
-                    // the model's configured epochs, not the optimizer's unrelated MaxIterations.
-                    // A callback the caller put on the model keeps its say.
-                    epochReporter.TrainingEpochCallback = progress =>
-                    {
-                        bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
-                        bool keepGoing = epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
-                        if (!wanted) epochBridge.RecordModelStop(progress.Epoch);
-                        return keepGoing && wanted;
-                    };
+                    epochReporter.TrainingEpochCallback = Bridged(previousEpochCallback, epochBridge);
                     bridgedEpochCallback = true;
                 }
 
                 try
                 {
-                    TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                    if (_model is ISyntheticTabularGenerator<T> rowGenerator)
+                    {
+                        // The rows as they were given: a generator scales the columns itself, and its rows have to come
+                        // back in the caller's units.
+                        await FitRowGenerator(rowGenerator, preparedX, epochBridge, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                    }
                 }
                 finally
                 {
@@ -7519,7 +7597,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Compute evaluation metrics
                 int inputSize = InputHelper<T, TInput>.GetInputSize(directX);
-                TOutput trainPredOutput = model.Predict(directX);
+                // A generator predicts nothing about the rows it is given.
+                TOutput trainPredOutput = _model is ISyntheticTabularGenerator<T> ? directY : model.Predict(directX);
                 var survivalTraining = SurvivalStats.TryScore(model, directX, directY, trainPredOutput);
                 var directTrainingResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
                 {
@@ -7574,6 +7653,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 // otherwise fall back to the training partition so the result is always well-formed.
                 var directTestResult = BuildDirectBranchDatasetResult(model, XTest, yTest, inputSize)
                     ?? directTrainingResult;
+
+                if (ownSeries is not null && allSeriesRows is { } finalRows
+                    && model is TimeSeries.TimeSeriesModelBase<T> firstSeries)
+                {
+                    firstFitStopReason = firstSeries.TrainingStopReason;
+                    if (FitSeriesOnAllRows(
+                        ownSeries, firstSeries, finalRows, fullRowData, firstFitTime.Elapsed, epochBridge, cancellationToken)
+                        is IFullModel<T, TInput, TOutput> finalModel)
+                    {
+                        model = finalModel;
+                    }
+
+                    firstFitStopReason ??= ownSeries.TrainingStopReason;
+                }
 
                 optimizationResult = new OptimizationResult<T, TInput, TOutput>
                 {
@@ -7679,6 +7772,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     hyperparameterAwareModel.ApplyOptimizerHyperparameters(configuredOptimizerOptions);
                 }
+
+                networkFinalFit = PrepareNetworkFinalFit(
+                    model, finalOptimizer, preparedX, preparedY, XTrain, hasRowData: trainRowData is not null);
 
                 // #1834 IMAGE-SPACE branch: if the caller registered an image loader AND the model
                 // implements IImageTrainable, drive training via TrainOnImageBatch per iteration.
@@ -7803,6 +7899,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _returnedEpoch = optimizerEpoch;
             }
 
+            // Stops that no callback, monitor or token asked for: the model or the optimizer ended the run itself.
+            ownStopReason = model is TimeSeries.TimeSeriesModelBase<T> series
+                ? firstFitStopReason ?? series.TrainingStopReason
+                : (trainingOptimizer as OptimizerBase<T, TInput, TOutput>)?.EarlyStopReason;
+
+            if (networkFinalFit is not null)
+            {
+                FitNetworkOnAllRows(
+                    networkFinalFit, model, finalOptimizer, optimizationResult, optimizationInputData,
+                    ShouldUseDirectSupervisedNeuralTraining(model), epochBridge, cancellationToken);
+            }
+
             trainingDispatchCompleted = true;
         }
         finally
@@ -7816,8 +7924,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 {
                     earlyStopTriggered = epochBridge.EarlyStopTriggered;
                     stopReason = epochBridge.StopReason;
+                }
+
+                if (!earlyStopTriggered && ownStopReason is not null)
+                {
+                    earlyStopTriggered = true;
+                    stopReason = ownStopReason;
+                }
+
+                if (epochBridge is not null)
+                {
                     InvokeTrainingCallbacksEnd(
-                        epochBridge.LastEpoch, totalPlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
+                        epochBridge.LastEpoch, epochBridge.PlannedEpochs, epochBridge.LastLoss, epochBridge.Elapsed, epochBridge.NoLossReason);
                 }
                 trainEndCallbacksCompleted = true;
             }

@@ -115,9 +115,22 @@ public sealed class HuggingFaceConfig
 
     /// <summary>
     /// The number of outputs asked for with <see cref="PretrainedSource.WithOutputClasses"/>, or null to build the
-    /// checkpoint's own. An architecture's factory builds its last layer with this many outputs and leaves it untrained.
+    /// checkpoint's own. An architecture's factory builds its last layer with this many outputs and leaves it untrained
+    /// when the checkpoint has another number.
     /// </summary>
     public int? OutputClasses { get; private set; }
+
+    /// <summary>Vision checkpoint image size (<c>image_size</c>), when declared.</summary>
+    internal int ImageSize { get; private init; }
+
+    /// <summary>Vision checkpoint input channel count (<c>num_channels</c>), when declared.</summary>
+    internal int NumChannels { get; private init; }
+
+    /// <summary>Classification label count (<c>num_labels</c> or <c>id2label</c> length), when declared.</summary>
+    internal int NumLabels { get; private init; }
+
+    /// <summary>Width multiplier (<c>depth_multiplier</c> / <c>width_multiplier</c>) for MobileNet checkpoints.</summary>
+    internal double DepthMultiplier { get; private init; } = 1.0;
 
     /// <summary>Parses a <c>config.json</c> from its JSON text.</summary>
     /// <param name="json">The raw JSON contents.</param>
@@ -155,6 +168,25 @@ public sealed class HuggingFaceConfig
         string modelType = (string?)root["model_type"] ?? string.Empty;
         if (string.Equals(modelType, "dbrx", StringComparison.OrdinalIgnoreCase))
             return ParseDbrx(root, architectures);
+
+        if (string.Equals(modelType, "mobilenet_v2", StringComparison.OrdinalIgnoreCase)
+            || architectures.Any(a => a.StartsWith("MobileNetV2", StringComparison.OrdinalIgnoreCase)))
+        {
+            int numLabels = OptionalInt(root, "num_labels")
+                ?? (root["id2label"] as JObject)?.Count
+                ?? 1000;
+            return new HuggingFaceConfig
+            {
+                Architectures = architectures,
+                ModelType = string.IsNullOrWhiteSpace(modelType) ? "mobilenet_v2" : modelType,
+                ImageSize = OptionalInt(root, "image_size") ?? 224,
+                NumChannels = OptionalInt(root, "num_channels") ?? 3,
+                NumLabels = numLabels > 0 ? numLabels : 1000,
+                DepthMultiplier = OptionalDouble(root, "depth_multiplier")
+                    ?? OptionalDouble(root, "width_multiplier") ?? 1.0,
+                TorchDtype = (string?)root["torch_dtype"] ?? string.Empty,
+            };
+        }
 
         int hiddenSize = RequirePositive(root, "hidden_size");
         int numHeads = RequirePositive(root, "num_attention_heads");

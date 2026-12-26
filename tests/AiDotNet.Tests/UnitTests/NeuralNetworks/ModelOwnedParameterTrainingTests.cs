@@ -354,8 +354,19 @@ public class ModelOwnedParameterTrainingTests
         "VisionTransformer" => new VisionTransformer<T>(
             new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 5) { RandomSeed = 11 },
-            imageHeight: 16, imageWidth: 16, channels: 3, patchSize: 8, numClasses: 5,
-            options: new VisionTransformerOptions { HiddenDim = 16, NumLayers = 1, NumHeads = 2, MlpDim = 32, Seed = 11 }),
+            options: new VisionTransformerOptions
+            {
+                ImageHeight = 16,
+                ImageWidth = 16,
+                InputChannels = 3,
+                PatchSize = 8,
+                NumClasses = 5,
+                HiddenDim = 16,
+                NumLayers = 1,
+                NumHeads = 2,
+                MlpDim = 32,
+                Seed = 11
+            }),
         "Blip2" => new Blip2NeuralNetwork<T>(
             new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
                 inputHeight: 16, inputWidth: 16, inputDepth: 3, outputSize: 10) { RandomSeed = 11 },

@@ -808,6 +808,18 @@ public partial class SpeechEmotionRecognizer<T> : AudioClassifierBase<T>, IEmoti
     /// <inheritdoc/>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
+        // Pre-extracted mel-spectrogram tensors ([B, C, H, W] or [C, H, W]) match ForwardForTraining:
+        // run the network directly and apply softmax along the class axis without re-extracting mel features
+        // as if the input were a raw 1D waveform.
+        if (input.Rank >= 3)
+        {
+            Tensor<T> rawOutput = _isOnnxMode ? RunOnnxInference(input) : Forward(input);
+            var probs = Engine.Softmax(rawOutput, axis: -1);
+            if (input.Rank == 3 && probs.Rank == 2 && probs.Shape[0] == 1)
+                return Engine.Reshape(probs, [probs.Shape[1]]);
+            return probs;
+        }
+
         var probabilities = GetEmotionProbabilities(input);
 
         // Write DIRECTLY into the result tensor. Tensor<T>.ToVector() materializes a COPY, not a
