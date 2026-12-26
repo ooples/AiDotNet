@@ -1358,6 +1358,21 @@ public sealed class RecordedChoicesTests
         Assert.False(loaded.ModelCacheSuppliedByCaller);
     }
 
+    /// <summary>A DeepAR file whose network reads other inputs says what to do; the layer that differs is the inner detail.</summary>
+    [Fact]
+    public void AnOlderDeepARFile_WithOtherInputs_AsksToTrainAgain()
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        var made = new AiDotNet.TimeSeries.DeepARConfiguration(0, 4, 1, 0.0,
+            AiDotNet.TimeSeries.DeepARLikelihood.Gaussian, DeepARScaleHandling.PaperMean);
+        var layers = new List<LayerBase<double>>();
+        _ = new AiDotNet.TimeSeries.DeepARNetwork<double>(engine, layers, made);
+        var refused = Assert.Throws<System.IO.InvalidDataException>(() =>
+            AiDotNet.TimeSeries.DeepARNetwork<double>.FromLayers(engine, made with { Covariates = 1 }, layers));
+        Assert.EndsWith("This file was saved by a version with other inputs. Train the model again.", refused.Message);
+        Assert.Contains("layer 0", refused.InnerException!.Message);
+    }
+
     private static ModelStateRegistry<double> StateOf(object options)
     {
         var state = new ModelStateRegistry<double>();
