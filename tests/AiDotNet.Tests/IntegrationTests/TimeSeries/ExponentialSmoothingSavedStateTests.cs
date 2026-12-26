@@ -110,6 +110,46 @@ public class ExponentialSmoothingSavedStateTests
         loaded.PredictWithIntervals(Times(N, 3));
     }
 
+    // An earlier version wrote Seasonality = Auto and SeasonalPeriod = 0 for a model without a season, and named its trend
+    // setting UseTrend.
+    [Theory]
+    [InlineData(TrendComponent.Additive, 12)]
+    [InlineData(TrendComponent.None, 12)]
+    [InlineData(TrendComponent.Additive, 0)]
+    [InlineData(TrendComponent.None, 0)]
+    public void A_loaded_model_is_trained_further_with_the_trend_and_the_season_it_had(TrendComponent trendComponent, int period)
+    {
+        double[] y = Series();
+        ExponentialSmoothingOptions<double> Settings() => new()
+        {
+            TrendComponent = trendComponent, Seasonality = period > 0 ? SeasonalComponent.Auto : null, SeasonalPeriod = period,
+        };
+        var fresh = new ExponentialSmoothingModel<double>(Settings());
+        fresh.Train(Times(0, N), new Vector<double>(y));
+        ExponentialSmoothingOptions<double> options = Settings();
+        var saved = new ExponentialSmoothingModel<double>(options);
+        saved.Train(Times(0, N), new Vector<double>(y));
+        Set(saved, "_trainingSeries", Vector<double>.Empty());
+        Set(saved, "_trainingLength", N);
+        Set(saved, "_trainedLevel", y[^1]);
+        Set(saved, "_trainedTrend", trendComponent == TrendComponent.None ? 0.0 : 1.0);
+        Set(saved, "_trainedSeasonalFactors", new Vector<double>(Enumerable.Repeat(1.0, period).ToArray()));
+        Set(saved, "_fittedValues", new Vector<double>(y));
+        options.Seasonality = SeasonalComponent.Auto;
+        byte[] old = ArimaSavedRecursionTests.Without(saved.Serialize(), "TrendComponent", "ExponentialSmoothingModel.Settings");
+
+        var loaded = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
+        loaded.Deserialize(old);
+        var again = new ExponentialSmoothingModel<double>(new ExponentialSmoothingOptions<double>());
+        again.Deserialize(loaded.Serialize());
+        foreach (ExponentialSmoothingModel<double> each in new[] { loaded, again })
+        {
+            each.Train(Times(0, N), new Vector<double>(y));
+            double[] expected = fresh.Forecast(new Vector<double>(y), 15).ToArray(), actual = each.Forecast(new Vector<double>(y), 15).ToArray();
+            for (int h = 0; h < 15; h++) Assert.Equal(expected[h], actual[h], 9);
+        }
+    }
+
     [Fact]
     public void An_unset_fit_horizon_of_an_earlier_version_stays_one_season()
     {

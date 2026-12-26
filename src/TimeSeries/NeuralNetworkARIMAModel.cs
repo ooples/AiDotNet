@@ -413,12 +413,23 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
     private double _linearScale = 1.0;
     private double[] _exogenousMeans = Array.Empty<double>();
     private double[] _exogenousScales = Array.Empty<double>();
+    // Negative for a file that does not hold it: its differencing is the option's.
     private int _fittedDifferencingOrder;
     private bool _aroundBaseline;
     private bool _useNetwork;
 
     private double[] Polynomial() =>
-        ArimaEstimation.DifferencingPolynomial(_fittedDifferencingOrder, 0, 0);
+        ArimaEstimation.DifferencingPolynomial(FittedDifferencing, 0, 0);
+
+    private int FittedDifferencing =>
+        _fittedDifferencingOrder >= 0 ? _fittedDifferencingOrder : Math.Max(0, _nnarimaOptions.DifferencingOrder);
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("NeuralNetworkARIMAModel._fittedDifferencingOrder", () => _fittedDifferencingOrder = -1);
+    }
 
     // The fitted ARIMA part in the form the shared recursion takes it.
     private ArmaFit CurrentFit() => new ArmaFit
@@ -967,7 +978,7 @@ public partial class NeuralNetworkARIMAModel<T> : TimeSeriesModelBase<T>
             {
                 { "AR Order", _nnarimaOptions.AROrder },
                 { "MA Order", _nnarimaOptions.MAOrder },
-                { "Differencing", IsTrained ? _fittedDifferencingOrder : _nnarimaOptions.DifferencingOrder },
+                { "Differencing", IsTrained ? FittedDifferencing : _nnarimaOptions.DifferencingOrder },
                 { "Lagged Predictions", _nnarimaOptions.LaggedPredictions },
                 { "Exogenous Variables", _nnarimaOptions.ExogenousVariables },
                 { "AR Parameters", _arParameters },

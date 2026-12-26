@@ -156,6 +156,28 @@ public partial class ExponentialSmoothingModel<T> : TimeSeriesModelBase<T>
             hasTrend ? TrendComponent.Additive : TrendComponent.None, damped: false, _initialValues.Length - 2, _additiveSeasonal);
     }
 
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Files of an earlier version name their trend and season settings differently and do not have this entry.
+        state.DeclareLayoutVersion("ExponentialSmoothingModel.Settings", 1, saved =>
+        {
+            if (saved == 0) TakeSettingsFromSavedState();
+        });
+    }
+
+    // What an earlier version was fitted with, so that training it further keeps its trend and its season.
+    private void TakeSettingsFromSavedState()
+    {
+        if (!IsTrained || !HoldsStateOnly || _initialValues.Length < 2) return;
+        HoltWintersForm form = FittedForm();
+        EsOptions.TrendComponent = form.HasTrend ? TrendComponent.Additive : TrendComponent.None;
+        EsOptions.DampedTrend = EsOptions.UseBoxCox = false;
+        EsOptions.SeasonalPeriod = form.Period;
+        EsOptions.Seasonality = form.Period < 2 ? null : EsOptions.Seasonality ?? SeasonalComponent.Auto;
+    }
+
     private bool UsesBoxCox => EsOptions.UseBoxCox && !HoldsStateOnly;
 
     /// <inheritdoc/>

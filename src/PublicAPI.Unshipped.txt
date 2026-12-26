@@ -35288,6 +35288,10 @@ override AiDotNet.Finance.Forecasting.Foundation.TimesFM<T>.TryGetArchitectureIn
 override AiDotNet.Finance.Forecasting.Foundation.GPT4TS<T>.SelectTrainableParametersForTraining(System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>! parameters) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 *REMOVED*AiDotNet.Finance.Forecasting.Foundation.Timer<T>.GenerationTemperature.get -> double
 override AiDotNet.TimeSeries.ARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.ExponentialSmoothingModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.NeuralNetworkARIMAModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.STLDecomposition<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.TimeSeries.TBATSModel<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.TimeSeries.ARIMAModel<T>.Reset() -> void
 override AiDotNet.TimeSeries.ProphetModel<T, TInput, TOutput>.Reset() -> void
