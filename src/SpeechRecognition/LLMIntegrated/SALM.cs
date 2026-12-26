@@ -119,11 +119,12 @@ public partial class SALM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for SALM.");
         var network = _network ?? throw new NotSupportedException("Transcription runs on the native network.");
         int[] tokens;
+        double confidence;
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
-            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength);
+            tokens = network.Greedy(network.Prompt(network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false), _options.Instruction), _options.MaxTextLength, out confidence);
         return new TranscriptionResult<T>
         {
-            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Length > 0 ? 1.0 : 0.0),
+            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }

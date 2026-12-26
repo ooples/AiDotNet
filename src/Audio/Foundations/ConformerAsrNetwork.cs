@@ -651,19 +651,24 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>Greedy attention decoding: the most likely next token until the boundary token or
-    /// <paramref name="maxLength"/> tokens.</summary>
-    public List<int> GreedyAttention(Tensor<T> encoded, int maxLength)
+    /// <paramref name="maxLength"/> tokens. <paramref name="confidence"/> is the mean probability the decoder gave those
+    /// tokens, the boundary token not included (0 without any).</summary>
+    public List<int> GreedyAttention(Tensor<T> encoded, out double confidence, int maxLength)
     {
+        var choices = new List<Tensor<T>>();
         var tokens = new List<int> { StartToken };
         for (int step = 0; step < maxLength; step++)
         {
             var logits = DecoderLogits(tokens, encoded);
             int last = tokens.Count - 1;
-            int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize }));
+            var next = _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize });
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, next);
             if (best == EndToken) break;
             tokens.Add(best);
+            choices.Add(_engine.TensorLogSoftmax(_engine.Reshape(next, new[] { 1, 1, _o.VocabSize }), axis: -1));
         }
         tokens.RemoveAt(0);
+        confidence = MeanProbability(_engine, choices);
         return tokens;
     }
 
@@ -1066,11 +1071,15 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         var labels = _o.Decoder == ConformerAsrDecoder.TokenAndDuration
             ? GreedyTokenAndDuration(encoded, maxSymbolsPerFrame, choices)
             : GreedyLabels(encoded, maxSymbolsPerFrame, choices);
-        confidence = choices.Count == 0 ? 0.0 : NumOps.ToDouble(_engine.ReduceMean(
-            _engine.TensorExp(_engine.ReduceMax(_engine.TensorConcatenate(choices.ToArray(), 0), new[] { 2 }, keepDims: false)),
-            new[] { 0, 1 }, keepDims: false).ToArray()[0]);
+        confidence = MeanProbability(_engine, choices);
         return labels;
     }
+
+    /// <summary>The mean probability of greedily chosen symbols, each the most likely of its log-probabilities
+    /// <c>[1, 1, symbols]</c> (0 without any).</summary>
+    internal static double MeanProbability(IEngine engine, List<Tensor<T>> choices) => choices.Count == 0 ? 0.0 : NumOps.ToDouble(engine.ReduceMean(
+        engine.TensorExp(engine.ReduceMax(engine.TensorConcatenate(choices.ToArray(), 0), new[] { 2 }, keepDims: false)),
+        new[] { 0, 1 }, keepDims: false).ToArray()[0]);
 
     private List<int> GreedyLabels(Tensor<T> encoded, int maxSymbolsPerFrame, List<Tensor<T>> choices)
     {

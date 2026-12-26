@@ -119,11 +119,13 @@ internal sealed class CanaryQwenNetwork<T> : ILayerAliasOwner<T>
         return Llm.CausalLmLoss(logits ?? throw new InvalidOperationException("The decoder has no head."), labels);
     }
 
-    /// <summary>The transcript by greedy decoding after the prompt, without the end token.</summary>
-    public int[] Greedy(Tensor<T> prompt, int maxTokens)
+    /// <summary>The transcript by greedy decoding after the prompt, without the end token. <paramref name="confidence"/>
+    /// is the mean probability the decoder gave those tokens (0 without any).</summary>
+    public int[] Greedy(Tensor<T> prompt, int maxTokens, out double confidence)
     {
         var cache = new LlamaCache<T>();
         var answer = new List<int>();
+        var choices = new List<Tensor<T>>();
         var input = prompt;
         for (int step = 0; step < maxTokens; step++)
         {
@@ -133,8 +135,10 @@ internal sealed class CanaryQwenNetwork<T> : ILayerAliasOwner<T>
             for (int v = 1; v < _vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
             if (best == EndToken) break;
             answer.Add(best);
+            choices.Add(_engine.TensorLogSoftmax(_engine.TensorSlice(row, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabulary }), axis: -1));
             input = TokenEmbeddings(new[] { best });
         }
+        confidence = ConformerAsrNetwork<T>.MeanProbability(_engine, choices);
         return answer.ToArray();
     }
 }

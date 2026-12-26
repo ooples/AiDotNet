@@ -106,14 +106,15 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for FireRedASR-LLM.");
         var network = _network ?? throw new NotSupportedException("Transcription runs on the native network.");
         int[] tokens;
+        double confidence;
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var speech = network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false);
-            tokens = network.Greedy(network.Prompt(speech, _options.Instruction), Math.Min(_options.MaxTextLength, Math.Max(1, speech.Shape[0])));
+            tokens = network.Greedy(network.Prompt(speech, _options.Instruction), Math.Min(_options.MaxTextLength, Math.Max(1, speech.Shape[0])), out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Length > 0 ? 1.0 : 0.0),
+            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
