@@ -151,7 +151,11 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         : base(options)
     {
         _options = options;
-        _sacOptions = options as FinancialSACAgentOptions<T> ?? new FinancialSACAgentOptions<T>();
+        // Plain trading options have no SAC section and turn AutoTuneAlpha on. The temperature is then learned through
+        // log α (softlearning sac.py; Stable-Baselines3 sac/sac.py), which stays positive: steps on α itself take it
+        // from 1 to 0 within 1 / LearningRate updates, where training stops with an error.
+        _sacOptions = options as FinancialSACAgentOptions<T>
+            ?? new FinancialSACAgentOptions<T> { TemperatureParameter = SacTemperatureParameter.LogAlpha };
         _actorArchitecture = actorArchitecture;
         _criticArchitecture = criticArchitecture;
         _actorHead = _sacOptions.ActorHead;

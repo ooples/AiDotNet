@@ -17,8 +17,16 @@ public class MarketMakingOptions<T> : TradingAgentOptions<T>
     [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
     public MarketMakingOptions()
     {
-        // The target networks follow every update by Tau.
+        // The agent's update is DDPG (Lillicrap et al. 2016). Its section 7: target networks that follow every update by
+        // 0.001, a replay buffer of a million transitions, minibatches of 64, and hidden layers of 400 and 300 units.
         TargetUpdateFrequency = 1;
+        Tau = 0.001;
+        ReplayBufferSize = 1_000_000;
+        BatchSize = 64;
+        HiddenLayers = new[] { 400, 300 };
+        // The paper trains its two networks at 1e-4 and 1e-3, which one rate cannot express. Stable-Baselines3
+        // ddpg/ddpg.py uses one rate for both, 1e-3.
+        LearningRate = MathHelper.GetNumericOperations<T>().FromDouble(0.001);
     }
 
     /// <summary>Creates a copy of another options instance.</summary>
