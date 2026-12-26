@@ -53,7 +53,8 @@ internal static class VarmaMaximumLikelihood
     }
 
     /// <summary>
-    /// The exact maximum likelihood estimate from the best of <paramref name="starts"/>. Null when no start has a
+    /// The exact maximum likelihood estimate from the best of <paramref name="starts"/> (a start outside the
+    /// stationary and invertible region is moved into it first). Null when no start has a
     /// finite likelihood, when the model is over the exact fit's budget (<see cref="WithinExactBudget"/>), or when
     /// <paramref name="cancellationToken"/> is cancelled before every start's search completed (a partial search is
     /// not the estimate).
@@ -68,7 +69,7 @@ internal static class VarmaMaximumLikelihood
         if (!WithinExactBudget(m, p, q, n)) return null;
         double Objective(double[] u) => Negative(u, rows, m, p, q, cancellationToken);
         Fit? best = null;
-        foreach (var start in starts)
+        foreach (var start in AdmissibleStarts(starts, rows, m, p, q))
         {
             if (cancellationToken.IsCancellationRequested) return null;
             double[] x0 = Pack(start, m, p, q);
@@ -94,6 +95,83 @@ internal static class VarmaMaximumLikelihood
 
         return best;
     }
+
+    /// <summary>
+    /// The starts the search can run from: each one whose AR part is stationary and whose MA part is invertible, and
+    /// for each other one a copy pulled inside that region plus a start without any dynamics.
+    /// </summary>
+    /// <remarks>
+    /// A trending or short series gives least-squares estimates outside the region, where the likelihood does not
+    /// exist. Without an admissible start there was no estimate at all, and the explosive least-squares fit was left to
+    /// forecast. statsmodels' VARMAX.start_params replaces such coefficients by zeros. Multiplying the lag-l matrix by
+    /// c^l multiplies every eigenvalue of the companion matrix by c, so a c below one always gets inside.
+    /// </remarks>
+    private static IEnumerable<Fit> AdmissibleStarts(IEnumerable<Fit> starts, double[][] rows, int m, int p, int q)
+    {
+        bool replaced = false;
+        double[] mean = Enumerable.Range(0, m).Select(i => rows.Average(row => row[i])).ToArray();
+        foreach (var start in starts)
+        {
+            Fit admissible = Admissible(start, rows, p, q);
+            replaced |= !ReferenceEquals(admissible, start);
+            yield return admissible;
+        }
+
+        if (!replaced) yield break;
+        var covariance = new double[m, m];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < m; j++) covariance[i, j] = rows.Average(row => (row[i] - mean[i]) * (row[j] - mean[j]));
+        }
+
+        yield return new Fit
+        {
+            Intercepts = mean,
+            Ar = Enumerable.Range(0, m).Select(_ => new double[m * p]).ToArray(),
+            Ma = Enumerable.Range(0, m).Select(_ => new double[m * q]).ToArray(),
+            Covariance = covariance,
+        };
+    }
+
+    /// <summary>
+    /// <paramref name="fit"/> itself when it is stationary and invertible, otherwise a copy pulled inside that region
+    /// whose mean is the mean of <paramref name="rows"/>. A forecast from it cannot grow without bound.
+    /// </summary>
+    internal static Fit Admissible(Fit fit, double[][] rows, int p, int q)
+    {
+        int m = fit.Intercepts.Length;
+        double[][] ar = PulledInside(fit.Ar, m, p, negate: false);
+        double[][] ma = PulledInside(fit.Ma, m, q, negate: true);
+        if (ReferenceEquals(ar, fit.Ar) && ReferenceEquals(ma, fit.Ma)) return fit;
+        double[] mean = Enumerable.Range(0, m).Select(i => rows.Average(row => row[i])).ToArray();
+        return new Fit { Intercepts = InterceptsFor(ar, mean, m, p), Ar = ar, Ma = ma, Covariance = fit.Covariance };
+    }
+
+    // The same array when its companion matrix is stable; otherwise the lag-l coefficients times c^l for the first
+    // c = 0.95, 0.95^2, ... that makes it stable. Coefficients that are not finite become zeros.
+    private static double[][] PulledInside(double[][] coefficients, int m, int order, bool negate)
+    {
+        if (order == 0 || Stable(Companion(coefficients, m, order, negate), m * order)) return coefficients;
+        if (coefficients.All(row => row.All(IsFinite)))
+        {
+            for (double c = 0.95; c > 1e-6; c *= 0.95)
+            {
+                double factor = c;
+                double[][] scaled = coefficients
+                    .Select(row => row.Select((value, index) => value * Math.Pow(factor, index / m + 1)).ToArray())
+                    .ToArray();
+                if (Stable(Companion(scaled, m, order, negate), m * order)) return scaled;
+            }
+        }
+
+        return coefficients.Select(row => new double[row.Length]).ToArray();
+    }
+
+    // The intercepts that give the process the mean of the data: c = (I - A_1 - ... - A_p) mean.
+    private static double[] InterceptsFor(double[][] ar, double[] mean, int m, int p)
+        => Enumerable.Range(0, m)
+            .Select(i => mean[i] - Enumerable.Range(0, m * p).Sum(index => ar[i][index] * mean[index % m]))
+            .ToArray();
 
     /// <summary>
     /// The one-step predictions of every observed row (from the rows before it) followed by the forecasts of the
