@@ -846,6 +846,15 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     protected override void ResolveLazyLayerShapes()
     {
         base.ResolveLazyLayerShapes();
+        // Its first layer reads two frames side by side and the next ones features, not a frame with its mask. Resolved from
+        // the shape below, the flow network refused every clip after the weights had been read, saved or copied.
+        if (_flowNet.Any(layer => !layer.IsShapeResolved))
+        {
+            using var noGrad = new NoGradScope<T>();
+            _ = RunFlowNetwork(new Tensor<T>([1, _channels, 32, 32]), new Tensor<T>([1, _channels, 32, 32]));
+            foreach (var layer in _flowNet.Append(_flowHead)) layer.RelaxPropagatedSpatialAxes();
+        }
+
         // The custom flow branch is not traversed by PredictCore, but its lazy
         // convolution weights are still serialized. Materialize any remaining
         // layers so clone/round-trip preserves the complete parameter graph.

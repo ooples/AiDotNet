@@ -36,4 +36,43 @@ public class WeightLoaderLegacyTorchTests
             Assert.Equal(values, tensor.ToArray());
         }
     }
+
+    [Fact]
+    public void ATensorWrittenBeforePyTorch04_IsRead()
+    {
+        // torchvision's vgg16-397923af.pth names torch._utils._rebuild_tensor, which has no requires_grad, and was refused.
+        string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".pth");
+        try
+        {
+            using (var writer = new BinaryWriter(File.Create(path)))
+            {
+                void Pickle(string body)
+                {
+                    writer.Write(new byte[] { 0x80, 2 });
+                    writer.Write(body.Select(c => (byte)c).ToArray());
+                    writer.Write((byte)'.');
+                }
+                static string Text(string value) => "X" + (char)value.Length + "\0\0\0" + value;
+
+                Pickle("K\u0001");
+                Pickle("K\u0001");
+                Pickle("}");
+                // {"weight": _rebuild_tensor(storage "7" of four floats, offset 0, size (2, 2), stride (1, 2))}
+                Pickle("}" + Text("weight") + "ctorch._utils\n_rebuild_tensor\n((" + Text("storage") + "ctorch\nFloatStorage\n"
+                    + Text("7") + Text("cpu") + "K\u0004NtQK\0(K\u0002K\u0002t(K\u0001K\u0002ttRs");
+                Pickle("]" + Text("7") + "a");
+                writer.Write(4L);
+                foreach (float value in new[] { 1f, 2f, 3f, 4f }) writer.Write(value);
+            }
+
+            var weight = new WeightLoader().LoadWeights(path)["weight"];
+
+            Assert.Equal(new[] { 2, 2 }, weight.Shape.ToArray());
+            Assert.Equal(new[] { 1f, 3f, 2f, 4f }, weight.ToArray());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

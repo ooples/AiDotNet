@@ -1252,7 +1252,8 @@ internal class PickleParser
                 // no Python constructor or attached metadata is executed.
                 return HandleRebuildTensor(wrapped[2]);
             }
-            if (gref.Module == "torch._utils" && gref.Name == "_rebuild_tensor_v2")
+            // _rebuild_tensor(storage, offset, size, stride) is what PyTorch wrote before 0.4, as in torchvision's vgg16-397923af.pth.
+            if (gref.Module == "torch._utils" && (gref.Name == "_rebuild_tensor_v2" || gref.Name == "_rebuild_tensor"))
             {
                 return HandleRebuildTensor(args);
             }
