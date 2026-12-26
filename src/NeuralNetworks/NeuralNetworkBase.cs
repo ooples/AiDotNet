@@ -23202,12 +23202,61 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 optimizer.OnEpochEnd(metric);
             }
         }
+    }
 
-        static object? Unwrap(object? optimizer)
+    private static object? Unwrap(object? optimizer)
+    {
+        while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
+            optimizer = sharded.WrappedOptimizer;
+        return optimizer;
+    }
+
+    /// <summary>
+    /// Fits the paper's learning-rate schedule of every optimizer of this network to a run of a loop that calls
+    /// <see cref="Train(Tensor{T}, Tensor{T})"/> itself. Call it before the first step.
+    /// </summary>
+    /// <param name="steps">
+    /// The <c>Train</c> calls the run will make, or 0 when that is not known. A call takes
+    /// <see cref="OptimizerStepsPerTrainCall"/> updates, and a sub-network's own calls as many as it declares in turn.
+    /// </param>
+    /// <param name="epochs">The epochs.</param>
+    internal void BeginTrainingRun(long steps, long epochs)
+    {
+        var begun = NewReferenceSet();
+        long ownUpdates = steps * Math.Max(1, OptimizerStepsPerTrainCall), updates = ownUpdates;
+        Begin(ActiveStepOptimizer ?? ResolveTrainingOptimizer());
+        VisitOwnedOptimizers(
+            Begin,
+            network => updates = ReferenceEquals(network, this)
+                ? ownUpdates
+                : ownUpdates * Math.Max(1, network.OptimizerStepsPerTrainCall),
+            NewReferenceSet(), NewReferenceSet());
+
+        void Begin(object? owned)
         {
-            while (optimizer is AiDotNet.DistributedTraining.IShardedOptimizer<T, Tensor<T>, Tensor<T>> sharded)
-                optimizer = sharded.WrappedOptimizer;
-            return optimizer;
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer && begun.Add(optimizer))
+                optimizer.BeginTrainingRun(updates, epochs);
+        }
+    }
+
+    void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs) => BeginTrainingRun(steps, epochs);
+
+    /// <summary>
+    /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.HoldRateInsteadOfDecaying"/> for every optimizer of this
+    /// network. True when none needs another call.
+    /// </summary>
+    internal bool HoldRateInsteadOfDecaying()
+    {
+        var asked = NewReferenceSet();
+        bool settled = true;
+        Hold(ActiveStepOptimizer ?? ResolveTrainingOptimizer());
+        VisitOwnedOptimizers(Hold, network => { }, NewReferenceSet(), NewReferenceSet());
+        return settled;
+
+        void Hold(object? owned)
+        {
+            if (Unwrap(owned) is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer && asked.Add(optimizer))
+                settled &= optimizer.HoldRateInsteadOfDecaying();
         }
     }
 

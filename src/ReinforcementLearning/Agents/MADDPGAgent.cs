@@ -92,6 +92,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
     [ExternalState]
     private readonly UniformReplayBuffer<T, Vector<T>, Vector<T>> _replayBuffer;
     private int _stepCount;
+    private long _updates;
 
     // Actor-update hyperparameters (named rather than magic literals). ActorGradientStepSize is the
     // deterministic-policy-gradient ascent step; ActorFiniteDifferenceEpsilon is the central
@@ -181,7 +182,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         };
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.ActorLearningRate, GradientClip(_options.MaxGradientNorm)),
             lossFunction: _options.LossFunction);
     }
 
@@ -217,7 +218,7 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         };
 
         return new NeuralNetwork<T>(architecture,
-            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate),
+            optimizer: _options.OptimizerFactory?.Invoke() ?? CreateNetworkOptimizer(_options.CriticLearningRate, GradientClip(_options.MaxGradientNorm)),
             lossFunction: _options.LossFunction);
     }
 
@@ -430,11 +431,15 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
         }
 
         var agentLosses = new List<T>(numAgents);
+        _updates++;
+        bool targetsFollow = _updates % Math.Max(1, _options.TargetUpdateFrequency) == 0;
 
         // Per-agent centralized-critic + decentralized-actor update (Lowe et al. 2017).
         for (int agentId = 0; agentId < numAgents; agentId++)
         {
             agentLosses.Add(TrainAgent(agentId, batch, indices, gamma));
+
+            if (!targetsFollow) continue;
 
             // Soft update target networks
             SoftUpdateTargetNetwork(_actorNetworks[agentId], _targetActorNetworks[agentId]);

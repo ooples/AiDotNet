@@ -35,6 +35,48 @@ public sealed class CloneConstructorOwnerBindingTests
         Assert.Equal(47, ReadInt(original, "BaseWidth"));
     }
 
+    /// <summary>The widest constructor builds the options from two loose values; the copy must keep the others too.</summary>
+    [Fact]
+    public void ConstructorTakingTheOptions_IsPreferredToAWiderOneThatBuildsThem()
+    {
+        string fixtureNamespace = "CloneOptionsFirst_" + Guid.NewGuid().ToString("N");
+        string source = $$"""
+            #nullable enable
+            namespace {{fixtureNamespace}};
+            public sealed class Settings : AiDotNet.Models.Options.ModelOptions
+            {
+                public int Width { get; set; } = 1;
+                public int Depth { get; set; } = 1;
+                public int Rate { get; set; } = 1;
+            }
+            public sealed class Concrete<T> : AiDotNet.Models.Options.ModelOptions
+            {
+                private readonly Settings _options;
+                private readonly int _width;
+                private readonly int _depth;
+                public int Width => _width;
+                public int Depth => _depth;
+                public int Rate => _options.Rate;
+                public Concrete(Settings options)
+                {
+                    _options = options;
+                    _width = options.Width;
+                    _depth = options.Depth;
+                }
+                public Concrete(int width, int depth) : this(new Settings { Width = width, Depth = depth }) { }
+                public static Concrete<T> Create() => new Concrete<T>(new Settings { Width = 5, Depth = 7, Rate = 11 });
+            }
+            """;
+        var rootType = Compile(fixtureNamespace, new List<SyntaxTree> { CSharpSyntaxTree.ParseText(source) }, RuntimeReferences());
+        var original = rootType.GetMethod("Create")?.Invoke(null, null) ?? throw new InvalidOperationException("Missing fixture.");
+
+        var clone = CloneEngine.CopyConfiguration(original);
+
+        Assert.Equal(5, ReadInt(clone, "Width"));
+        Assert.Equal(7, ReadInt(clone, "Depth"));
+        Assert.Equal(11, ReadInt(clone, "Rate"));
+    }
+
     private static int ReadInt(object value, string property)
         => Assert.IsType<int>(value.GetType().GetProperty(property)?.GetValue(value));
 
@@ -97,6 +139,11 @@ public sealed class CloneConstructorOwnerBindingTests
             trees.Add(CSharpSyntaxTree.ParseText(baseSource));
         }
 
+        return Compile(fixtureNamespace, trees, references);
+    }
+
+    private static Type Compile(string fixtureNamespace, List<SyntaxTree> trees, List<MetadataReference> references)
+    {
         var compilation = CSharpCompilation.Create(fixtureNamespace + "_Model", trees, references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
                 .WithMetadataImportOptions(MetadataImportOptions.All));
