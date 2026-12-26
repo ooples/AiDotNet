@@ -96,6 +96,13 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
 
     private readonly GaussianProcessRegressionOptions _constructionOptions;
 
+    // What the caller asked for and what the last fit made of it. The fitted values are kept in the options, which Predict
+    // reads, so the next fit puts the asked values back first. Values the caller changed in between stay.
+    private double _askedLengthScale;
+    private double _askedSignalVariance;
+    private double _fittedLengthScale;
+    private double _fittedSignalVariance;
+
     /// <summary>
     /// Initializes a new instance of the <see cref="GaussianProcessRegression{T}"/> class.
     /// </summary>
@@ -176,6 +183,12 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
+        // Every fit starts from what was asked for, not from the scale of the table before.
+        if (_fittedLengthScale > 0 && Options.LengthScale == _fittedLengthScale) Options.LengthScale = _askedLengthScale;
+        if (_fittedSignalVariance > 0 && Options.SignalVariance == _fittedSignalVariance) Options.SignalVariance = _askedSignalVariance;
+        _askedLengthScale = Options.LengthScale;
+        _askedSignalVariance = Options.SignalVariance;
+
         // Auto-scale length scale if using the default value of 1.0
         // Default is too small for typical data ranges, causing kernel to be nearly diagonal
         if (Math.Abs(Options.LengthScale - 1.0) < 1e-10)
@@ -206,6 +219,9 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
             sv = Options.SignalVariance;
             Options.Gamma = 1.0 / (2.0 * ls * ls);
         }
+
+        _fittedLengthScale = ls;
+        _fittedSignalVariance = sv;
 
         // The GP-specific RBF kernel with LengthScale, and the noise on its diagonal for numerical stability
         var kernel = RBFKernelMatrix(x, x, ls, sv);
@@ -694,6 +710,12 @@ public partial class GaussianProcessRegression<T> : NonLinearRegressionBase<T>
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
         // Create and return a new instance with the same configuration
-        return new GaussianProcessRegression<T>(Options, Regularization);
+        return new GaussianProcessRegression<T>(Options, Regularization)
+        {
+            _askedLengthScale = _askedLengthScale,
+            _askedSignalVariance = _askedSignalVariance,
+            _fittedLengthScale = _fittedLengthScale,
+            _fittedSignalVariance = _fittedSignalVariance,
+        };
     }
 }

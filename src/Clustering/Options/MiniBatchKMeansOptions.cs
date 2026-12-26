@@ -26,6 +26,19 @@ namespace AiDotNet.Clustering.Options;
 public class MiniBatchKMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
+    /// Initializes a new instance with scikit-learn's defaults for MiniBatchKMeans: at most 100 passes over the data, and no stop on
+    /// small center changes (tol=0), only on <see cref="MaxNoImprovement"/>.
+    /// </summary>
+    public MiniBatchKMeansOptions()
+    {
+        MaxIterations = 100;
+        Tolerance = 0;
+    }
+
+    // scikit-learn's n_init='auto': 1 for k-means++ and given centers, 3 for random ones
+    private protected override int DefaultNumInitializations => InitMethod == KMeansInitMethod.Random ? 3 : 1;
+
+    /// <summary>
     /// Gets or sets the number of clusters to find.
     /// </summary>
     /// <value>The number of clusters. Must be positive.</value>

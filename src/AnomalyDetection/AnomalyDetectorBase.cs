@@ -115,7 +115,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     private protected virtual int ScoringVersion => 0;
 
     /// <summary>
-    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one.
+    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one;
+    /// <see cref="LoadedFromRelease"/> tells whether it is as old as release 0.237.1.
     /// </summary>
     private protected virtual bool CanLoad(int savedVersion) => false;
 
@@ -204,8 +205,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         {
             int? saved = SavedScoringVersion(data, liveType, out bool isThisModelsState, out bool isRelease);
             int version = saved ?? 0;
+            LoadedFromRelease = isRelease;
             if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
+                LoadedFromRelease = false;
                 string? reason = version < ScoringVersion ? RetrainReason(version) : null;
                 throw new System.IO.InvalidDataException(
                     $"{GetType().Name.Split('`')[0]}: this checkpoint was saved with scoring version {version}, and this version " +
@@ -214,7 +217,6 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                     "save it again.");
             }
 
-            LoadedFromRelease = isRelease;
             LoadedScoringVersion = version;
         }
 
@@ -331,7 +333,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected T _threshold;
 
     // True when the caller asked for the method's own cut-off instead of a share of the training rows.
-    private readonly bool _useOwnThreshold;
+    private protected readonly bool _useOwnThreshold;
 
     [TrainingRows]
     private Vector<T>? _trainingScores;
