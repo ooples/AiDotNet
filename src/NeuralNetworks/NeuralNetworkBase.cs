@@ -10694,6 +10694,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 nameof(target));
         }
 
+        ReportAccumulationWithoutObjective();
         if (_distributedCoordinator is not null || _mixedPrecisionContext is not null)
         {
             int totalRows = input.Shape[0];
@@ -10706,6 +10707,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 chunks.Add((SliceAlongAxis0(input, chunkStart, chunkEnd), SliceAlongAxis0(target, chunkStart, chunkEnd)));
             }
             TrainWithTapeAccumulatedCore(chunks, learningRate: default, optimizerOverride: null, normalizeAndPrepareInputs: false);
+            ReportUntrainedObjectiveParameters();
             return;
         }
 
@@ -10802,7 +10804,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 chunkSampleCounts[chunkIdx] = chunkSamples;
                 T chunkSamplesT = chunkSamples == batchSize ? fullChunkSamplesT : tailChunkSamplesT;
 
-                var trainableParams = CollectModelTrainableTensors();
+                var trainableParams = AccumulatedStepTensors();
                 // Restricted sources release each intermediate gradient after its last use; they find the same
                 // parameter gradients as the full walk (RestrictedBackwardSourcesParityTests).
                 var allGrads = tape.ComputeGradients(lossTensor, sources: trainableParams);
@@ -10861,7 +10863,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
             var optimizer = GetOrCreateBaseOptimizer();
-            var paramsList = CollectModelTrainableTensors();
+            var paramsList = AccumulatedStepTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
             // on the ACCUMULATED gradient (PyTorch grad-accum idiom: clip
@@ -16245,6 +16247,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private protected virtual bool AccumulatesDeclaredObjective => false;
 
+    // What the accumulated objective trains. It can be more than the model's own parameters: RIFE's step also trains the
+    // teacher it distills from, which only exists for training.
+    private Func<IReadOnlyList<Tensor<T>>>? _accumulatedObjectiveParameters;
+
+    private IReadOnlyList<Tensor<T>> AccumulatedStepTensors()
+        => AccumulatesDeclaredObjective && _accumulatedObjectiveParameters is { } declared ? declared() : CollectModelTrainableTensors();
+
+    private bool _reportedAccumulationWithoutObjective;
+
+    // The builder refuses this combination before the first step; a direct call used to train something else silently.
+    private void ReportAccumulationWithoutObjective()
+    {
+        if (_reportedAccumulationWithoutObjective || !DeclaresTrainingObjectives() || AccumulatesDeclaredObjective
+            || IsOverridden(new Func<Tensor<T>, Tensor<T>, Func<Tensor<T>>?>(DeclaredMicroBatchObjective))) return;
+        _reportedAccumulationWithoutObjective = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] {GetType().Name} has a training objective of its own, which gradient accumulation cannot take: these steps "
+            + "train the prediction against the target instead. Call Train(input, target) for the model's own objective.");
+    }
+
+    // Distributed and mixed-precision accumulation step the model's own parameters only.
+    private void ReportUntrainedObjectiveParameters()
+    {
+        if (_reportedAccumulationWithoutObjective || _accumulatedObjectiveParameters is not { } declared) return;
+        var own = new HashSet<Tensor<T>>(CollectModelTrainableTensors(), Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        if (declared().All(own.Contains)) return;
+        _reportedAccumulationWithoutObjective = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] {GetType().Name}: gradient accumulation in distributed or mixed-precision training steps the model's own "
+            + "parameters only. The network that exists just for training, such as a teacher, keeps its present weights.");
+    }
+
     // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
     // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
     // however often the objective is evaluated.
@@ -16259,6 +16293,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (objectives is not { Count: 1 })
                 throw new InvalidOperationException($"{GetType().Name} accumulates its declared objective but declares {objectives?.Count ?? 0}.");
             objective = objectives[0];
+            _accumulatedObjectiveParameters = objective.Parameters;
             data = objective.Data;
         }
 

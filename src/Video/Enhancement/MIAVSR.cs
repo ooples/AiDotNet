@@ -75,7 +75,8 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>
     #region Fields
 
     // The release trains with BasicSR's CharbonnierLoss and sets no eps in its yml, so basicsr/losses/basic_loss.py's
-    // default applies: sqrt(d^2 + 1e-12), and ours is squared, hence 1e-6. The paper's text (Sec. 3.3) gives 1e-3.
+    // default applies: sqrt(d^2 + 1e-12), and ours is squared, hence 1e-6. The paper's text (Sec. 3.3) gives 1e-3;
+    // the code's value is used because the released weights and results come from it.
     private const double CharbonnierEpsilon = 1e-6;
 
     private readonly MIAVSROptions _options;

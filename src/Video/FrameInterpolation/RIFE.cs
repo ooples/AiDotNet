@@ -403,8 +403,7 @@ public partial class RIFE<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
         ];
     }
 
-    // The loss is a mean over the examples, so accumulated micro-batches train it too. Accumulation steps only the model's
-    // own parameters: the teacher then stays as it is.
+    // The loss is a mean over the examples, so accumulated micro-batches add up to the same step.
     /// <inheritdoc/>
     private protected override bool AccumulatesDeclaredObjective => true;
 

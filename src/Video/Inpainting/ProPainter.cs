@@ -316,7 +316,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
         //
         // The frames get random holes, as in the release's data loader (core/dataset.py). Training used to run with an
         // empty mask, so the network never had anything to fill in.
-        var frames = AsFrames(input);
+        var frames = input.Rank == 3 ? Engine.Reshape(input, [1, input.Shape[0], input.Shape[1], input.Shape[2]]) : input;
         var output = RunReconstruction(frames, CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]));
         return input.Rank == 3 ? Engine.Reshape(output, [output.Shape[1], output.Shape[2], output.Shape[3]]) : output;
     }
@@ -382,62 +382,20 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
 
     #region Released training step
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorOptimizer;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
-    private InpaintingAdversary<T>? _adversary;
-
-    /// <summary>The hole and valid L1 terms and the GAN loss, with the discriminator they need.</summary>
-    internal InpaintingAdversary<T> Adversary => _adversary ??= new InpaintingAdversary<T>(_channels);
-
-    /// <inheritdoc/>
-    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
-    {
-        base.RegisterState(state);
-        // Files from before the discriminator existed lack this entry; they load and it starts fresh.
-        state.Declare(nameof(ProPainter<T>) + ".Discriminator", () => _adversary?.State, saved =>
-        {
-            if (saved is not null) Adversary.State = saved;
-        });
-    }
-
-    /// <inheritdoc/>
-    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
-        => _generatorOptimizer ??= InpaintingAdversary<T>.ReleaseAdam(this);
-
-    /// <inheritdoc/>
-    /// <remarks>core/trainer.py of the release: the generator steps first, then the discriminator on the same frames.</remarks>
-    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
-    {
-        var frames = AsFrames(input);
-        var mask = CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
-        // The generator's first: a network adopts the first optimizer built for it as its own.
-        var generatorOptimizer = GetOrCreateBaseOptimizer();
-        _discriminatorOptimizer ??= InpaintingAdversary<T>.ReleaseAdam(this);
-        return Adversary.Objectives(frames, PreprocessFrames(AsFrames(expectedOutput)), mask, ReconstructMasked,
-            () => TapeTrainingStep<T>.CollectParameters(Layers), generatorOptimizer, _discriminatorOptimizer,
-            discriminatorFirst: false, loss => LastLoss = loss);
-    }
-
-    private Tensor<T> AsFrames(Tensor<T> frames)
-        => frames.Rank == 3 ? Engine.Reshape(frames, [1, frames.Shape[0], frames.Shape[1], frames.Shape[2]]) : frames;
+    // configs/train_propainter.json ("lr": 1e-4, milestones [400e3]), model/propainter.py (nf = 32) and core/trainer.py,
+    // where the generator steps first.
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => new(_channels, width: 32, learningRate: 1e-4, milestones: [400000], discriminatorFirst: false);
 
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
 
-    /// <inheritdoc/>
-    /// <remarks>The reconstruction terms under the fixed centre hole, so that two calls can be compared.</remarks>
-    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
-    {
-        using var noGrad = new NoGradScope<T>();
-        var frames = AsFrames(input);
-        var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
-        return InpaintingAdversary<T>.ReconstructionLoss(ReconstructMasked(frames, mask), PreprocessFrames(AsFrames(target)), mask)[0];
-    }
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
 
     #endregion
 
-    private Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask) => RunReconstruction(frames, mask);
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask) => RunReconstruction(frames, mask);
 
     #region Private Methods
 

@@ -13,31 +13,33 @@ using AiDotNet.Video.Enhancement;
 namespace AiDotNet.Video.Inpainting;
 
 /// <summary>
-/// The temporal patch discriminator E2FGVI (<c>model/e2fgvi.py</c>, class <c>Discriminator</c>) and ProPainter
-/// (<c>model/propainter.py</c>) share: six 3x5x5 convolutions over a clip, stride 2 in height and width, 32, 64, then 128
+/// The temporal patch discriminator (class <c>Discriminator</c>) that STTN (<c>model/sttn.py</c>), FuseFormer
+/// (<c>model/fuseformer.py</c>), E2FGVI (<c>model/e2fgvi.py</c>), FlowLens (<c>model/flowlens.py</c>) and ProPainter
+/// (<c>model/propainter.py</c>) share: six 3x5x5 convolutions over a clip, stride 2 in height and width, nf, 2 nf, then 4 nf
 /// channels, the first five spectrally normalized, bias-free and followed by LeakyReLU(0.2). There is no sigmoid, as the
 /// hinge loss reads the raw scores.
 /// </summary>
 internal sealed class TemporalPatchDiscriminator<T> : LazyWeightModule<T>
 {
-    // nf = 32: nf, 2nf, 4nf, 4nf, 4nf, 4nf.
-    private static readonly int[] Widths = { 32, 64, 128, 128, 128, 128 };
-    private readonly LazyWeight<T>[] _weights = new LazyWeight<T>[Widths.Length];
-    private readonly LazyWeight<T> _lastBias = LazyWeight<T>.Constant(new[] { Widths[Widths.Length - 1] }, 0.0);
+    private const int Depth = 6;
+    private readonly LazyWeight<T>[] _weights = new LazyWeight<T>[Depth];
+    private readonly LazyWeight<T> _lastBias;
 
     // spectral_norm's left singular vectors: kept with the weights, but never trained.
-    private readonly LazyWeight<T>[] _u = new LazyWeight<T>[Widths.Length - 1];
+    private readonly LazyWeight<T>[] _u = new LazyWeight<T>[Depth - 1];
 
-    public TemporalPatchDiscriminator(int channels)
+    public TemporalPatchDiscriminator(int channels, int width)
     {
         int previous = channels;
-        for (int i = 0; i < Widths.Length; i++)
+        for (int i = 0; i < Depth; i++)
         {
+            int next = width * Math.Min(1 << i, 4);
             // BaseNetwork.init_weights: N(0, 0.02) weights, zero bias.
-            _weights[i] = MgldOps.Weight<T>(new[] { Widths[i], previous, 3, 5, 5 }, previous * 75, MgldInit.Normal002);
-            if (i < _u.Length) _u[i] = MgldOps.Weight<T>(new[] { Widths[i], 1 }, 1, MgldInit.Normal002);
-            previous = Widths[i];
+            _weights[i] = MgldOps.Weight<T>(new[] { next, previous, 3, 5, 5 }, previous * 75, MgldInit.Normal002);
+            if (i < _u.Length) _u[i] = MgldOps.Weight<T>(new[] { next, 1 }, 1, MgldInit.Normal002);
+            previous = next;
         }
+        _lastBias = LazyWeight<T>.Constant(new[] { previous }, 0.0);
     }
 
     /// <summary>The tensors the discriminator's optimizer steps.</summary>
@@ -92,9 +94,10 @@ internal sealed class TemporalPatchDiscriminator<T> : LazyWeightModule<T>
 }
 
 /// <summary>
-/// The training step E2FGVI (<c>core/trainer.py</c>, <c>configs/train_e2fgvi.json</c>) and ProPainter
-/// (<c>core/trainer.py</c>, <c>configs/train_propainter.json</c>) share: L1 inside the hole and L1 outside it, each divided
-/// by the area it covers, plus a hinge GAN loss on the frames with only the hole filled in.
+/// The training step of the releases (<c>core/trainer.py</c>) of STTN (<c>configs/youtube-vos.json</c>), FuseFormer
+/// (<c>configs/youtube-vos.json</c>), E2FGVI (<c>configs/train_e2fgvi.json</c>), FlowLens
+/// (<c>configs/KITTI360EX-I_FlowLens.json</c>) and ProPainter (<c>configs/train_propainter.json</c>): L1 inside the hole and
+/// L1 outside it, each divided by the area it covers, plus a hinge GAN loss on the frames with only the hole filled in.
 /// </summary>
 /// <remarks>
 /// The discriminator only exists for training, so it is not part of the model's parameters. A model saves it as declared
@@ -102,17 +105,30 @@ internal sealed class TemporalPatchDiscriminator<T> : LazyWeightModule<T>
 /// </remarks>
 internal sealed class InpaintingAdversary<T>
 {
-    // "hole_weight": 1, "valid_weight": 1, "adversarial_weight": 0.01, "GAN_LOSS": "hinge" in both configurations.
+    // "hole_weight": 1, "valid_weight": 1, "adversarial_weight": 0.01, "GAN_LOSS": "hinge" in all five configurations.
     internal const double HoleWeight = 1.0, ValidWeight = 1.0, AdversarialWeight = 0.01;
 
-    // "beta1": 0, "beta2": 0.99, "lr": 1e-4, MultiStepLR with milestones [400e3] and gamma 0.1 in both configurations.
-    internal const double LearningRate = 1e-4;
     private const string WhyEager = "the discriminator's spectral normalization moves on at every pass, which a compiled plan would freeze";
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly TemporalPatchDiscriminator<T> _discriminator;
     private Tensor<T>? _lastFake;
 
-    internal InpaintingAdversary(int channels) => _discriminator = new TemporalPatchDiscriminator<T>(channels);
+    private readonly double _learningRate;
+    private readonly int[] _milestones;
+    private readonly bool _discriminatorFirst;
+
+    /// <param name="channels">The frames' channels.</param>
+    /// <param name="width">The discriminator's <c>nf</c>.</param>
+    /// <param name="learningRate">The learning rate of both networks.</param>
+    /// <param name="milestones">The iterations after which that rate falls to a tenth.</param>
+    /// <param name="discriminatorFirst">Whether the discriminator steps before the generator.</param>
+    internal InpaintingAdversary(int channels, int width, double learningRate, int[] milestones, bool discriminatorFirst)
+    {
+        _discriminator = new TemporalPatchDiscriminator<T>(channels, width);
+        _learningRate = learningRate;
+        _milestones = milestones;
+        _discriminatorFirst = discriminatorFirst;
+    }
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
@@ -128,11 +144,16 @@ internal sealed class InpaintingAdversary<T>
         }
     }
 
-    /// <summary>The Adam of both releases, for the generator and the discriminator alike. Neither release clips gradients.</summary>
-    internal static AdamOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdam(IFullModel<T, Tensor<T>, Tensor<T>> model)
+    /// <summary>This release's Adam, for the generator and the discriminator alike.</summary>
+    internal AdamOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdam(IFullModel<T, Tensor<T>, Tensor<T>> model)
+        => ReleaseAdam(model, _learningRate, _milestones);
+
+    /// <summary>"beta1": 0 and "beta2": 0.99 in all five configurations; none of the trainers clips gradients.</summary>
+    internal static AdamOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdam(
+        IFullModel<T, Tensor<T>, Tensor<T>> model, double learningRate, int[] milestones)
         => new(model, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
-            InitialLearningRate = LearningRate,
+            InitialLearningRate = learningRate,
             Beta1 = 0.0,
             Beta2 = 0.99,
             Epsilon = 1e-8,
@@ -140,7 +161,9 @@ internal sealed class InpaintingAdversary<T>
             UseAdaptiveBetas = false,
             UseAMSGrad = false,
             EnableGradientClipping = false,
-            LearningRateScheduler = new MultiStepLRScheduler(LearningRate, new[] { 400000 }, 0.1),
+            LearningRateScheduler = new MultiStepLRScheduler(learningRate, milestones, 0.1),
+            // The releases count iterations, not epochs.
+            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
         });
 
     /// <summary>hole_loss + valid_loss of frames [N, C, H, W] under a mask [N, 1, H, W] with 1 in the hole.</summary>
@@ -187,14 +210,14 @@ internal sealed class InpaintingAdversary<T>
     /// <param name="generatorParameters">The generator's tensors.</param>
     /// <param name="generatorOptimizer">The generator's optimizer.</param>
     /// <param name="discriminatorOptimizer">The discriminator's optimizer.</param>
-    /// <param name="discriminatorFirst">E2FGVI steps the discriminator first, ProPainter the generator.</param>
+    /// <param name="extraLoss">A further term of the generator from raw frames, target and mask, or null for none.</param>
     /// <param name="afterStep">Receives the generator's loss after each of the two steps, once it is known.</param>
     internal IReadOnlyList<TrainingObjective<T>> Objectives(
         Tensor<T> input, Tensor<T> target, Tensor<T> mask, Func<Tensor<T>, Tensor<T>, Tensor<T>> reconstruct,
         Func<IReadOnlyList<Tensor<T>>> generatorParameters,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> generatorOptimizer,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> discriminatorOptimizer,
-        bool discriminatorFirst, Action<T> afterStep)
+        Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? extraLoss, Action<T> afterStep)
     {
         // Weights outlive the step, so they must not come from its arena.
         using (TensorArena.Suspend()) _discriminator.MaterializeParameters();
@@ -211,11 +234,12 @@ internal sealed class InpaintingAdversary<T>
             var prediction = reconstruct(data[0], data[2]);
             var composite = Composite(prediction, data[1], data[2]);
             // Only a discriminator that steps afterwards reuses these frames.
-            if (!discriminatorFirst) _lastFake = Engine.StopGradient(composite);
+            if (!_discriminatorFirst) _lastFake = Engine.StopGradient(composite);
             // AdversarialLoss('hinge'), is_disc=False: mean(-D(comp)).
             var adversarial = Engine.TensorNegate(Mean(_discriminator.Forward(composite)));
-            return Engine.TensorAdd(ReconstructionLoss(prediction, data[1], data[2]),
+            var loss = Engine.TensorAdd(ReconstructionLoss(prediction, data[1], data[2]),
                 Engine.TensorMultiplyScalar(adversarial, NumOps.FromDouble(AdversarialWeight)));
+            return extraLoss is null ? loss : Engine.TensorAdd(loss, extraLoss(data[0], data[1], data[2]));
         })
         {
             Optimizer = generatorOptimizer,
@@ -239,7 +263,7 @@ internal sealed class InpaintingAdversary<T>
             OnLoss = _ => Report(),
             AfterStep = () => _lastFake = null,
         };
-        return discriminatorFirst ? new[] { discriminator, generator } : new[] { generator, discriminator };
+        return _discriminatorFirst ? new[] { discriminator, generator } : new[] { generator, discriminator };
 
         Tensor<T> Fake()
         {

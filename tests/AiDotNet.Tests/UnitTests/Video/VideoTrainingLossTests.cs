@@ -1,10 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using AiDotNet.Enums;
+using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Video;
 using AiDotNet.Video.Enhancement;
 using AiDotNet.Video.FrameInterpolation;
 using AiDotNet.Video.Inpainting;
@@ -42,6 +46,52 @@ public class VideoTrainingLossTests
 
     private static ProPainter<double> SmallProPainter()
         => new(Arch(), new ProPainterOptions { NumFeatures = 8, NumTransformerBlocks = 1, NumHeads = 2 });
+
+    private static STTN<double> SmallSttn()
+        => new(Arch(), new STTNOptions { NumFeatures = 8, NumTransformerLayers = 1, NumHeads = 2 });
+
+    private static FuseFormer<double> SmallFuseFormer()
+        => new(Arch(), new FuseFormerOptions { NumFeatures = 8, NumTransformerLayers = 1, NumHeads = 2 });
+
+    private static FlowLens<double> SmallFlowLens()
+        => new(Arch(), new FlowLensOptions { NumFeatures = 8, NumLevels = 1, NumResBlocks = 1 });
+
+    private static VideoInpaintingBase<double> SmallInpainting(string name) => name switch
+    {
+        "E2FGVI" => SmallE2fgvi(),
+        "ProPainter" => SmallProPainter(),
+        "STTN" => SmallSttn(),
+        "FuseFormer" => SmallFuseFormer(),
+        "FlowLens" => SmallFlowLens(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static InpaintingAdversary<double> AdversaryOf(VideoInpaintingBase<double> model)
+        => model.Adversary ?? throw new InvalidOperationException($"{model.GetType().Name} has no discriminator.");
+
+    private static List<string> WarningsOf(Action action)
+    {
+        var listener = new WarningCollector();
+        Trace.Listeners.Add(listener);
+        try { action(); }
+        finally { Trace.Listeners.Remove(listener); }
+        lock (listener.Messages) return listener.Messages.ToList();
+    }
+
+    private sealed class WarningCollector : TraceListener
+    {
+        public List<string> Messages { get; } = new();
+
+        public override void Write(string? message) => Add(message);
+
+        public override void WriteLine(string? message) => Add(message);
+
+        private void Add(string? message)
+        {
+            if (message is null) return;
+            lock (Messages) Messages.Add(message);
+        }
+    }
 
     private static VideoGigaGAN<double> SmallVideoGigaGan() => new(Arch(), new VideoGigaGANOptions
         { ScaleFactor = 2, NumFeatures = 8, NumResBlocks = 1, NumStyleLayers = 1, FlowPyramidLevels = 1 });
@@ -98,10 +148,13 @@ public class VideoTrainingLossTests
     [Theory]
     [InlineData("E2FGVI")]
     [InlineData("ProPainter")]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
     public void InpaintingStep_TrainsTheNetworkAndItsDiscriminator(string name)
     {
-        using NeuralNetworkBase<double> model = name == "E2FGVI" ? SmallE2fgvi() : SmallProPainter();
-        var adversary = model is E2FGVI<double> e2fgvi ? e2fgvi.Adversary : ((ProPainter<double>)model).Adversary;
+        using var model = SmallInpainting(name);
+        var adversary = AdversaryOf(model);
         var clip = Noise(3, 0, 255, 2, 3, Size, Size);
         model.Train(clip, clip);
         var weights = model.GetParameters().ToArray();
@@ -119,19 +172,16 @@ public class VideoTrainingLossTests
     [Theory]
     [InlineData("E2FGVI")]
     [InlineData("ProPainter")]
+    [InlineData("STTN")]
+    [InlineData("FuseFormer")]
+    [InlineData("FlowLens")]
     [InlineData("RIFE")]
     public void TrainingOnlyNetwork_SurvivesSavingAndLoading(string name)
     {
-        NeuralNetworkBase<double> New() => name switch
-        {
-            "E2FGVI" => SmallE2fgvi(),
-            "ProPainter" => SmallProPainter(),
-            _ => SmallRife(),
-        };
+        NeuralNetworkBase<double> New() => name == "RIFE" ? SmallRife() : SmallInpainting(name);
         double[] TrainingOnly(NeuralNetworkBase<double> model) => model switch
         {
-            E2FGVI<double> e => Values(e.Adversary.DiscriminatorParameters),
-            ProPainter<double> p => Values(p.Adversary.DiscriminatorParameters),
+            VideoInpaintingBase<double> v => Values(AdversaryOf(v).DiscriminatorParameters),
             RIFE<double> r => Values(r.Teacher.Trained),
             _ => Array.Empty<double>(),
         };
@@ -246,5 +296,154 @@ public class VideoTrainingLossTests
         Assert.NotEqual(weights, model.GetParameters().ToArray());
         Assert.NotEqual(judge, Values(model.Losses.DiscriminatorParameters));
         Assert.DoesNotContain(Values(model.Losses.DiscriminatorParameters), double.IsNaN);
+    }
+
+    [Theory]
+    [InlineData("STTN", 64, 1e-4)]
+    [InlineData("FuseFormer", 32, 1e-4)]
+    [InlineData("E2FGVI", 32, 1e-4)]
+    [InlineData("FlowLens", 32, 2.5e-5)]
+    [InlineData("ProPainter", 32, 1e-4)]
+    public void InpaintingRelease_SetsTheDiscriminatorWidthAndTheRate(string name, int width, double rate)
+    {
+        // nf in the Discriminator class and "lr" in the configuration file of each release.
+        using var model = SmallInpainting(name);
+        var clip = Noise(15, 0, 255, 2, 3, Size, Size);
+        model.Train(clip, clip);
+        var adversary = AdversaryOf(model);
+
+        Assert.Contains(adversary.DiscriminatorParameters, t => t.Rank == 5 && t.Shape[0] == width && t.Shape[1] == 3);
+        Assert.Contains(adversary.DiscriminatorParameters, t => t.Rank == 5 && t.Shape[0] == 4 * width);
+        Assert.Equal(rate, adversary.ReleaseAdam(model).GetCurrentLearningRate(), 12);
+    }
+
+    [Fact]
+    public void E2fgvi_WithoutASpyNet_SaysOnceThatItLeavesTheFlowLossOut()
+    {
+        using var model = SmallE2fgvi();
+        var clip = Noise(16, 0, 255, 2, 3, Size, Size);
+
+        var warnings = WarningsOf(() =>
+        {
+            model.Train(clip, clip);
+            model.Train(clip, clip);
+        });
+
+        Assert.Single(warnings, m => m.Contains("E2FGVI trains without the flow completion loss"));
+    }
+
+    [Fact]
+    public void E2fgvi_WithASpyNet_ComparesItsFlowsWithIt()
+    {
+        // A SPyNet of zero weights and a constant last bias: the flow doubles and gains the bias at each of its six levels.
+        const double Bias = 0.01;
+        var source = TorchTensorSource.From((string name, int[] shape) =>
+        {
+            var values = new double[shape.Aggregate(1, (a, b) => a * b)];
+            if (name.EndsWith(".basic_module.4.conv.bias")) for (int i = 0; i < values.Length; i++) values[i] = Bias;
+            return values;
+        });
+        var teacher = new SpyNetTeacher<double>();
+        teacher.Load(source);
+        var frames = Noise(17, 0, 1, 1, 3, 32, 32);
+        var flow = teacher.Flow(frames, frames);
+        for (int i = 0; i < flow.Length; i++) Assert.Equal(63 * Bias, flow[i], 10);
+
+        using var model = SmallE2fgvi();
+        var clip = Noise(18, 0, 255, 2, 3, Size, Size);
+        model.Train(clip, clip);
+        model.LoadFlowTeacher(source);
+        var warnings = WarningsOf(() => model.Train(clip, clip));
+        Assert.DoesNotContain(warnings, m => m.Contains("flow completion loss"));
+
+        using var restored = SmallE2fgvi();
+        restored.Deserialize(model.Serialize());
+        warnings = WarningsOf(() => restored.Train(clip, clip));
+        Assert.DoesNotContain(warnings, m => m.Contains("flow completion loss"));
+    }
+
+    [Fact]
+    public void VideoGigaGan_WithoutLpipsWeights_LeavesTheTermOutAndSaysSoOnce()
+    {
+        using var model = SmallVideoGigaGan();
+        var low = Noise(19, 0, 255, 2, 3, Size, Size);
+        var high = Noise(20, 0, 255, 2, 3, 2 * Size, 2 * Size);
+
+        var warnings = WarningsOf(() =>
+        {
+            model.Train(low, high);
+            model.Train(low, high);
+        });
+
+        Assert.Single(warnings, m => m.Contains("VideoGigaGAN trains without the LPIPS term"));
+    }
+
+    [Fact]
+    public void LpipsWeights_AreReadByTheirReleasedNames()
+    {
+        var asked = new List<string>();
+        var lpips = new LpipsVgg16<double>();
+        lpips.Load(TorchTensorSource.From((string name, int[] shape) =>
+        {
+            asked.Add(name);
+            return new double[shape.Aggregate(1, (a, b) => a * b)];
+        }));
+
+        Assert.Equal(13 * 2 + 5, asked.Count);
+        Assert.Contains("features.28.weight", asked);
+        Assert.Contains("lin4.model.1.weight", asked);
+        Assert.Equal(0.0, lpips.Loss(Noise(21, -1, 1, 1, 3, 16, 16), Noise(22, -1, 1, 1, 3, 16, 16))[0], 12);
+    }
+
+    [Fact]
+    public void RifeTeacher_LearnsUnderGradientAccumulationToo()
+    {
+        using var model = SmallRife();
+        var pairs = Noise(23, 0, 255, 2, 6, Size, Size);
+        var middles = Noise(24, 0, 255, 2, 3, Size, Size);
+        model.Train(pairs, middles);
+        var weights = model.GetParameters().ToArray();
+        var teacher = Values(model.Teacher.Trained);
+
+        model.TrainWithGradientAccumulation(pairs, middles, 1);
+
+        Assert.NotEqual(weights, model.GetParameters().ToArray());
+        Assert.NotEqual(teacher, Values(model.Teacher.Trained));
+    }
+
+    [Fact]
+    public void AccumulationOnAnInpaintingModel_SaysThatItsOwnObjectiveIsLeftOut()
+    {
+        using var model = SmallSttn();
+        var clip = Noise(25, 0, 255, 2, 3, Size, Size);
+
+        var warnings = WarningsOf(() => model.TrainWithGradientAccumulation(clip, clip, 1));
+
+        Assert.Single(warnings, m => m.Contains("STTN") && m.Contains("gradient accumulation cannot take"));
+    }
+
+    // One model of each group, saved by master at 5eca0c841ef after one training step, before any of them had a network that
+    // exists only for training. The text file beside each holds the sum and the number of its parameters.
+    [Theory]
+    [InlineData("RIFE")]
+    [InlineData("E2FGVI")]
+    [InlineData("STTN")]
+    [InlineData("VideoGigaGAN")]
+    [InlineData("VRT")]
+    public void AModelSavedByMaster_LoadsAndTrainsOn(string name)
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "UnitTests", "Video", "ReferenceData", "saved-5eca0c841ef", name);
+        var expected = File.ReadAllText(path + ".txt").Split(' ');
+        using NeuralNetworkBase<float> model = SavedVideoModels.Create(name);
+
+        model.Deserialize(File.ReadAllBytes(path + ".bin"));
+
+        var weights = model.GetParameters().ToArray();
+        Assert.Equal(int.Parse(expected[1]), weights.Length);
+        Assert.Equal(double.Parse(expected[0], System.Globalization.CultureInfo.InvariantCulture), weights.Sum(w => (double)w), 6);
+        var (input, target) = SavedVideoModels.Batch(name);
+        model.Train(input, target);
+        Assert.NotEqual(weights, model.GetParameters().ToArray());
+        Assert.False(float.IsNaN(model.GetLastLoss()));
     }
 }

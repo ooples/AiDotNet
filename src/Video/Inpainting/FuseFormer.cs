@@ -53,12 +53,13 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2109.02974",
     Year = 2021,
     Authors = "Rui Liu, Hanming Deng, Yangyi Huang, Xiaoyu Shi, Lewei Lu, Wenxiu Sun, Xiaogang Wang, Jifeng Dai, Hongsheng Li")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.01, DecayRate = 0.1,
-                Milestones = [200000], Schedule = LearningRateSchedulerType.MultiStep,
-                Source = "Liu et al. 2021, Sec. 4: the Adam optimizer over 250k iterations, with an "
-                        + "initial learning rate of 0.01 reduced by a factor of 10 at 200k iterations, "
-                        + "sampling frames from one video on each of 8 GPUs.")]
-public partial class FuseFormer<T> : VideoInpaintingBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 8,
+                DecayRate = 0.1, Milestones = [400000],
+                Schedule = LearningRateSchedulerType.MultiStep,
+                Source = "configs/youtube-vos.json and core/trainer.py of the release: Adam with betas (0, 0.99) at 1e-4, "
+                        + "batch 8, times 0.1 after 400k of 500k iterations. The paper's text (Liu et al. 2021, Sec. 4) gives "
+                        + "0.01 and a decay at 200k of 250k iterations instead.")]
+public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly FuseFormerOptions _options;
 
@@ -99,11 +100,7 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
-                new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = _options.LearningRate
-                }));
+            InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }
@@ -160,9 +157,27 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>
         // can exploit as a shortcut — so training keeps using the frame content and stays input-sensitive.
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
-        var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return Engine.Tanh(base.ForwardForTraining(combined));
+        return ReconstructMasked(input, mask);
     }
+
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask)));
+
+    // configs/youtube-vos.json ("lr": 1e-4, "niter": 40e4: a tenth after 400k iterations), model/fuseformer.py (nf = 32) and
+    // core/trainer.py, where the discriminator steps first.
+    private static int[] ReleaseMilestones => [400000];
+
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => _useNativeMode
+            ? new(Architecture.InputDepth > 0 ? Architecture.InputDepth : 3, width: 32, _options.LearningRate, ReleaseMilestones,
+                discriminatorFirst: true)
+            : null;
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
 
     // The release reads frames in [-1, 1] with blanked holes (core/dataset.py, core/trainer.py), ends in tanh
     // (model/fuseformer.py) and trains on that scale: github.com/ruiliu-ai/FuseFormer.

@@ -42,8 +42,8 @@ public class VRTOptions : VideoHyperparameterOptions
     /// </summary>
     /// <remarks>
     /// KAIR models/loss.py (CharbonnierLoss) with "G_charbonnier_eps": 1e-9 in the
-    /// options/vrt files. The paper's text gives 1e-3; the released weights were
-    /// trained with the code's value.
+    /// options/vrt files. The paper's text gives 1e-3. The code's value is
+    /// used because the released weights and results come from it.
     /// </remarks>
     public double CharbonnierEpsilon { get; set; } = 3.1622776601683795e-5;
 

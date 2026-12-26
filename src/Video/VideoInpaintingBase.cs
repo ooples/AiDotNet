@@ -6,6 +6,9 @@ using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
+using AiDotNet.Video.Inpainting;
 
 namespace AiDotNet.Video;
 
@@ -471,4 +474,76 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         var mask = CreateDefaultInpaintingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         return Inpaint(input, mask);
     }
+
+    #region Released training step
+
+    // Generator first: ResolveTrainingOptimizer takes the first of a network's optimizers as the one that trains it.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _releaseOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private InpaintingAdversary<T>? _adversary;
+
+    /// <summary>
+    /// The release's GAN step for a model that trains with one, or null to train the prediction against the target.
+    /// </summary>
+    private protected virtual InpaintingAdversary<T>? CreateAdversary() => null;
+
+    /// <summary>The discriminator and losses of <see cref="CreateAdversary"/>.</summary>
+    internal InpaintingAdversary<T>? Adversary => _adversary ??= CreateAdversary();
+
+    /// <summary>The network on raw frames [N, C, H, W] with the holes of a mask [N, 1, H, W], on its own scale.</summary>
+    private protected virtual Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => throw new NotSupportedException($"{GetType().Name} trains with a discriminator but does not say how it reconstructs.");
+
+    /// <summary>A further loss term from raw frames, complete frames on the network's scale and mask, or null for none.</summary>
+    private protected virtual Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss() => null;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // The discriminator only exists for training, so it is not among the parameters. Files from before it existed lack
+        // this entry; they load and it starts fresh.
+        state.Declare("VideoInpainting.Discriminator", () => _adversary?.State, saved =>
+        {
+            if (saved is not null && Adversary is { } adversary) adversary.State = saved;
+        });
+    }
+
+    /// <inheritdoc/>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+        => TrainingOptimizer is null && Adversary is { } adversary
+            ? _releaseOptimizer ??= adversary.ReleaseAdam(this)
+            : base.GetOrCreateBaseOptimizer();
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (Adversary is not { } adversary) return null;
+        var frames = AsFrameBatch(input);
+        var mask = CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        // The generator's first: a network adopts the first optimizer built for it as its own.
+        var generatorOptimizer = TrainingOptimizer ?? GetOrCreateBaseOptimizer();
+        _discriminatorOptimizer ??= adversary.ReleaseAdam(this);
+        return adversary.Objectives(frames, PreprocessFrames(AsFrameBatch(target)), mask, ReconstructMasked,
+            () => TapeTrainingStep<T>.CollectParameters(Layers), generatorOptimizer, _discriminatorOptimizer,
+            ExtraTrainingLoss(), loss => LastLoss = loss);
+    }
+
+    private Tensor<T> AsFrameBatch(Tensor<T> frames)
+        => frames.Rank == 3 ? Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] }) : frames;
+
+    /// <summary>
+    /// The reconstruction terms of the release's loss under the fixed centre hole, so that two calls can be compared.
+    /// </summary>
+    private protected T EvaluateReconstruction(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new NoGradScope<T>();
+        if (Adversary is null) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
+        var frames = AsFrameBatch(input);
+        var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        return InpaintingAdversary<T>.ReconstructionLoss(
+            ReconstructMasked(frames, mask), PreprocessFrames(AsFrameBatch(target)), mask)[0];
+    }
+
+    #endregion
 }

@@ -65,8 +65,7 @@ internal sealed class InflatedPatchDiscriminator<T> : LazyWeightModule<T>
 }
 
 /// <summary>
-/// LPIPS (Zhang et al. 2018, richzhang/PerceptualSimilarity) on VGG16. Its weights come from the released checkpoint;
-/// until they are loaded, it compares the features of an untrained VGG16.
+/// LPIPS (Zhang et al. 2018, richzhang/PerceptualSimilarity) on VGG16. Only useful with the released weights.
 /// </summary>
 internal sealed class LpipsVgg16<T> : LazyWeightModule<T>
 {
@@ -83,6 +82,23 @@ internal sealed class LpipsVgg16<T> : LazyWeightModule<T>
     {
         _convs = Widths.Select((width, i) => new MgldConv2d<T>(i == 0 ? 3 : Widths[i - 1], width, 3, padding: 1)).ToArray();
         _lin = StageEnds.Select(end => LazyWeight<T>.Constant(new[] { Widths[end] }, 1.0)).ToArray();
+    }
+
+    // The convolutions' places in torchvision's vgg16.features.
+    private static readonly int[] TorchvisionIndex = { 0, 2, 5, 7, 10, 12, 14, 17, 19, 21, 24, 26, 28 };
+
+    /// <summary>Copies torchvision's VGG16 and LPIPS's linear weights in.</summary>
+    public void Load(AiDotNet.ModelLoading.TorchTensorSource source)
+    {
+        for (int i = 0; i < _convs.Length; i++)
+        {
+            var tensors = _convs[i].GetParameterStateChunks().Select(chunk => chunk.Tensor).ToArray();
+            string name = "features." + TorchvisionIndex[i];
+            source.CopyTo(name + ".weight", tensors[0].Shape.ToArray(), tensors[0]);
+            source.CopyTo(name + ".bias", tensors[1].Shape.ToArray(), tensors[1]);
+        }
+        for (int k = 0; k < _lin.Length; k++)
+            source.CopyTo($"lin{k}.model.1.weight", new[] { 1, _lin[k].Shape[0], 1, 1 }, _lin[k].Value);
     }
 
     private List<Tensor<T>> Features(Tensor<T> images)
@@ -128,6 +144,14 @@ internal sealed class LpipsVgg16<T> : LazyWeightModule<T>
     protected override IEnumerable<LazyWeight<T>> OwnWeights() => _lin;
 
     protected override IEnumerable<LazyWeightModule<T>?> Children() => _convs;
+}
+
+/// <summary>A loaded LPIPS network, held apart from a model's parameters: it judges the training and never predicts.</summary>
+internal sealed class LpipsHolder<T>
+{
+    internal LpipsHolder(LpipsVgg16<T> network) => Network = network;
+
+    internal LpipsVgg16<T> Network { get; }
 }
 
 /// <summary>

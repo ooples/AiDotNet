@@ -72,7 +72,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
     private VideoGigaGanLosses<T>? _losses;
-    private LpipsVgg16<T>? _lpips;
+    private LpipsHolder<T>? _lpipsNetwork;
     private Tensor<T>? _lastFake;
     private bool _useNativeMode;
     private bool _disposed;
@@ -107,8 +107,6 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizer();
-        // A zero weight leaves the 15M-parameter VGG16 out entirely. LPIPS only reads RGB.
-        if (_options.PerceptualWeight > 0 && FrameChannels == 3) _lpips = new LpipsVgg16<T>();
         ScaleFactor = _options.ScaleFactor;
         InitializeLayers();
     }
@@ -130,13 +128,34 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     /// <summary>The paper's losses, with the discriminator they need.</summary>
     internal VideoGigaGanLosses<T> Losses => _losses ??= new VideoGigaGanLosses<T>(FrameChannels);
 
-    /// <inheritdoc/>
-    protected override void RegisterComponents()
+    private bool _reportedMissingLpips;
+
+    /// <summary>
+    /// Loads the network LPIPS compares with: torchvision's VGG16 ("features.N") and the linear weights of
+    /// richzhang/PerceptualSimilarity, lpips/weights/v0.1/vgg.pth ("linK.model.1.weight"). Training adds the paper's LPIPS
+    /// term from then on.
+    /// </summary>
+    internal void LoadLpips(AiDotNet.ModelLoading.TorchTensorSource weights)
     {
-        base.RegisterComponents();
-        // Never trained; part of the parameters so that the released LPIPS weights can be loaded.
-        if (_lpips is not null)
-            RegisterParameterComponent("VideoGigaGAN.Lpips", _lpips, AiDotNet.Models.Parameters.ParameterSlotRole.Frozen);
+        if (FrameChannels != 3) throw new NotSupportedException("LPIPS compares RGB frames.");
+        var lpips = new LpipsVgg16<T>();
+        lpips.Load(weights);
+        _lpipsNetwork = new LpipsHolder<T>(lpips);
+    }
+
+    // On an untrained network the term would pull the frames towards features that mean nothing, at half the weight of the
+    // Charbonnier loss, so it is left out until the released weights are loaded.
+    private LpipsVgg16<T>? Lpips(bool report)
+    {
+        if (_options.PerceptualWeight <= 0) return null;
+        if (_lpipsNetwork is { } loaded) return loaded.Network;
+        if (report && !_reportedMissingLpips)
+        {
+            _reportedMissingLpips = true;
+            System.Diagnostics.Trace.TraceWarning("[AiDotNet] VideoGigaGAN trains without the LPIPS term of its paper (weight "
+                + $"{_options.PerceptualWeight}): LPIPS needs the released VGG16 and linear weights, and none are loaded.");
+        }
+        return null;
     }
 
     /// <inheritdoc/>
@@ -147,6 +166,13 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
         state.Declare(nameof(VideoGigaGAN<T>) + ".Discriminator", () => _losses?.State, saved =>
         {
             if (saved is not null) Losses.State = saved;
+        });
+        state.Declare(nameof(VideoGigaGAN<T>) + ".Lpips", () => _lpipsNetwork?.Network.GetParameters(), saved =>
+        {
+            if (saved is null) return;
+            var lpips = new LpipsVgg16<T>();
+            lpips.SetParameters(saved);
+            _lpipsNetwork = new LpipsHolder<T>(lpips);
         });
     }
 
@@ -162,6 +188,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
         losses.Prepare();
         _discriminatorOptimizer ??= PaperOptimizer();
         var target = PreprocessFrames(expectedOutput);
+        var lpips = Lpips(report: true);
         T generatorLoss = NumOps.Zero;
         _lastFake = null;
         return
@@ -171,7 +198,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
                 var output = ForwardForTraining(data[0]);
                 _lastFake = Engine.StopGradient(output);
                 return Engine.TensorAdd(
-                    losses.Reconstruction(output, data[1], _lpips, _options.PerceptualWeight),
+                    losses.Reconstruction(output, data[1], lpips, _options.PerceptualWeight),
                     Engine.TensorMultiplyScalar(losses.Adversarial(output), NumOps.FromDouble(_options.GANWeight)));
             })
             {
@@ -204,7 +231,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     {
         using var noGrad = new NoGradScope<T>();
         if (!_useNativeMode) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
-        return Losses.Reconstruction(ForwardForTraining(input), PreprocessFrames(target), _lpips, _options.PerceptualWeight)[0];
+        return Losses.Reconstruction(ForwardForTraining(input), PreprocessFrames(target), Lpips(report: false), _options.PerceptualWeight)[0];
     }
 
     #endregion
