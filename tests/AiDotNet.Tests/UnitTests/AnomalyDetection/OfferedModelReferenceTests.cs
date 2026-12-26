@@ -15,9 +15,12 @@ using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Density;
 using AiDotNet.Clustering.Evaluation;
 using AiDotNet.Clustering.Hierarchical;
+using AiDotNet.Clustering.Neural;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Clustering.Probabilistic;
+using AiDotNet.Clustering.SemiSupervised;
+using AiDotNet.Clustering.Streaming;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -216,8 +219,8 @@ public class OfferedModelReferenceTests
     }
 
     /// <summary>
-    /// The objective a clustering reaches at its defaults, over thirty seeds against the library's fifty: the mean is no worse by more
-    /// than four standard errors.
+    /// The objective a clustering reaches at its defaults, over thirty seeds against fifty or more of the library: the mean is no worse
+    /// by more than four standard errors.
     /// </summary>
     [Theory(Timeout = 600000)]
     [InlineData("KMeans")]
@@ -227,6 +230,10 @@ public class OfferedModelReferenceTests
     [InlineData("CLARANS")]
     [InlineData("FuzzyCMeans")]
     [InlineData("GaussianMixtureModel")]
+    [InlineData("SelfOrganizingMap")]
+    [InlineData("OnlineKMeans")]
+    [InlineData("COPKMeans")]
+    [InlineData("SeededKMeans")]
     public async Task Clustering_AtItsDefaults_ReachesTheLibrarysObjective(string name)
     {
         await Task.Yield();
@@ -269,6 +276,46 @@ public class OfferedModelReferenceTests
             if (reference.TryGetProperty(name + " other row order", out var other)) wrong = Math.Min(wrong, Mismatches(Numbers(other), labels));
             Assert.True(wrong == 0, $"{name} on {data}: {wrong} rows in another cluster than in scikit-learn");
         }
+    }
+
+    /// <summary>
+    /// G-means against the paper's algorithm (Hamerly and Elkan 2003) with scikit-learn's k-means: the same centers and groups, also
+    /// with a cluster of two rows, which is too small to be tested.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task GMeans_AtItsDefaults_IsThePapersAlgorithm()
+    {
+        await Task.Yield();
+        foreach (string data in new[] { "iris", "wine" })
+        {
+            var x = Table(data);
+            var far = new Matrix<double>(x.Rows + 2, x.Columns);
+            for (int i = 0; i < far.Rows; i++)
+                for (int j = 0; j < x.Columns; j++) far[i, j] = i < x.Rows ? x[i, j] : 100.0 + i - x.Rows;
+            foreach (var (key, rows) in new[] { ("rows", x), ("withFarPair", far) })
+            {
+                var expected = Fixture.Value.GetProperty("clusterings").GetProperty(data).GetProperty("gMeans").GetProperty(key);
+                double[][] theirs = expected.GetProperty("centers").EnumerateArray().Select(Numbers).ToArray();
+                var model = new GMeans<double>();
+                double[] labels = model.FitPredict(rows).ToArray();
+                var centers = model.ClusterCenters ?? throw new InvalidOperationException();
+                Assert.Equal(theirs.Length, centers.Rows);
+                Assert.Equal(0, Mismatches(Numbers(expected.GetProperty("labels")), labels));
+                foreach (double[] center in theirs)
+                    Assert.True(Enumerable.Range(0, centers.Rows).Min(c =>
+                        Enumerable.Range(0, x.Columns).Max(j => Math.Abs(centers[c, j] - center[j]))) < 1e-9, $"{data}, {key}: a center differs");
+            }
+        }
+    }
+
+    /// <summary>Without seeds the centers start at different rows: three rows far apart always make three groups.</summary>
+    [Fact(Timeout = 60000)]
+    public async Task SeededKMeans_WithoutSeeds_StartsAtDifferentRows()
+    {
+        await Task.Yield();
+        var x = new Matrix<double>(new double[,] { { 0, 0 }, { 10, 0 }, { 0, 10 } });
+        for (int seed = 0; seed < 50; seed++)
+            Assert.Equal(3, new SeededKMeans<double>(new SeededKMeansOptions<double> { Seed = seed }).FitPredict(x).ToArray().Distinct().Count());
     }
 
     /// <summary>Row groups: k-means with ten starts for 2 to 8 groups, and the number with the highest mean silhouette, as with scikit-learn.</summary>
@@ -622,6 +669,10 @@ public class OfferedModelReferenceTests
         "GaussianMixtureModel" => new GaussianMixtureModel<double>(new GMMOptions<double> { Seed = seed }),
         "XMeans" => new XMeans<double>(new XMeansOptions<double> { Seed = seed }),
         "GMeans" => new GMeans<double>(new GMeansOptions<double> { Seed = seed }),
+        "SelfOrganizingMap" => new SelfOrganizingMap<double>(new SOMOptions<double> { Seed = seed }),
+        "OnlineKMeans" => new OnlineKMeans<double>(new OnlineKMeansOptions<double> { Seed = seed }),
+        "COPKMeans" => new COPKMeans<double>(new COPKMeansOptions<double> { Seed = seed }),
+        "SeededKMeans" => new SeededKMeans<double>(new SeededKMeansOptions<double> { Seed = seed }),
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Unknown model."),
     };
 
