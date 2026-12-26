@@ -137,9 +137,15 @@ internal static class Others
         catch (Exception refusal) { return $"refused\t{refusal.GetType().Name}: {refusal.Message.Replace('\n', ' ').Replace('\r', ' ')}"; }
         double[] then = File.ReadAllLines(told).Select(double.Parse).ToArray(), now = one.Answer(model);
         if (then.Length != now.Length) return $"DIFFERENT\t{then.Length} values then, {now.Length} now";
-        double gap = then.Zip(now, (p, q) => Math.Abs(p - q)).Max();
-        if (!(gap <= 1e-9)) return "DIFFERENT\tlargest gap " + gap.ToString("G4");
+        // The learned temperature of SAC is the last value: a part of its state, not of its answers.
+        int state = model is TradingAgentBase<double> agent && agent.GetMetrics().ContainsKey("Alpha") ? 1 : 0;
+        double[] gaps = then.Zip(now, (p, q) => Math.Abs(p - q)).ToArray();
+        double answers = gaps.Take(gaps.Length - state).Max(), inner = gaps.Skip(gaps.Length - state).Append(0).Max();
+        string gapsTold = "largest gap of the answers " + answers.ToString("G4")
+            + (state > 0 ? $", of the temperature {inner:G4} ({then[^1]:R} then, {now[^1]:R} now)" : "");
+        if (!(answers <= 1e-9)) return "DIFFERENT\t" + gapsTold;
+        if (!(inner <= 1e-9)) return "same answers, DIFFERENT state\t" + gapsTold;
         one.Train(model);
-        return "same answers\tlargest gap " + gap.ToString("G4") + ", trains on";
+        return "same answers\t" + gapsTold + ", trains on";
     }
 }
