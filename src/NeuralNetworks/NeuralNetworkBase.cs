@@ -8167,7 +8167,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Train(input, expectedOutput);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Computes the network's answers for a batch of examples, without training.
+    /// </summary>
+    /// <param name="input">The examples.</param>
+    /// <returns>
+    /// The output of the last layer. For classification that is a probability when the last layer ends in a sigmoid or
+    /// softmax, and a raw score (any real number) when it has no activation. A network that builds its own last layer to
+    /// fit its loss gives raw scores under a loss that applies the sigmoid or softmax itself, such as
+    /// <see cref="LossFunctions.CrossEntropyWithLogitsLoss{T}"/>. A loaded network answers with the layers in its file.
+    /// </returns>
     public virtual Tensor<T> Predict(Tensor<T> input)
     {
         if (PredictionBatchRows(input) is not int rows) return PredictFunnel(input, differentiable: false);
