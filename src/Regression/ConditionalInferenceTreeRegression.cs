@@ -177,7 +177,7 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
 
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
-        _root = BuildTree(columns, target, Enumerable.Range(0, x.Rows).ToArray(), 0);
+        _root = BuildTree(columns, target, Enumerable.Range(0, x.Rows).ToArray());
         RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
@@ -208,9 +208,37 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// (the Wilcoxon-Mann-Whitney / Spearman variant of the framework); <c>g</c> is the identity for numeric covariates.
     /// </para>
     /// </remarks>
-    private ConditionalInferenceTreeNode<T> BuildTree(double[][] columns, double[] y, int[] rows, int depth)
+    private ConditionalInferenceTreeNode<T> BuildTree(double[][] columns, double[] y, int[] allRows)
+    {
+        // The open nodes are kept here and not on the thread's stack, which a tree without a depth limit can outgrow.
+        var root = BuildNode(columns, y, allRows, 0, out var sides);
+        var pending = new Stack<(ConditionalInferenceTreeNode<T> Parent, bool Left, int[] Rows, int Depth)>();
+        Expect(root, sides, 1);
+        while (pending.Count > 0)
+        {
+            var (parent, left, rows, depth) = pending.Pop();
+            var child = BuildNode(columns, y, rows, depth, out sides);
+            if (left) parent.Left = child;
+            else parent.Right = child;
+            Expect(child, sides, depth + 1);
+        }
+
+        return root;
+
+        void Expect(ConditionalInferenceTreeNode<T> node, (int[] Left, int[] Right) rows, int depth)
+        {
+            if (node.IsLeaf) return;
+            pending.Push((node, false, rows.Right, depth));
+            pending.Push((node, true, rows.Left, depth));
+        }
+    }
+
+    // One node without its children, and the rows of both sides when it splits.
+    private ConditionalInferenceTreeNode<T> BuildNode(
+        double[][] columns, double[] y, int[] rows, int depth, out (int[] Left, int[] Right) sides)
     {
         BuildCancellation.ThrowIfRequested();
+        sides = (Array.Empty<int>(), Array.Empty<int>());
         var leaf = new ConditionalInferenceTreeNode<T> { IsLeaf = true, Prediction = NumOps.FromDouble(Mean(y, rows)) };
         if (rows.Length < Math.Max(2, _options.MinSamplesSplit) || depth >= _options.MaxDepth)
         {
@@ -258,16 +286,13 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         var column = columns[feature];
-        var left = rows.Where(r => column[r] <= threshold).ToArray();
-        var right = rows.Where(r => column[r] > threshold).ToArray();
+        sides = (rows.Where(r => column[r] <= threshold).ToArray(), rows.Where(r => column[r] > threshold).ToArray());
         return new ConditionalInferenceTreeNode<T>
         {
             FeatureIndex = feature,
             Threshold = NumOps.FromDouble(threshold),
             PValue = NumOps.FromDouble(adjusted),
-            IsLeaf = false,
-            Left = BuildTree(columns, y, left, depth + 1),
-            Right = BuildTree(columns, y, right, depth + 1)
+            IsLeaf = false
         };
     }
 
@@ -476,7 +501,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     {
         if (gates is { } temperatures)
         {
-            return SoftPredict(_root, input, temperatures);
+            return NumOps.FromDouble(TreeNodes.Blend(_root,
+                split => SoftSplit.LeftWeight(NumOps.ToDouble(split.Threshold), NumOps.ToDouble(input[split.FeatureIndex]),
+                    temperatures.Of(split.FeatureIndex), missingGoesLeft: false),
+                leaf => leaf is null ? 0.0 : NumOps.ToDouble(leaf.Prediction),
+                blend => NumOps.ToDouble(NumOps.FromDouble(blend))));
         }
 
         var node = _root;
@@ -493,32 +522,6 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         return node != null ? node.Prediction : NumOps.Zero;
-    }
-
-    /// <summary>
-    /// The soft-tree prediction of one row, as documented on <see cref="DecisionTreeOptions.UseSoftTree"/>: at every
-    /// split the row goes left (x &lt;= threshold) with weight <c>sigma((threshold - x[feature]) / temperature)</c>, and
-    /// the leaf values are blended by the products of the gates on their paths.
-    /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
-    private T SoftPredict(DecisionTreeNode<T>? node, Vector<T> input, GateTemperatures gates)
-    {
-        if (node == null)
-        {
-            return NumOps.Zero;
-        }
-
-        if (node.IsLeaf)
-        {
-            return node.Prediction;
-        }
-
-        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.Threshold), NumOps.ToDouble(input[node.FeatureIndex]),
-            gates.Of(node.FeatureIndex), missingGoesLeft: false);
-        if (left >= 1.0) return SoftPredict(node.Left, input, gates);
-        if (left <= 0.0) return SoftPredict(node.Right, input, gates);
-        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, input, gates))
-            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, input, gates)));
     }
 
     /// <summary>
@@ -544,54 +547,14 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// temperature gives you a lot of information about what the prediction will be.
     /// </para>
     /// </remarks>
-    protected override async Task CalculateFeatureImportancesAsync(int featureCount)
+    protected override Task CalculateFeatureImportancesAsync(int featureCount)
     {
-        var importances = new T[featureCount];
-        await CalculateFeatureImportancesRecursiveAsync(_root, importances).ConfigureAwait(false);
-        FeatureImportances = new Vector<T>(importances);
-    }
-
-    /// <summary>
-    /// Recursively calculates feature importances by traversing the tree.
-    /// </summary>
-    /// <param name="node">The current tree node.</param>
-    /// <param name="importances">The array to store feature importance values.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    /// <remarks>
-    /// <para>
-    /// This private method recursively traverses the decision tree to calculate feature importances.
-    /// For each internal node, it adds the complement of the p-value (1 - p-value) to the importance
-    /// score of the feature used at that node. Lower p-values (higher statistical significance) result
-    /// in higher importance scores.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method walks through the entire tree to calculate importance scores.
-    /// 
-    /// For each decision node in the tree:
-    /// - It identifies which feature is being used for the split
-    /// - It calculates a score based on how statistically significant the split is
-    /// - It adds this score to the running total for that feature
-    /// - It continues through all branches of the tree
-    /// 
-    /// Features that appear in more nodes and have more significant splits will receive
-    /// higher importance scores.
-    /// </para>
-    /// </remarks>
-    private async Task CalculateFeatureImportancesRecursiveAsync(ConditionalInferenceTreeNode<T>? node, T[] importances)
-    {
-        if (node == null || node.IsLeaf)
-        {
-            return;
-        }
-
-        importances[node.FeatureIndex] = NumOps.Add(importances[node.FeatureIndex], NumOps.Subtract(NumOps.One, node.PValue));
-
-        var tasks = new[]
-        {
-            new Func<Task>(() => CalculateFeatureImportancesRecursiveAsync((ConditionalInferenceTreeNode<T>?)node.Left, importances)),
-            new Func<Task>(() => CalculateFeatureImportancesRecursiveAsync((ConditionalInferenceTreeNode<T>?)node.Right, importances))
-        };
-
-        await ParallelProcessingHelper.ProcessTasksInParallel(tasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        var splits = TreeNodes.ParentsFirst<T>(_root).OfType<ConditionalInferenceTreeNode<T>>().Where(node => !node.IsLeaf).ToArray();
+        double[] pValues = ConversionsHelper.ToDoubles<T>(splits.Select(node => node.PValue).ToArray());
+        var importances = new double[featureCount];
+        for (int i = 0; i < splits.Length; i++) importances[splits[i].FeatureIndex] += 1.0 - pValues[i];
+        FeatureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(importances));
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -639,101 +602,6 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
         }
 
         return metadata;
-    }
-
-    /// <summary>
-    /// Serializes a tree node to a binary writer.
-    /// </summary>
-    /// <param name="writer">The binary writer to write to.</param>
-    /// <param name="node">The node to serialize.</param>
-    /// <remarks>
-    /// <para>
-    /// This private method serializes a single tree node to a binary writer. It writes a flag indicating
-    /// whether the node exists, then if it does, it writes whether it's a leaf node, its prediction value,
-    /// and for internal nodes, the feature index, threshold, p-value, and recursively serializes child nodes.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method saves a single node of the decision tree to binary data.
-    /// 
-    /// For each node in the tree:
-    /// - It first writes whether the node exists
-    /// - If it's a leaf node, it saves the prediction value
-    /// - If it's a decision node, it saves the feature index, threshold value, and confidence level (p-value)
-    /// - It then continues to save any child nodes
-    /// 
-    /// This process maps the tree structure into a linear sequence of data
-    /// that can be stored and later reconstructed.
-    /// </para>
-    /// </remarks>
-    private void SerializeNode(BinaryWriter writer, ConditionalInferenceTreeNode<T>? node)
-    {
-        if (node == null)
-        {
-            writer.Write(false);
-            return;
-        }
-
-        writer.Write(true);
-        writer.Write(node.IsLeaf);
-        writer.Write(Convert.ToDouble(node.Prediction));
-
-        if (!node.IsLeaf)
-        {
-            writer.Write(node.FeatureIndex);
-            writer.Write(Convert.ToDouble(node.Threshold));
-            writer.Write(Convert.ToDouble(node.PValue));
-            SerializeNode(writer, (ConditionalInferenceTreeNode<T>?)node.Left);
-            SerializeNode(writer, (ConditionalInferenceTreeNode<T>?)node.Right);
-        }
-    }
-
-    /// <summary>
-    /// Deserializes a tree node from a binary reader.
-    /// </summary>
-    /// <param name="reader">The binary reader to read from.</param>
-    /// <returns>The deserialized node, or null if no node exists at the current position.</returns>
-    /// <remarks>
-    /// <para>
-    /// This private method deserializes a single tree node from a binary reader. It reads a flag indicating
-    /// whether a node exists, then if it does, it reads whether it's a leaf node, its prediction value,
-    /// and for internal nodes, the feature index, threshold, p-value, and recursively deserializes child nodes.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method reconstructs a single node of the decision tree from binary data.
-    /// 
-    /// When reading each node:
-    /// - It first checks if a node exists at this position
-    /// - If not, it returns null
-    /// - If a node exists, it reads whether it's a leaf node or a decision node
-    /// - For leaf nodes, it reads the prediction value
-    /// - For decision nodes, it reads the feature index, threshold value, and confidence level
-    /// - It then recursively reconstructs any child nodes
-    /// 
-    /// This process transforms the linear sequence of data back into the
-    /// original tree structure with all its branches and leaves.
-    /// </para>
-    /// </remarks>
-    private ConditionalInferenceTreeNode<T>? DeserializeNode(BinaryReader reader)
-    {
-        if (!reader.ReadBoolean())
-        {
-            return null;
-        }
-
-        var node = new ConditionalInferenceTreeNode<T>
-        {
-            IsLeaf = reader.ReadBoolean(),
-            Prediction = NumOps.FromDouble(reader.ReadDouble())
-        };
-
-        if (!node.IsLeaf)
-        {
-            node.FeatureIndex = reader.ReadInt32();
-            node.Threshold = NumOps.FromDouble(reader.ReadDouble());
-            node.PValue = NumOps.FromDouble(reader.ReadDouble());
-            node.Left = DeserializeNode(reader);
-            node.Right = DeserializeNode(reader);
-        }
-
-        return node;
     }
 
 }

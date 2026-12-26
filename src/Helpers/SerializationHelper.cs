@@ -28,25 +28,25 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static void SerializeNode(DecisionTreeNode<T>? node, BinaryWriter writer)
     {
-        if (node == null)
+        // The open nodes are kept here and not on the thread's stack, which a tree without a depth limit can outgrow.
+        var pending = new Stack<DecisionTreeNode<T>?>();
+        pending.Push(node);
+        while (pending.Count > 0)
         {
-            writer.Write(false);
-            return;
-        }
+            var current = pending.Pop();
+            writer.Write(current is not null);
+            if (current is null) continue;
+            writer.Write(current.IsLeaf);
+            if (current.IsLeaf)
+            {
+                writer.Write(Convert.ToDouble(current.Prediction));
+                continue;
+            }
 
-        writer.Write(true);
-        writer.Write(node.IsLeaf);
-
-        if (node.IsLeaf)
-        {
-            writer.Write(Convert.ToDouble(node.Prediction));
-        }
-        else
-        {
-            writer.Write(node.FeatureIndex);
-            writer.Write(Convert.ToDouble(node.SplitValue));
-            SerializeNode(node.Left, writer);
-            SerializeNode(node.Right, writer);
+            writer.Write(current.FeatureIndex);
+            writer.Write(Convert.ToDouble(current.SplitValue));
+            pending.Push(current.Right);
+            pending.Push(current.Left);
         }
     }
 
@@ -61,29 +61,34 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static DecisionTreeNode<T>? DeserializeNode(BinaryReader reader)
     {
-        if (!reader.ReadBoolean())
+        var pending = new Stack<(DecisionTreeNode<T> Parent, bool Left)>();
+        var root = Next();
+        while (pending.Count > 0)
         {
-            return null;
+            var (parent, left) = pending.Pop();
+            var child = Next();
+            if (left) parent.Left = child;
+            else parent.Right = child;
         }
 
-        var node = new DecisionTreeNode<T>
-        {
-            IsLeaf = reader.ReadBoolean()
-        };
+        return root;
 
-        if (node.IsLeaf)
+        DecisionTreeNode<T>? Next()
         {
-            node.Prediction = (T)Convert.ChangeType(reader.ReadDouble(), typeof(T));
-        }
-        else
-        {
+            if (!reader.ReadBoolean()) return null;
+            var node = new DecisionTreeNode<T> { IsLeaf = reader.ReadBoolean() };
+            if (node.IsLeaf)
+            {
+                node.Prediction = (T)Convert.ChangeType(reader.ReadDouble(), typeof(T));
+                return node;
+            }
+
             node.FeatureIndex = reader.ReadInt32();
             node.SplitValue = (T)Convert.ChangeType(reader.ReadDouble(), typeof(T));
-            node.Left = DeserializeNode(reader);
-            node.Right = DeserializeNode(reader);
+            pending.Push((node, false));
+            pending.Push((node, true));
+            return node;
         }
-
-        return node;
     }
 
     /// <summary>

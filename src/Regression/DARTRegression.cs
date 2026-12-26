@@ -119,7 +119,7 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
 
     /// <inheritdoc/>
     public override int NumberOfTrees => _trees.Count;
@@ -141,6 +141,10 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <inheritdoc/>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
+        // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _numFeatures = x.Columns;
         int n = x.Rows;
 
@@ -308,8 +312,8 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
             }
         }
 
-        // OneDrop: ensure at least one boosted tree is dropped
-        if (_options.OneDrop && dropped.Count == 0)
+        // OneDrop: at least one boosted tree is dropped, the paper's "binomial-plus-one". A rate of 0 turns dropout off.
+        if (_options.OneDrop && _options.DropoutRate > 0 && dropped.Count == 0)
         {
             dropped.Add(1 + _random.Next(_trees.Count - 1));
         }

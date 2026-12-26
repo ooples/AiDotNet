@@ -88,14 +88,14 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the count model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0, plain maximum likelihood as in statsmodels' ZeroInflatedPoisson.fit. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
     /// the intercept.</para>
     /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
     /// </remarks>
-    public double CountL2Regularization { get; set; } = 0.01;
+    public double CountL2Regularization { get; set; }
 
     /// <summary>
     /// Gets or sets the L1 penalty on the coefficients of the zero-inflation model: large enough, it sets coefficients to exactly 0.
@@ -113,7 +113,7 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the zero-inflation model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0.01. Set 0 for plain maximum likelihood. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0, plain maximum likelihood as in statsmodels' ZeroInflatedPoisson.fit. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>Has no effect when <see cref="ModelZeroInflation"/> is off: a constant probability has no coefficients.</para>
@@ -121,7 +121,7 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// the intercept.</para>
     /// <para><b>For Beginners:</b> Raise this if the model fits the training data much better than new data.</para>
     /// </remarks>
-    public double ZeroInflationL2Regularization { get; set; } = 0.01;
+    public double ZeroInflationL2Regularization { get; set; }
 }
 
 /// <summary>

@@ -202,6 +202,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             throw new ArgumentException("Training needs at least one row.", nameof(x));
         }
 
+        RestartRandom();
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var residuals = DecisionTreeRegression<T>.ToDoubles(y);
         double mean = residuals.Average();

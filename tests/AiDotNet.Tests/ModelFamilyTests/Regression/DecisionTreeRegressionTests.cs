@@ -23,4 +23,11 @@ public class DecisionTreeRegressionTests : RegressionModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount)
         => new DecisionTreeRegression<double>(new DecisionTreeOptions { MaxDepth = 6, MinSamplesLeaf = 5, MaxFeatures = 1.0, Seed = 0 });
+
+    private const string AtDefaults = "sklearn.tree.DecisionTreeRegressor() defaults: no depth limit";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { AtDefaults };
+
+    protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
+        => new DecisionTreeRegression<double>(new DecisionTreeOptions { Seed = seed });
 }
