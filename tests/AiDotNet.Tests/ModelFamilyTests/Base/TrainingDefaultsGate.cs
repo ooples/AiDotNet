@@ -50,6 +50,9 @@ internal static class TrainingDefaultsGate
         + "|GradientNorm|GradientClip|LabelSmoothing|Optimizer|Scheduler",
         RegexOptions.CultureInvariant);
 
+    // The length of a schedule goes with its warmup: restoring only one of them gave EMA-VFI 2000 warmup steps out of 100.
+    private static readonly Regex ScheduleLength = new("^(TotalSteps|(Total|Training|Cosine)Iterations)$", RegexOptions.CultureInvariant);
+
     /// <summary>Checks a network: the optimizer it steps with and the training settings of its options.</summary>
     internal static void CheckNetwork<T>(Type fixture, string testMethod, NeuralNetworkBase<T> network)
     {
@@ -184,7 +187,8 @@ internal static class TrainingDefaultsGate
         if (live is null || Shipped(live.GetType()) is not { } shipped) return;
         foreach (var property in live.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
-                && (p.PropertyType.IsPrimitive || p.PropertyType.IsEnum) && NetworkTrainingSetting.IsMatch(p.Name)))
+                && (p.PropertyType.IsPrimitive || p.PropertyType.IsEnum)
+                && (NetworkTrainingSetting.IsMatch(p.Name) || ScheduleLength.IsMatch(p.Name))))
         {
             property.SetValue(live, property.GetValue(shipped));
         }
