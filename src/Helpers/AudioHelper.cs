@@ -244,7 +244,7 @@ public static class AudioHelper<T>
         // The data came before the format, so its length could not be limited while reading.
         if (framesAt is not null) numSamples = (int)Math.Min(numSamples, framesAt(sampleRate));
         var tensor = new Tensor<T>(new[] { 1, channels, numSamples });
-        var span = tensor.AsWritableSpan();
+        var samples = new double[channels * numSamples];
 
         double maxVal = audioFormat == 3 ? 1.0 : Math.Pow(2, bitsPerSample - 1);
         bool isFloat = audioFormat == 3;
@@ -302,9 +302,10 @@ public static class AudioHelper<T>
                     sample *= maxVal;
                 }
 
-                span[c * numSamples + s] = NumOps.FromDouble(sample);
+                samples[c * numSamples + s] = sample;
             }
         }
+        ConversionsHelper.FromDoubles<T>(samples, tensor.AsWritableSpan());
 
         return new AudioLoadResult
         {
