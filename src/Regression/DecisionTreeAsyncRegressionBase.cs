@@ -429,8 +429,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         if (SavedModelFormat.IsEarlierLayout(modelData))
         {
-            if (EarlierVersionProblem is { } problem) throw SavedModelFormat.EarlierVersion(GetType(), problem);
-
             // The state block repeats the settings and importances in front of it, without the rounding of MaxFeatures.
             // A model may still refuse the file while it is read, and then keeps what it had.
             byte[] before = AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
@@ -483,12 +481,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     }
 
 
-
-    /// <summary>
-    /// Why a model saved by 0.236.1 or earlier cannot be loaded: its scores were wrong or the file lacks something. A
-    /// full sentence; null when such a model loads and predicts as it did.
-    /// </summary>
-    private protected virtual string? EarlierVersionProblem => null;
 
     /// <summary>
     /// Maps the state of a model saved by 0.236.1 or earlier onto this version's. Runs after that state is restored.
