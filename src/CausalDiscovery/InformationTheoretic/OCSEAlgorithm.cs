@@ -9,25 +9,32 @@ namespace AiDotNet.CausalDiscovery.InformationTheoretic;
 /// </summary>
 /// <remarks>
 /// <para>
-/// oCSE uses causation entropy — a measure of the information a variable provides about
-/// another variable's transition — to identify causal links. It greedily selects the
-/// optimal conditioning set that maximizes the causation entropy criterion.
+/// oCSE uses causation entropy — how much the present of one variable tells about the next value of another,
+/// beyond what a set of other variables already tells — to find the direct causes of every variable of a
+/// time series. The rows of the data are consecutive time points.
 /// </para>
 /// <para>
-/// <b>Algorithm:</b>
+/// <b>Algorithm:</b> for every target Y,
 /// <list type="number">
-/// <item>For each target Y, compute transition: delta_Y[t] = Y[t+1] - Y[t]</item>
-/// <item>For each candidate cause X, compute causation entropy:
-///   CE(X→Y|S) = MI(delta_Y ; X | S) where S is the current conditioning set</item>
-/// <item>Greedily add variables to S that maximize CE until no variable exceeds threshold</item>
-/// <item>Variables in S are the discovered causal parents of Y</item>
-/// <item>Edge weight = causation entropy value (Gaussian MI approximation)</item>
+/// <item>Causation entropy: CE(X→Y|K) = I(Y[t+1]; X[t] | K[t]), here with its closed form for Gaussian variables.</item>
+/// <item>Aggregative discovery (Algorithm 2.1): starting from the empty set, add the variable with the largest
+///   causation entropy given the ones already found, as long as that entropy is significant. Y's own present is a
+///   candidate like every other variable.</item>
+/// <item>Progressive removal (Algorithm 2.2): drop, one at a time, every variable whose causation entropy given the
+///   remaining ones is not significant.</item>
+/// <item>Significance (Section 4.2) comes from a permutation test: the entropy must exceed the 1 - alpha quantile of
+///   the entropies obtained after shuffling the candidate's time points.</item>
 /// </list>
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> oCSE measures how much a variable helps predict another variable's
-/// CHANGES over time (not just its values). This is closer to true causation — a cause
-/// should affect how the effect changes.
+/// <b>The graph can have cycles.</b> An edge X → Y says that X at one time point drives Y at the next, so X → Y → X is
+/// an ordinary feedback loop and not a contradiction; directed loops are one of the network classes the paper
+/// analyzes (Section 3.3.2). The effect of a variable on its own next value is conditioned on, but not reported: the
+/// diagonal of the graph is zero.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> oCSE asks "does knowing X today improve my forecast of Y tomorrow, given everything else I
+/// already use for the forecast, Y itself included?" Only the variables that still help are reported as causes.
 /// </para>
 /// <para>
 /// Reference: Sun et al. (2015), "Causal Network Inference by Optimal Causation Entropy",
@@ -46,6 +53,12 @@ namespace AiDotNet.CausalDiscovery.InformationTheoretic;
 [ResearchPaper("Causal Network Inference by Optimal Causation Entropy", "https://doi.org/10.1137/140956166", Year = 2015, Authors = "Jie Sun, Dane Taylor, Erik M. Bollt")]
 public class OCSEAlgorithm<T> : InfoTheoreticBase<T>
 {
+    /// <summary>The number r of random permutations of a test (Section 4.4 uses 1000).</summary>
+    private const int Permutations = 1000;
+
+    /// <summary>Share of a column's variance below which nothing of it is left after conditioning.</summary>
+    private const double RedundantShare = 1e-10;
+
     /// <inheritdoc/>
     public override string Name => "oCSE";
 
@@ -55,163 +68,207 @@ public class OCSEAlgorithm<T> : InfoTheoreticBase<T>
     /// <inheritdoc/>
     public override bool SupportsTimeSeries => true;
 
-    private readonly double _threshold;
+    private readonly double _minimumEntropy;
+    private readonly double _alpha = 0.01;
+    private readonly int _seed;
 
+    /// <summary>
+    /// Initializes oCSE with optional configuration.
+    /// </summary>
+    /// <param name="options">
+    /// <see cref="CausalDiscoveryOptions.SignificanceLevel"/> (default 0.01, the paper's threshold of 99 %),
+    /// <see cref="CausalDiscoveryOptions.EdgeThreshold"/>, a causation entropy in nats that an edge has to exceed in
+    /// addition to being significant (default 0), and <see cref="CausalDiscoveryOptions.Seed"/> of the permutations
+    /// (default 42) are used.
+    /// </param>
     public OCSEAlgorithm(CausalDiscoveryOptions? options = null)
     {
         ApplyInfoOptions(options);
-        _threshold = options?.EdgeThreshold ?? 0.05;
+        _minimumEntropy = Math.Max(0, options?.EdgeThreshold ?? 0);
+        _seed = options?.Seed ?? 42;
+        if (options?.SignificanceLevel is not { } alpha) return;
+        if (!(alpha > 0 && alpha < 1))
+            throw new ArgumentOutOfRangeException(nameof(options), alpha, "SignificanceLevel must be between 0 and 1.");
+        _alpha = alpha;
     }
+
+    /// <inheritdoc/>
+    private protected override void OnStructureDiscovered(Matrix<T> data, CausalGraph<T> graph) => graph.IsLaggedSummary = true;
 
     /// <inheritdoc/>
     protected override Matrix<T> DiscoverStructureCore(Matrix<T> data)
     {
         int n = data.Rows;
         int d = data.Columns;
-        int effectiveN = n - 1; // We need transitions
+        int transitions = n - 1;
 
         if (d < 2)
             throw new ArgumentException($"oCSE requires at least 2 variables, got {d}.");
-        if (effectiveN < d + 3)
+        if (transitions < d + 3)
             throw new ArgumentException($"oCSE requires at least {d + 4} time points for {d} variables, got {n}.");
 
-        // Compute transitions: delta_Y[t] = Y[t+1] - Y[t]; the regressors are the rows t < effectiveN
-        var x = Tensor<T>.FromMatrix(data);
-        var head = Engine.TensorSlice(x, new[] { 0, 0 }, new[] { effectiveN, d });
-        var transitions = Engine.TensorSubtract(Engine.TensorSlice(x, new[] { 1, 0 }, new[] { effectiveN, d }), head);
-        T constantTolerance = NumOps.FromDouble(1e-10);
+        double[] values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var present = new double[d][];
+        var next = new double[d][];
+        for (int j = 0; j < d; j++)
+        {
+            present[j] = UnitColumn(values, d, j, transitions);
+            next[j] = UnitColumn(values, d, d + j, transitions);
+        }
 
-        var result = new Matrix<T>(d, d);
-
-        // For each target variable
+        var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_seed);
+        var weights = new double[d * d];
         for (int target = 0; target < d; target++)
         {
-            // Build transition vector for target
-            var deltaY = Engine.TensorSliceAxis(transitions, 1, target);
-
-            // Check if transitions are near-constant (deterministic trend).
-            // If so, skip this target since constant transitions carry no MI.
-            var deltaVar = Engine.ReduceMean(Engine.TensorSquare(
-                Engine.TensorSubtractScalar(deltaY, Engine.TensorMean(deltaY))), new[] { 0 }, true);
-            if (CausalTensorHelpers.AnyBelow(deltaVar, constantTolerance))
-            {
-                // Transitions are near-constant — no temporal variation to explain.
-                // Skip this target: constant transitions carry zero mutual information,
-                // so no causal parents can be identified. Leave W[*,target] as zero.
-                continue;
-            }
-
-            // Greedy forward selection of causal parents
-            var selectedParents = new List<int>();
-            var candidateSet = new List<int>();
-            for (int i = 0; i < d; i++)
-                if (i != target) candidateSet.Add(i);
-
-            while (candidateSet.Count > 0)
-            {
-                // Find candidate with highest causation entropy conditioned on selected parents
-                int bestCandidate = -1;
-                double bestCE = _threshold;
-
-                foreach (int candidate in candidateSet)
-                {
-                    double ce = ComputeCausationEntropy(head, deltaY, candidate, selectedParents);
-                    if (ce > bestCE)
-                    {
-                        bestCE = ce;
-                        bestCandidate = candidate;
-                    }
-                }
-
-                if (bestCandidate < 0)
-                    break; // No candidate exceeds threshold
-
-                selectedParents.Add(bestCandidate);
-                candidateSet.Remove(bestCandidate);
-            }
-
-            // Set edge weights for selected parents
-            foreach (int parent in selectedParents)
-            {
-                // Compute final causation entropy as edge weight
-                var otherParents = selectedParents.Where(p => p != parent).ToList();
-                double ce = ComputeCausationEntropy(head, deltaY, parent, otherParents);
-                if (ce > _threshold)
-                    result[parent, target] = NumOps.FromDouble(ce);
-            }
+            foreach (var (cause, entropy) in CausesOf(next[target], present, random))
+                if (cause != target) weights[cause * d + target] = entropy;
         }
 
-        return result;
-    }
-
-    private double ComputeCausationEntropy(Tensor<T> head, Tensor<T> deltaY, int candidate, List<int> condSet)
-    {
-        // CE(X→Y|S) = MI(deltaY; X | S)
-        // Gaussian approximation: MI(A;B|C) = 0.5 * log(det(Sigma_AC) * det(Sigma_BC) / (det(Sigma_C) * det(Sigma_ABC)))
-        // Simplified via partial correlation: MI ≈ -0.5 * log(1 - partialCorr^2)
-
-        var xVec = Engine.TensorSliceAxis(head, 1, candidate);
-        if (condSet.Count == 0)
-        {
-            // Simple MI between deltaY and X (no conditioning)
-            return ComputeGaussianMIVectors(deltaY, xVec);
-        }
-
-        // Partial correlation approach: regress both deltaY and X on S, then correlate residuals
-        var residDelta = RegressOut(deltaY, head, condSet);
-        var residX = RegressOut(xVec, head, condSet);
-        return ClampedCorrelationMI(residDelta, residX);
-    }
-
-    private double ComputeGaussianMIVectors(Tensor<T> deltaY, Tensor<T> x)
-    {
-        // Center both vectors
-        var centD = Engine.TensorSubtractScalar(deltaY, Engine.TensorMean(deltaY));
-        var centX = Engine.TensorSubtractScalar(x, Engine.TensorMean(x));
-        return ClampedCorrelationMI(centD, centX);
+        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(weights), new[] { d, d }).ToMatrix();
     }
 
     /// <summary>
-    /// -0.5 log(1 - r^2) with r = sum(a b) / (sqrt(max(sum(a^2), 1e-15)) sqrt(max(sum(b^2), 1e-15))) clamped
-    /// to [-0.9999, 0.9999]; the square roots are taken before the product so finite sums cannot overflow T.
+    /// The direct causes of one variable, given as its values at the next time point, with the causation entropy of each
+    /// given all the others.
     /// </summary>
-    private double ClampedCorrelationMI(Tensor<T> a, Tensor<T> b)
+    private List<(int Cause, double Entropy)> CausesOf(double[] next, double[][] present, Random random)
     {
-        T cov = Engine.TensorSum(Engine.TensorMultiply(a, b));
-        T floor = NumOps.FromDouble(1e-15);
-        T varA = Engine.TensorSum(Engine.TensorSquare(a));
-        T varB = Engine.TensorSum(Engine.TensorSquare(b));
-        if (NumOps.LessThan(varA, floor)) varA = floor;
-        if (NumOps.LessThan(varB, floor)) varB = floor;
-        T corr = NumOps.Divide(cov, NumOps.Multiply(NumOps.Sqrt(varA), NumOps.Sqrt(varB)));
-        T bound = NumOps.FromDouble(0.9999);
-        if (NumOps.GreaterThan(corr, bound)) corr = bound;
-        if (NumOps.LessThan(corr, NumOps.Negate(bound))) corr = NumOps.Negate(bound);
+        var causes = new List<int>();
+        var remaining = Enumerable.Range(0, present.Length).ToList();
 
-        return NumOps.ToDouble(NumOps.Multiply(NumOps.FromDouble(-0.5),
-            NumOps.Log(NumOps.Subtract(NumOps.One, NumOps.Multiply(corr, corr)))));
+        // Algorithm 2.1. The conditioning set must leave degrees of freedom for the correlation that is tested.
+        while (remaining.Count > 0 && causes.Count < next.Length - 3)
+        {
+            var given = new Conditioning(next, causes.Select(c => present[c]));
+            int best = remaining[0];
+            double largest = -1;
+            foreach (int candidate in remaining)
+            {
+                double entropy = given.Entropy(present[candidate]);
+                if (entropy <= largest) continue;
+                largest = entropy;
+                best = candidate;
+            }
+
+            if (!IsSignificant(given, present[best], largest, random)) break;
+            causes.Add(best);
+            remaining.Remove(best);
+        }
+
+        // Algorithm 2.2.
+        foreach (int candidate in causes.ToArray())
+        {
+            var given = new Conditioning(next, causes.Where(c => c != candidate).Select(c => present[c]));
+            if (!IsSignificant(given, present[candidate], given.Entropy(present[candidate]), random))
+                causes.Remove(candidate);
+        }
+
+        return causes
+            .Select(cause => (cause, new Conditioning(next, causes.Where(c => c != cause).Select(c => present[c]))
+                .Entropy(present[cause])))
+            .ToList();
     }
 
-    private Tensor<T> RegressOut(Tensor<T> y, Tensor<T> head, List<int> condSet)
+    /// <summary>
+    /// The permutation test of Section 4.2: whether more than a share of 1 - alpha of the causation entropies computed
+    /// with the candidate's time points shuffled, and everything else unchanged, lies below the observed one.
+    /// </summary>
+    private bool IsSignificant(Conditioning given, double[] candidate, double observed, Random random)
     {
-        int p = condSet.Count;
-        if (p == 0) return y;
-        int n = y.Length;
+        if (observed <= _minimumEntropy) return false;
 
-        // Center y and the conditioning columns
-        var centY = Engine.TensorSubtractScalar(y, Engine.TensorMean(y)).Reshape(new[] { n, 1 });
-        var cols = CenterColumns(SelectColumns(head, condSet.ToArray()));
+        // Observed is insignificant as soon as this many permutations reach it.
+        int allowed = (int)Math.Ceiling(_alpha * Permutations) - 1;
+        var shuffled = (double[])candidate.Clone();
+        for (int permutation = 0, reached = 0; permutation < Permutations; permutation++)
+        {
+            for (int i = shuffled.Length - 1; i > 0; i--)
+            {
+                int other = random.Next(i + 1);
+                (shuffled[i], shuffled[other]) = (shuffled[other], shuffled[i]);
+            }
 
-        // Build normal equations on centered data, ridge for stability
-        var colsT = Engine.TensorTranspose(cols);
-        var XtX = CausalTensorHelpers.Symmetrize(Engine.TensorMatMul(colsT, cols));
-        XtX = Engine.TensorAdd(XtX, Engine.TensorMultiplyScalar(Engine.TensorEye<T>(p), NumOps.FromDouble(1e-10)));
-        var Xty = Engine.TensorMatMul(colsT, centY).Reshape(new[] { p }).ToVector();
+            if (given.Entropy(shuffled) >= observed && ++reached > allowed) return false;
+        }
 
-        var beta = MatrixSolutionHelper.SolveLinearSystem<T>(XtX.ToMatrix(), Xty, MatrixDecompositionType.Lu);
+        return true;
+    }
 
-        // Compute residuals from centered regression
-        var prediction = Engine.TensorMatMul(cols, beta.AsTensor().Reshape(new[] { p, 1 }));
-        return Engine.TensorSubtract(centY, prediction).Reshape(new[] { n });
+    /// <summary>
+    /// One variable at <paramref name="count"/> consecutive time points, centered and with unit length; all zeros when it is
+    /// constant.
+    /// </summary>
+    private static double[] UnitColumn(double[] values, int stride, int first, int count)
+    {
+        var column = new double[count];
+        CausalColumns.Center(values, stride, first, column);
+        double length = Math.Sqrt(Dot(column, column));
+        for (int i = 0; i < count && length > 0; i++) column[i] /= length;
+        return column;
+    }
+
+    private static double Dot(double[] a, double[] b)
+    {
+        double sum = 0;
+        for (int i = 0; i < a.Length; i++) sum += a[i] * b[i];
+        return sum;
+    }
+
+    /// <summary>
+    /// Gaussian causation entropies CE(X→Y|K) = -1/2 log(1 - r²) for one target Y and one conditioning set K, where r is
+    /// the partial correlation of the next Y and the present X given the present K (Eq. 3.21).
+    /// </summary>
+    private sealed class Conditioning
+    {
+        /// <summary>An orthonormal basis of the conditioning columns.</summary>
+        private readonly List<double[]> _basis = new();
+
+        /// <summary>What the conditioning columns leave of the target, with unit length; null when nothing is left.</summary>
+        private readonly double[]? _target;
+
+        public Conditioning(double[] target, IEnumerable<double[]> given)
+        {
+            foreach (var column in given)
+                if (Remainder(column) is { } direction) _basis.Add(direction);
+            _target = Remainder(target);
+        }
+
+        public double Entropy(double[] source)
+        {
+            if (_target is null) return 0;
+            double left = 1;
+            foreach (var direction in _basis)
+            {
+                double share = Dot(direction, source);
+                left -= share * share;
+            }
+
+            if (left <= RedundantShare) return 0;
+
+            // The target has no component along the basis, so the source need not be projected.
+            double covariance = Dot(_target, source);
+            double unexplained = Math.Max(1 - (covariance * covariance / left), 1e-15);
+            return -0.5 * Math.Log(unexplained);
+        }
+
+        /// <summary>The unit vector of what the basis leaves of a unit column (Gram-Schmidt, repeated for accuracy).</summary>
+        private double[]? Remainder(double[] column)
+        {
+            var rest = (double[])column.Clone();
+            for (int pass = 0; pass < 2; pass++)
+            {
+                foreach (var direction in _basis)
+                {
+                    double share = Dot(direction, rest);
+                    for (int i = 0; i < rest.Length; i++) rest[i] -= share * direction[i];
+                }
+            }
+
+            double squares = Dot(rest, rest);
+            if (squares <= RedundantShare) return null;
+            double length = Math.Sqrt(squares);
+            for (int i = 0; i < rest.Length; i++) rest[i] /= length;
+            return rest;
+        }
     }
 }

@@ -201,6 +201,15 @@ internal static class SyntheticTensorOps<T>
         return Engine.TensorConcatenate(new[] { flat, new Tensor<T>(new[] { length - v.Length }) }, 0);
     }
 
+    /// <summary>
+    /// The features of <paramref name="a"/> followed by those of <paramref name="b"/>, row by row for two [rows, features]
+    /// tensors and as one vector otherwise.
+    /// </summary>
+    public static Tensor<T> ConcatFeatures(Tensor<T> a, Tensor<T> b)
+        => a.Rank == 2 && b.Rank == 2 && a.Shape[0] == b.Shape[0]
+            ? Engine.TensorConcatenate(new[] { a, b }, axis: 1)
+            : Concat1D(a, b);
+
     /// <summary>Feature count of a [..., features] tensor: its last axis (its length when rank 1).</summary>
     public static int FeatureCount(Tensor<T> input)
         => input.Rank <= 1 ? input.Length : input.Shape[input.Rank - 1];

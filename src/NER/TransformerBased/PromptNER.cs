@@ -127,7 +127,7 @@ public class PromptNER<T> : TransformerNERBase<T>
         double beta1 = promptOptions?.AdamBeta1 ?? 0.9;
         double beta2 = promptOptions?.AdamBeta2 ?? 0.999;
         double epsilon = promptOptions?.AdamEpsilon ?? 1e-8;
-        bool enableGradientClipping = promptOptions?.EnableGradientClipping ?? false;
+        bool enableGradientClipping = promptOptions?.EnableGradientClipping ?? true;
         double maxGradientNorm = promptOptions?.MaxGradientNorm ?? 1.0;
 
         if (warmupSteps < 0)

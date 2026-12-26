@@ -876,7 +876,7 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && (_dataWidth != width || _adjacency is null || _meanHead is null))
+        if (!IsFitted && (_adjacency is null || _meanHead is null || MustBuildForWidth(_dataWidth, width)))
         {
             _dataWidth = width;
             // Build a minimal column layout (treat the input as `width`

@@ -61,6 +61,10 @@ namespace AiDotNet.NeuralNetworks;
 public partial class MobileNetV3Network<T> : ImageClassifierModelLayoutBase<T>
 {
     /// <inheritdoc/>
+    private protected override bool RowsPredictIndependently(int sampleRank)
+        => InferenceForwardDeclaredBy(typeof(MobileNetV3Network<T>)) && LayersKeepRowsApart(sampleRank);
+
+    /// <inheritdoc/>
     /// <remarks>Its layers are sized from its options, not its architecture (#2147).</remarks>
     protected override bool SizesLayersFromOptions => true;
 

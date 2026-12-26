@@ -140,6 +140,10 @@ public partial class EdgeSAM<T> : Common.PromptableSegmentationBase<T>, Foundati
         };
     }
 
+    /// <summary>chongzhou96/EdgeSAM d24d996, training/configs/rep_vit_m1_fuse_enc_dec_4m_ft_bp_iter2b_sa_distill.yaml,
+    /// the prompt-in-the-loop distillation of the whole model: TRAIN.CLIP_GRAD 0.01.</summary>
+    private protected override double PaperGradientClipNorm => 0.01;
+
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
