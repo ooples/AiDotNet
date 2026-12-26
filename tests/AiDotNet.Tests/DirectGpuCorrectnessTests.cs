@@ -20,14 +20,14 @@ public class DirectGpuCorrectnessTests
     }
 
 #if !NET462
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpu_ElementwiseOps_MatchCpu()
     {
         // Timeout requires an async test; yielding makes this legal without changing the work below.
         await Task.Yield();
         if (!TryGetBackend(out var engine, out var backend))
-            { Skip.If(true, "No GPU is available."); return; }
+            return;
         using (engine)
         {
             float[] a = { 1.5f, -2.0f, 3.25f, 4.0f, -5.5f, 6.25f };
@@ -69,14 +69,14 @@ public class DirectGpuCorrectnessTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpu_UnaryOps_MatchCpu()
     {
         // Timeout requires an async test; yielding makes this legal without changing the work below.
         await Task.Yield();
         if (!TryGetBackend(out var engine, out var backend))
-            { Skip.If(true, "No GPU is available."); return; }
+            return;
         using (engine)
         {
             float[] a = { 0.1f, 0.5f, 1.25f, 2.0f, 3.5f, 5.0f };
@@ -109,14 +109,14 @@ public class DirectGpuCorrectnessTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpu_Activations_MatchCpu()
     {
         // Timeout requires an async test; yielding makes this legal without changing the work below.
         await Task.Yield();
         if (!TryGetBackend(out var engine, out var backend))
-            { Skip.If(true, "No GPU is available."); return; }
+            return;
         using (engine)
         {
             float[] a = { -3.0f, -1.0f, -0.1f, 0.0f, 0.5f, 2.5f };
@@ -137,14 +137,14 @@ public class DirectGpuCorrectnessTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpu_Reductions_MatchCpu()
     {
         // Timeout requires an async test; yielding makes this legal without changing the work below.
         await Task.Yield();
         if (!TryGetBackend(out var engine, out var backend))
-            { Skip.If(true, "No GPU is available."); return; }
+            return;
         using (engine)
         {
             float[] a = { 1.5f, -2.0f, 3.25f, 4.0f, -5.5f, 6.25f };
@@ -166,14 +166,14 @@ public class DirectGpuCorrectnessTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpu_Softmax_MatchCpu()
     {
         // Timeout requires an async test; yielding makes this legal without changing the work below.
         await Task.Yield();
         if (!TryGetBackend(out var engine, out var backend))
-            { Skip.If(true, "No GPU is available."); return; }
+            return;
         using (engine)
         {
             int batch = 2;

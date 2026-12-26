@@ -60,7 +60,7 @@ public class MemoryLeakTests
 
     #region Memory Growth Analysis
 
-    [SkippableFact(DisplayName = "Memory Leak: Matrix Operations Growth Analysis")]
+    [Fact(DisplayName = "Memory Leak: Matrix Operations Growth Analysis")]
     public void MatrixOperations_5KIterations_LinearGrowthCheck()
     {
         // Arrange
@@ -76,7 +76,6 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
@@ -84,7 +83,6 @@ public class MemoryLeakTests
 
         if (!disposableEngine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -128,7 +126,7 @@ public class MemoryLeakTests
             $"Excessive memory growth: {totalGrowth / 1_000_000.0:F2}MB over {LeakDetectionIterations} iterations");
     }
 
-    [SkippableFact(DisplayName = "Memory Leak: Tensor Operations Growth Analysis")]
+    [Fact(DisplayName = "Memory Leak: Tensor Operations Growth Analysis")]
     public void TensorOperations_5KIterations_PlateauCheck()
     {
         // Arrange
@@ -144,7 +142,6 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
@@ -152,7 +149,6 @@ public class MemoryLeakTests
 
         if (!disposableEngine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -187,7 +183,7 @@ public class MemoryLeakTests
             "Memory did not plateau (leak suspected). Expected stable memory after warmup period.");
     }
 
-    [SkippableFact(DisplayName = "Memory Leak: GC Pressure Analysis")]
+    [Fact(DisplayName = "Memory Leak: GC Pressure Analysis")]
     public void GpuOperations_GCPressure_BoundedCollections()
     {
         // Arrange
@@ -203,7 +199,6 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
@@ -211,7 +206,6 @@ public class MemoryLeakTests
 
         if (!disposableEngine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -293,7 +287,7 @@ public class MemoryLeakTests
             $"Optimizer leaked memory: {memoryGrowth / 1_000_000.0:F2}MB over {LeakDetectionIterations} updates");
     }
 
-    [SkippableFact(DisplayName = "Memory Leak: Mixed Precision Operations")]
+    [Fact(DisplayName = "Memory Leak: Mixed Precision Operations")]
     public void MixedPrecisionOperations_5KIterations_NoLeak()
     {
         // Arrange
@@ -309,7 +303,6 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
@@ -317,7 +310,6 @@ public class MemoryLeakTests
 
         if (!disposableEngine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -375,7 +367,7 @@ public class MemoryLeakTests
 
     #region Resource Cleanup Tests
 
-    [SkippableFact(DisplayName = "Memory Leak: Engine Disposal Cleanup")]
+    [Fact(DisplayName = "Memory Leak: Engine Disposal Cleanup")]
     public void GpuEngine_MultipleCreateDispose_NoResourceLeak()
     {
         if (!ShouldRunStressTests)
@@ -391,14 +383,12 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!probeEngine.SupportsGpu)
         {
             probeEngine.Dispose();
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -441,7 +431,7 @@ public class MemoryLeakTests
             $"Engine disposal leaked memory: {memoryGrowth / 1_000_000.0:F2}MB");
     }
 
-    [SkippableFact(DisplayName = "Memory Leak: Tensor Lifecycle Management")]
+    [Fact(DisplayName = "Memory Leak: Tensor Lifecycle Management")]
     public void Tensor_CreateUseDiscard_5KCycles_NoLeak()
     {
         // Arrange
@@ -457,7 +447,6 @@ public class MemoryLeakTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 

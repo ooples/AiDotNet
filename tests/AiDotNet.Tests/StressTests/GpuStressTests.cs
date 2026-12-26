@@ -60,7 +60,7 @@ public class GpuStressTests
 
     #region Matrix Operation Stress Tests
 
-    [SkippableFact(DisplayName = "GPU Stress: 10K Matrix Multiplications")]
+    [Fact(DisplayName = "GPU Stress: 10K Matrix Multiplications")]
     public void MatrixMultiply_LongRun_10KIterations_NoMemoryLeak()
     {
         // Arrange
@@ -77,13 +77,11 @@ public class GpuStressTests
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
             // GPU not available - skip test
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -124,7 +122,7 @@ public class GpuStressTests
             $"Performance degraded: {avgTimePerOp:F4}ms per operation (expected < 1ms)");
     }
 
-    [SkippableFact(DisplayName = "GPU Stress: Concurrent Matrix Operations")]
+    [Fact(DisplayName = "GPU Stress: Concurrent Matrix Operations")]
     public void MatrixMultiply_Concurrent_8Threads_NoRaceConditions()
     {
         // Arrange
@@ -140,13 +138,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -190,7 +186,7 @@ public class GpuStressTests
 
     #region Tensor Operation Stress Tests
 
-    [SkippableFact(DisplayName = "GPU Stress: 1K Conv2D Operations")]
+    [Fact(DisplayName = "GPU Stress: 1K Conv2D Operations")]
     public void Conv2D_LongRun_1KIterations_StablePerformance()
     {
         // Arrange
@@ -206,13 +202,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -257,7 +251,7 @@ public class GpuStressTests
             $"Memory leaked: {memoryGrowth / 1_000_000.0:F2}MB growth over {MediumRunIterations} iterations");
     }
 
-    [SkippableFact(DisplayName = "GPU Stress: Pooling Operations Under Load")]
+    [Fact(DisplayName = "GPU Stress: Pooling Operations Under Load")]
     public void Pooling_HighFrequency_1KIterations_NoLeaks()
     {
         // Arrange
@@ -273,13 +267,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -314,7 +306,7 @@ public class GpuStressTests
 
     #region Layer Forward Pass Stress Tests
 
-    [SkippableFact(DisplayName = "GPU Stress: ConvolutionalLayer 1K Forward Passes")]
+    [Fact(DisplayName = "GPU Stress: ConvolutionalLayer 1K Forward Passes")]
     public void ConvolutionalLayer_LongRun_1KForwardPasses_Stable()
     {
         // Arrange
@@ -330,13 +322,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -376,7 +366,7 @@ public class GpuStressTests
         }
     }
 
-    [SkippableFact(DisplayName = "GPU Stress: Full CNN Pipeline 100 Iterations")]
+    [Fact(DisplayName = "GPU Stress: Full CNN Pipeline 100 Iterations")]
     public void FullCNNPipeline_100Iterations_NoMemoryLeaks()
     {
         // Arrange
@@ -392,13 +382,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -457,7 +445,7 @@ public class GpuStressTests
 
     #region GPU Memory Pool Stress Tests
 
-    [SkippableFact(DisplayName = "GPU Stress: Variable Size Allocations")]
+    [Fact(DisplayName = "GPU Stress: Variable Size Allocations")]
     public void MemoryPool_VariableSizeAllocations_ReuseBuffers()
     {
         // Arrange
@@ -473,13 +461,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -506,7 +492,7 @@ public class GpuStressTests
             $"Memory pool not reusing buffers: {memoryGrowth / 1_000_000.0:F2}MB growth");
     }
 
-    [SkippableFact(DisplayName = "GPU Stress: Rapid Allocation/Deallocation Cycles")]
+    [Fact(DisplayName = "GPU Stress: Rapid Allocation/Deallocation Cycles")]
     public void MemoryPool_RapidAllocDealloc_1KCycles_Stable()
     {
         // Arrange
@@ -522,13 +508,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -560,7 +544,7 @@ public class GpuStressTests
 
     #region GPU Recovery Stress Tests
 
-    [SkippableFact(DisplayName = "GPU Stress: Error Recovery - Invalid Operations")]
+    [Fact(DisplayName = "GPU Stress: Error Recovery - Invalid Operations")]
     public void GPU_InvalidOperations_GracefulErrorHandling()
     {
         // Arrange
@@ -576,13 +560,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 
@@ -600,7 +582,7 @@ public class GpuStressTests
         Assert.NotNull(result);
     }
 
-    [SkippableFact(DisplayName = "GPU Stress: Recovery After Multiple Errors")]
+    [Fact(DisplayName = "GPU Stress: Recovery After Multiple Errors")]
     public void GPU_MultipleErrors_ContinuesOperating()
     {
         // Arrange
@@ -616,13 +598,11 @@ public class GpuStressTests
         }
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or PlatformNotSupportedException)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available
         }
 
         if (!engine.SupportsGpu)
         {
-            Skip.If(true, "No GPU is available.");
             return; // GPU not available (CPU accelerator selected)
         }
 

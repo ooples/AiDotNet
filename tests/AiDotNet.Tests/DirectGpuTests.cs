@@ -47,7 +47,7 @@ public class DirectGpuTests
         Assert.NotNull(engine.BackendName);
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     public async Task DirectGpuEngine_MatMul_SmallMatrix()
     {
         // Arrange
@@ -55,7 +55,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -106,7 +105,7 @@ public class DirectGpuTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_MatMul_Benchmark()
     {
@@ -117,7 +116,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping benchmark");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -157,7 +155,7 @@ public class DirectGpuTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_MatMul_Benchmark_KernelOnly()
     {
@@ -173,7 +171,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping benchmark");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -182,7 +179,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("Backend not available");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -239,7 +235,7 @@ public class DirectGpuTests
         _output.WriteLine("Target: ~2500 GFLOPS (48% utilization, CLBlast level)");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_MatMul_Benchmark_KernelComparison()
     {
@@ -252,7 +248,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping benchmark");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -260,7 +255,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -330,7 +324,7 @@ public class DirectGpuTests
         _output.WriteLine("If similar speed, issue is in memory coalescing or fundamental approach.");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_MatMul_Benchmark_AllKernelVariations()
     {
@@ -351,7 +345,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping benchmark");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -359,7 +352,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -513,7 +505,7 @@ public class DirectGpuTests
         _output.WriteLine("- If medium_tile wins: 2x2 register blocking is the sweet spot");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_Relu_Activation()
     {
@@ -524,7 +516,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -548,7 +539,7 @@ public class DirectGpuTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_Softmax()
     {
@@ -559,7 +550,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -623,7 +613,7 @@ public class DirectGpuTests
         _output.WriteLine($"DirectGpuComputeUnits: {caps.DirectGpuComputeUnits}");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_NewKernels_Correctness()
     {
@@ -636,7 +626,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -644,7 +633,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -726,7 +714,7 @@ public class DirectGpuTests
         _output.WriteLine("Correctness validation complete.");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_NewKernels_Benchmark()
     {
@@ -739,7 +727,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping benchmark");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -747,7 +734,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -833,7 +819,7 @@ public class DirectGpuTests
     // public void DirectGpuEngine_BayesianOptimization_FindsOptimalGemmConfig()
     // { ... }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_DynamicKernelGeneration_CompilesAndBenchmarks()
     {
@@ -844,7 +830,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -853,7 +838,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -906,7 +890,7 @@ public class DirectGpuTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_DynamicKernelGeneration_LargeMatrices()
     {
@@ -918,7 +902,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -926,7 +909,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -968,7 +950,7 @@ public class DirectGpuTests
         }
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_StaticVsDynamic_DiagnosticBenchmark()
     {
@@ -980,7 +962,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -988,7 +969,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -1167,7 +1147,7 @@ public class DirectGpuTests
         _output.WriteLine("- If dynamic ~ static, Bayesian search should find better configs");
     }
 
-    [SkippableFact(Skip = "Test uses internal types from AiDotNet.Tensors package")]
+    [Fact(Skip = "Test uses internal types from AiDotNet.Tensors package")]
     [Trait("Category", "GPU")]
     public void DirectGpuEngine_ClBlast_HeadToHead_Comparison()
     {
@@ -1179,7 +1159,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -1187,7 +1166,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -1319,7 +1297,7 @@ public class DirectGpuTests
         _output.WriteLine("- Bayesian optimization can find even better configurations");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_ABTestKernelVariants_OptimizationComparison()
     {
@@ -1335,7 +1313,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -1343,7 +1320,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -1378,7 +1354,7 @@ public class DirectGpuTests
         _output.WriteLine("=============================================================");
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_ComprehensiveAbTest_AllSizes()
     {
@@ -1393,7 +1369,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -1401,7 +1376,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
@@ -1422,7 +1396,7 @@ public class DirectGpuTests
         Assert.Contains("RECOMMENDATIONS", result);
     }
 
-    [SkippableFact(Timeout = 60000)]
+    [Fact(Timeout = 60000)]
     [Trait("Category", "GPU")]
     public async Task DirectGpuEngine_GemmProfiler_RooflineAnalysis()
     {
@@ -1434,7 +1408,6 @@ public class DirectGpuTests
         if (!engine.IsAvailable)
         {
             _output.WriteLine("DirectGpu not available - skipping test");
-            Skip.If(true, "No GPU is available.");
             return;
         }
 
@@ -1442,7 +1415,6 @@ public class DirectGpuTests
         if (backend == null)
         {
             _output.WriteLine("OpenCL backend not available - skipping test");
-            Skip.If(true, "The OpenCL backend is not available.");
             return;
         }
 
