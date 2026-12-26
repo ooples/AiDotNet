@@ -34,10 +34,13 @@ public class CompiledStepHostReadTests
 
         internal bool Reads { get; set; } = true;
 
+        /// <summary>When set, only a batch of this many rows is read on the host.</summary>
+        internal int? OnlyRows { get; set; }
+
         protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
             var x = base.ForwardTraced(input);
-            if (!Reads) return x;
+            if (!Reads || (OnlyRows is { } rows && x.Shape[0] != rows)) return x;
             double mean = x.ToArray().Average();
             return Engine.TensorAddScalar(x, -mean);
         }
@@ -81,12 +84,12 @@ public class CompiledStepHostReadTests
         });
 
     // Batch k is the first batch scaled and shifted, so its mean differs from the first batch's.
-    private static Tensor<double> Batch(int step, int width)
+    private static Tensor<double> Batch(int step, int width, int rows = 4)
     {
-        var values = new double[4 * width];
+        var values = new double[rows * width];
         for (int i = 0; i < values.Length; i++)
             values[i] = (Math.Sin(0.7 * i + 0.3) + 0.1 * i / values.Length) * (1 + 2 * step) + 5 * step;
-        return new Tensor<double>(new[] { 4, width }, new Vector<double>(values));
+        return new Tensor<double>(new[] { rows, width }, new Vector<double>(values));
     }
 
     private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss, double[] Statistics);
@@ -262,6 +265,42 @@ public class CompiledStepHostReadTests
                         x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
                 return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
             }).ToArray();
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// An accumulated step whose trace is refused runs all its micro-batches again on the eager tape: also those before the
+    /// refused one, which had counted their batches and drawn their masks.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async System.Threading.Tasks.Task ARefusedMicroBatch_LeavesTheDrawsAndStatisticsOfTheGroupToTheEagerStep(int? onlyRows)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                network.Layers.OfType<HostMeanCenteringLayer>().Single().OnlyRows = onlyRows;
+                network.Predict(Batch(0, 6));
+                for (int step = 0; step < Steps; step++)
+                    network.TrainWithTapeAccumulated(new[] { 4, 4, 3 }.Select((rows, k) =>
+                        (Batch(step + k, 6, rows), Batch(step + k + 7, 2, rows))).ToList());
+                if (compile) Assert.Contains("on the host while the compiled plan was traced", network.LastCompiledAccumulationMiss);
+                return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
+            }).ToArray();
+            Assert.Equal(results[0].Length, results[1].Length);
             for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
         }
         finally

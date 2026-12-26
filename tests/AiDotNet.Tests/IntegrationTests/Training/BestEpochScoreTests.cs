@@ -1233,6 +1233,9 @@ public class TabularBuildTests
     private sealed class CancelledBeforeItsFirstEpoch(System.Threading.CancellationTokenSource source)
         : AiDotNet.TimeSeries.DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = 4, MovingAverageKernel = 3, Epochs = 5 })
     {
+        // The builder may train a copy first.
+        protected override IFullModel<double, Matrix<double>, Vector<double>> CreateInstance() => new CancelledBeforeItsFirstEpoch(source);
+
         protected override void TrainCore(Matrix<double> x, Vector<double> y)
         {
             source.Cancel();

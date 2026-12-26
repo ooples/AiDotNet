@@ -7607,6 +7607,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     else
                     {
                         TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
+                        // A forecaster ends its training on the token without throwing, also before its first epoch.
+                        if (bridgedEpochCallback && !epochReported && model is TimeSeries.TimeSeriesModelBase<T> { StoppedFromOutside: true })
+                            cancellationToken.ThrowIfCancellationRequested();
                     }
                 }
                 finally
