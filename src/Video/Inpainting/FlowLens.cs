@@ -119,7 +119,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
         // learning identically to STTN).
         var preprocessed = NormalizeVisibleFrames(frames, masks);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
+        var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Engine.Tanh(Forward(combined)), frames);
         return PostprocessOutput(output);
     }
 
@@ -166,7 +166,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return Engine.Tanh(base.ForwardForTraining(combined));
+        return CropToFrames(Engine.Tanh(base.ForwardForTraining(combined)), input);
     }
 
     // The release reads frames in [-1, 1] with blanked holes (core/dataset.py, core/trainer.py), ends in tanh

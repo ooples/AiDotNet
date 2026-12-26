@@ -210,7 +210,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             : ApplyMask(AddBatchDimension(frame), AddBatchDimension(masks[i]))).ToList());
 
         // First pass: estimate flows between all frames
-        var flows = EstimateAllFlows(frames);
+        var flows = EstimateAllFlows(frames, masks);
 
         // Second pass: propagate content and hallucinate
         for (int i = 0; i < frames.Count; i++)
@@ -340,11 +340,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = ApplyReLU(decoded);
         }
 
-        while (decoded.Shape[2] < _height || decoded.Shape[3] < _width)
-            decoded = Upsample2x(decoded);
-
-        var output = _outputHead.Forward(decoded);
-        return Engine.Tanh(output);
+        return CropToFrames(Engine.Tanh(_outputHead.Forward(decoded)), input);
     }
 
     // Inpainting networks predict the filled pixels, but known RGB pixels must pass
@@ -405,29 +401,32 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
     #region Private Methods
 
-    private List<(Tensor<T> Forward, Tensor<T> Backward)> EstimateAllFlows(List<Tensor<T>> frames)
+    private List<(Tensor<T> Forward, Tensor<T> Backward)> EstimateAllFlows(List<Tensor<T>> frames, List<Tensor<T>> masks)
     {
         var flows = new List<(Tensor<T>, Tensor<T>)>();
 
         for (int i = 0; i < frames.Count - 1; i++)
         {
-            var frame1 = frames[i];
-            var frame2 = frames[i + 1];
-
-            if (frame1.Rank == 3) frame1 = AddBatchDimension(frame1);
-            if (frame2.Rank == 3) frame2 = AddBatchDimension(frame2);
-
-            var (forward, backward) = EstimateBidirectionalFlow(frame1, frame2);
+            var (forward, backward) = EstimateBidirectionalFlow(FlowInput(i), FlowInput(i + 1));
             flows.Add((forward, backward));
         }
 
         return flows;
+
+        // The release estimates flow from (masked_frames + 1) / 2 (model/e2fgvi.py): [0, 1] with a mid-gray hole, so the
+        // hidden pixels do not steer the fill.
+        Tensor<T> FlowInput(int index)
+        {
+            var (frame, mask) = (frames[index], masks[index]);
+            if (frame.Rank == 3) (frame, mask) = (AddBatchDimension(frame), AddBatchDimension(mask));
+            var signed = ApplyMask(ToNetworkScale(frame), mask);
+            return Engine.TensorMultiplyScalar(Engine.TensorAddScalar(signed, NumOps.One), NumOps.FromDouble(0.5));
+        }
     }
 
     private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
     {
-        // Concatenate frames; the release's flow network reads [0, 1], unlike the inpainting network
-        var concat = ConcatenateChannels(ToUnitScale(frame1), ToUnitScale(frame2));
+        var concat = ConcatenateChannels(frame1, frame2);
 
         // Process through flow network
         var features = concat;
@@ -448,8 +447,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         var backward = Engine.TensorNarrow(flowOutput, 1, 2, 2);
 
         // Upsample to full resolution
-        forward = UpsampleFlow(forward, _height, _width);
-        backward = UpsampleFlow(backward, _height, _width);
+        forward = UpsampleFlow(forward, frame1.Shape[2], frame1.Shape[3]);
+        backward = UpsampleFlow(backward, frame1.Shape[2], frame1.Shape[3]);
 
         return (forward, backward);
     }
@@ -537,11 +536,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = ApplyReLU(decoded);
         }
 
-        while (decoded.Shape[2] < _height || decoded.Shape[3] < _width)
-            decoded = Upsample2x(decoded);
-
-        var output = _outputHead.Forward(decoded);
-        output = PostprocessOutput(Engine.Tanh(output));
+        var output = PostprocessOutput(CropToFrames(Engine.Tanh(_outputHead.Forward(decoded)), frame));
 
         // Blend with original frame
         return BlendWithOriginal(frame, output, mask);

@@ -295,8 +295,8 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     private Tensor<T> RunReconstruction(Tensor<T> input)
     {
         var mask = new Tensor<T>(input._shape);
-        return RunImagePath(
-            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask)));
+        return CropToFrames(RunImagePath(
+            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask))), input);
     }
 
 
@@ -514,7 +514,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
         // The head is trained through a tanh (see RunImagePath), so its raw output is not a pixel value.
         var output = PostprocessOutput(
-            ResizeTo(Engine.Tanh(outputConv.Forward(decoded)), frame.Shape[2], frame.Shape[3]));
+            CropToFrames(Engine.Tanh(outputConv.Forward(decoded)), frame));
 
         // Step 6: known pixels pass through, propagated pixels keep their neighbor values, and only the
         // remaining holes come from the network.

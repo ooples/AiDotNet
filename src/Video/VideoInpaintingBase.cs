@@ -408,6 +408,19 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         return Engine.TensorMultiply(frames, Engine.TensorSubtract(Engine.TensorOnesLike(holes), holes)).Contiguous();
     }
 
+    /// <summary>
+    /// Cuts the network's output to the size of its frames. The halvings of the encoder round up, so the decoder returns
+    /// more rows or columns than a frame whose side they do not divide; the extra ones lie past its bottom and right edge.
+    /// </summary>
+    private protected Tensor<T> CropToFrames(Tensor<T> output, Tensor<T> frames)
+    {
+        if (output.Rank != 4 || frames.Rank != 4) return output;
+        for (int axis = 2; axis < 4; axis++)
+            if (output.Shape[axis] > frames.Shape[axis])
+                output = Engine.TensorNarrow(output, axis, 0, frames.Shape[axis]);
+        return output;
+    }
+
     /// <summary>Puts frames in [0, 1], by the pixel scale chosen last.</summary>
     private protected Tensor<T> ToUnitScale(Tensor<T> frames)
         => _frameNormalizationScale == 1.0
