@@ -5,8 +5,23 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the GRUNeuralNetwork.
 /// </summary>
-public class GRUOptions : ModelHyperparameterOptions
+public class GRUOptions : ModelHyperparameterOptions, AiDotNet.Models.ISavedOptionsUpgrade, AiDotNet.Models.IPendingOptionsMigration
 {
+    private const string PaperOptimizerKey = "TrainsWithPaperOptimizer";
+
+    /// <summary>
+    /// Whether the network comes from a file of a release whose default optimizer was Adam in its AMSGrad form. Such a network trains on with it.
+    /// </summary>
+    internal bool TrainsWithOlderOptimizer { get; private set; }
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => TrainsWithOlderOptimizer ? null : PaperOptimizerKey;
+
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        TrainsWithOlderOptimizer = !savedNames.Contains(PaperOptimizerKey);
+    }
+
     /// <summary>Creates the options with their defaults.</summary>
     /// <remarks>
     /// Gradients are not clipped by default, as in other libraries. Set <see cref="ModelHyperparameterOptions.MaxGradNorm"/> to a

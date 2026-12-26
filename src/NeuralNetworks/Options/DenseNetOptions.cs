@@ -6,8 +6,23 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for <see cref="DenseNetNetwork{T}"/>.
 /// </summary>
-public class DenseNetOptions : ModelHyperparameterOptions
+public class DenseNetOptions : ModelHyperparameterOptions, AiDotNet.Models.ISavedOptionsUpgrade, AiDotNet.Models.IPendingOptionsMigration
 {
+    private const string PaperOptimizerKey = "TrainsWithPaperOptimizer";
+
+    /// <summary>
+    /// Whether the network comes from a file of a release whose default optimizer was Adam in its AMSGrad form at 1e-4. Such a network trains on with it.
+    /// </summary>
+    internal bool TrainsWithOlderOptimizer { get; private set; }
+
+    string? AiDotNet.Models.IPendingOptionsMigration.PendingMigrationKey => TrainsWithOlderOptimizer ? null : PaperOptimizerKey;
+
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        TrainsWithOlderOptimizer = !savedNames.Contains(PaperOptimizerKey);
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="DenseNetOptions"/> class.
     /// </summary>
@@ -40,6 +55,7 @@ public class DenseNetOptions : ModelHyperparameterOptions
         CustomBlockLayers = other.CustomBlockLayers?.ToArray();
         Pretrained = other.Pretrained;
         FreezeBackbone = other.FreezeBackbone;
+        TrainsWithOlderOptimizer = other.TrainsWithOlderOptimizer;
     }
 
     /// <summary>

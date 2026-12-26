@@ -99,7 +99,9 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
     private readonly DenseNetOptions _options;
 
     private readonly ILossFunction<T> _lossFunction;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private readonly bool _optimizerGiven;
+    private bool _optimizerIsOlder;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -156,13 +158,34 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             nameof(DenseNetNetwork<T>));
 
         // Huang et al. 2017, Sec. 4.2: SGD with Nesterov momentum (the recipe declared above).
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizerGiven = optimizer is not null;
+        _optimizerIsOlder = _options.TrainsWithOlderOptimizer;
+        _optimizer = optimizer ?? DefaultOptimizer();
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
 
         InitializeLayers();
     }
+
+    // A file can bring another learning rate, or the default optimizer of an older release. A given optimizer stays.
+    /// <inheritdoc />
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_optimizerGiven || !(_optimizerIsOlder != _options.TrainsWithOlderOptimizer)) return;
+        Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+        _optimizerIsOlder = _options.TrainsWithOlderOptimizer;
+        _optimizer = DefaultOptimizer();
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> DefaultOptimizer()
+        => _options.TrainsWithOlderOptimizer
+            ? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = 1e-4,
+                UseAMSGrad = true,
+            })
+            : PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+                ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
 
     /// <summary>

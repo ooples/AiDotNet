@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
@@ -255,6 +256,35 @@ public class ClassicNetworksReferenceTests
         Assert.Equal(0.25, ((AdaDeltaOptimizer<double, Tensor<double>, Tensor<double>>)slower.ResolveTrainingOptimizer()!).GetCurrentLearningRate(), 12);
     }
 
+    // Releases up to 0.239 trained both with AMSGrad. A network from their files goes on with it, also after another save.
+    [Theory]
+    [InlineData("gru", 0.001)]
+    [InlineData("densenet", 1e-4)]
+    public void FileOfAnOlderRelease_KeepsTrainingWithAdam(string model, double rate)
+    {
+        using var old = Default(model);
+        var x = Shapes(model, 6, 1).X;
+        old.Predict(x);
+        var options = old.GetOptions();
+        options.GetType().GetProperty("TrainsWithOlderOptimizer", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(options, true);
+        if (options is GRUOptions gru) gru.LearningRate = rate;
+
+        using var loaded = Default(model);
+        loaded.Deserialize(old.Serialize());
+        using var again = Default(model);
+        again.Deserialize(loaded.Serialize());
+        using var copy = (NeuralNetworkBase<double>)loaded.DeepCopy();
+        foreach (var network in new[] { loaded, again, copy })
+        {
+            var adam = Assert.IsType<AdamOptimizer<double, Tensor<double>, Tensor<double>>>(network.ResolveTrainingOptimizer());
+            Assert.Equal(rate, adam.GetCurrentLearningRate(), 12);
+        }
+
+        using var current = Default(model);
+        current.Deserialize(Default(model).Serialize());
+        Assert.IsNotType<AdamOptimizer<double, Tensor<double>, Tensor<double>>>(current.ResolveTrainingOptimizer());
+    }
+
     [Fact]
     public void DenseNet121_HasTorchvisionsParameterCount()
     {
@@ -278,7 +308,7 @@ public class ClassicNetworksReferenceTests
     }
 
     // Three shapes at random places, with noise: which one a row shows cannot be read from single values.
-    private static (Tensor<double> X, Tensor<double> Y) Shapes(string model, int rows, int seed)
+    internal static (Tensor<double> X, Tensor<double> Y) Shapes(string model, int rows, int seed)
     {
         var random = new Random(seed);
         int side = model == "voxel" ? 16 : 12, depth = model == "voxel" ? side : 1, size = side * side * depth;
@@ -300,14 +330,14 @@ public class ClassicNetworksReferenceTests
         return (new Tensor<double>(x, shape), new Tensor<double>(y, new[] { rows, 3 }));
     }
 
-    private static double Accuracy(Tensor<double> scores, Tensor<double> y)
+    internal static double Accuracy(Tensor<double> scores, Tensor<double> y)
     {
         int rows = y.Shape[0];
         return Enumerable.Range(0, rows).Count(r => Enumerable.Range(0, 3).OrderByDescending(c => scores[r, c]).First()
             == Enumerable.Range(0, 3).Single(c => y[r, c] == 1)) / (double)rows;
     }
 
-    private static NeuralNetworkBase<double> Default(string model) => model switch
+    internal static NeuralNetworkBase<double> Default(string model) => model switch
     {
         "gru" => new GRUNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional,
             NeuralNetworkTaskType.SequenceClassification, inputHeight: 12, inputWidth: 12, outputSize: 3) { RandomSeed = 5 }),

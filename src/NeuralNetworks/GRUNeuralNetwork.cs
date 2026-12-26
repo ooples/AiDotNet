@@ -62,7 +62,9 @@ namespace AiDotNet.NeuralNetworks;
 public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
 {
     private readonly GRUOptions _options;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private readonly bool _optimizerGiven;
+    private (bool Older, double Rate) _optimizerBuiltFor;
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
@@ -110,11 +112,33 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
         _options = options;
         Options = _options;
         // Cho et al. 2014, Sec. 4 (the recipe declared above). A LearningRate set in the options scales Adadelta's step.
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? new AdaDeltaOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        _optimizerGiven = optimizer is not null;
+        _optimizerBuiltFor = (_options.TrainsWithOlderOptimizer, _options.LearningRate);
+        _optimizer = optimizer ?? DefaultOptimizer();
         InitializeGRULayers();
     }
+
+    // A file can bring another learning rate, or the default optimizer of an older release. A given optimizer stays.
+    /// <inheritdoc />
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_optimizerGiven || !(_optimizerBuiltFor != (_options.TrainsWithOlderOptimizer, _options.LearningRate))) return;
+        Training.CompiledTapeTrainingStep<T>.Invalidate(this);
+        _optimizerBuiltFor = (_options.TrainsWithOlderOptimizer, _options.LearningRate);
+        _optimizer = DefaultOptimizer();
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> DefaultOptimizer()
+        => _options.TrainsWithOlderOptimizer
+            ? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = _options.LearningRate,
+                UseAMSGrad = true,
+                EnableGradientClipping = false,
+            })
+            : PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+                ?? new AdaDeltaOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
     /// <summary>
     /// Initializes the layers of the neural network based on the provided architecture.

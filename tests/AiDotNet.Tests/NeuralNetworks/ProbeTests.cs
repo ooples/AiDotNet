@@ -239,4 +239,82 @@ public class ProbeTests
         network.SetTrainingMode(false);
         _out.WriteLine($"{name}: {network.ParameterCount} parameters, file {network.Serialize().Length} bytes");
     }
+
+    // Few rows, as members have them: the default recipe against AMSGrad, the default of earlier releases.
+    [Theory]
+    [InlineData("gru", 200)]
+    [InlineData("gru", 400)]
+    [InlineData("densenet", 200)]
+    [InlineData("densenet", 400)]
+    public async System.Threading.Tasks.Task FewRows(string model, int rows)
+    {
+        var (heldX, heldY) = ClassicNetworksReferenceTests.Shapes(model, 600, 99);
+        foreach (int seed in new[] { 1, 2, 3 })
+        {
+            var (x, y) = ClassicNetworksReferenceTests.Shapes(model, rows, seed);
+            foreach (bool older in new[] { true, false })
+            {
+                AdamOptimizer<double, Tensor<double>, Tensor<double>> Amsgrad() => new(null, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                {
+                    InitialLearningRate = model == "gru" ? 1e-3 : 1e-4, UseAMSGrad = true,
+                });
+                string recipe = older ? "AMSGrad" : "paper";
+                using (var network = ClassicNetworksReferenceTests.Default(model))
+                {
+                    if (older) network.SetBaseTrainOptimizer(Amsgrad());
+                    var random = new Random(seed);
+                    for (int epoch = 1; epoch <= 50; epoch++)
+                    {
+                        var order = Enumerable.Range(0, rows).OrderBy(_ => random.Next()).ToArray();
+                        network.SetTrainingMode(true);
+                        for (int from = 0; from < rows; from += 32)
+                        {
+                            var part = order.Skip(from).Take(32).ToArray();
+                            network.Train(Rows(x, part), Rows(y, part));
+                        }
+
+                        if (epoch is not (6 or 20 or 50)) continue;
+                        network.SetTrainingMode(false);
+                        _out.WriteLine($"{model} {rows} rows, seed {seed}, {recipe}, by hand, {epoch} epochs: {ClassicNetworksReferenceTests.Accuracy(network.Predict(heldX), heldY):0.000}");
+                    }
+                }
+
+                var fresh = ClassicNetworksReferenceTests.Default(model);
+                if (older) fresh.SetBaseTrainOptimizer(Amsgrad());
+                var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(fresh)
+                    .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y)).BuildAsync();
+                _out.WriteLine($"{model} {rows} rows, seed {seed}, {recipe}, builder: {ClassicNetworksReferenceTests.Accuracy(result.Predict(heldX), heldY):0.000}");
+            }
+        }
+    }
+
+    private static Tensor<double> Rows(Tensor<double> all, int[] rows)
+    {
+        int size = all.Length / all.Shape[0];
+        var values = all.ToArray();
+        var shape = all.Shape.ToArray();
+        shape[0] = rows.Length;
+        return new Tensor<double>(rows.SelectMany(r => values.Skip(r * size).Take(size)).ToArray(), shape);
+    }
+
+    // A real file of 0.238 or earlier keeps Adam at its own rate.
+    [Theory]
+    [InlineData("waves.1")]
+    [InlineData("digits.1")]
+    public void SavedGru(string data)
+    {
+        string path = (Environment.GetEnvironmentVariable("SAVED_MODELS") ?? throw new InvalidOperationException("Set SAVED_MODELS.")).TrimEnd('/', '\\') + $"/test-files/GRUNeuralNetwork.{data}.bin";
+        byte[] file = File.ReadAllBytes(path);
+        var inner = System.Text.RegularExpressions.Regex.Match(System.Text.Encoding.Latin1.GetString(file), "InnerLayerInputShape.([0-9,]+)").Groups[1].Value.Split(',').Select(int.Parse).ToArray();
+        int classes = BitConverter.ToInt32(file, 40 + "GRUNeuralNetwork".Length + 4);
+        using var network = new GRUNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional,
+            NeuralNetworkTaskType.SequenceClassification, inputHeight: inner[1], inputWidth: inner[2], outputSize: classes));
+        byte[] own = network.Serialize();
+        int start = Enumerable.Range(60, file.Length - 64).First(i => file[i] == own[0] && file[i + 1] == own[1] && file[i + 2] == own[2] && file[i + 3] == own[3]);
+        network.Deserialize(file.Skip(start).ToArray());
+        var optimizer = (GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)network.ResolveTrainingOptimizer();
+        _out.WriteLine($"{data}: {optimizer.GetType().Name}, rate {optimizer.GetCurrentLearningRate()}, layers {string.Join(", ", network.Layers.Select(l => l.GetType().Name))}");
+        Assert.IsType<AdamOptimizer<double, Tensor<double>, Tensor<double>>>(optimizer);
+        Assert.Equal(0.001, optimizer.GetCurrentLearningRate(), 12);
+    }
 }
