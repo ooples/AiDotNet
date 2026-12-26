@@ -1,12 +1,15 @@
 using AiDotNet.Classification.DiscriminantAnalysis;
 using AiDotNet.Classification.ImbalancedEnsemble;
+using AiDotNet.Classification.Linear;
 using AiDotNet.Classification.NaiveBayes;
 using AiDotNet.Classification.Neighbors;
 using AiDotNet.Classification.SemiSupervised;
 using AiDotNet.Classification.Trees;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.OnlineLearning;
 using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using Newtonsoft.Json.Linq;
@@ -46,6 +49,132 @@ public class ClassifierDefaultsReferenceTests
         AssertSame(expected, (IProbabilisticClassifier<double>)model.Clone(), Rows(data, "testX"), "copied");
     }
 
+    public static TheoryData<string, string, double> Ridges()
+    {
+        var cases = new TheoryData<string, string, double>();
+        foreach (var item in (JArray)Fixture.Value["ridges"]!)
+            cases.Add((string)item["model"]!, (string)item["data"]!, (double)item["regularization"]!);
+        return cases;
+    }
+
+    /// <summary>scikit-learn with a covariance estimator that adds the value to the diagonal of its own estimate.</summary>
+    [Theory]
+    [MemberData(nameof(Ridges))]
+    public void DiscriminantAnalysis_WithRegularization_MatchesScikitLearn(string name, string data, double regularization)
+    {
+        var expected = Fixture.Value["ridges"]!.Single(c => (string)c["model"]! == name && (string)c["data"]! == data
+            && (double)c["regularization"]! == regularization);
+        var model = Discriminant(name, regularization);
+        model.Train(Rows(data, "trainX"), Labels(data));
+        AssertSame(expected, model, Rows(data, "testX"), "trained");
+    }
+
+    /// <summary>One column with classes [-1, 1] and [1, 3]: variance 1 over n, so a row at 0 is of the first class with
+    /// probability 1 / (1 + e^-2). Neither a tiny regularization nor moving all rows changes that.</summary>
+    [Theory]
+    [InlineData("LinearDiscriminantAnalysis", 0.0, 0.0)]
+    [InlineData("LinearDiscriminantAnalysis", 1e-12, 0.0)]
+    [InlineData("LinearDiscriminantAnalysis", 0.0, 1e15)]
+    [InlineData("QuadraticDiscriminantAnalysis", 0.0, 0.0)]
+    [InlineData("QuadraticDiscriminantAnalysis", 1e-12, 0.0)]
+    [InlineData("QuadraticDiscriminantAnalysis", 0.0, 1e15)]
+    public void DiscriminantAnalysis_DependsOnTheSpreadOnly(string name, double regularization, double offset)
+    {
+        var x = new Matrix<double>(4, 1);
+        var values = new[] { -1.0, 1.0, 1.0, 3.0 };
+        for (int i = 0; i < 4; i++) x[i, 0] = values[i] + offset;
+        var model = Discriminant(name, regularization);
+        model.Train(x, new Vector<double>(new[] { 0.0, 0.0, 1.0, 1.0 }));
+        var row = new Matrix<double>(1, 1);
+        row[0, 0] = offset;
+        Assert.Equal(1.0 / (1.0 + Math.Exp(-2.0)), model.PredictProbabilities(row)[0, 0], 9);
+    }
+
+    private static IProbabilisticClassifier<double> Discriminant(string name, double regularization)
+    {
+        var options = new DiscriminantAnalysisOptions<double> { RegularizationParam = regularization };
+        return name == "LinearDiscriminantAnalysis"
+            ? new LinearDiscriminantAnalysis<double>(options)
+            : new QuadraticDiscriminantAnalysis<double>(options);
+    }
+
+    /// <summary>The variance of these values doesn't fit in a double, but the billionth of it that is added does.</summary>
+    [Fact]
+    public void GaussianNaiveBayes_TakesValuesWhoseVarianceOverflows()
+    {
+        var x = new Matrix<double>(4, 1);
+        for (int i = 0; i < 4; i++) x[i, 0] = i < 2 ? -1e157 : 1e157;
+        var y = new Vector<double>(new[] { 0.0, 0.0, 1.0, 1.0 });
+        var model = new GaussianNaiveBayes<double>();
+        model.Train(x, y);
+        Assert.Equal(y.ToArray(), model.Predict(x).ToArray());
+        var probabilities = model.PredictProbabilities(x);
+        for (int i = 0; i < 4; i++) Assert.Equal(1.0, probabilities[i, i / 2], 12);
+    }
+
+    /// <summary>One options object for two classifiers: each keeps its own defaults and what the caller has set.</summary>
+    [Fact]
+    public void LinearClassifiers_ShareOptionsWithoutChangingThem()
+    {
+        LinearClassifierOptions<double> Options() => new() { Seed = 1, MaxIterations = 30, Alpha = 0.001 };
+        var shared = Options();
+        var sgd = new SGDClassifier<double>(shared);
+        var perceptron = new PerceptronClassifier<double>(shared);
+        Assert.Equal((0.01, LinearPenalty.L2, LearningRateSchedule.Constant), (shared.LearningRate, shared.Penalty, shared.LearningRateSchedule));
+        foreach (var (one, other) in new (LinearClassifierBase<double>, LinearClassifierBase<double>)[]
+        {
+            (sgd, new SGDClassifier<double>(Options())), (perceptron, new PerceptronClassifier<double>(Options())),
+        })
+        {
+            one.Train(Rows("iris", "trainX"), Labels("iris"));
+            other.Train(Rows("iris", "trainX"), Labels("iris"));
+            Assert.Equal(other.PredictProbabilities(Rows("iris", "testX")).ToRowVector().ToArray(),
+                one.PredictProbabilities(Rows("iris", "testX")).ToRowVector().ToArray());
+        }
+
+        var chosen = new LinearClassifierOptions<double> { LearningRate = 0.5 };
+        Assert.Equal(0.5, ((LinearClassifierOptions<double>)new PerceptronClassifier<double>(chosen).GetOptions()).LearningRate);
+        Assert.Equal(0.5, ((LinearClassifierOptions<double>)new SGDClassifier<double>(chosen).GetOptions()).LearningRate);
+    }
+
+    /// <summary>Files from before the settings were saved go on with the defaults of their release, a decaying rate and an
+    /// L2 penalty of 0.0001, whichever other settings the caller gives.</summary>
+    [Theory]
+    [InlineData(0.01, 0.0, 0.0)]
+    [InlineData(0.5, 0.0, 0.0)]
+    [InlineData(0.01, 0.001, 0.0)]
+    [InlineData(0.5, 0.001, 0.0)]
+    [InlineData(0.5, 0.0, 0.2)]
+    public void OnlineSGDClassifier_OlderFile_TrainsOnAsBefore(double rate, double l1, double l2)
+    {
+        void Learn(OnlineSGDClassifier<double> model, int first)
+        {
+            for (int i = first; i < first + 200; i++)
+                model.PartialFit(new Vector<double>(new[] { i % 7 - 3.0, i % 5 - 2.0 }), i % 7 + i % 5 > 5 ? 1.0 : 0.0);
+        }
+
+        double[] Learned(OnlineSGDClassifier<double> model) => model.GetWeights()!.ToArray().Append(model.GetBias()).ToArray();
+
+        // The settings as the older release had them.
+        OnlineSGDClassifier<double> Before() => new(rate, LearningRateSchedule.InverseScaling, l1, l2 == 0.0 ? 0.0001 : l2);
+        var saved = Before();
+        Learn(saved, 0);
+        byte[] file = ModelStateEnvelope.Extract(new ModelStateRegistry<double>(), saved.Serialize());
+
+        var before = Before();
+        before.Deserialize(file);
+        var today = l2 == 0.0
+            ? new OnlineSGDClassifier<double>(learningRate: rate, l1Penalty: l1)
+            : new OnlineSGDClassifier<double>(learningRate: rate, l1Penalty: l1, l2Penalty: l2);
+        today.Deserialize(file);
+        var learned = Learned(saved);
+        Assert.Equal(learned, Learned(today));
+        Learn(before, 200);
+        Learn(today, 200);
+        Assert.NotEqual(learned, Learned(today));
+        Assert.Equal(Learned(before), Learned(today));
+    }
+
     [Theory]
     [InlineData(0.0)]
     [InlineData(0.1)]
@@ -58,6 +187,7 @@ public class ClassifierDefaultsReferenceTests
         if (regularization > 0)
         {
             model.Train(x, y);
+            Assert.Equal(x.Rows, model.Predict(x).Length);
             Assert.All(model.Predict(x).ToArray(), label => Assert.Contains(label, new[] { 0.0, 1.0, 2.0 }));
             return;
         }
@@ -92,6 +222,8 @@ public class ClassifierDefaultsReferenceTests
         var loaded = Make(null);
         loaded.Deserialize(model.Serialize());
         var actual = loaded.PredictProbabilities(Rows("iris", "testX"));
+        Assert.Equal((Rows("iris", "testX").Rows, 3), (expected.Rows, expected.Columns));
+        Assert.Equal((expected.Rows, expected.Columns), (actual.Rows, actual.Columns));
         Assert.Equal(expected.ToRowVector().ToArray(), actual.ToRowVector().ToArray());
     }
 
@@ -202,6 +334,7 @@ public class ClassifierDefaultsReferenceTests
     {
         Assert.Equal(expected["labels"]!.Select(label => (double)label).ToArray(), model.Predict(x).ToArray());
         var probabilities = model.PredictProbabilities(x);
+        Assert.Equal((x.Rows, ((JArray)expected["probabilities"]![0]!).Count), (probabilities.Rows, probabilities.Columns));
         for (int i = 0; i < x.Rows; i++)
         {
             for (int c = 0; c < probabilities.Columns; c++)

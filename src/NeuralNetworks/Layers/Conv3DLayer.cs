@@ -543,7 +543,8 @@ public partial class Conv3DLayer<T> : LayerBase<T>, IShapeContract
         int fanIn = InputChannels * KernelSize * KernelSize * KernelSize;
         // The bound of a uniform distribution, not its standard deviation: a bound of sqrt(2 / fan_in) gives a third of
         // the variance He et al. 2015 ask for, and every further layer shrinks the signal again.
-        T scale = NumOps.FromDouble(KaimingInitHelper.UniformBoundFor(fanIn, ScalarActivation));
+        T scale = NumOps.FromDouble(KaimingInitHelper.UniformBoundFor(fanIn,
+            ScalarActivation ?? VectorActivation as IActivationFunction<T>));
 
         // Generate via the engine (vectorized / GPU-aware) and copy into
         // the EXISTING _kernels tensor's storage so we preserve the

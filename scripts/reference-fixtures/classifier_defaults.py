@@ -1,4 +1,5 @@
-"""scikit-learn's answers with every setting left at its default, for ClassifierDefaultsReferenceTests.
+"""scikit-learn's answers with every setting left at its default, and those of its discriminant analyses with a value added to
+the diagonal of the covariance, for ClassifierDefaultsReferenceTests.
 
 Run with the versions pinned below: python scripts/reference-fixtures/classifier_defaults.py
 """
@@ -8,6 +9,7 @@ import sys
 from importlib import metadata
 
 import numpy as np
+from sklearn.covariance import EmpiricalCovariance
 from sklearn.datasets import load_iris, load_wine
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis, QuadraticDiscriminantAnalysis
 from sklearn.model_selection import train_test_split
@@ -24,6 +26,19 @@ PINNED = {"scikit-learn": "1.10.0", "numpy": "2.5.5"}
 def split(load):
     X, y = load(return_X_y=True)
     return train_test_split(X, y, test_size=0.3, random_state=0, stratify=y)
+
+
+class Ridge(EmpiricalCovariance):
+    """The covariance scikit-learn estimates, plus a value on its diagonal: AiDotNet's RegularizationParam."""
+
+    def __init__(self, value=0.0):
+        super().__init__()
+        self.value = value
+
+    def fit(self, X, y=None):
+        super().fit(X)
+        self.covariance_ = self.covariance_ + self.value * np.eye(X.shape[1])
+        return self
 
 
 def main():
@@ -59,6 +74,16 @@ def main():
                           "probabilities": fitted.predict_proba(Xt).tolist()})
             print(name, data, fitted.score(Xt, sets[data][3]))
 
+    ridges = []
+    for name, create, solver in [("LinearDiscriminantAnalysis", LinearDiscriminantAnalysis, "lsqr"),
+                                 ("QuadraticDiscriminantAnalysis", QuadraticDiscriminantAnalysis, "eigen")]:
+        for data in ["iris", "wine"]:
+            X, Xt, y, _ = sets[data]
+            for value in [1e-4, 0.1]:
+                fitted = create(solver=solver, covariance_estimator=Ridge(value)).fit(X, y)
+                ridges.append({"model": name, "data": data, "regularization": value, "labels": fitted.predict(Xt).tolist(),
+                               "probabilities": fitted.predict_proba(Xt).tolist()})
+
     try:
         QuadraticDiscriminantAnalysis().fit(flat[0], flat[2])
         sys.exit("QuadraticDiscriminantAnalysis accepted the collinear columns.")
@@ -69,7 +94,7 @@ def main():
         json.dump({"generator": "scripts/reference-fixtures/classifier_defaults.py", "versions": found,
                    "sets": {name: {"trainX": s[0].tolist(), "testX": s[1].tolist(), "trainY": s[2].tolist()}
                             for name, s in sets.items()},
-                   "cases": cases}, handle)
+                   "cases": cases, "ridges": ridges}, handle)
         handle.write("\n")
 
 

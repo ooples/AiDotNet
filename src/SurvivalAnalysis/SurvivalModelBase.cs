@@ -474,6 +474,9 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
         return SurvivalTimes(features, 0.5);
     }
 
+    /// <summary>The most values, subjects times event times, that the curves of one part hold: 128 MB in double.</summary>
+    private const int MaxCurveValuesPerPart = 1 << 24;
+
     /// <summary>
     /// Returns the time at which each subject's survival curve comes down to a share, or infinity if it never does.
     /// </summary>
@@ -510,7 +513,7 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
         }
 
         // The curves of all subjects at all event times grow with rows times rows, so a large table goes in parts.
-        int part = Math.Max(1, (1 << 24) / TrainedEventTimes.Length);
+        int part = Math.Max(1, MaxCurveValuesPerPart / TrainedEventTimes.Length);
         if (features.Rows > part)
         {
             var parts = new Vector<T>(features.Rows);

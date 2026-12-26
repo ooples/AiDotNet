@@ -163,10 +163,17 @@ def main(argv):
     if found != PINNED:
         sys.exit(f"unpinned versions (found, pinned): {found}, {PINNED}")
     sets = data()
+    header = {"generator": "scripts/reference-fixtures/classifier_seed_means.py", "versions": found, "group": GROUP,
+              "sets": {k: {"trainX": s[0].tolist(), "testX": s[1].tolist(), "trainY": s[2].tolist(), "testY": s[3].tolist()}
+                       for k, s in sets.items()}}
     cases = {}
     if argv and os.path.exists(OUTPUT):
         with open(OUTPUT, encoding="utf-8") as handle:
-            cases = {(c["model"], c["data"]): c for c in json.load(handle)["cases"]}
+            old = json.load(handle)
+        differ = [key for key in header if old.get(key) != header[key]]
+        if differ:
+            sys.exit(f"the fixture was made with other {', '.join(differ)}: run without model names to make all of it again")
+        cases = {(c["model"], c["data"]): c for c in old["cases"]}
     for name in argv or MODELS:
         seeds, create = MODELS[name]
         for key, (X, Xt, y, yt) in sets.items():
@@ -183,10 +190,7 @@ def main(argv):
                                 "mean": np.round(mean, 10).tolist()}
             print(f"{name:32} {key:6} spread {spread:.5f} accuracy {cases[name, key]['accuracy']:.4f}", flush=True)
         with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump({"generator": "scripts/reference-fixtures/classifier_seed_means.py", "versions": found, "group": GROUP,
-                       "sets": {k: {"trainX": s[0].tolist(), "testX": s[1].tolist(), "trainY": s[2].tolist(),
-                                    "testY": s[3].tolist()} for k, s in sets.items()},
-                       "cases": list(cases.values())}, handle)
+            json.dump({**header, "cases": list(cases.values())}, handle)
             handle.write("\n")
 
 if __name__ == "__main__":

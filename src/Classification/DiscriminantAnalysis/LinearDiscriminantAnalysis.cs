@@ -224,7 +224,6 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         int columns = NumFeatures;
         var means = new double[NumClasses * columns];
         var counts = new int[NumClasses];
-        var largest = new double[columns];
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         for (int r = 0; r < x.Rows; r++)
         {
@@ -232,13 +231,12 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
             for (int c = 0; c < columns; c++)
             {
                 double value = values[r * columns + c];
-                largest[c] = Math.Max(largest[c], Math.Abs(value));
                 means[classes[r] * columns + c] += (value - means[classes[r] * columns + c]) / count;
             }
         }
 
         for (int i = 0; i < values.Length; i++) values[i] -= means[classes[i / columns] * columns + i % columns];
-        return new WithinClassCovariance(values, largest, columns);
+        return new WithinClassCovariance(values, columns);
     }
 
     /// <summary>
@@ -261,12 +259,12 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         var centered = engine.TensorMultiply(
             engine.TensorSubtract(Tensor<T>.FromMatrix(x), classMeanPerSample), known);
 
-        // Sum of (x - mean)(x - mean)^T divided by (n - k) where k is number of classes
+        // Sum of (x - mean)(x - mean)^T divided by n, as every solver of scikit-learn's LinearDiscriminantAnalysis does
         // When totalCount <= NumClasses, covariance may be rank-deficient
         bool insufficientSamples = totalCount <= NumClasses;
         // (the deviations are scaled by 1 / sqrt(denominator) before the products, so the sums only
         // overflow Half when the covariance itself does)
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, totalCount - NumClasses))));
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, totalCount))));
         var covariance = engine.TensorMatMul(engine.TensorTranspose(scaled), scaled);
 
         // Add automatic regularization when samples are insufficient to ensure positive definiteness

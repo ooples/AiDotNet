@@ -152,7 +152,7 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
         // every variance, so the smoothing follows the scale of the data. When it is zero (constant features, or below
         // the smallest number of T) the minimum itself keeps the variances positive.
         _means = means.ToMatrix();
-        T smoothing = _floorsVariances ? NumOps.Zero : NumOps.FromDouble(Options.MinVariance * LargestFeatureVariance(x));
+        T smoothing = _floorsVariances ? NumOps.Zero : NumOps.FromDouble(LargestFeatureVariance(x, Options.MinVariance));
         _variances = NumOps.GreaterThan(smoothing, NumOps.Zero)
             ? engine.TensorAddScalar(variances, smoothing).ToMatrix()
             : engine.TensorClampMin(variances, minVar).ToMatrix();
@@ -191,23 +191,30 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
         state.ResetWhenAbsent("GaussianNaiveBayes._floorsVariances", () => _floorsVariances = true);
     }
 
-    /// <summary>The largest variance (over n) of a feature over all rows, in double.</summary>
-    private double LargestFeatureVariance(Matrix<T> x)
+    /// <summary>A share of the largest variance (over n) of a feature over all rows, in double.</summary>
+    private double LargestFeatureVariance(Matrix<T> x, double share)
     {
         double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
         double largest = 0.0;
         for (int column = 0; column < Math.Min(x.Columns, NumFeatures); column++)
         {
+            // The variance itself can overflow where the share of it doesn't, so it is taken of values divided by their
+            // magnitude. That is a power of two, which divides without rounding.
+            double magnitude = 0.0;
+            for (int row = 0; row < x.Rows; row++) magnitude = Math.Max(magnitude, Math.Abs(values[row * x.Columns + column]));
+            if (magnitude == 0.0) continue;
+            double scale = Math.Pow(2.0, Math.Floor(Math.Log(magnitude, 2.0)));
+
             double mean = 0.0, squares = 0.0;
             for (int row = 0; row < x.Rows; row++)
             {
-                double value = values[row * x.Columns + column];
+                double value = values[row * x.Columns + column] / scale;
                 double delta = value - mean;
                 mean += delta / (row + 1);
                 squares += delta * (value - mean);
             }
 
-            largest = Math.Max(largest, squares / x.Rows);
+            largest = Math.Max(largest, share * (squares / x.Rows) * scale * scale);
         }
 
         return largest;
