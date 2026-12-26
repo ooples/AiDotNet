@@ -474,6 +474,33 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         return network;
     }
 
+    /// <summary>
+    /// Declares the weights of a network that only takes part in training. A file without them, whether it holds none or
+    /// predates them, drops the network this model trained with before, so training goes on as in a new model with that file.
+    /// </summary>
+    /// <param name="state">The registry of the model's state.</param>
+    /// <param name="name">The stable name of the entry.</param>
+    /// <param name="get">The network's weights, or null while it doesn't exist.</param>
+    /// <param name="restore">Builds the network from saved weights.</param>
+    /// <param name="clear">Drops the network and whatever belongs to it, such as its optimizer.</param>
+    private protected void DeclareTrainingNetwork(
+        AiDotNet.Models.ModelStateRegistry<T> state, string name, Func<Vector<T>?> get, Action<Vector<T>> restore, Action clear)
+    {
+        void Reset()
+        {
+            clear();
+            // A compiled training step still holds the dropped network's weights.
+            InvalidateParameterCountCache();
+        }
+
+        state.Declare(name, get, saved =>
+        {
+            Reset();
+            if (saved is not null) restore(saved);
+        });
+        state.ResetWhenAbsent(name, Reset);
+    }
+
     #region Pretrained perceptual loss
 
     private bool _perceptualWeightsLoaded;

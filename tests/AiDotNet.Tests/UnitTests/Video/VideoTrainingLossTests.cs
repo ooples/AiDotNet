@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video;
 using AiDotNet.Video.Enhancement;
@@ -194,6 +196,99 @@ public class VideoTrainingLossTests
         restored.Deserialize(model.Serialize());
 
         Assert.Equal(TrainingOnly(model), TrainingOnly(restored));
+    }
+
+    // A file holds no training-only network when its model never trained, or (the files of master) when it predates them.
+    [Theory]
+    [InlineData("RIFE", false)]
+    [InlineData("RIFE", true)]
+    [InlineData("E2FGVI", false)]
+    [InlineData("E2FGVI", true)]
+    [InlineData("STTN", false)]
+    [InlineData("STTN", true)]
+    [InlineData("VideoGigaGAN", false)]
+    [InlineData("VideoGigaGAN", true)]
+    public void AFileWithoutTrainingOnlyNetworks_DropsThoseOfATrainedModel(string name, bool predatesThem)
+    {
+        const int Seed = 31;
+        using var trained = SavedVideoModels.Create(name, Seed);
+        using var fresh = SavedVideoModels.Create(name, Seed);
+        byte[] file;
+        if (predatesThem)
+        {
+            file = File.ReadAllBytes(Path.Combine(
+                AppContext.BaseDirectory, "UnitTests", "Video", "ReferenceData", "saved-a3bc4b64974", name + ".bin"));
+        }
+        else
+        {
+            using var untrained = SavedVideoModels.Create(name, Seed);
+            file = untrained.Serialize();
+        }
+        var (input, target) = SavedVideoModels.Batch(name);
+        var released = TorchTensorSource.From((string _, int[] shape) =>
+            Enumerable.Repeat(0.01, shape.Aggregate(1, (a, b) => a * b)).ToArray());
+        if (trained is E2FGVI<float> inpainter) inpainter.LoadFlowTeacher(released);
+        if (trained is VideoGigaGAN<float> upscaler) upscaler.LoadPerceptualNetwork(released);
+        trained.Train(input, target);
+        trained.Train(input, target);
+        string[] trainingOnly = name switch
+        {
+            "RIFE" => new[] { "_teacher" },
+            "E2FGVI" => new[] { "_adversary", "_discriminatorOptimizer", "_flowTeacher" },
+            "STTN" => new[] { "_adversary", "_discriminatorOptimizer" },
+            _ => new[] { "_losses", "_discriminatorOptimizer", "_lpipsNetwork" },
+        };
+        Assert.All(trainingOnly, field => Assert.NotNull(FieldOf(trained, field)));
+
+        trained.Deserialize(file);
+        fresh.Deserialize(file);
+
+        Assert.All(trainingOnly, field => Assert.Null(FieldOf(trained, field)));
+        // The network's own optimizer keeps its history when a file is loaded, in every model of the library.
+        trained.ResetBaseTrainOptimizerState();
+        for (int step = 0; step < 2; step++)
+        {
+            trained.Train(input, target);
+            fresh.Train(input, target);
+        }
+        Assert.Equal(fresh.GetLastLoss(), trained.GetLastLoss());
+        Assert.Equal(fresh.GetParameters().ToArray(), trained.GetParameters().ToArray());
+        Assert.Equal(TrainingOnly(fresh), TrainingOnly(trained));
+
+        static float[] TrainingOnly(NeuralNetworkBase<float> model) => (model switch
+        {
+            VideoInpaintingBase<float> v => v.Adversary?.DiscriminatorParameters,
+            RIFE<float> r => r.Teacher.Trained,
+            VideoGigaGAN<float> g => g.Losses.DiscriminatorParameters,
+            _ => null,
+        } ?? throw new ArgumentOutOfRangeException(nameof(model))).SelectMany(tensor => tensor.ToArray()).ToArray();
+    }
+
+    private static object? FieldOf(object owner, string name)
+    {
+        for (Type? type = owner.GetType(); type is not null; type = type.BaseType)
+            if (type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly) is { } field)
+                return field.GetValue(owner);
+        throw new MissingFieldException(owner.GetType().Name, name);
+    }
+
+    [Fact]
+    public void CharbonnierLoss_KeepsItsSmoothingInHalf()
+    {
+        // The released epsilon is 1e-6. Its square, 1e-12, is zero in Half; the loss of equal frames is still epsilon.
+        var loss = new AiDotNet.LossFunctions.CharbonnierLoss<Half>(1e-6);
+        var target = new Tensor<Half>(new[] { 1, 4 }, new Vector<Half>(new[] { (Half)0.5, (Half)0.25, (Half)0, (Half)1 }));
+        Assert.Equal((Half)1e-6, loss.ComputeTapeLoss(target, target)[0]);
+        Assert.Equal((Half)1e-6, loss.CalculateLoss(target.ToVector(), target.ToVector()));
+
+        // d / sqrt(d^2 + 1e-12) / 4: zero without a difference, a quarter up or down with one.
+        var predicted = new Tensor<Half>(new[] { 1, 4 }, new Vector<Half>(new[] { (Half)0.5, (Half)0.75, (Half)0, (Half)0.5 }));
+        using var tape = new GradientTape<Half>();
+        var value = loss.ComputeTapeLoss(predicted, target);
+        Assert.Equal(0.25, (double)value[0], 3);
+        var gradients = tape.ComputeGradients(value, new[] { predicted, target });
+        Assert.Equal(new[] { 0.0, 0.25, 0.0, -0.25 }, gradients[predicted].ToArray().Select(g => (double)g));
+        Assert.Equal(new[] { 0.0, -0.25, 0.0, 0.25 }, gradients[target].ToArray().Select(g => (double)g));
     }
 
     [Fact]

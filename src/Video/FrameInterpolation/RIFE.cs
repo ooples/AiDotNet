@@ -348,13 +348,8 @@ public partial class RIFE<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        // Files from before the teacher existed lack this entry; they load and it starts fresh.
-        state.Declare(nameof(RIFE<T>) + ".Teacher",
-            () => _teacher?.State,
-            saved =>
-            {
-                if (saved is not null) Teacher.State = saved;
-            });
+        DeclareTrainingNetwork(state, nameof(RIFE<T>) + ".Teacher", () => _teacher?.State,
+            saved => Teacher.State = saved, () => _teacher = null);
     }
 
     /// <summary>

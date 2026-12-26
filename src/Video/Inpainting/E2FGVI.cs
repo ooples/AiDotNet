@@ -433,10 +433,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.Declare(nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State, saved =>
-        {
-            if (saved is not null) _flowTeacher = new SpyNetTeacher<T> { State = saved };
-        });
+        DeclareTrainingNetwork(state, nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State,
+            saved => _flowTeacher = new SpyNetTeacher<T> { State = saved }, () => _flowTeacher = null);
     }
 
     private protected override Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss()

@@ -151,18 +151,21 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        // Files from before the discriminator existed lack this entry; they load and it starts fresh.
-        state.Declare(nameof(VideoGigaGAN<T>) + ".Discriminator", () => _losses?.State, saved =>
-        {
-            if (saved is not null) Losses.State = saved;
-        });
-        state.Declare(nameof(VideoGigaGAN<T>) + ".Lpips", () => _lpipsNetwork?.Network.GetParameters(), saved =>
-        {
-            if (saved is null) return;
-            var lpips = new LpipsVgg16<T>();
-            lpips.SetParameters(saved);
-            _lpipsNetwork = new LpipsHolder<T>(lpips);
-        });
+        DeclareTrainingNetwork(state, nameof(VideoGigaGAN<T>) + ".Discriminator", () => _losses?.State,
+            saved => Losses.State = saved,
+            () =>
+            {
+                _losses = null;
+                _discriminatorOptimizer = null;
+            });
+        DeclareTrainingNetwork(state, nameof(VideoGigaGAN<T>) + ".Lpips", () => _lpipsNetwork?.Network.GetParameters(),
+            saved =>
+            {
+                var lpips = new LpipsVgg16<T>();
+                lpips.SetParameters(saved);
+                _lpipsNetwork = new LpipsHolder<T>(lpips);
+            },
+            () => _lpipsNetwork = null);
     }
 
     /// <inheritdoc/>
