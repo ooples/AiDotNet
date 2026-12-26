@@ -160,10 +160,16 @@ public partial class Zonos<T>
     /// <remarks>The recipe's optimizer, before the first step too.</remarks>
     private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? Optimizer() : null;
 
+    // The options the optimizer was built from; null while there is none of ours.
+    private (double Rate, double Beta1, double Beta2, double Epsilon, double Decay, double Clip, int Steps)? _optimizerSettings;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer()
     {
-        if (_optimizer is not null) return _optimizer;
         var o = _options;
+        var settings = (o.LearningRate, o.Beta1, o.Beta2, o.Epsilon, o.WeightDecay, o.MaxGradNorm, o.TrainingSteps);
+        // A loaded model can bring other options than the optimizer was built from. With the same ones its moments stay.
+        if (_optimizer is not null && (_optimizerSettings is not { } built || built.Equals(settings))) return _optimizer;
+        _optimizerSettings = settings;
         var options = new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = o.LearningRate, Beta1 = o.Beta1, Beta2 = o.Beta2, Epsilon = o.Epsilon, WeightDecay = o.WeightDecay,
@@ -176,14 +182,6 @@ public partial class Zonos<T>
         }
         options.MaskParameters = Training.TapeTrainingStep<T>.CollectParameters(_modelLayers.Cast<ILayer<T>>().ToList(), -1).ToList();
         return _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, options));
-    }
-
-    /// <inheritdoc />
-    /// <remarks>The optimizer reads the options when it is built, so restored options rebuild it.</remarks>
-    protected override void OnMutableConstructorConfigurationRestored()
-    {
-        base.OnMutableConstructorConfigurationRestored();
-        _optimizer = null;
     }
 
     /// <inheritdoc />
