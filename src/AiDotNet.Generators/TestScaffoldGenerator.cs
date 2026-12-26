@@ -15535,6 +15535,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override double MoreDataTolerance => 1.0;");
             // One iteration has no second loss to compare with, so the test only checked that the loss was below 1.
             sb.AppendLine("    protected override int MemorizationTaskIterations => 20;");
+            // Every training step draws another hole, so its loss also says how hard that hole was.
+            sb.AppendLine("    protected override bool MemorizationTaskUsesDeterministicEvalLoss => true;");
             sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
             sb.AppendLine("    protected override double TrainingErrorMultiplier => 10.0;");
         }
