@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -56,15 +57,33 @@ public class JointEstimationReferenceTests
         double[] fitted = model.Predict(Times(0, series.Length)).ToArray();
         double squares = series.Zip(fitted, (value, fit) => (value - fit) * (value - fit)).Sum();
         double reference = c.GetProperty("sse").GetDouble();
-        Assert.True(squares <= reference * (1.0 + 1e-5), $"sum of squared innovations {squares:R}, tbats {reference:R}");
+        // Not above the package's; the billionth is for a search that stops at the same minimum.
+        Assert.True(squares <= reference * (1.0 + 1e-9), $"sum of squared innovations {squares:R}, tbats {reference:R}");
 
+        // On the sunspots the package's search stops 0.2% above the fit found here, so the two forecasts differ there.
         double tolerance = 0.01 * Spread(series);
+        double[] own = model.Forecast(new Vector<double>(series), expected.Length).ToArray();
+        if (squares > reference * (1.0 - 1e-6))
+            for (int h = 0; h < expected.Length; h++)
+                Assert.True(Math.Abs(expected[h] - own[h]) <= tolerance, $"step {h + 1}: tbats {expected[h]:R}, here {own[h]:R}");
+
+        // With the package's coefficients the recursion gives the package's squares, fitted values and forecast.
+        void Set(string field, object value) => (typeof(TBATSModel<double>).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"TBATSModel has no field {field}.")).SetValue(model, value);
+        double Coefficient(string name) => c.GetProperty(name).GetDouble();
+        Set("_smoothing", new[] { Coefficient("alpha"), Coefficient("beta") });
+        Set("_arCoefficients", new Vector<double>(new[] { Coefficient("ar") }));
+        Set("_maCoefficients", new Vector<double>(new[] { Coefficient("ma") }));
+        fitted = model.Predict(Times(0, series.Length)).ToArray();
+        Assert.Equal(1.0, series.Zip(fitted, (value, fit) => (value - fit) * (value - fit)).Sum() / reference, 10);
+        double[] first = Values(c.GetProperty("fitted"));
+        for (int t = 0; t < first.Length; t++) Assert.Equal(first[t], fitted[t], 8);
         double[] actual = model.Forecast(new Vector<double>(series), expected.Length).ToArray();
         double[] ahead = model.Predict(Times(series.Length, expected.Length)).ToArray();
         for (int h = 0; h < expected.Length; h++)
         {
-            Assert.True(Math.Abs(expected[h] - actual[h]) <= tolerance, $"step {h + 1}: tbats {expected[h]:R}, here {actual[h]:R}");
-            Assert.Equal(actual[h], ahead[h], 9);
+            Assert.Equal(expected[h], actual[h], 8);
+            Assert.Equal(expected[h], ahead[h], 8);
         }
     }
 

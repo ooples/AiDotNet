@@ -69,6 +69,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+        state.StageWhenAbsent("AnomalyDetectorBase." + nameof(LoadedScoringVersion), _ => () => _lacksLoadedVersion = true);
         EarlierState?.Invoke(state);
     }
 
@@ -159,6 +160,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     [ExternalState]
     private bool _skipsParameters;
 
+    // Whether the file being loaded is from before LoadedScoringVersion was added: its scores were added up in another order.
+    [ExternalState]
+    private bool _lacksLoadedVersion;
+
     /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
     [ExternalState]
     private protected Vector<T>? OldParameters { get; private set; }
@@ -175,7 +180,19 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
         // are now available, and the parameter vector still needs its destination slots.
         if (LoadedFromRelease) RestoreFittedShapes();
-        base.SetParameters(parameters);
+        if (parameters is not null)
+        {
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+            try { PrepareForParameters(parameters.Length); }
+            finally { restoreContinuation(); }
+        }
+
+        base.SetParameters(parameters!);
+    }
+
+    /// <summary>Gives the fitted matrices the sizes of a file that does not state them, before its parameters are set.</summary>
+    private protected virtual void PrepareForParameters(int count)
+    {
     }
 
     /// <summary>
@@ -224,11 +241,13 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         int fileVersion = LoadedScoringVersion;
         bool isOld = fileVersion < ScoringVersion;
         _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
+        _lacksLoadedVersion = false;
         try
         {
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
             else if (isOld) AdoptOldFile(fileVersion);
+            else if (_lacksLoadedVersion) AllowForRounding();
         }
         finally
         {

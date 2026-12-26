@@ -166,7 +166,7 @@ public class GARCHModelTests : TimeSeriesModelTestBase
         var estimate = typeof(GARCHModel<double>)
             .GetMethod("EstimateParameters", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
 
-        var error = Xunit.Assert.Throws<System.Reflection.TargetInvocationException>(() => estimate.Invoke(model, new object[] { y }));
+        var error = Xunit.Assert.Throws<System.Reflection.TargetInvocationException>(() => estimate.Invoke(model, new object[] { y, false }));
         Xunit.Assert.IsAssignableFrom<OperationCanceledException>(error.InnerException);
         Xunit.Assert.Throws<InvalidOperationException>(() => model.ForecastVariance(1));
     }

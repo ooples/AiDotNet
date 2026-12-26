@@ -1,3 +1,5 @@
+using System.IO.Compression;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading.Tasks;
 using AiDotNet.AnomalyDetection;
@@ -549,7 +551,8 @@ public class OfferedModelReferenceTests
         if (name == "AnomalyTransformerDetector") return new AnomalyTransformerDetector<double>(seqLength: 24);
         if (name == "MatrixProfileDetector") return new MatrixProfileDetector<double>(12);
         var type = typeof(AnomalyDetectorBase<>).Assembly.GetTypes()
-            .Single(candidate => candidate.IsPublic && candidate.IsGenericTypeDefinition && candidate.Name == name + "`1")
+            .Single(candidate => candidate.IsPublic && candidate.IsGenericTypeDefinition && candidate.Name == name + "`1"
+                && candidate.Namespace?.StartsWith("AiDotNet.NeuralNetworks", StringComparison.Ordinal) != true)
             .MakeGenericType(typeof(double));
         var constructor = type.GetConstructors().First(candidate => candidate.GetParameters().All(parameter => parameter.IsOptional));
         return constructor.Invoke(System.Reflection.BindingFlags.OptionalParamBinding, null,
@@ -784,5 +787,152 @@ public class OfferedModelReferenceTests
         }
 
         throw new FileNotFoundException(relative);
+    }
+
+    /// <summary>
+    /// Files that package 0.238.0-beta.20261223.4 (commit a7fa169184c) wrote, one per detector and clustering at its default settings,
+    /// with the threshold, scores and labels they gave there. They give the same now, also saved again and copied. None is refused.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [MemberData(nameof(PackageFiles))]
+    public async Task PackageFile_AnswersAsBefore(string name)
+    {
+        await Task.Yield();
+        var saved = Package.Files.GetProperty(name);
+        int columns = saved.GetProperty("Columns").GetInt32();
+        var rows = Package.Rows(columns, 0);
+        var query = Package.Rows(columns, 0.15);
+        byte[] file = Package.Unzip(saved.GetProperty("Gzip").GetBytesFromBase64());
+
+        if (Package.Create(name) is AnomalyDetectorBase<double> detector)
+        {
+            detector.Deserialize(file);
+            var again = (AnomalyDetectorBase<double>)Package.Create(name);
+            again.Deserialize(detector.Serialize());
+            foreach (var model in new[] { detector, again, (AnomalyDetectorBase<double>)detector.DeepCopy() })
+            {
+                Package.AssertClose(Package.Number(saved.GetProperty("Threshold")), model.Threshold, "threshold");
+                Package.AssertClose(Package.Numbers(saved, "Scores"), model.ScoreAnomalies(rows).ToArray(), "scores");
+                Package.AssertClose(Package.Numbers(saved, "QueryScores"), model.ScoreAnomalies(query).ToArray(), "scores of new rows");
+                Assert.Equal(Package.Numbers(saved, "Labels"), model.Predict(rows).ToArray());
+                Assert.Equal(Package.Numbers(saved, "QueryLabels"), model.Predict(query).ToArray());
+            }
+
+            return;
+        }
+
+        var clustering = (ClusteringBase<double>)Package.Create(name);
+        clustering.Deserialize(file);
+        var restored = (ClusteringBase<double>)Package.Create(name);
+        restored.Deserialize(clustering.Serialize());
+        foreach (var model in new[] { clustering, restored, (ClusteringBase<double>)clustering.DeepCopy() })
+        {
+            Assert.Equal(Package.Numbers(saved, "Labels"), model.Predict(rows).ToArray());
+            Assert.Equal(Package.Numbers(saved, "QueryLabels"), model.Predict(query).ToArray());
+        }
+    }
+
+    /// <summary>
+    /// The LSTM of that version drew its weights from the shared generator and ignored its learning rate. Its file scores as it did there
+    /// (above), and training it on gives the loaded detector, its copy and a second load the same scores.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task OldLstmFile_TrainsOnTheSameAsItsCopy()
+    {
+        await Task.Yield();
+        byte[] file = Package.Unzip(Package.Files.GetProperty("LSTMDetector").GetProperty("Gzip").GetBytesFromBase64());
+        var rows = Package.Rows(1, 0);
+        var loaded = (AnomalyDetectorBase<double>)Package.Create("LSTMDetector");
+        loaded.Deserialize(file);
+        var second = (AnomalyDetectorBase<double>)Package.Create("LSTMDetector");
+        second.Deserialize(file);
+        var copy = (AnomalyDetectorBase<double>)loaded.DeepCopy();
+        double[][] scores = new[] { loaded, second, copy }.Select(detector =>
+        {
+            detector.Fit(rows);
+            return detector.ScoreAnomalies(rows).ToArray();
+        }).ToArray();
+        Assert.All(scores[0], score => Assert.True(score >= 0 && score < double.PositiveInfinity));
+        Assert.Equal(scores[0], scores[1]);
+        Assert.Equal(scores[0], scores[2]);
+    }
+
+    /// <summary>Trained again, a detector from such a file follows the present rule, and is saved, loaded and copied like a new one.</summary>
+    [Theory(Timeout = 300000)]
+    [MemberData(nameof(PackageDetectorsWithoutNetwork))]
+    public async Task PackageFile_TrainedAgain_IsSavedAndCopied(string name)
+    {
+        await Task.Yield();
+        var saved = Package.Files.GetProperty(name);
+        var rows = Package.Rows(saved.GetProperty("Columns").GetInt32(), 0);
+        var detector = (AnomalyDetectorBase<double>)Package.Create(name);
+        detector.Deserialize(Package.Unzip(saved.GetProperty("Gzip").GetBytesFromBase64()));
+        detector.Fit(rows);
+        double[] scores = detector.ScoreAnomalies(rows).ToArray();
+        var read = (AnomalyDetectorBase<double>)Package.Create(name);
+        read.Deserialize(detector.Serialize());
+        foreach (var other in new[] { read, (AnomalyDetectorBase<double>)detector.DeepCopy() })
+        {
+            Assert.Equal(detector.Threshold, other.Threshold);
+            Assert.Equal(scores, other.ScoreAnomalies(rows).ToArray());
+        }
+    }
+
+    public static IEnumerable<object[]> PackageFiles() => Package.Files.EnumerateObject()
+        .Where(entry => entry.Value.TryGetProperty("Gzip", out _)).Select(entry => new object[] { entry.Name });
+
+    public static IEnumerable<object[]> PackageDetectorsWithoutNetwork()
+    {
+        string[] networks = { "AnomalyTransformerDetector", "DAGMMDetector", "DeepSVDDDetector", "LSTMDetector", "NBEATSDetector" };
+        return PackageFiles().Where(row => !networks.Contains((string)row[0]) && Package.Create((string)row[0]) is AnomalyDetectorBase<double>);
+    }
+
+    private static class Package
+    {
+        internal static JsonElement Files => Fixture.Value.GetProperty("savedByPackage");
+
+        internal static void AssertClose(double[] expected, double[] actual, string what)
+        {
+            Assert.Equal(expected.Length, actual.Length);
+            for (int i = 0; i < expected.Length; i++) AssertClose(expected[i], actual[i], $"{what}, row {i}");
+        }
+
+        internal static void AssertClose(double expected, double actual, string what)
+            => Assert.True(expected.Equals(actual) || Math.Abs(expected - actual) <= 1e-9 * Math.Max(1.0, Math.Abs(expected)),
+                $"{what}: {expected:R} in the old version, now {actual:R}");
+
+        internal static double[] Numbers(JsonElement saved, string property) => saved.GetProperty(property).EnumerateArray().Select(Number).ToArray();
+
+        // JSON has no infinity: those are strings
+        internal static double Number(JsonElement value) => value.ValueKind == JsonValueKind.String
+            ? double.Parse(value.GetString() ?? "", System.Globalization.CultureInfo.InvariantCulture)
+            : value.GetDouble();
+
+        internal static object Create(string name)
+        {
+            var definition = typeof(AnomalyDetectorBase<>).Assembly.GetTypes()
+                .Single(type => type.IsGenericTypeDefinition && type.IsPublic && type.Name == name + "`1");
+            var constructor = definition.MakeGenericType(typeof(double)).GetConstructors()
+                .First(candidate => candidate.GetParameters().All(parameter => parameter.IsOptional));
+            return constructor.Invoke(BindingFlags.OptionalParamBinding, null,
+                constructor.GetParameters().Select(_ => Type.Missing).ToArray(), null);
+        }
+
+        internal static Matrix<double> Rows(int columns, double shift)
+        {
+            var rows = new Matrix<double>(48, columns);
+            for (int i = 0; i < rows.Rows; i++)
+                for (int j = 0; j < columns; j++)
+                    rows[i, j] = 2 + j + Math.Sin(0.37 * i + 1.3 * j) + 0.02 * i + (3 * (i % 3) + (i % 16 == 7 ? 6 : 0)) + shift * (j + 1);
+            return rows;
+        }
+
+        internal static byte[] Unzip(byte[] data)
+        {
+            using var stream = new GZipStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
+            using var bytes = new MemoryStream();
+            stream.CopyTo(bytes);
+            return bytes.ToArray();
+        }
     }
 }

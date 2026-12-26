@@ -80,9 +80,10 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     // Added to the diagonal of every covariance, so that float can factor it.
     private const double CovarianceJitter = 1e-6;
 
-    private readonly int _latentDim;
-    private readonly int _hiddenDim;
-    private readonly int _numMixtures;
+    // Not readonly: a saved detector keeps its sizes
+    private int _latentDim;
+    private int _hiddenDim;
+    private int _numMixtures;
     private readonly int _epochs;
     private readonly double _learningRate;
 
@@ -242,6 +243,24 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         {
             InitializeWeights();
         }
+    }
+
+    // A file of version 0 does not state its sizes, and the defaults were others. The means give two of them, and every hidden
+    // unit adds the same number of weights.
+    private protected override void PrepareForParameters(int count)
+    {
+        if (_mu is not { } means || means.Shape.Length != 2 || _encW1 is null || _inputDim < 1) return;
+        int mixtures = means.Shape[0];
+        int latent = means.Shape[1] - 2;
+        if (latent < 1 || (mixtures == _numMixtures && latent == _latentDim && count == ParameterCount)) return;
+        _numMixtures = mixtures;
+        _latentDim = latent;
+        InitializeWeights();
+        long perUnit = 2L * _inputDim + 2L * latent + _zDim + mixtures + 3;
+        long units = _hiddenDim + (count - ParameterCount) / perUnit;
+        if ((count - ParameterCount) % perUnit != 0 || units < 1) return;
+        _hiddenDim = (int)units;
+        InitializeWeights();
     }
 
     private void InitializeWeights()

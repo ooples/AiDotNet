@@ -67,10 +67,10 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
     private int _nFeatures;
     private int _nRows;
 
-    // The mean and the axes in a file of version 1, null otherwise
-    [Buffer]
+    // The mean and the axes in a file of version 1, null otherwise. It has no axes when its low-rank part is zero.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Vector<T>? _mean;
-    [Buffer]
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private Matrix<T>? _components;
     // Whether the score is the distance to the axes, as in version 1
     private bool _scoresDistanceToAxes;
@@ -96,14 +96,17 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
             throw new System.IO.InvalidDataException("RobustPCADetector: the saved mean and axes do not agree.");
         }
 
-        // Without axes the score is the distance to the mean, which one axis of zeros gives as well
+        // Not used by that score, but a fitted detector has them
         _axes = _components is { Rows: > 0 } components ? components : new Matrix<T>(1, d);
         _singularValues = new Vector<T>(_axes.Rows);
         _center = mean;
-        (_mean, _components) = (null, null);
         _scoresDistanceToAxes = true;
         AllowForRounding();
     }
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("RobustPCADetector._scoresDistanceToAxes", () => _scoresDistanceToAxes = false);
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) => savedVersion == 0
@@ -205,6 +208,7 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
         _nFeatures = d;
         _nRows = n;
         _scoresDistanceToAxes = false;
+        (_mean, _components) = (null, null);
         var center = new double[d];
         for (int j = 0; _centered && j < d; j++) center[j] = ColumnMean(values, j);
         _center = RowDistances.ToVector<T>(center);
@@ -296,10 +300,25 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
                 nameof(X));
         }
 
+        if (_scoresDistanceToAxes && _mean is { } mean) return ScoreVersion1(X, mean);
         if (_center is not { } center) throw new InvalidOperationException("Model not properly fitted.");
         var values = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         Subtract(values, AnomalyTensorOps.ToDoubles(center.AsTensor()));
         return Score(values, X.Rows);
+    }
+
+    // The distance to the axes, in the precision of the file, because a distance that is only rounding counts too
+    private Vector<T> ScoreVersion1(Matrix<T> X, Vector<T> mean)
+    {
+        var residual = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
+        if (_components is { Rows: > 0 } components)
+        {
+            var axes = AnomalyTensorOps.ToTensor(components);
+            var along = Engine.TensorMatMul(residual, Engine.TensorTranspose(axes));
+            residual = Engine.TensorSubtract(residual, Engine.TensorMatMul(along, axes));
+        }
+
+        return Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(residual), new[] { 1 }, false)).ToVector();
     }
 
     private Vector<T> Score(double[] rows, int n)
@@ -311,14 +330,6 @@ public partial class RobustPCADetector<T> : AnomalyDetectorBase<T>, ITrainingNot
 
         int d = _nFeatures;
         var axes = AnomalyTensorOps.ToTensor(fittedAxes).Cast<double>();
-        if (_scoresDistanceToAxes)
-        {
-            var centered = AnomalyTensorOps.FromDoubles<double>(rows, n, d);
-            var along = Engine.TensorMatMul(Engine.TensorMatMul(centered, Engine.TensorTranspose(axes)), axes);
-            var squares = Engine.ReduceSum(Engine.TensorSquare(Engine.TensorSubtract(centered, along)), new[] { 1 }, false);
-            return RowDistances.ToVector<T>(Engine.TensorSqrt(squares).ToArray());
-        }
-
         // Q = V' diag(s) V
         var curvature = Engine.TensorMatMul(Engine.TensorTranspose(axes),
             AnomalyTensorOps.MultiplyColumn(axes, fittedValues.AsTensor().Cast<double>())).ToArray();
