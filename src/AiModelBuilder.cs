@@ -481,6 +481,9 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
         // these clauses without realising the intent (the
         // IParameterizable check follows the wrapped chain; the other
         // two follow the original user choice).
+        // A generator of rows fits itself (see FitRowGenerator); steps on its networks alone teach it nothing usable.
+        if (_model is ISyntheticTabularGenerator<T>) return true;
+
         bool modelLacksParameterizableInit = !CanInitializeParameters(model);
         bool isClusteringBase = _model is Clustering.Base.ClusteringBase<T>;
         bool isLoraWrappedNeuralNetwork =

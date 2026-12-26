@@ -150,7 +150,7 @@ public class AugmentationOperation<T> : IRowOperation<T>
         int newSamples = augmentedMatrix.Rows;
 
         // Convert back to tensor shape
-        int[] newXShape = (int[])X._shape;
+        int[] newXShape = X.Shape.ToArray();
         newXShape[0] = newSamples;
         var augmentedX = new Tensor<T>(newXShape);
 
@@ -171,7 +171,7 @@ public class AugmentationOperation<T> : IRowOperation<T>
         var augmentedVectorY = GenerateAugmentedLabels(matrixX, vectorY, augmentedMatrix);
 
         // Convert vector back to tensor
-        int[] newYShape = (int[])y._shape;
+        int[] newYShape = y.Shape.ToArray();
         newYShape[0] = newSamples;
         // Each sample's label goes to its first label element; any other label elements are zero
         var labelColumn = engine.Reshape(Tensor<T>.FromVector(augmentedVectorY), new[] { newSamples, 1 });

@@ -154,7 +154,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new CTAB-GAN+ generator with the specified architecture.
@@ -436,6 +436,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int batch = 0; batch < numBatches; batch++)
             {
                 for (int dStep = 0; dStep < _options.DiscriminatorSteps; dStep++)
@@ -445,6 +446,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
                 TrainNativeBatch(transformedData, numPacks, critic: false);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -488,6 +490,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
                 for (int batch = 0; batch < numBatches; batch++)
                 {
@@ -495,6 +498,7 @@ public partial class CTABGANPlusGenerator<T> : NeuralSyntheticTabularGeneratorBa
                         TrainNativeBatch(transformedData, numPacks, critic: true);
                     TrainNativeBatch(transformedData, numPacks, critic: false);
                 }
+                EndFitEpoch();
             }
         }, ct).ConfigureAwait(false);
 

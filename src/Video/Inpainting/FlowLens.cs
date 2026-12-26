@@ -116,7 +116,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
         // inference (Training_ShouldReduceLoss saw loss go 0.19 -> 0.34 even though the model was
         // learning identically to STTN).
         var preprocessed = NormalizeVisibleFrames(frames, masks);
-        var combined = ConcatFramesAndMasks(preprocessed, masks);
+        var combined = ConcatFramesAndMasks(preprocessed, masks, blankHoles: true);
         var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Engine.Tanh(Forward(combined)), frames);
         return PostprocessOutput(output);
     }
@@ -167,7 +167,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
     }
 
     private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
-        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask))), frames);
+        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask, blankHoles: true))), frames);
 
     // configs/KITTI360EX-I_FlowLens.json ("lr": 0.25e-4, milestones [400e3]), model/flowlens.py (nf = 32) and core/trainer.py,
     // where the discriminator steps first. The release's flow loss is left out: this network estimates no flow.
@@ -224,40 +224,6 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
             },
             ModelDataProvider = () => SerializeForMetadata()
         };
-    }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
-
-    // Joins the frames, blank where the mask is 1, and the mask.
-    private Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
-    {
-        if (frames.Rank != 4)
-            throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
-        if (masks.Rank != 4)
-            throw new ArgumentException($"Masks must be rank 4 [N, 1, H, W], got rank {masks.Rank}.", nameof(masks));
-        int n = frames.Shape[0];
-        int c = frames.Shape[1];
-        int h = frames.Shape[2];
-        int w = frames.Shape[3];
-        if (masks.Shape[0] != n || masks.Shape[2] != h || masks.Shape[3] != w)
-            throw new ArgumentException($"Masks spatial dimensions must match frames. Frames: [{n},{c},{h},{w}], Masks: [{masks.Shape[0]},{masks.Shape[1]},{masks.Shape[2]},{masks.Shape[3]}].", nameof(masks));
-        frames = BlankHoles(frames, masks);
-        var combined = new Tensor<T>([n, c + 1, h, w]);
-        int frameSize = c * h * w;
-        int maskSize = h * w;
-        int combinedSize = (c + 1) * h * w;
-        for (int f = 0; f < n; f++)
-        {
-            for (int i = 0; i < frameSize; i++)
-                combined.Data.Span[f * combinedSize + i] = frames.Data.Span[f * frameSize + i];
-            for (int i = 0; i < maskSize; i++)
-                combined.Data.Span[f * combinedSize + frameSize + i] = masks.Data.Span[f * maskSize + i];
-        }
-        return combined;
     }
 
     private void ThrowIfDisposed()

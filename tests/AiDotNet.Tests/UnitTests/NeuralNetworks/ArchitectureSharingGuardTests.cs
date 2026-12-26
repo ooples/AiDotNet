@@ -142,7 +142,7 @@ public class ArchitectureSharingGuardTests
         // NeuralNetworkBase nevertheless consumed it, so even a corrected model type could not retry.
         Assert.Throws<InvalidInputTypeException>(() => new VGGNetwork<double>(
             architecture,
-            VGGConfiguration.CreateVGG16BN(numClasses: 2)));
+            options: AiDotNet.NeuralNetworks.Options.VGGOptions.CreateVGG16BN(numClasses: 2)));
 
         var correctedRetry = new NeuralNetwork<double>(architecture);
         Assert.NotNull(correctedRetry);
@@ -201,14 +201,16 @@ public class ArchitectureSharingGuardTests
             inputDepth: 3,
             outputSize: 2,
             layers: incompatibleLayers);
-        var configuration = new VGGConfiguration(
-            VGGVariant.VGG16_BN,
-            numClasses: 2,
-            inputHeight: 32,
-            inputWidth: 32,
-            inputChannels: 3);
+        var options = new AiDotNet.NeuralNetworks.Options.VGGOptions
+        {
+            Variant = VGGVariant.VGG16_BN,
+            NumClasses = 2,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3
+        };
 
-        Assert.Throws<ArgumentException>(() => new VGGNetwork<double>(architecture, configuration));
+        Assert.Throws<ArgumentException>(() => new VGGNetwork<double>(architecture, options: options));
 
         // The architecture itself is the resource under test. A fresh owner must be able to claim it
         // immediately, without waiting for the failed VGG instance to become eligible for collection.

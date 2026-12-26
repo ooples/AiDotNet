@@ -755,18 +755,10 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     internal Tensor<T> ApplyReLU(Tensor<T> input) => Engine.ReLU(input);
 
     private Tensor<T> AddBatchDimension(Tensor<T> tensor)
-    {
-        var result = new Tensor<T>([1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2]]);
-        tensor.Data.Span.CopyTo(result.Data.Span);
-        return result;
-    }
+        => Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2]]);
 
     private Tensor<T> RemoveBatchDimension(Tensor<T> tensor)
-    {
-        var result = new Tensor<T>([tensor.Shape[1], tensor.Shape[2], tensor.Shape[3]]);
-        tensor.Data.Span.Slice(0, result.Data.Length).CopyTo(result.Data.Span);
-        return result;
-    }
+        => Engine.Reshape(tensor, [tensor.Shape[1], tensor.Shape[2], tensor.Shape[3]]);
 
     #endregion
 
