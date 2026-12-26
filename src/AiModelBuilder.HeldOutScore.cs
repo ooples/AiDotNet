@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
 using AiDotNet.Optimizers;
@@ -24,9 +25,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         OptimizationAlgorithmOptions<T, TInput, TOutput>? options, bool hasHeldOutData)
     {
         if (ChosenFitnessCalculator(options) is not { } calculator) return null;
-        if (hasHeldOutData && HeldOutRows.Supported) return calculator;
+        var wanted = (calculator as IPreferredDataSetFitnessCalculator<T, TInput, TOutput>)?.PreferredDataSetType ?? DataSetType.Validation;
+        if (hasHeldOutData && HeldOutRows.Supported && wanted == DataSetType.Validation) return calculator;
         ReportUnusedFitnessCalculator(
-            hasHeldOutData
+            wanted != DataSetType.Validation
+                ? $"it scores the {wanted.ToString().ToLowerInvariant()} data, and this training compares its epochs on the validation data only"
+            : hasHeldOutData
                 ? $"it cannot score outputs of type {typeof(TOutput).Name} from several batches together"
                 : "there was no validation data to score",
             options);

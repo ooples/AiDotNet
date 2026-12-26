@@ -49,3 +49,31 @@ public static partial class CompiledTapeTrainingStep<T>
             + "the eager tape, which computes it from each batch (compute it with engine ops, or declare it through "
             + "CompiledStepHostValue or CompiledStepRandom, to keep the compiled step)";
 }
+
+/// <summary>
+/// What a training trace advances before its plan is refused: per-step draws and running buffers. The eager step that then
+/// trains the same batch takes the same draws and counts the batch once.
+/// </summary>
+internal sealed class RefusedTraceUndo<T> : IDisposable
+{
+    private readonly (Tensor<T> Live, Tensor<T> Saved)[] _state;
+    private readonly CompiledStepRandom<T>.CaptureScope _draws;
+
+    internal RefusedTraceUndo(IReadOnlyList<Interfaces.ITrainableLayer<T>> layers, Func<IReadOnlyList<Tensor<T>>>? requestState,
+        Tensor<T>[] trained)
+    {
+        _state = FusedTrainingSession<T>.Capture(FusedTrainingSession<T>.LiveStepState(layers, requestState, trained));
+        _draws = CompiledStepRandom<T>.CaptureDraws();
+    }
+
+    /// <summary>Puts the running buffers back, and returns the draws for the eager step to replay.</summary>
+    internal CompiledStepRandom<T>.CaptureScope Undo()
+    {
+        if (_state.Length > 0) FusedTrainingSession<T>.RestoreTrainedTensors(_state);
+        // The draws are copied out of any arena that the caller closes before the eager step.
+        using var noArena = Tensors.Helpers.TensorArena.Suspend();
+        return _draws.Detached();
+    }
+
+    public void Dispose() => _draws.Dispose();
+}

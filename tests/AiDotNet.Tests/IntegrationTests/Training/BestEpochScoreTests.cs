@@ -240,6 +240,32 @@ public sealed class BestEpochScoreTests
     }
 
 
+    /// <summary>The loss of a step that a line search only tried was averaged into the epoch's training loss.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task ALineSearch_ReportsTheLossOfTheBatchAndNotOfItsTrials()
+    {
+        await Task.Yield();
+        var (x, _) = Labelled(indices: true, noise: 0.5);
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int r = 0; r < Rows; r++) y[r, 0] = 0.5f * x[r, 0] - 0.3f * x[r, 1] + 0.1f;
+        var loss = new MeanSquaredErrorLoss<float>();
+        using var network = Linear(1, NeuralNetworkTaskType.Regression, loss);
+        network.Predict(x);
+        float before = network.EvaluateHeldOutLoss(x, y, loss);
+        var optimizer = new AiDotNet.Optimizers.BFGSOptimizer<float, Tensor<float>, Tensor<float>>(network,
+            new BFGSOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                MaxIterations = 1,
+                FitnessCalculator = new RSquaredFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
+            });
+        var reported = new List<float>();
+        optimizer.SetEpochProgressCallback((_, value) => { reported.Add(value); return true; });
+
+        optimizer.Optimize(Splits(x, y));
+
+        Assert.Equal(before, Assert.Single(reported), 5);
+    }
+
     /// <summary>One linear layer that gives a score per class.</summary>
     private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
         => new(

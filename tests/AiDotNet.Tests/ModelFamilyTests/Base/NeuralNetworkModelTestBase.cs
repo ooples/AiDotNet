@@ -3215,48 +3215,43 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
         }
 
-        var uncompiled = Train(compile: false);
-        var repeated = Train(compile: false);
-        var compiled = Train(compile: true);
+        // Only the first run is kept whole. The others are compared step by step while they train, so the test holds five
+        // copies of the weights and not twelve.
+        var uncompiled = Train(compile: false, null);
+        Train(compile: false, uncompiled);
+        Train(compile: true, uncompiled);
 
-        bool isDouble = typeof(T) == typeof(double);
-        double lossTolerance = isDouble ? 1e-4 : 1e-3;
-        double updateTolerance = isDouble ? 1e-4 : 1e-2;
-        Assert.Equal(uncompiled.Start.Length, repeated.Start.Length);
-        Assert.Equal(uncompiled.Start.Length, compiled.Start.Length);
-        for (int p = 0; p < uncompiled.Start.Length; p++)
-            Assert.True(uncompiled.Start[p] == repeated.Start[p] && uncompiled.Start[p] == compiled.Start[p],
-                $"Parameter {p} starts at {uncompiled.Start[p]:R}, {repeated.Start[p]:R} and {compiled.Start[p]:R} in three "
-                + "builds of the network. Without the same starting weights there is nothing to compare.");
-
-        for (int i = 0; i < steps; i++)
+        void AssertSameStart(CompiledTrainingRun expected, T[] start)
         {
-            double scale = Math.Max(1e-6, Math.Abs(uncompiled.Losses[i]));
-            Assert.True(Math.Abs(uncompiled.Losses[i] - repeated.Losses[i]) <= lossTolerance * scale,
-                $"Step {i + 1}: the loss is {uncompiled.Losses[i]:G6} and {repeated.Losses[i]:G6} in two uncompiled runs from the "
-                + "same weights and seed. Without a repeatable run there is nothing to compare the compiled one with.");
-            Assert.True(Math.Abs(uncompiled.Losses[i] - compiled.Losses[i]) <= lossTolerance * scale,
-                $"Step {i + 1}: the loss is {uncompiled.Losses[i]:G6} uncompiled and {compiled.Losses[i]:G6} compiled. The compiled "
-                + "step keeps something of the first batch (statistics, lags, noise or a cache built from its values). "
-                + $"Compiled route: {compiled.Route}.");
-            AssertSameUpdate(i, uncompiled, repeated, "two uncompiled runs");
-            AssertSameUpdate(i, uncompiled, compiled, "the uncompiled and the compiled run");
+            Assert.Equal(expected.Start.Length, start.Length);
+            for (int p = 0; p < start.Length; p++)
+                if (ConvertToDouble(expected.Start[p]) != ConvertToDouble(start[p]))
+                    Assert.Fail($"Parameter {p} starts at {expected.Start[p]:R} and {start[p]:R} in two builds of the network. "
+                        + "Without the same starting weights there is nothing to compare.");
         }
 
-        void AssertSameUpdate(int step, CompiledTrainingRun expected, CompiledTrainingRun actual, string runs)
+        void AssertSameLoss(int step, double expected, double actual, bool compile, string route)
         {
-            double[] expectedFrom = step == 0 ? expected.Start : expected.Parameters[step - 1];
-            double[] actualFrom = step == 0 ? actual.Start : actual.Parameters[step - 1];
-            double[] expectedTo = expected.Parameters[step];
-            double[] actualTo = actual.Parameters[step];
+            double tolerance = (typeof(T) == typeof(double) ? 1e-4 : 1e-3) * Math.Max(1e-6, Math.Abs(expected));
+            Assert.True(Math.Abs(expected - actual) <= tolerance, compile
+                ? $"Step {step + 1}: the loss is {expected:G6} uncompiled and {actual:G6} compiled. The compiled step keeps something "
+                    + $"of the first batch (statistics, lags, noise or a cache built from its values). Compiled route: {route}."
+                : $"Step {step + 1}: the loss is {expected:G6} and {actual:G6} in two uncompiled runs from the same weights and seed. "
+                    + "Without a repeatable run there is nothing to compare the compiled one with.");
+        }
+
+        void AssertSameUpdate(int step, CompiledTrainingRun expected, T[] actualFrom, T[] actualTo, string runs, string route)
+        {
+            T[] expectedFrom = step == 0 ? expected.Start : expected.Parameters[step - 1];
+            T[] expectedTo = expected.Parameters[step];
             Assert.Equal(expectedTo.Length, actualTo.Length);
             double updateScale = 0, worst = 0;
             int worstIndex = -1;
             for (int p = 0; p < expectedTo.Length; p++)
             {
-                double update = expectedTo[p] - expectedFrom[p];
+                double update = ConvertToDouble(expectedTo[p]) - ConvertToDouble(expectedFrom[p]);
                 updateScale = Math.Max(updateScale, Math.Abs(update));
-                double difference = Math.Abs(actualTo[p] - actualFrom[p] - update);
+                double difference = Math.Abs(ConvertToDouble(actualTo[p]) - ConvertToDouble(actualFrom[p]) - update);
                 if (double.IsNaN(difference) || difference > worst)
                 {
                     worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
@@ -3264,12 +3259,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 }
             }
 
-            Assert.True(worst <= updateTolerance * updateScale,
+            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
                 $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
-                + $"(largest update {updateScale:G6}). Compiled route: {actual.Route}.");
+                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
         }
 
-        CompiledTrainingRun Train(bool compile)
+        CompiledTrainingRun Train(bool compile, CompiledTrainingRun? expected)
         {
             AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate();
             using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
@@ -3288,31 +3283,34 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         UseAdaptiveLearningRate = false,
                         EnableGradientClipping = false,
                     }));
-            var start = ParameterValues(network);
+            var start = network.GetParameters().ToArray();
+            if (expected is not null) AssertSameStart(expected, start);
             var losses = new double[steps];
-            var parameters = new double[steps][];
+            var parameters = new T[expected is null ? steps : 0][];
+            var from = start;
             for (int i = 0; i < steps; i++)
             {
                 TrainOn(network, inputs[i], targets[i]);
                 losses[i] = ConvertToDouble(network.GetLastLoss());
-                parameters[i] = ParameterValues(network);
+                var to = network.GetParameters().ToArray();
+                if (expected is null)
+                {
+                    parameters[i] = to;
+                    continue;
+                }
+
+                string route = network is NeuralNetworkBase<T> trained
+                    ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
+                AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
+                AssertSameUpdate(i, expected, from, to, compile ? "the uncompiled and the compiled run" : "two uncompiled runs", route);
+                from = to;
             }
 
-            string route = network is NeuralNetworkBase<T> trained
-                ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
-            return new CompiledTrainingRun(start, losses, parameters, route);
-        }
-
-        static double[] ParameterValues(INeuralNetworkModel<T> network)
-        {
-            var values = network.GetParameters();
-            var result = new double[values.Length];
-            for (int p = 0; p < values.Length; p++) result[p] = ConvertToDouble(values[p]);
-            return result;
+            return new CompiledTrainingRun(start, losses, parameters);
         }
     }
 
-    private sealed record CompiledTrainingRun(double[] Start, double[] Losses, double[][] Parameters, string Route);
+    private sealed record CompiledTrainingRun(T[] Start, double[] Losses, T[][] Parameters);
 
     // =====================================================
     // MATHEMATICAL INVARIANT: Training Should Not Degrade Performance

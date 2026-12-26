@@ -42,20 +42,35 @@ public class CompiledStepHostReadTests
 
     private sealed class Network : FeedForwardNeuralNetwork<double>
     {
-        internal Network(bool readsOnHost) : base(
+        internal Network(bool readsOnHost, bool drawsAndCounts = false, bool fused = true) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
             {
                 RandomSeed = 42
             },
-            FixedSgd(), new MeanSquaredErrorLoss<double>())
+            fused ? FixedSgd() : Muon(), new MeanSquaredErrorLoss<double>())
         {
+            if (drawsAndCounts)
+            {
+                Layers.Insert(1, new BatchNormalizationLayer<double>());
+                Layers.Insert(2, new DropoutLayer<double>(0.4));
+            }
+
             if (readsOnHost) Layers.Add(new HostMeanCenteringLayer());
         }
     }
 
     private static StochasticGradientDescentOptimizer<double, Tensor<double>, Tensor<double>> FixedSgd()
         => new(null, new StochasticGradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = 0.01,
+            UseAdaptiveLearningRate = false,
+            EnableGradientClipping = false,
+        });
+
+    // No fused kernel, so its compiled step computes the gradients only.
+    private static MuonOptimizer<double, Tensor<double>, Tensor<double>> Muon()
+        => new(null, new MuonOptimizerOptions<double, Tensor<double>, Tensor<double>>
         {
             InitialLearningRate = 0.01,
             UseAdaptiveLearningRate = false,
@@ -71,9 +86,9 @@ public class CompiledStepHostReadTests
         return new Tensor<double>(new[] { 4, width }, new Vector<double>(values));
     }
 
-    private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss);
+    private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss, double[] Statistics);
 
-    private static Run Train(bool readsOnHost, bool compile)
+    private static Run Train(bool readsOnHost, bool compile, bool drawsAndCounts = false, bool fused = true)
     {
         var original = TensorCodecOptions.Current;
         try
@@ -81,7 +96,7 @@ public class CompiledStepHostReadTests
             TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
             CompiledTapeTrainingStep<double>.Invalidate();
             CompiledTapeTrainingStep<double>.ResetFusedStepCount();
-            using var network = new Network(readsOnHost);
+            using var network = new Network(readsOnHost, drawsAndCounts, fused);
             network.Predict(Batch(0, 6));
             var start = network.GetParameters().ToArray();
             var losses = new double[Steps];
@@ -94,7 +109,7 @@ public class CompiledStepHostReadTests
             }
 
             string miss = network.FusedSession.LastMissReason ?? network.LastFusedGateMissReason ?? "none recorded";
-            return new Run(start, losses, parameters, CompiledTapeTrainingStep<double>.GetFusedStepCount(), miss);
+            return new Run(start, losses, parameters, CompiledTapeTrainingStep<double>.GetFusedStepCount(), miss, Statistics(network));
         }
         finally
         {
@@ -102,6 +117,9 @@ public class CompiledStepHostReadTests
             CompiledTapeTrainingStep<double>.Invalidate();
         }
     }
+
+    private static double[] Statistics(Network network) => network.Layers.OfType<BatchNormalizationLayer<double>>()
+        .SelectMany(layer => layer.GetRegisteredBuffers()).SelectMany(buffer => buffer.Item2.ToArray()).ToArray();
 
     private static void RequireSameTraining(Run eager, Run compiled)
     {
@@ -138,6 +156,56 @@ public class CompiledStepHostReadTests
         // The step did not switch itself off silently: the compiled path says why it trained eagerly.
         Assert.Equal(0, compiled.FusedSteps);
         Assert.Contains("on the host while the compiled plan was traced", compiled.Miss);
+    }
+
+    /// <summary>
+    /// A refused trace has drawn a dropout mask and updated the running statistics. The eager step that then trains the
+    /// batch took the next mask and counted the batch a second time.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async System.Threading.Tasks.Task ARefusedTrace_LeavesItsDrawsAndStatisticsToTheEagerStep(bool fused)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var eager = Train(readsOnHost: true, compile: false, drawsAndCounts: true, fused);
+        var compiled = Train(readsOnHost: true, compile: true, drawsAndCounts: true, fused);
+
+        Assert.Contains("on the host while the compiled plan was traced", compiled.Miss);
+        RequireSameTraining(eager, compiled);
+        Assert.NotEmpty(eager.Statistics);
+        for (int i = 0; i < eager.Statistics.Length; i++) Assert.Equal(eager.Statistics[i], compiled.Statistics[i], 9);
+    }
+
+    /// <summary>The same for the plain compiled SGD step.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ARefusedTraceOfThePlainStep_LeavesItsDrawsAndStatisticsToTheEagerStep()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                network.Predict(Batch(0, 6));
+                network.SetTrainingMode(true);
+                var layers = network.Layers.OfType<ITrainableLayer<double>>().ToList();
+                var loss = new MeanSquaredErrorLoss<double>();
+                for (int step = 0; step < Steps; step++)
+                    CompiledTapeTrainingStep<double>.Step(layers, Batch(step, 6), Batch(step + 7, 2), 0.01,
+                        x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
+                return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
+            }).ToArray();
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
     }
 
     [Fact(Timeout = 120000)]

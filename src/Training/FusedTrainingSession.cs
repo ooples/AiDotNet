@@ -1289,7 +1289,7 @@ internal sealed class FusedTrainingSession<T>
     private static Tensor<T>[] LiveStepState(FusedTrainingStepRequest<T> request, Tensor<T>[] trained)
         => LiveStepState(request.Layers, request.StepState, trained);
 
-    private static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
+    internal static Tensor<T>[] LiveStepState(IReadOnlyList<ITrainableLayer<T>> layers,
         Func<IReadOnlyList<Tensor<T>>>? requestState, Tensor<T>[] trained)
     {
         var seen = new HashSet<Tensor<T>>(trained, TensorReferenceComparer<Tensor<T>>.Instance);
@@ -1322,7 +1322,7 @@ internal sealed class FusedTrainingSession<T>
         return new StepSnapshot { Weights = Capture(trained), State = Capture(LiveStepState(request, trained)) };
     }
 
-    private static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
+    internal static (Tensor<T> Live, Tensor<T> Saved)[] Capture(Tensor<T>[] live)
     {
         var saved = TensorCheckpoint<T>.Capture(live);
         return live.Select((tensor, i) => (tensor, saved[i])).ToArray();
@@ -1380,7 +1380,7 @@ internal sealed class FusedTrainingSession<T>
         return () => TapeTrainingStepper<T>.EagerStep(redo);
     }
 
-    private static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
+    internal static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)
         => TensorCheckpoint<T>.Restore(snapshot.Select(p => p.Live).ToArray(), snapshot.Select(p => p.Saved).ToArray());
 
     // The tensors the request trains, by the walk the plan's own collection and the eager step use

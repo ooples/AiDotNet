@@ -216,6 +216,8 @@ exit $LASTEXITCODE
     Assert-Case 'a gap on a list this change introduces is not a lost point' 0 { & $newList; [void] (Invoke-Script @('-Write')) }
     Assert-Case 'the record has to name a gap on a new list' 1 { & $newList } 'differs from what this run shows'
     Assert-Lost 'a new list does not hide an entry on an old one' 'lists' { & $newList; Write-File 'repo/src/DefectBaselines.cs' "`"N.A.Foo<T>::Rate`",`n" }
+    Assert-Case 'a new list without an entry for the model changes nothing' 0 { Write-File 'repo/tests/NewBaseline.txt' "1`tDefaults|N.A.Elsewhere|Options.Rate=1`n"; Invoke-TestGit add -A }
+    Assert-Lost 'a new list does not hide an old one with the same file name' 'lists' { Write-File 'repo/tests/DefectBaselines.cs' "`"N.A.Elsewhere`",`n"; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Foo<T>`",`n"; Invoke-TestGit add -A }
     Assert-Lost 'a list entry for the options class is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.FooOptions::Rate`",`n" }
     Assert-Lost 'a list entry for an inherited option is a fault' 'lists' { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>.Rate`",`n" }
     Assert-Case 'an entry for the base class as a whole is not about this model' 0 { Write-File 'repo/src/DefectBaselines.cs' "`"N.A.BaseOptions<T>`",`n" }

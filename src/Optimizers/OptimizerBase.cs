@@ -2758,14 +2758,15 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     // The losses of the training batches since the last report, collected only while an observer is attached. A loss that
     // is still on the device stays there until the epoch is reported.
-    private T? _batchLossSum;
+    private double _batchLossSum;
     private Tensor<T>? _deferredBatchLossSum;
     private int _batchLosses;
+    private protected bool _triesStep;
     private ModelEvaluationData<T, TInput, TOutput>? _observedEvaluation;
 
     private void ForgetObservedEpoch()
     {
-        _batchLossSum = default;
+        _batchLossSum = 0;
         _batchLosses = 0;
         _deferredBatchLossSum?.Dispose();
         _deferredBatchLossSum = null;
@@ -2776,7 +2777,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
     /// <summary>How many losses the model has recorded, or -1 when nobody observes them or it records none.</summary>
     private protected long RecordedLosses(IFullModel<T, TInput, TOutput>? model)
-        => _epochProgressCallback is not null && model is NeuralNetworks.NeuralNetworkBase<T> network
+        => _epochProgressCallback is not null && !_triesStep && model is NeuralNetworks.NeuralNetworkBase<T> network
             ? network.RecordedLosses
             : -1;
 
@@ -2793,7 +2794,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         if (deferred is not null)
             _deferredBatchLossSum = AiModelBuilder<T, TInput, TOutput>.AddDeferredLoss(_deferredBatchLossSum, deferred);
         else
-            _batchLossSum = _batchLossSum is { } sum ? NumOps.Add(sum, loss) : loss;
+            _batchLossSum += NumOps.ToDouble(loss);
         _batchLosses++;
     }
 
@@ -2806,7 +2807,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     {
         bool scoreIsLoss = _scoresLoss || _scoreIsNegated;
         T scored = LossOrScore(score);
-        T sum = _batchLossSum is { } batches ? batches : NumOps.Zero;
+        double sum = _batchLossSum;
         int count = _batchLosses;
         var deferred = _deferredBatchLossSum;
         var evaluation = _observedEvaluation;
@@ -2818,8 +2819,8 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
 
         if (count > 0)
         {
-            sum = AiModelBuilder<T, TInput, TOutput>.SettleDeferredLoss(sum, ref deferred);
-            return NumOps.Divide(sum, NumOps.FromDouble(count));
+            sum += NumOps.ToDouble(AiModelBuilder<T, TInput, TOutput>.SettleDeferredLoss(NumOps.Zero, ref deferred));
+            return NumOps.FromDouble(sum / count);
         }
 
         if (scoreIsLoss || !FitnessCalculator.IsHigherScoreBetter) return scored;

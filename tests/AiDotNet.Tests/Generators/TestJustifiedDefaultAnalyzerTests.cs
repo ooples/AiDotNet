@@ -51,6 +51,10 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("private FooOptions _o = new(); // unit test budget", "_o")]
     [InlineData("private FooOptions? _o = new() { Budget = 5 }; // unit test budget", "_o")]
     [InlineData("public void Fit()\n{\n    // unit test budget\n    FooOptions o = new() { Budget = 5 };\n}", "Fit")]
+    [InlineData("// Off, so that the unit tests stay fast.\npublic bool TestTimeAugmentation { get; set; } = false;", "TestTimeAugmentation")]
+    [InlineData("// The MoreData test diverges with Adam.\nprotected OptimizerKind Kind => OptimizerKind.Sgd;", "Kind")]
+    [InlineData("// Halved so that MoreData_ShouldNotDegrade passes.\nprotected double Rate => -0.0005;", "Rate")]
+    [InlineData("// MoreData_ShouldNotDegrade diverges with the paper's options.\npublic Model()\n{\n    _o = new FooOptions { Rate = 1e-5 };\n}\nprivate object _o;", "ctor")]
     public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
     {
         var diagnostic = Assert.Single(await RunAsync(members));
@@ -63,7 +67,7 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("// Kingma and Ba 2015, algorithm 1.\npublic double Beta1 { get; set; } = 0.9;")]
     [InlineData("public void Reset()\n{\n    // Without this, Predict_ShouldBeDeterministic found stale state.\n    _state = null;\n}\nprivate object? _state;")]
     [InlineData("// Clone_ShouldProduceIdenticalOutput caught the shared array.\npublic int[] Copy(int[] a) => (int[])a.Clone();")]
-    [InlineData("/// <summary>The shape for the generated tests.</summary>\npublic string TestInputShape { get; set; } = \"\";")]
+    [InlineData("private class LayerPropertyAttribute\n{\n/// <summary>The shape for the generated tests.</summary>\npublic string TestInputShape { get; set; } = \"\";\n}")]
     [InlineData("/// <summary>256 made the training probes slow.</summary>\n[PaperDefault(64, Source = \"Section 3\")]\npublic int Width { get; set; } = 64;")]
     [InlineData("/// <summary>Lower it for a fast smoke test.</summary>\npublic int Depth { get; set; } = 6;")]
     [InlineData("// Three times the usual 10-second limit.\npublic const double MaxDuration = 30.0;")]

@@ -204,14 +204,19 @@ internal static class ChangedSettingsGate
                 "the compiled step ends {0:E2} away from the uncompiled one, {1:E2} of the whole update", gap, gap / update);
     }
 
-    /// <summary>The Euclidean distance between two sets of weights, or infinity when they cannot be compared.</summary>
+    /// <summary>
+    /// The Euclidean distance between two sets of weights. Weights that cannot be compared throw, so that the setting fails:
+    /// an infinite distance would read as "the change has an effect".
+    /// </summary>
     private static double Distance(List<double[]> first, List<double[]> second)
     {
-        if (first.Count != second.Count) return double.PositiveInfinity;
+        if (first.Count != second.Count)
+            throw new InvalidOperationException($"the weights are in {first.Count} parts in one run and in {second.Count} in the other");
         double sum = 0;
         for (int chunk = 0; chunk < first.Count; chunk++)
         {
-            if (first[chunk].Length != second[chunk].Length) return double.PositiveInfinity;
+            if (first[chunk].Length != second[chunk].Length)
+                throw new InvalidOperationException($"part {chunk} has {first[chunk].Length} weights in one run and {second[chunk].Length} in the other");
             for (int i = 0; i < first[chunk].Length; i++)
             {
                 double gap = first[chunk][i] - second[chunk][i];
@@ -219,6 +224,7 @@ internal static class ChangedSettingsGate
             }
         }
 
-        return double.IsNaN(sum) ? double.PositiveInfinity : Math.Sqrt(sum);
+        if (double.IsNaN(sum) || double.IsInfinity(sum)) throw new InvalidOperationException("the weights are not finite after training");
+        return Math.Sqrt(sum);
     }
 }

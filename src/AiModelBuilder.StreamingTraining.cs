@@ -1953,18 +1953,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     && TryStackTensorBatch(processedOutputs.Cast<Tensor<T>>().ToArray(), out var stackedY)
                     && stackedX is TInput batchX && stackedY is TOutput batchY)
                 {
-                    batchLoss = SampleLoss(model, lossFunction, batchX, batchY);
-                    scored?.Predict(model, batchX, batchY, oneSample: false);
+                    batchLoss = SampleLoss(model, lossFunction, batchX, batchY,
+                        scored is null ? null : predictions => scored.Add(batchX, batchY, predictions));
                 }
                 else
                 {
                     // Mean of the per-sample losses (each sample is scored in order).
                     var sampleLosses = processedInputs
-                        .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i]))
+                        .Select((input, i) => SampleLoss(model, lossFunction, input, processedOutputs[i],
+                            scored is null ? null : prediction => scored.Add(input, processedOutputs[i], prediction, oneSample: true)))
                         .ToArray();
                     batchLoss = AiDotNetEngine.Current.TensorMean(Vector<T>.FromArray(sampleLosses).AsTensor());
-                    for (int i = 0; scored is not null && i < processedInputs.Length; i++)
-                        scored.Predict(model, processedInputs[i], processedOutputs[i], oneSample: true);
                 }
 
                 batchLosses.Add(batchLoss);
@@ -2004,12 +2003,28 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// class-index targets are shorter than the logits (the vector loss refused them), and a batch of rows
     /// read as one vector is one distribution, not a mean of per-row losses.
     /// </summary>
-    internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y)
+    /// <param name="model">The model that predicts.</param>
+    /// <param name="lossFunction">The loss it is trained on.</param>
+    /// <param name="x">The input batch.</param>
+    /// <param name="y">Its targets.</param>
+    /// <param name="onPrediction">Reads the predictions the loss is computed from, before their buffers are freed: it must
+    /// copy what it keeps.</param>
+    internal static T SampleLoss(IFullModel<T, TInput, TOutput> model, ILossFunction<T> lossFunction, TInput x, TOutput y,
+        Action<TOutput>? onPrediction = null)
     {
         // Decoded labels are not what the loss is defined on.
         if (model is NeuralNetworks.NeuralNetworkBase<T> { PredictsDecodedLabels: true } decoding
             && x is Tensor<T> labelledInput && y is Tensor<T> labels)
+        {
+            if (onPrediction is not null)
+            {
+                using var noGrad = new Tensors.Engines.Autodiff.NoGradScope<T>();
+                using var labelScope = decoding.ReleasesPredictResults ? Tensors.Engines.TensorScope.Begin() : null;
+                onPrediction(model.Predict(x));
+            }
+
             return decoding.EvaluateHeldOutLoss(labelledInput, labels, lossFunction);
+        }
 
         // Only the host scalar leaves this method. On a GPU engine Predict keeps its output on the device and the loss
         // adds more device results ([rows, vocabulary] for an LM head: 805 MB at 4096 x 49152). Without a scope they
@@ -2038,13 +2053,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // It runs inside the arena too: when the readout declines the loss it forms its output after all
         // ([rows, outputs]), and outside the arena that buffer was a fresh array every batch (4 MiB per batch at
         // 256 x 4096; 34 MB for 8 batches instead of under one batch's prediction).
-        if (model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
+        if (onPrediction is null && model is NeuralNetworks.NeuralNetworkBase<T> network && x is Tensor<T> xt && y is Tensor<T> yt
             && network.TryFusedReadoutInferenceLoss(xt, yt, lossFunction, out var fusedLoss))
             return fusedLoss;
         using var predictScope = releasing is not null ? Tensors.Engines.TensorScope.Begin() : null;
         var prediction = arena is not null
             ? (TOutput)(object)releasing!.PredictIntoCallerArena((Tensor<T>)(object)x!, arena)
             : model.Predict(x);
+        onPrediction?.Invoke(prediction);
         if (prediction is Tensor<T> predicted && y is Tensor<T> target)
         {
             if (lossKeepsNothing)

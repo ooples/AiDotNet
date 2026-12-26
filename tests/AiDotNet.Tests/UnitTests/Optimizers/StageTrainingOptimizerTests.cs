@@ -4,7 +4,10 @@ using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TextToSpeech.CodecBased;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Optimizers;
@@ -15,17 +18,19 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 /// </summary>
 public class StageTrainingOptimizerTests
 {
+    /// <param name="model">The model's name.</param>
+    /// <param name="rate">The peak rate of its recipe; null for SPEAR-TTS, whose Adafactor sets the rate itself.</param>
     [Theory(Timeout = 300000)]
-    [InlineData("Pheme")]
-    [InlineData("SoundStorm")]
-    [InlineData("SPEARTTS")]
-    [InlineData("VALLE")]
-    [InlineData("ChatTTS")]
-    [InlineData("CSM")]
-    [InlineData("Dia")]
-    [InlineData("Zonos")]
-    [InlineData("CosyVoice")]
-    public async Task ResolveTrainingOptimizer_IsTheModelsRecipe(string model)
+    [InlineData("Pheme", 5e-4)]
+    [InlineData("SoundStorm", 3e-4)]
+    [InlineData("SPEARTTS", null)]
+    [InlineData("VALLE", 5e-4)]
+    [InlineData("ChatTTS", 1e-4)]
+    [InlineData("CSM", 5e-5)]
+    [InlineData("Dia", 5e-5)]
+    [InlineData("Zonos", 5e-5)]
+    [InlineData("CosyVoice", 1e-3)]
+    public async Task ResolveTrainingOptimizer_IsTheModelsRecipe(string model, double? rate)
     {
         await Task.Yield();
         using var network = Create(model);
@@ -36,8 +41,29 @@ public class StageTrainingOptimizerTests
         Assert.NotEmpty(declared);
         // ChatTTS's authors state no optimizer; its declaration names AdamW as the library's own choice.
         Assert.Contains(kind, declared.Select(name => name == nameof(OptimizerKind.Unspecified) ? "AdamW" : name));
+        var settings = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<float, Tensor<float>, Tensor<float>>>(optimizer.GetOptions());
+        if (rate is { } expected) Assert.Equal(expected, settings.InitialLearningRate, 12);
+        else Assert.True(Assert.IsType<AdafactorOptimizerOptions<float, Tensor<float>, Tensor<float>>>(settings).UseRelativeStepSize);
         Assert.Same(optimizer, network.ResolveTrainingOptimizer());
         Assert.Same(optimizer, network.ActiveStepOptimizer);
+    }
+
+    /// <summary>A loaded model trained on with the rate it had before it was loaded.</summary>
+    [Fact(Timeout = 300000)]
+    public async Task ZonosLoadedWithAnotherRate_TrainsWithIt()
+    {
+        await Task.Yield();
+        using var saved = Create("Zonos");
+        using var loaded = Create("Zonos");
+        Assert.IsType<ZonosOptions>(saved.GetOptions()).LearningRate = 2e-5;
+        var before = loaded.ResolveTrainingOptimizer();
+
+        loaded.Deserialize(saved.Serialize());
+
+        var after = Assert.IsAssignableFrom<GradientBasedOptimizerOptions<float, Tensor<float>, Tensor<float>>>(
+            loaded.ResolveTrainingOptimizer().GetOptions());
+        Assert.NotSame(before, loaded.ResolveTrainingOptimizer());
+        Assert.Equal(2e-5, after.InitialLearningRate, 12);
     }
 
     // The small network of the model's own generated family test.
