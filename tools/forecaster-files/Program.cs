@@ -58,14 +58,23 @@ ForecastingModelBase<double> Create(string name, int seed, string[] settings, re
         property.SetValue(options, target.IsEnum ? Enum.Parse(target, text) : Convert.ChangeType(text, target));
     }
 
-    int horizon = (int)(Property("ForecastHorizon")?.GetValue(options) ?? 1);
-    var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting, inputSize: 1, outputSize: horizon);
-    object?[] given = constructor.GetParameters().Select(p =>
-        p.ParameterType == typeof(NeuralNetworkArchitecture<double>) ? architecture
-        : p.ParameterType == optionsType ? options
-        : loss is not null && p.ParameterType == typeof(ILossFunction<double>) ? loss
-        : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
-    return (ForecastingModelBase<double>)constructor.Invoke(given);
+    int Number(string key) => Property(key)?.GetValue(options) is int n && n > 0 ? n : 1;
+    int horizon = Number("ForecastHorizon"), features = Number("NumFeatures"), inputs = Number("LookbackWindow") * features;
+    int quantiles = Property("Quantiles")?.GetValue(options) is Array q ? q.Length : Number("NumQuantiles");
+    // One feature first, as the site builds them; a model that states other sizes gets its own.
+    var sizes = new[] { (1, horizon), (inputs, horizon * features), (1, horizon * quantiles), (inputs, horizon * quantiles) };
+    for (int attempt = 0; ; attempt++)
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting,
+            inputSize: sizes[attempt].Item1, outputSize: sizes[attempt].Item2);
+        object?[] given = constructor.GetParameters().Select(p =>
+            p.ParameterType == typeof(NeuralNetworkArchitecture<double>) ? architecture
+            : p.ParameterType == optionsType ? options
+            : loss is not null && p.ParameterType == typeof(ILossFunction<double>) ? loss
+            : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+        try { return (ForecastingModelBase<double>)constructor.Invoke(given); }
+        catch (TargetInvocationException problem) when (problem.InnerException is ArgumentException && attempt + 1 < sizes.Length) { }
+    }
 }
 
 // probe step1|recipe1|save1|load1 <Class> <variant> <folder or -> <seed> [Option=Value ...]
@@ -109,11 +118,12 @@ int Single()
 
     static (Tensor<double> X, Tensor<double> Y, double[] Series) Batch(ForecastingModelBase<double> network, double[] z, int[] starts)
     {
-        int l = network.SequenceLength, h = network.PredictionHorizon;
-        var x = starts.SelectMany(s => z.Skip(s).Take(l)).ToArray();
-        var y = starts.SelectMany(s => z.Skip(s + l).Take(h)).ToArray();
-        return (new Tensor<double>(new[] { starts.Length, l, 1 }, new Vector<double>(x)),
-            new Tensor<double>(new[] { starts.Length, h, 1 }, new Vector<double>(y)), z);
+        int l = network.SequenceLength, h = network.PredictionHorizon, features = network.NumFeatures;
+        // Every feature is the same wave at its own size, the first unchanged.
+        double[] Rows(int from, int count) => starts.SelectMany(s => z.Skip(s + from).Take(count))
+            .SelectMany(v => Enumerable.Range(0, features).Select(f => v * (1 + 0.1 * f))).ToArray();
+        return (new Tensor<double>(new[] { starts.Length, l, features }, new Vector<double>(Rows(0, l))),
+            new Tensor<double>(new[] { starts.Length, h, features }, new Vector<double>(Rows(l, h))), z);
     }
 
     static double[] Wave(int length)
