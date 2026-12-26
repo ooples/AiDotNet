@@ -131,13 +131,12 @@ public sealed class FinancialA2CRolloutContractTests
 
     /// <summary>
     /// The actor's recording layer makes a compiled step refuse its trace. The refused step must leave nothing behind, and the
-    /// plan is not tried again: one more forward over the whole run, and the same weights after every update. The critic's
-    /// layer reads the plan's own input rather than a value computed in the step, so only its weights are compared.
+    /// plan is not tried again: one more forward over the whole run, and the same weights after every update.
     /// </summary>
     [Fact]
     public void A_refused_compiled_step_trains_like_an_uncompiled_one_and_is_tried_once()
     {
-        (double[][] Weights, int Forwards) Run(bool compile)
+        (double[][] Weights, int Actor, int Critic) Run(bool compile)
         {
             using var fixture = new RolloutFixture(batchSize: 2, compile: compile);
             var weights = new double[4][];
@@ -148,7 +147,7 @@ public sealed class FinancialA2CRolloutContractTests
                 weights[update] = fixture.Agent.GetParameters().ToArray();
             }
 
-            return (weights, fixture.Actor.TrainingInputs.Count);
+            return (weights, fixture.Actor.TrainingInputs.Count, fixture.Critic.TrainingInputs.Count);
         }
 
         var eager = Run(compile: false);
@@ -159,7 +158,12 @@ public sealed class FinancialA2CRolloutContractTests
             for (int i = 0; i < eager.Weights[update].Length; i++) Assert.Equal(eager.Weights[update][i], refused.Weights[update][i], 12);
         }
 
-        Assert.Equal(eager.Forwards + 1, refused.Forwards);
+        Assert.Equal(eager.Actor + 1, refused.Actor);
+        // The critic's layer reads the plan's own input, not a value computed in the step. Such a read isn't refused yet, so the
+        // layer runs for the trace only and the plan replays the other updates without it. Once these reads are refused too,
+        // this fails: the critic then has one more forward than the uncompiled run, as the actor does.
+        Assert.Equal(eager.Weights.Length, eager.Critic);
+        Assert.Equal(1, refused.Critic);
     }
 
     [Fact]
