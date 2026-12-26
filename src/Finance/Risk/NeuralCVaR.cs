@@ -115,7 +115,6 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
         _options.Validate();
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
@@ -154,7 +153,6 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
         _options.Validate();
         Options = _options;
-        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
         _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);

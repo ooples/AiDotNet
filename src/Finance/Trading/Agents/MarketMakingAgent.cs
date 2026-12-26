@@ -538,7 +538,9 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         return $" The checkpoint holds {savedParameterCount} parameters but this agent has "
             + $"{currentParameterCount}, so the saved parameter layout does not match. This is a shape "
             + "mismatch rather than a pre-critic checkpoint: load it into an agent built with the same "
-            + "options (StateSize, ActionSize and HiddenLayers) as the one that saved it.";
+            + "options (StateSize, ActionSize and HiddenLayers) as the one that saved it, or train it again. This agent has "
+            + $"StateSize {_mmOptions.StateSize}, ActionSize {_mmOptions.ActionSize} and HiddenLayers "
+            + $"[{string.Join(", ", _mmOptions.HiddenLayers)}]; the default HiddenLayers were [64, 64] before they became [400, 300].";
     }
 
     #endregion

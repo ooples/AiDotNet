@@ -243,6 +243,87 @@ public sealed class TradingAgentsReferenceTests
         Assert.InRange(alpha, 1e-6, 0.9);
     }
 
+    // A file from before the logarithm was learned has no such entry, and its value is the temperature itself.
+    [Fact]
+    public void Sac_ReadsTheTemperatureOfAnOlderFile()
+    {
+        FinancialSACAgent<double> Agent()
+        {
+            var options = Shared(new TradingAgentOptions<double>());
+            options.HiddenLayers = new[] { 4 };
+            var made = new FinancialSACAgent<double>(Arch(StateSize, 2 * ActionSize), Arch(StateSize + ActionSize, 1), options);
+            made.SelectAction(State(StateSize, salt: 0), training: false);
+            return made;
+        }
+
+        using var agent = Agent();
+        double[] start = agent.GetParameters().ToArray();
+        byte[] FileWith(int slot, double value)
+        {
+            var values = (double[])start.Clone();
+            values[slot] = value;
+            agent.SetParameters(new Vector<double>(values));
+            return agent.Serialize();
+        }
+
+        double before = agent.GetMetrics()["Alpha"];
+        int temperature = Enumerable.Range(0, start.Length).Single(i =>
+        {
+            var values = (double[])start.Clone();
+            values[i] += 0.5;
+            agent.SetParameters(new Vector<double>(values));
+            return agent.GetMetrics()["Alpha"] != before;
+        });
+
+        using var current = Agent();
+        current.Deserialize(FileWith(temperature, 0.5));
+        Assert.Equal(Math.Exp(0.5), current.GetMetrics()["Alpha"], 12);
+
+        using var older = Agent();
+        older.Deserialize(WithoutEntry(FileWith(temperature, 0.5), "FinancialSACAgent.$temperature"));
+        Assert.Equal(0.5, older.GetMetrics()["Alpha"], 12);
+
+        using var refused = Agent();
+        Assert.Throws<InvalidDataException>(
+            () => refused.Deserialize(WithoutEntry(FileWith(temperature, -0.5), "FinancialSACAgent.$temperature")));
+    }
+
+    // Renames a state entry, so that a reader finds none of that name.
+    private static byte[] WithoutEntry(byte[] file, string name)
+    {
+        byte[] wanted = System.Text.Encoding.UTF8.GetBytes(name);
+        var changed = (byte[])file.Clone();
+        int found = 0;
+        for (int i = 0; i + wanted.Length <= file.Length; i++)
+        {
+            if (!file.Skip(i).Take(wanted.Length).SequenceEqual(wanted)) continue;
+            changed[i] = (byte)'_';
+            found++;
+        }
+
+        Assert.Equal(1, found);
+        return changed;
+    }
+
+    [Fact]
+    public void MarketMaking_NamesTheSizesWhenAFileHasOthers()
+    {
+        MarketMakingAgent<double> Agent(params int[] hidden)
+        {
+            var options = Shared(new MarketMakingOptions<double>());
+            options.HiddenLayers = hidden;
+            var made = new MarketMakingAgent<double>(Arch(StateSize, ActionSize), options);
+            made.SelectAction(State(StateSize, salt: 0), training: false);
+            return made;
+        }
+
+        using var saved = Agent(6, 5);
+        using var other = Agent(9, 7);
+        var refusal = Assert.Throws<InvalidDataException>(() => other.Deserialize(saved.Serialize()));
+        Assert.Contains("HiddenLayers [9, 7]", refusal.Message);
+        Assert.Contains("[64, 64]", refusal.Message);
+    }
+
     [Fact]
     public void Defaults_FollowThePapers()
     {
