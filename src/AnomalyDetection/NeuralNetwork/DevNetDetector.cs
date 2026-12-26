@@ -224,6 +224,7 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
     private void FitCore(Matrix<T> X, bool[]? anomalyLabels)
     {
         ValidateInput(X);
+        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
 
         _inputDim = X.Columns;
 
@@ -470,6 +471,7 @@ public partial class DevNetDetector<T> : AnomalyDetectorBase<T>
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
     {
         ValidateInput(X);
+        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
 
         var dataMeans = _dataMeans;
         var dataStds = _dataStds;
