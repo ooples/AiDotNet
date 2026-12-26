@@ -238,6 +238,10 @@ public abstract partial class SegmentationModelBase<T> : NeuralNetworkBase<T>, I
     /// </summary>
     private protected virtual double PaperGradientClipNorm => DefaultMaxGradNorm;
 
+    // A norm the options state holds for every model, also for one whose constructor does not read it.
+    private protected override double OwnMaxGradNorm
+        => GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } own ? own.MaxGradNorm : base.OwnMaxGradNorm;
+
     // A norm the options state, also one equal to the default, is applied by the network, and the paper's must not stand in for it.
     private protected double OwnOptimizerClipNorm
         => MaxGradNormValue == DefaultMaxGradNorm && !OptionsAssignMaxGradNorm ? PaperGradientClipNorm : 0.0;

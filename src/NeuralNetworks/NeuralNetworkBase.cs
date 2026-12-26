@@ -834,7 +834,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>For Beginners:</b> Gradients whose overall size exceeds this value are scaled down to it before each
     /// update, which keeps a single bad batch from throwing the weights far off.</para>
     /// </remarks>
-    public virtual double MaxGradNormValue => ResolveClippingNorm(NumOps.ToDouble(MaxGradNorm));
+    public virtual double MaxGradNormValue => ResolveClippingNorm(OwnMaxGradNorm);
+
+    /// <summary>The model's own norm, before the optimizer or an override replaces it.</summary>
+    private protected virtual double OwnMaxGradNorm => NumOps.ToDouble(MaxGradNorm);
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)

@@ -244,7 +244,7 @@ public class PredictInBatchesByDefaultTests
     [InlineData(true)]
     public void PredictInBatches_ReleasesEveryBatchOutput(bool lastFails)
     {
-        var network = new RemembersAnswers(Flat(6, new DenseLayer<float>(6, new IdentityActivation<float>() as IActivationFunction<float>)))
+        var network = new RemembersAnswers(Flat(6, new DenseLayer<float>(2, new IdentityActivation<float>() as IActivationFunction<float>)))
         {
             FailsOnTheLast = lastFails,
         };
