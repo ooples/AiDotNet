@@ -20,7 +20,7 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// The algorithm works by:
 /// 1. Train multiple diverse base detectors
 /// 2. Use random projection for dimensionality reduction
-/// 3. Combine scores using robust averaging
+/// 3. Average the standardized scores
 /// </para>
 /// <para>
 /// <b>When to use:</b>
@@ -30,7 +30,8 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// </para>
 /// <para>
 /// <b>Industry Standard Defaults:</b>
-/// - Base detectors: LOF, k-NN, Isolation Forest
+/// - Base detectors: those of PyOD's SUOD: LOF with 15 and 20 neighbours, HBOS with 10 and 20 bins, COPOD, and Isolation
+///   Forests of 50, 100 and 150 trees
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
@@ -51,8 +52,11 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 public partial class SUODDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>
+    /// Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.
+    /// Version 2: the scores are standardized instead of divided by their range in training.
+    /// </remarks>
+    private protected override int ScoringVersion => 2;
 
     private protected override bool ReadsOldFilesByName => true;
 
@@ -60,12 +64,30 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     private protected override bool CanLoad(int savedVersion) => true;
 
     /// <inheritdoc/>
-    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (savedVersion == 0) AllowForRounding();
+    }
+
+    // Files up to scoring version 1 hold the range of each detector's training scores instead of its mean and deviation. They
+    // keep the scores their threshold was set for: each score as a share of that range.
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        state.ResetWhenAbsent("SUODDetector._scoreLimits", () => _scoreLimits = null);
+        state.ResetWhenAbsent("SUODDetector._scoreMeans", () => _scoreMeans = null);
+        state.ResetWhenAbsent("SUODDetector._scoreDeviations", () => _scoreDeviations = null);
+    };
+
+    // The first detectors, which measure distances between rows
+    private const int ProjectedDetectors = 2;
 
     private readonly bool _useRandomProjection;
     private readonly int _nProjectedFeatures;
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<(T Min, T Max)>? _trainingScoreRanges;
+    private Vector<T>? _scoreLimits;
+    private Vector<T>? _scoreMeans;
+    private Vector<T>? _scoreDeviations;
     [Buffer]
     private Matrix<T>? _projectionMatrix;
 
@@ -105,60 +127,36 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        Matrix<T> processedData = X;
+        // The neighbour-based detectors see the rows through a random projection each, the others lose by one (SUOD's
+        // rp_clf_list). An empty matrix gives the parameter manifest a resolved zero-length slot.
+        bool projects = _useRandomProjection && X.Columns > _nProjectedFeatures;
+        _projectionMatrix = projects ? CreateRandomProjectionMatrix(X.Columns) : new Matrix<T>(0, 0);
 
-        // Apply random projection if enabled and beneficial
-        if (_useRandomProjection && X.Columns > _nProjectedFeatures)
+        // The detectors PyOD's SUOD combines unless it is given others
+        IAnomalyDetector<T> Neighbours(int k, int seed) => new DistanceBased.LocalOutlierFactor<T>(
+            Math.Max(1, Math.Min(k, X.Rows - 1)), _contamination, _randomSeed + seed);
+        IAnomalyDetector<T> Forest(int trees, int seed) => new TreeBased.IsolationForest<T>(
+            trees, Math.Min(256, X.Rows), _contamination, _randomSeed + seed);
+        _baseDetectors = new List<IAnomalyDetector<T>>
         {
-            _projectionMatrix = CreateRandomProjectionMatrix(X.Columns);
-            processedData = ApplyProjection(X);
-        }
-        else
-        {
-            // This optional [Buffer] is absent by configuration, not waiting for a shape. An
-            // explicit empty matrix gives the parameter manifest a resolved zero-length slot.
-            _projectionMatrix = new Matrix<T>(0, 0);
-        }
+            Neighbours(15, 0),
+            Neighbours(20, 1),
+            new Probabilistic.HBOSDetector<T>(10, contamination: _contamination, randomSeed: _randomSeed + 2),
+            new Probabilistic.HBOSDetector<T>(20, contamination: _contamination, randomSeed: _randomSeed + 3),
+            new Probabilistic.COPODDetector<T>(_contamination, _randomSeed + 4),
+            Forest(50, 5),
+            Forest(100, 6),
+            Forest(150, 7),
+        };
+        for (int d = 0; d < _baseDetectors.Count; d++) _baseDetectors[d].Fit(RowsFor(d, X));
 
-        // Create diverse base detectors
-        _baseDetectors = new List<IAnomalyDetector<T>>();
+        // The scores the detectors gave their own training rows, on one scale (PyOD's standardizer). A share of the range, as in
+        // earlier versions, let the largest training score of a detector decide how much its other scores count.
+        var training = DetectorScores.FitStandardization(DetectorScores.Stack(_baseDetectors.Select(DetectorScores.OfTraining)),
+            out _scoreLimits, out _scoreMeans, out _scoreDeviations);
+        _trainingScoreRanges = null;
 
-        int k = Math.Min(10, processedData.Rows - 1);
-
-        _trainingScoreRanges = new List<(T Min, T Max)>();
-
-        // Detector 1: LOF
-        var lof = new DistanceBased.LocalOutlierFactor<T>(
-            numNeighbors: k,
-            contamination: _contamination,
-            randomSeed: _randomSeed);
-        lof.Fit(processedData);
-        _baseDetectors.Add(lof);
-        AddTrainingRange(DetectorScores.Finite(lof.ScoreAnomalies(processedData)));
-
-        // Detector 2: k-NN
-        var knn = new DistanceBased.KNNDetector<T>(
-            k: k,
-            contamination: _contamination,
-            randomSeed: _randomSeed + 1);
-        knn.Fit(processedData);
-        _baseDetectors.Add(knn);
-        AddTrainingRange(DetectorScores.Finite(knn.ScoreAnomalies(processedData)));
-
-        // Detector 3: Isolation Forest
-        var iforest = new TreeBased.IsolationForest<T>(
-            numTrees: 50,
-            maxSamples: Math.Min(256, processedData.Rows),
-            contamination: _contamination,
-            randomSeed: _randomSeed + 2);
-        iforest.Fit(processedData);
-        _baseDetectors.Add(iforest);
-        AddTrainingRange(iforest.ScoreAnomalies(processedData));
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        SetThresholdFromContamination(DetectorScores.Mean(training).ToVector());
         _isFitted = true;
     }
 
@@ -173,15 +171,19 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        Matrix<T> processedData = X;
-        if (_projectionMatrix is { Rows: > 0 })
+        var baseDetectors = _baseDetectors ?? throw new InvalidOperationException("Model not properly fitted.");
+        if (_scoreLimits is { } limits && _scoreMeans is { } means && _scoreDeviations is { } deviations)
         {
-            processedData = ApplyProjection(X);
+            var standardized = DetectorScores.Standardize(DetectorScores.Stack(baseDetectors.Select((detector, d) => detector.ScoreAnomalies(RowsFor(d, X)))),
+                limits, means, deviations, out var beyond);
+            return DetectorScores.Raise(DetectorScores.Mean(standardized), beyond).ToVector();
         }
+
+        // An older file: one projection for all detectors, and the mean without the highest and lowest score
+        var processedData = _projectionMatrix is { Rows: > 0 } projection ? Project(X, projection) : X;
 
         // Collect scores from all detectors
         var allScores = new List<Vector<T>>();
-        var baseDetectors = _baseDetectors ?? throw new InvalidOperationException("Model not properly fitted.");
         var trainingRanges = _trainingScoreRanges ?? throw new InvalidOperationException("Model not properly fitted.");
 
         for (int d = 0; d < baseDetectors.Count; d++)
@@ -205,11 +207,11 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
         return engine.TensorDivideScalar(engine.ReduceSum(kept, new[] { 0 }, false), NumOps.FromDouble(count)).ToVector();
     }
 
-    private void AddTrainingRange(Vector<T> scores)
-    {
-        var ranges = _trainingScoreRanges ?? throw new InvalidOperationException("Training ranges have not been initialized.");
-        ranges.Add(AnomalyTensorOps.MinMaxIgnoringNaN(scores));
-    }
+    // The rows as the detector at this place sees them
+    private Matrix<T> RowsFor(int detector, Matrix<T> X)
+        => detector < ProjectedDetectors && _projectionMatrix is { Rows: > 0 } projection
+            ? Project(X, projection.GetSubMatrix(0, detector * _nProjectedFeatures, projection.Rows, _nProjectedFeatures))
+            : X;
 
     private Vector<T> NormalizeScores(Vector<T> scores, T trainMin, T trainMax)
     {
@@ -217,20 +219,14 @@ public partial class SUODDetector<T> : AnomalyDetectorBase<T>
         return AnomalyTensorOps.NormalizeToTrainingRange(scores, trainMin, trainMax);
     }
 
+    // Gaussian random projections (SUOD's "basic" Johnson-Lindenstrauss transform), side by side
     private Matrix<T> CreateRandomProjectionMatrix(int originalDimensions)
     {
-        // Gaussian random projection
-        var matrix = new Matrix<T>(originalDimensions, _nProjectedFeatures);
-        double scale = 1.0 / Math.Sqrt(_nProjectedFeatures);
-
-        SeededNoiseTensors.WriteStandardNormal(matrix.AsWritableSpan(), _random, scale);
-
+        var matrix = new Matrix<T>(originalDimensions, ProjectedDetectors * _nProjectedFeatures);
+        SeededNoiseTensors.WriteStandardNormal(matrix.AsWritableSpan(), _random, 1.0 / Math.Sqrt(_nProjectedFeatures));
         return matrix;
     }
 
-    private Matrix<T> ApplyProjection(Matrix<T> X)
-    {
-        var projection = _projectionMatrix ?? throw new InvalidOperationException("_projectionMatrix has not been initialized.");
-        return Engine.TensorMatMul(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(projection)).ToMatrix();
-    }
+    private Matrix<T> Project(Matrix<T> X, Matrix<T> projection)
+        => Engine.TensorMatMul(AnomalyTensorOps.ToTensor(X), AnomalyTensorOps.ToTensor(projection)).ToMatrix();
 }

@@ -331,7 +331,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected T _threshold;
 
     // True when the caller asked for the method's own cut-off instead of a share of the training rows.
-    private readonly bool _useOwnThreshold;
+    private protected readonly bool _useOwnThreshold;
 
     [TrainingRows]
     private Vector<T>? _trainingScores;

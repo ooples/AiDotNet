@@ -51,8 +51,8 @@ public class KMedoidsOptions<T> : ClusteringOptions<T>
     /// <summary>
     /// Gets or sets the initialization method.
     /// </summary>
-    /// <value>Initialization method. Default is KMedoidsPlusPlus.</value>
-    public KMedoidsInit Init { get; set; } = KMedoidsInit.KMedoidsPlusPlus;
+    /// <value>Initialization method. Default is Build, as in PAM (Kaufman and Rousseeuw 1990).</value>
+    public KMedoidsInit Init { get; set; } = KMedoidsInit.Build;
 
     /// <summary>
     /// Gets or sets the algorithm variant.
