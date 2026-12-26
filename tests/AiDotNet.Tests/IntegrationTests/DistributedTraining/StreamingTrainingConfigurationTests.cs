@@ -612,7 +612,8 @@ public sealed partial class StreamingTrainingConfigurationTests
             $"The reported loss {mixedLoss:R} is not on the scale of the FP32 loss {fullLoss:R}; a scaled loss leaked out.");
     }
 
-    private static StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> CreateSgd(double learningRate) =>
+    private static StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> CreateSgd(
+        double learningRate, bool clipToNormOne = false) =>
         new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(
             null,
             new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
@@ -625,7 +626,8 @@ public sealed partial class StreamingTrainingConfigurationTests
                 UseAdaptiveLearningRate = false,
                 UseEarlyStopping = false,
                 Tolerance = 0.0,
-                EnableGradientClipping = false,
+                EnableGradientClipping = clipToNormOne,
+                MaxGradientNorm = 1.0,
                 FitnessCalculator = new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(),
             });
 
@@ -660,7 +662,7 @@ public sealed partial class StreamingTrainingConfigurationTests
         // With the loss mean(prediction * target) and every target 1e36, the gradient reaching the output layer is
         // 1e36 over the element count: finite in FP32, but not once the loss is multiplied by a loss scale of 2^20.
         // So a step that really backpropagates the scaled loss overflows and is skipped, while the same step at
-        // scale 1 goes through. A step that only kept the scaler's counters would train in both runs. The network
+        // scale 1 goes through. A step that only kept the scaler's counters would train in both runs. The optimizer
         // clips the gradient to norm 1, so an ordinary learning rate moves the weights by an ordinary amount.
         var (inputs, smallTargets) = CreateDataset(sampleCount: 8, seed: 361);
         var targets = smallTargets
@@ -670,7 +672,7 @@ public sealed partial class StreamingTrainingConfigurationTests
 
         async Task<(Vector<float> Start, Vector<float> End, LossScaler<float> Scaler)> TrainOneStepAsync(double lossScale)
         {
-            var optimizer = CreateSgd(learningRate: 0.05);
+            var optimizer = CreateSgd(learningRate: 0.05, clipToNormOne: true);
             var model = CreateMlp(optimizer, lossFunction: new MeanProductLoss());
             Vector<float> start = CreateInitialWeights(model.GetParameters().Length, seed: 362);
             model.SetParameters(start.Clone());
