@@ -52,14 +52,26 @@ public class ClusteringOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the number of times to run with different random initializations.
     /// </summary>
-    /// <value>Number of initializations. Default is 10.</value>
+    /// <value>
+    /// Number of initializations. Default is 1, as in scikit-learn (n_init='auto'); with random starting centers k-means has 10 and
+    /// mini-batch k-means 3, also as there.
+    /// </value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Since random starting points can lead to different
     /// results, running multiple times and keeping the best result helps find
     /// a better solution. Higher values improve quality but take longer.
     /// </para>
     /// </remarks>
-    public int NumInitializations { get; set; } = 10;
+    public int NumInitializations
+    {
+        get => _numInitializations ?? DefaultNumInitializations;
+        set => _numInitializations = value;
+    }
+
+    private int? _numInitializations;
+
+    // The number for the other settings as they are now.
+    private protected virtual int DefaultNumInitializations => 1;
 
     /// <summary>
     /// Gets or sets the verbosity level for logging.

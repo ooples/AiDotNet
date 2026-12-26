@@ -324,34 +324,30 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
             var dataTensor = AnomalyTensorOps.ToTensor(data);
             var projections = AnomalyTensorOps.Project(dataTensor, _normal);
 
-            // Random intercept between min and max projection
-            T minProj = engine.TensorMinValue(projections);
-            T maxProj = engine.TensorMaxValue(projections);
-
-            T range = _numOps.Subtract(maxProj, minProj);
-            T eps2 = _numOps.FromDouble(1e-10);
-            if (NumericOpsLessThanAbs(range, eps2))
+            // The cut goes through a point drawn uniformly from the bounding box of the node's rows (Hariri et al. 2019,
+            // Algorithm 2). Versions before drew the cut from the range of the projections.
+            var minimums = engine.TensorAmin(dataTensor, new[] { 0 }, false);
+            var maximums = engine.ReduceMax(dataTensor, new[] { 0 }, false);
+            if (!_numOps.GreaterThan(engine.TensorMaxValue(engine.TensorSubtract(maximums, minimums)), _numOps.Zero))
             {
                 _isLeaf = true;
                 return;
             }
 
-            _intercept = _numOps.Add(minProj, _numOps.Multiply(_numOps.FromDouble(_random.NextDouble()), range));
+            var shares = AnomalyTensorOps.FromDoubles<T>(
+                Enumerable.Range(0, nFeatures).Select(_ => _random.NextDouble()).ToArray(), nFeatures);
+            var point = engine.TensorAdd(engine.TensorMultiply(minimums, engine.ScalarMinusTensor(_numOps.One, shares)),
+                engine.TensorMultiply(maximums, shares));
+            _intercept = engine.TensorSum(engine.TensorMultiply(_normal.AsTensor(), point));
 
             // Split data: projections below the intercept go left (order preserved)
             var goesLeft = engine.TensorLessThan(projections, _intercept);
             var leftIndices = AnomalyTensorOps.NonzeroIndices(goesLeft);
             var rightIndices = AnomalyTensorOps.NonzeroIndices(engine.ScalarMinusTensor(_numOps.One, goesLeft));
 
-            if (leftIndices.Length == 0 || rightIndices.Length == 0)
-            {
-                _isLeaf = true;
-                return;
-            }
-
-            // Extract submatrices
-            var leftData = AnomalyTensorOps.SelectRows(dataTensor, leftIndices).ToMatrix();
-            var rightData = AnomalyTensorOps.SelectRows(dataTensor, rightIndices).ToMatrix();
+            // A cut can miss all rows: that side is then an empty leaf, and new rows that fall there are isolated
+            var leftData = leftIndices.Length == 0 ? new Matrix<T>(0, nFeatures) : AnomalyTensorOps.SelectRows(dataTensor, leftIndices).ToMatrix();
+            var rightData = rightIndices.Length == 0 ? new Matrix<T>(0, nFeatures) : AnomalyTensorOps.SelectRows(dataTensor, rightIndices).ToMatrix();
 
             _isLeaf = false;
             _left = new ExtendedIsolationTree(_extensionLevel, _random, _numOps);
@@ -444,11 +440,6 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
             if (position >= values.Length)
                 throw new System.IO.InvalidDataException("A saved isolation tree ends before its last node.");
             return values[position++];
-        }
-
-        private bool NumericOpsLessThanAbs(T value, T threshold)
-        {
-            return _numOps.LessThan(_numOps.Abs(value), threshold);
         }
 
         private static double EstimateC(int n)

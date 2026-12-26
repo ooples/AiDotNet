@@ -120,19 +120,13 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
         RetainLabelledTrainingRows(x);
 
-        // Skip normalization for precomputed similarity matrices — the input IS the similarity matrix
+        // The rows as given, as in Frey and Dueck (2007) and scikit-learn. Files saved before this carry the means and
+        // deviations their similarities were computed with, and keep them until they are trained again.
         _featureMeans = null;
         _featureStds = null;
-        Matrix<T> xForSimilarity = x;
-        if (_options.AffinityType != AffinityPropagationAffinityType.Precomputed)
-        {
-            xForSimilarity = ClusteringTensorOps.StandardizeColumns(x, out var means, out var stds);
-            _featureMeans = means;
-            _featureStds = stds;
-        }
 
         // Compute similarity matrix
-        var similarity = ComputeSimilarityMatrix(xForSimilarity, n);
+        var similarity = ComputeSimilarityMatrix(x, n);
 
         // Set preferences (diagonal of similarity matrix)
         T preference = _options.Preference.HasValue
@@ -211,7 +205,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
         // Set cluster centers as exemplar points. The exemplars are the clusters: affinity propagation chooses their
         // number through the preference (Frey and Dueck 2007), so no merge follows (issue #2823).
         ClusterCenters = ClusteringTensorOps.SelectRows(x, _exemplarIndices);
-        _standardizedExemplars = ClusteringTensorOps.SelectRows(xForSimilarity, _exemplarIndices);
+        _standardizedExemplars = ClusteringTensorOps.SelectRows(x, _exemplarIndices);
 
         IsTrained = true;
     }
@@ -319,7 +313,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
 
     /// <summary>
     /// A new point joins the exemplar it is most similar to (scikit-learn's AffinityPropagation.predict): the nearest
-    /// exemplar in the standardized space the similarities were computed in, or, for a precomputed affinity, the
+    /// exemplar in the space the similarities were computed in, or, for a precomputed affinity, the
     /// exemplar column of largest similarity.
     /// </summary>
     private int[] AssignToNearestExemplar(Matrix<T> x)

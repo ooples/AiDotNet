@@ -34,8 +34,8 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 /// <b>Industry Standard Defaults:</b>
 /// - Hidden dimensions: 64
 /// - Output dimensions: 32
-/// - Learning rate: 0.001
-/// - Epochs: 100
+/// - Learning rate: 0.0001, a tenth of it for the last epochs (Ruff et al. 2018, Section 4.1)
+/// - Epochs: 250 (150 + 100), after 350 (250 + 100) for the autoencoder (Ruff et al. 2018, Section 4.1)
 /// - Contamination: 0.1 (10%)
 /// </para>
 /// <para>
@@ -54,7 +54,13 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     /// <remarks>Version 1: bias-free layers and a fixed, eps-lifted center (Ruff et al. 2018). Version 2: autoencoder
     /// pretraining, affine-free batch normalization, LeakyReLU and weight decay as in the reference implementation.</remarks>
-    private protected override int ScoringVersion => 2;
+    private protected override int ScoringVersion => 3;
+
+    // Version 2 has the same network with another leaky ReLU slope, which the file then keeps.
+    private protected override bool CanLoad(int savedVersion) => savedVersion == 2;
+
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("DeepSVDDDetector._leakySlope", () => _leakySlope = EarlierLeakySlope);
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) => savedVersion == 0
@@ -91,6 +97,10 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     private Vector<T>? _center;
     private int _inputDim;
 
+    // Ruff et al. (2018), Section 4.1. Files up to version 2 were trained with 0.01.
+    private const double LeakySlope = 0.1, EarlierLeakySlope = 0.01;
+    private double _leakySlope = LeakySlope;
+
     // Normalization parameters
     [Buffer]
     private Vector<T>? _dataMeans;
@@ -112,12 +122,12 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     /// </summary>
     /// <param name="hiddenDim">Dimensions of hidden layers. Default is 64.</param>
     /// <param name="outputDim">Dimensions of output (representation). Default is 32.</param>
-    /// <param name="epochs">Number of training epochs. Default is 100.</param>
-    /// <param name="learningRate">Learning rate. Default is 0.001.</param>
+    /// <param name="epochs">Number of epochs on the one-class objective; the autoencoder trains 1.4 times as many before it. Default is 250.</param>
+    /// <param name="learningRate">Adam's learning rate; the last two fifths of the epochs use a tenth of it. Default is 0.0001.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
-    public DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 100,
-        double learningRate = 0.001, double contamination = 0.1, int randomSeed = 42)
+    public DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 250,
+        double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
         if (hiddenDim < 1)
@@ -135,13 +145,13 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         if (epochs < 1)
         {
             throw new ArgumentOutOfRangeException(nameof(epochs),
-                "Epochs must be at least 1. Recommended is 100.");
+                "Epochs must be at least 1. Recommended is 250.");
         }
 
         if (learningRate <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(learningRate),
-                "Learning rate must be positive. Recommended is 0.001.");
+                "Learning rate must be positive. Recommended is 0.0001.");
         }
 
         _hiddenDim = hiddenDim;
@@ -156,6 +166,7 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         _inputDim = X.Columns;
+        _leakySlope = LeakySlope;
 
         // Normalize data and store normalization parameters
         var (normalizedData, means, stds) = NormalizeData(X);
@@ -165,8 +176,8 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
 
         // Ruff et al. (2018), Section 4.1: pretrain the network as the encoder of an autoencoder, keep its weights,
         // then fix the center at the mean output of the pretrained network and train on the one-class objective.
-        var encoder = new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random);
-        var decoder = new BiasFreeMlp(new[] { _outputDim, _hiddenDim, _hiddenDim, _inputDim }, _random);
+        var encoder = new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random, _leakySlope);
+        var decoder = new BiasFreeMlp(new[] { _outputDim, _hiddenDim, _hiddenDim, _inputDim }, _random, _leakySlope);
         PretrainAutoencoder(encoder, decoder, values);
         _center = ComputeCenter(encoder.Forward(values, training: false));
         TrainOneClass(encoder, values, _center);
@@ -197,7 +208,7 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     {
         if (_inputDim > 0 && _w1 is null)
         {
-            StoreEncoder(new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random));
+            StoreEncoder(new BiasFreeMlp(new[] { _inputDim, _hiddenDim, _hiddenDim, _outputDim }, _random, _leakySlope));
         }
     }
 
@@ -232,56 +243,52 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         return lifted.ToVector();
     }
 
-    // Autoencoder pretraining on the mean squared reconstruction error (Ruff et al. 2018, Section 4.1: 150 + 100
-    // epochs, the learning rate divided by 10 for the last 100, weight decay 1e-6).
+    // Autoencoder pretraining on the squared reconstruction error (Ruff et al. 2018, Section 4.1: 250 + 100 epochs against
+    // 150 + 100 for the one-class objective, so 7 for every 5).
     private void PretrainAutoencoder(BiasFreeMlp encoder, BiasFreeMlp decoder, Tensor<T> values)
     {
         var engine = Engine;
-        T scale = NumOps.FromDouble(2.0 / _inputDim);
-        RunEpochs(values, 150.0 / 250.0, (x, lr) =>
+        int epochs = (int)Math.Min(int.MaxValue, _epochs * 7L / 5);
+        RunEpochs(values, epochs, (int)(epochs * 5L / 7), (x, learningRate) =>
         {
             var reconstruction = decoder.Forward(encoder.Forward(x, training: true), training: true);
-            T rowScale = NumOps.Divide(scale, NumOps.FromDouble(x.Shape[0]));
-            var dReconstruction = engine.TensorMultiplyScalar(engine.TensorSubtract(reconstruction, x), rowScale);
-            var dCode = decoder.Backward(dReconstruction);
-            encoder.Backward(dCode);
-            decoder.Step(lr);
-            encoder.Step(lr);
+            var dReconstruction = engine.TensorMultiplyScalar(engine.TensorSubtract(reconstruction, x),
+                NumOps.FromDouble(2.0 / x.Shape[0]));
+            encoder.Backward(decoder.Backward(dReconstruction));
+            decoder.Step(learningRate);
+            encoder.Step(learningRate);
         });
     }
 
-    // One-class Deep SVDD objective mean_i ||phi(x_i) - c||^2 + weight decay (Ruff et al. 2018, Eq. 4; 250 + 100
-    // epochs, the learning rate divided by 10 for the last 100).
+    // One-class Deep SVDD objective mean_i ||phi(x_i) - c||^2 + weight decay (Ruff et al. 2018, Eq. 4), 150 + 100 epochs.
     private void TrainOneClass(BiasFreeMlp encoder, Tensor<T> values, Vector<T> center)
     {
         var engine = Engine;
-        RunEpochs(values, 250.0 / 350.0, (x, lr) =>
+        encoder.RestartOptimizer();
+        RunEpochs(values, _epochs, (int)(_epochs * 3L / 5), (x, learningRate) =>
         {
             var output = encoder.Forward(x, training: true);
-            T rowScale = NumOps.FromDouble(2.0 / x.Shape[0]);
             encoder.Backward(engine.TensorMultiplyScalar(
-                AnomalyTensorOps.SubtractRow(output, center.AsTensor()), rowScale));
-            encoder.Step(lr);
+                AnomalyTensorOps.SubtractRow(output, center.AsTensor()), NumOps.FromDouble(2.0 / x.Shape[0])));
+            encoder.Step(learningRate);
         });
     }
 
-    // Shuffled mini-batches of 32 for the configured number of epochs; the learning rate drops by 10 once the given
-    // fraction of the epochs has run (the paper's two-phase schedule).
-    private void RunEpochs(Tensor<T> values, double milestoneFraction, Action<Tensor<T>, T> trainBatch)
+    // Shuffled mini-batches of 200; from the milestone on the learning rate is a tenth (Ruff et al. 2018, Section 4.1).
+    private void RunEpochs(Tensor<T> values, int epochs, int milestone, Action<Tensor<T>, double> trainBatch)
     {
         int n = values.Shape[0];
-        int batchSize = Math.Min(32, n);
-        int milestone = (int)(_epochs * milestoneFraction);
-        for (int epoch = 0; epoch < _epochs; epoch++)
+        int batchSize = Math.Min(200, n);
+        for (int epoch = 0; epoch < epochs; epoch++)
         {
-            T lr = NumOps.FromDouble(epoch < milestone ? _learningRate : _learningRate * 0.1);
+            double learningRate = epoch < milestone ? _learningRate : _learningRate * 0.1;
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
             for (int batch = 0; batch < n; batch += batchSize)
             {
                 int actualBatchSize = Math.Min(batchSize, n - batch);
                 var batchRows = new int[actualBatchSize];
                 Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
-                trainBatch(AnomalyTensorOps.SelectRows(values, batchRows), lr);
+                trainBatch(AnomalyTensorOps.SelectRows(values, batchRows), learningRate);
             }
         }
     }
@@ -297,27 +304,28 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
 
         var engine = Engine;
         var h1 = BiasFreeMlp.NormalizeActivate(engine.TensorMatMul(x, Tensor<T>.FromMatrix(_w1)),
-            _bnMean1.AsTensor(), _bnVar1.AsTensor());
+            _bnMean1.AsTensor(), _bnVar1.AsTensor(), _leakySlope);
         var h2 = BiasFreeMlp.NormalizeActivate(engine.TensorMatMul(h1, Tensor<T>.FromMatrix(_w2)),
-            _bnMean2.AsTensor(), _bnVar2.AsTensor());
+            _bnMean2.AsTensor(), _bnVar2.AsTensor(), _leakySlope);
         return engine.TensorMatMul(h2, Tensor<T>.FromMatrix(_w3));
     }
 
     /// <summary>
-    /// The bias-free network of the reference implementation (Deep-SVDD-PyTorch): every hidden layer is
-    /// x W, batch normalization without affine parameters (eps 1e-4, momentum 0.1), then LeakyReLU (slope 0.01);
-    /// the output layer is linear. Trained with SGD and weight decay 1e-6.
+    /// The bias-free network of Ruff et al. (2018), Section 4.1: every hidden layer is x W, batch normalization without affine
+    /// parameters (eps 1e-4 and momentum 0.1, as in the authors' Deep-SVDD-PyTorch), then a leaky ReLU; the output layer is
+    /// linear. Uniform Glorot weights, trained with Adam and weight decay 1e-6.
     /// </summary>
     private sealed class BiasFreeMlp
     {
         private const double BatchNormEps = 1e-4;
         private const double Momentum = 0.1;
-        private const double LeakySlope = 0.01;
         private const double WeightDecay = 1e-6;
 
         private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
         private static IEngine Eng => AiDotNetEngine.Current;
 
+        private readonly double _leakySlope;
+        private AdamUpdate<T> _adam;
         private readonly Tensor<T>[] _gradients;
         private readonly Tensor<T>[] _inputs;
         private readonly Tensor<T>[] _normalized;
@@ -327,9 +335,11 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         public Tensor<T>[] RunningMeans { get; }
         public Tensor<T>[] RunningVars { get; }
 
-        public BiasFreeMlp(int[] dims, Random random)
+        public BiasFreeMlp(int[] dims, Random random, double leakySlope)
         {
             int layers = dims.Length - 1;
+            _leakySlope = leakySlope;
+            _adam = new AdamUpdate<T>(layers, WeightDecay);
             Weights = new Tensor<T>[layers];
             RunningMeans = new Tensor<T>[layers - 1];
             RunningVars = new Tensor<T>[layers - 1];
@@ -339,10 +349,8 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
             _invStd = new Tensor<T>[layers - 1];
             for (int k = 0; k < layers; k++)
             {
-                var w = new Matrix<T>(dims[k], dims[k + 1]);
-                SeededNoiseTensors.WriteStandardNormal(w.AsWritableSpan(), random,
-                    Math.Sqrt(2.0 / (dims[k] + dims[k + 1])));
-                Weights[k] = Tensor<T>.FromMatrix(w);
+                double limit = Math.Sqrt(6.0 / (dims[k] + dims[k + 1]));
+                Weights[k] = Eng.TensorUniform<T>(new[] { dims[k], dims[k + 1] }, -limit, limit, random.Next());
                 if (k < layers - 1)
                 {
                     RunningMeans[k] = new Tensor<T>(new[] { dims[k + 1] });
@@ -352,11 +360,12 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         }
 
         // (z - mean) / sqrt(var + eps), then LeakyReLU.
-        public static Tensor<T> NormalizeActivate(Tensor<T> z, Tensor<T> mean, Tensor<T> variance)
+        public static Tensor<T> NormalizeActivate(Tensor<T> z, Tensor<T> mean, Tensor<T> variance,
+            double leakySlope)
         {
             var invStd = Eng.TensorReciprocal(Eng.TensorSqrt(Eng.TensorAddScalar(variance, Ops.FromDouble(BatchNormEps))));
             return Eng.LeakyReLU(AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.SubtractRow(z, mean), invStd),
-                Ops.FromDouble(LeakySlope));
+                Ops.FromDouble(leakySlope));
         }
 
         public Tensor<T> Forward(Tensor<T> x, bool training)
@@ -385,7 +394,7 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
 
                 _invStd[k] = Eng.TensorReciprocal(Eng.TensorSqrt(Eng.TensorAddScalar(variance, Ops.FromDouble(BatchNormEps))));
                 _normalized[k] = AnomalyTensorOps.MultiplyRow(AnomalyTensorOps.SubtractRow(z, mean), _invStd[k]);
-                h = Eng.LeakyReLU(_normalized[k], Ops.FromDouble(LeakySlope));
+                h = Eng.LeakyReLU(_normalized[k], Ops.FromDouble(_leakySlope));
             }
 
             return h;
@@ -401,8 +410,8 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
                 {
                     var zn = _normalized[k];
                     var slope = Eng.TensorAddScalar(
-                        Eng.TensorMultiplyScalar(Eng.TensorGreaterThan(zn, Ops.Zero), Ops.FromDouble(1 - LeakySlope)),
-                        Ops.FromDouble(LeakySlope));
+                        Eng.TensorMultiplyScalar(Eng.TensorGreaterThan(zn, Ops.Zero), Ops.FromDouble(1 - _leakySlope)),
+                        Ops.FromDouble(_leakySlope));
                     d = Eng.TensorMultiply(d, slope);
 
                     // Batch-norm backward: (d - mean(d) - zn * mean(d * zn)) / std
@@ -420,13 +429,14 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
             return d;
         }
 
-        // w = w - lr * (g + weightDecay * w)
-        public void Step(T lr)
+        public void RestartOptimizer() => _adam = new AdamUpdate<T>(Weights.Length, WeightDecay);
+
+        public void Step(double learningRate)
         {
+            _adam.NextStep();
             for (int k = 0; k < Weights.Length; k++)
             {
-                var g = Eng.TensorAdd(_gradients[k], Eng.TensorMultiplyScalar(Weights[k], Ops.FromDouble(WeightDecay)));
-                Weights[k] = Eng.TensorSubtract(Weights[k], Eng.TensorMultiplyScalar(g, lr));
+                Weights[k] = _adam.Apply(k, Weights[k], _gradients[k], learningRate);
             }
         }
 

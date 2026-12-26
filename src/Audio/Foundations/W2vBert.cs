@@ -305,7 +305,7 @@ public partial class W2vBert<T> : AudioNeuralNetworkBase<T>, IAudioFoundationMod
         _semanticMean = mean;
         _semanticScale = scale;
         var data = Standardize(all);
-        var clusters = new KMeans<T>(new KMeansOptions<T> { NumClusters = _options.SemanticClusters, Seed = _options.Seed ?? 42 });
+        var clusters = new KMeans<T>(new KMeansOptions<T> { NumClusters = _options.SemanticClusters, NumInitializations = 10, Seed = _options.Seed ?? 42 });
         clusters.Train(data, new Vector<T>(data.Rows));
         _semanticClusters = clusters;
     }

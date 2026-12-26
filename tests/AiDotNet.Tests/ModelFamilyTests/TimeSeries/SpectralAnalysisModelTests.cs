@@ -18,12 +18,10 @@ public class SpectralAnalysisModelTests : TimeSeriesModelTestBase
     public override string? Reference => "scipy.signal.periodogram(window='boxcar', detrend='constant')";
 
     // scipy's periodogram: no taper (boxcar), nfft = the series' length (no zero padding), fs = 1, one-sided
-    // density scaling. The model's defaults (Hann window, 512 points) are a different, equally standard estimate.
+    // density scaling. These are the model's defaults too.
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
         => new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>
         {
-            UseWindowFunction = false,
-            NFFT = reference.Train.Length,
             SamplingRate = 1.0,
         });
 
