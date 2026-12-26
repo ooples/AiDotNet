@@ -11,7 +11,7 @@ using AiDotNet.Video.Restoration;
 namespace AiDotNet.Tests.UnitTests.Video;
 
 /// <summary>
-/// The configurations of the files in ReferenceData/saved-5eca0c841ef, and a batch each of them trains on.
+/// The configurations of the files in ReferenceData/saved-a3bc4b64974, and a batch each of them trains on.
 /// </summary>
 internal static class SavedVideoModels
 {

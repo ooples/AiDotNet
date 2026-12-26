@@ -488,7 +488,7 @@ public class VideoTrainingLossTests
             for (int i = 0; i < entry.Count; i++) writer.Write(0.01f);
     }
 
-    // One model of each group, saved by master at 5eca0c841ef after one training step, before any of them had a network that
+    // One model of each group, saved by master at a3bc4b64974 after one training step, before any of them had a network that
     // exists only for training. The text file beside each holds the sum and the number of its parameters.
     [Theory]
     [InlineData("RIFE")]
@@ -498,7 +498,7 @@ public class VideoTrainingLossTests
     [InlineData("VRT")]
     public void AModelSavedByMaster_LoadsAndTrainsOn(string name)
     {
-        string path = Path.Combine(AppContext.BaseDirectory, "UnitTests", "Video", "ReferenceData", "saved-5eca0c841ef", name);
+        string path = Path.Combine(AppContext.BaseDirectory, "UnitTests", "Video", "ReferenceData", "saved-a3bc4b64974", name);
         var expected = File.ReadAllText(path + ".txt").Split(' ');
         using NeuralNetworkBase<float> model = SavedVideoModels.Create(name);
 
