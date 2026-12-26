@@ -245,7 +245,13 @@ public static partial class CloneEngine
             // built that way. An optional one is fine: its default is what it would have got.
             // A constructor-built optimizer left unsupplied needs a parameter that can default.
             bool absent = arguments[i] is null || ReferenceEquals(arguments[i], Type.Missing);
-            if (absent && !parameterInfos[i].HasDefaultValue) return null;
+            // A loss or optimizer the caller left out is not such a sign where the constructor takes null for it: passing over
+            // that constructor chose one without the text encoder, and the copy or the file lost the encoder.
+            if (absent && !parameterInfos[i].HasDefaultValue)
+            {
+                if (!IsOptionalTrainingPart(parameterInfos[i])) return null;
+                arguments[i] = null;
+            }
 
             // A member may hold the argument MORE GENERALLY than the constructor takes it: a
             // time series model keeps its ARModelOptions in the base's Options property, and its
@@ -257,6 +263,27 @@ public static partial class CloneEngine
         }
 
         return constructor;
+    }
+
+    private static bool IsOptionalTrainingPart(ParameterInfo parameter)
+        => (IsOptimizer(parameter.ParameterType) || Implements(parameter.ParameterType, typeof(ILossFunction<>))) && AcceptsNull(parameter);
+
+    /// <summary>Whether the parameter is declared with a question mark, read from what the compiler wrote for it.</summary>
+    private static bool AcceptsNull(ParameterInfo parameter)
+    {
+        if (Flag(parameter.GetCustomAttributesData(), "System.Runtime.CompilerServices.NullableAttribute") is { } own) return own == 2;
+        for (MemberInfo? scope = parameter.Member; scope is not null; scope = scope.DeclaringType)
+            if (Flag(scope.GetCustomAttributesData(), "System.Runtime.CompilerServices.NullableContextAttribute") is { } common) return common == 2;
+        return false;
+
+        static byte? Flag(IList<CustomAttributeData> attributes, string name)
+            => attributes.FirstOrDefault(attribute => attribute.AttributeType.FullName == name)?.ConstructorArguments[0].Value switch
+            {
+                byte flag => flag,
+                // One flag per type argument; the first is the parameter's own.
+                IList<CustomAttributeTypedArgument> { Count: > 0 } flags => (byte?)flags[0].Value,
+                _ => null,
+            };
     }
 
     private static void WriteSavedValue(BinaryWriter writer, object? value)
@@ -629,7 +656,7 @@ public static partial class CloneEngine
             // An optional component is left to the constructor first: it usually built the saved one itself.
             bool left = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
                 || HoldsParts(saved[i]);
-            arguments[i] = left && parameters[i].HasDefaultValue ? Type.Missing : Restore(saved[i], parameters[i].ParameterType, path);
+            arguments[i] = left && (parameters[i].HasDefaultValue || IsOptionalTrainingPart(parameters[i])) ? Type.Missing : Restore(saved[i], parameters[i].ParameterType, path);
         }
 
         // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
@@ -742,8 +769,11 @@ public static partial class CloneEngine
         s_isRebuildingModel = true;
         try
         {
-            // Invoke writes the default values over Type.Missing, and the caller still has to know which were left out.
-            return constructor.Invoke(BindingFlags.OptionalParamBinding, binder: null, (object?[])arguments.Clone(), culture: null);
+            // Invoke writes the default values over Type.Missing, and the caller still has to know which were left out. A loss or
+            // an optimizer without a default value is left out as null.
+            var given = constructor.GetParameters().Select((parameter, i) =>
+                ReferenceEquals(arguments[i], Type.Missing) && !parameter.HasDefaultValue ? null : arguments[i]).ToArray();
+            return constructor.Invoke(BindingFlags.OptionalParamBinding, binder: null, given, culture: null);
         }
         catch (TargetInvocationException ex) when (ex.InnerException is { } inner)
         {
