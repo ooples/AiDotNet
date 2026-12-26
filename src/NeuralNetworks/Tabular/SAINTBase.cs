@@ -19,7 +19,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// </summary>
 /// <remarks>
 /// <para>
-/// SAINT applies two types of attention in alternating layers:
+/// The layers are those of <see cref="SAINTNetwork{T}"/>. SAINT applies two types of attention in alternating layers:
 /// 1. Column attention: Self-attention over features (like FT-Transformer)
 /// 2. Row attention: Inter-sample attention comparing samples in a batch
 /// </para>
@@ -43,26 +43,12 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
     protected readonly int TotalEmbeddedFeatures;
     protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     protected IEngine Engine => AiDotNetEngine.Current;
-    private readonly Random _random;
 
-    // Feature embeddings
-    private readonly FullyConnectedLayer<T> _numericalEmbedding;
-    private readonly Tensor<T>[]? _categoricalEmbeddings;
-    [AiDotNet.Attributes.TrainableParameter]
-    private readonly Tensor<T>? _columnEmbeddings;
+    // The embedding, then per stage the attention between columns and the one between rows, as in SAINTNetwork.
+    private readonly List<LayerBase<T>> _backbone;
+    private readonly List<DenseLayer<T>> _mlpLayers;
 
-    // Transformer layers (alternating column and row attention)
-    private readonly List<MultiHeadAttentionLayer<T>> _columnAttentionLayers;
-    // Intersample (row) attention: four embedding -> embedding projections per transformer layer, in the order
-    // query, key, value, output (index 4 * layer + j). They act on every (row, feature) token, so on a row's
-    // concatenated features they are block-diagonal, and the attention itself runs over the concatenation
-    // (IntersampleAttentionLayer.RowAttention).
-    private readonly List<FullyConnectedLayer<T>>? _rowAttentionLayers;
-    private readonly List<FullyConnectedLayer<T>> _ffnLayers;
-    private readonly List<LayerNormalizationLayer<T>>? _layerNorms;
-
-    // MLP head
-    private readonly List<FullyConnectedLayer<T>> _mlpLayers;
+    /// <summary>The width of what the task's own layer reads.</summary>
     protected int MLPOutputDimension { get; }
 
     /// <summary>Built once on first parameter access, then reused.</summary>
@@ -81,38 +67,9 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
         {
             if (_parameterRegistry is not null) return _parameterRegistry;
 
-            // Every attention projection is sized entirely by EmbeddingDimension and NumHeads.
-            // Materialize on first parameter-surface access so a fresh SAINT checkpoint describes
-            // the same model as one that has already run a prediction.
-            foreach (var layer in _columnAttentionLayers)
-                layer.MaterializeParameters();
-            if (_rowAttentionLayers != null)
-            {
-                foreach (var layer in _rowAttentionLayers)
-                    layer.MaterializeParameters();
-            }
-
             var registry = new ParameterComponentRegistry<T>();
-            registry.Register("00000000/numerical", _numericalEmbedding);
-            registry.Register("00000001/categorical",
-                new TensorCollectionParameterSource<T>(() => _categoricalEmbeddings));
-            registry.Register("00000002/column",
-                new TensorFieldParameterSource<T>(() => _columnEmbeddings));
-
-            for (int i = 0; i < _columnAttentionLayers.Count; i++)
-                registry.Register($"00000003/{i:D8}", _columnAttentionLayers[i]);
-
-            if (_rowAttentionLayers != null)
-                for (int i = 0; i < _rowAttentionLayers.Count; i++)
-                    registry.Register($"00000004/{i:D8}", _rowAttentionLayers[i]);
-
-            for (int i = 0; i < _ffnLayers.Count; i++)
-                registry.Register($"00000005/{i:D8}", _ffnLayers[i]);
-
-            if (_layerNorms != null)
-                for (int i = 0; i < _layerNorms.Count; i++)
-                    registry.Register($"00000006/{i:D8}", _layerNorms[i]);
-
+            for (int i = 0; i < _backbone.Count; i++)
+                registry.Register($"00000000/{i:D8}", _backbone[i]);
             for (int i = 0; i < _mlpLayers.Count; i++)
                 registry.Register($"00000007/{i:D8}", _mlpLayers[i]);
 
@@ -147,8 +104,6 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
         // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
         // initialization unseeded.
         AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.ResetForModelConstruction(Options.Seed);
-        // Drawn from the armed scope, so Options.Seed reaches the embeddings this model initializes itself
-        _random = AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.NextRandom();
         Options.Validate();
         NumNumericalFeatures = numNumericalFeatures;
         NumCategoricalFeatures = Options.CategoricalCardinalities?.Length ?? 0;
@@ -159,342 +114,71 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
             throw new ArgumentException("Model must have at least one feature (numerical or categorical)");
         }
 
-        // Numerical feature embedding
-        _numericalEmbedding = Options.HiddenVectorActivation is null
-            ? new FullyConnectedLayer<T>(
-                1,
-                Options.EmbeddingDimension,
-                Options.HiddenActivation ?? new GELUActivation<T>())
-            : FullyConnectedLayer<T>.WithVectorActivation(
-                1,
-                Options.EmbeddingDimension,
-                Options.HiddenVectorActivation);
-
-        // Categorical embeddings
-        if (NumCategoricalFeatures > 0 && Options.CategoricalCardinalities != null)
-        {
-            _categoricalEmbeddings = new Tensor<T>[NumCategoricalFeatures];
-            for (int i = 0; i < NumCategoricalFeatures; i++)
-            {
-                int cardinality = Options.CategoricalCardinalities[i];
-                _categoricalEmbeddings[i] = new Tensor<T>(new[] { cardinality, Options.EmbeddingDimension });
-                InitializeEmbedding(_categoricalEmbeddings[i]);
-            }
-        }
-
-        // Column embeddings (positional encoding for features)
-        _columnEmbeddings = new Tensor<T>(new[] { TotalEmbeddedFeatures, Options.EmbeddingDimension });
-        InitializeEmbedding(_columnEmbeddings);
-
-        // Initialize transformer layers
-        _columnAttentionLayers = [];
-        _ffnLayers = [];
-
-        if (Options.UseIntersampleAttention)
-        {
-            _rowAttentionLayers = [];
-        }
-
-        if (Options.UseLayerNorm)
-        {
-            _layerNorms = [];
-        }
-
-        for (int i = 0; i < Options.NumLayers; i++)
-        {
-            // Column attention layer
-            _columnAttentionLayers.Add(new MultiHeadAttentionLayer<T>(
-                Options.NumHeads,
-                Options.EmbeddingDimension / Options.NumHeads));
-
-            // Row attention layer (if enabled)
-            if (Options.UseIntersampleAttention)
-            {
-                var rowLayers = _rowAttentionLayers ?? throw new InvalidOperationException("Row attention layers not initialized.");
-                for (int j = 0; j < 4; j++)
-                {
-                    rowLayers.Add(new FullyConnectedLayer<T>(
-                        Options.EmbeddingDimension, Options.EmbeddingDimension, (IActivationFunction<T>?)null));
-                }
-            }
-
-            // Feed-forward network
-            _ffnLayers.Add(Options.HiddenVectorActivation is null
-                ? new FullyConnectedLayer<T>(
-                    Options.EmbeddingDimension,
-                    Options.EmbeddingDimension,
-                    Options.HiddenActivation ?? new GELUActivation<T>())
-                : FullyConnectedLayer<T>.WithVectorActivation(
-                    Options.EmbeddingDimension,
-                    Options.EmbeddingDimension,
-                    Options.HiddenVectorActivation));
-
-            // Layer normalizations
-            if (Options.UseLayerNorm)
-            {
-                var layerNorms = _layerNorms ?? throw new InvalidOperationException("Layer norms not initialized.");
-                layerNorms.Add(new LayerNormalizationLayer<T>(Options.EmbeddingDimension));
-                layerNorms.Add(new LayerNormalizationLayer<T>(Options.EmbeddingDimension));
-                if (Options.UseIntersampleAttention)
-                {
-                    layerNorms.Add(new LayerNormalizationLayer<T>(Options.EmbeddingDimension));
-                }
-            }
-        }
-
-        // MLP head
-        _mlpLayers = [];
-        int mlpInput = TotalEmbeddedFeatures * Options.EmbeddingDimension;
-        foreach (var hiddenDim in Options.MLPHiddenDimensions)
-        {
-            _mlpLayers.Add(Options.HiddenVectorActivation is null
-                ? new FullyConnectedLayer<T>(
-                    mlpInput,
-                    hiddenDim,
-                    Options.HiddenActivation ?? new GELUActivation<T>())
-                : FullyConnectedLayer<T>.WithVectorActivation(
-                    mlpInput,
-                    hiddenDim,
-                    Options.HiddenVectorActivation));
-            mlpInput = hiddenDim;
-        }
-
-        MLPOutputDimension = mlpInput;
+        _backbone = SaintArchitecture.Backbone(TotalEmbeddedFeatures, Options);
+        // The dropout works only while training.
+        foreach (var layer in _backbone) layer.SetTrainingMode(false);
+        _mlpLayers = SaintArchitecture.Head(1, Options, new IdentityActivation<T>());
+        _mlpLayers.RemoveAt(_mlpLayers.Count - 1);
+        MLPOutputDimension = _mlpLayers.Count > 0 ? _mlpLayers[^1].GetOutputShape()[^1] : Options.EmbeddingDimension;
     }
 
-    private void InitializeEmbedding(Tensor<T> embedding)
+    /// <summary>Creates the task's own layer, which reads the head's hidden layers.</summary>
+    private protected DenseLayer<T> CreateOutputLayer(int outputs)
     {
-        var scale = NumOps.FromDouble(Options.EmbeddingInitScale);
-        for (int i = 0; i < embedding.Length; i++)
-        {
-            embedding[i] = NumOps.Multiply(
-                NumOps.FromDouble(_random.NextGaussian()),
-                scale);
-        }
+        var layer = new DenseLayer<T>(outputs, (IActivationFunction<T>)new IdentityActivation<T>(), new AiDotNet.Initialization.TorchDefaultInitializationStrategy<T>());
+        layer.ResolveShapesOnly([1, MLPOutputDimension]);
+        layer.MaterializeParameters();
+        return layer;
     }
 
     /// <summary>
-    /// Embeds input features into the transformer space.
+    /// Embeds the features, [rows, features + 1, embedding]: the [CLS] token first, then the categorical features, then the
+    /// numerical ones. A missing value (NaN), or every category when no indices are given, gets its feature's "missing" token.
     /// </summary>
     protected Tensor<T> EmbedFeatures(Tensor<T> numericalFeatures, Matrix<int>? categoricalIndices = null)
     {
-        var colEmbeddings = _columnEmbeddings
-            ?? throw new InvalidOperationException("Column embeddings not initialized.");
-
-        int batchSize = numericalFeatures.Shape[0];
-        int embeddingDim = Options.EmbeddingDimension;
-        var columns = colEmbeddings.Reshape(1, TotalEmbeddedFeatures, embeddingDim);
-
-        // Embed numerical features: every scalar goes through the shared 1 -> embedding_dim projection as its own row
-        var values = TabularMetrics.Flat(numericalFeatures, batchSize * NumNumericalFeatures)
-            .Reshape(batchSize * NumNumericalFeatures, 1);
-        var numerical = Engine.TensorAdd(
-            _numericalEmbedding.Forward(values).Reshape(batchSize, NumNumericalFeatures, embeddingDim),
-            Engine.TensorNarrow(columns, 1, 0, NumNumericalFeatures));
-
-        if (NumCategoricalFeatures == 0)
-        {
-            return numerical;
-        }
-
-        // Embed categorical features (left at zero when no indices are given)
-        var parts = new Tensor<T>[NumCategoricalFeatures + 1];
-        parts[0] = numerical;
-        var categoricalEmbeddings = _categoricalEmbeddings;
+        int rows = numericalFeatures.Shape[0];
+        var table = new List<Tensor<T>>();
+        if (NumNumericalFeatures > 0)
+            table.Add(TabularMetrics.Flat(numericalFeatures, rows * NumNumericalFeatures).Reshape(rows, NumNumericalFeatures));
         for (int f = 0; f < NumCategoricalFeatures; f++)
         {
-            int featureIdx = NumNumericalFeatures + f;
-            parts[f + 1] = categoricalIndices != null && categoricalEmbeddings != null
-                ? Engine.TensorAdd(
-                    Engine.TensorIndexSelect(
-                        categoricalEmbeddings[f],
-                        Tensor<int>.FromVector(categoricalIndices.GetColumn(f).GetSubVector(0, batchSize)),
-                        0).Reshape(batchSize, 1, embeddingDim),
-                    Engine.TensorNarrow(columns, 1, featureIdx, 1))
-                : new Tensor<T>(new[] { batchSize, 1, embeddingDim });
+            table.Add(categoricalIndices is null
+                ? Tensor<T>.CreateDefault([rows, 1], NumOps.FromDouble(double.NaN))
+                : Tensor<int>.FromVector(categoricalIndices.GetColumn(f).GetSubVector(0, rows)).Cast<T>().Reshape(rows, 1));
         }
-
-        return Engine.TensorConcatenate(parts, 1);
+        return _backbone[0].Forward(table.Count == 1 ? table[0] : Engine.TensorConcatenate(table.ToArray(), 1));
     }
 
     /// <summary>
-    /// Performs the forward pass through the SAINT backbone.
+    /// Performs the forward pass through the SAINT backbone and the hidden layers of the head, which reads the [CLS] token.
     /// </summary>
     protected Tensor<T> ForwardBackbone(Tensor<T> numericalFeatures, Matrix<int>? categoricalIndices = null)
     {
-        int batchSize = numericalFeatures.Shape[0];
-
-        // Embed features
-        var embedded = EmbedFeatures(numericalFeatures, categoricalIndices);
-
-        var current = embedded;
-
-        // Process through transformer layers
-        // Validate and hoist layer norms upfront to avoid repeated null checks inside the loop
-        var norms = Options.UseLayerNorm
-            ? _layerNorms ?? throw new InvalidOperationException("Layer norms not initialized when UseLayerNorm is true.")
-            : (IReadOnlyList<LayerNormalizationLayer<T>>)Array.Empty<LayerNormalizationLayer<T>>();
-        int normIdx = 0;
-        for (int layer = 0; layer < Options.NumLayers; layer++)
-        {
-            // Column attention (self-attention over features)
-            var colAttnInput = current;
-            if (Options.UsePreNorm && Options.UseLayerNorm)
-            {
-                colAttnInput = ApplyLayerNorm(norms[normIdx++], colAttnInput, batchSize);
-            }
-
-            var colAttnOutput = ApplyColumnAttention(_columnAttentionLayers[layer], colAttnInput, batchSize);
-
-            // Residual connection
-            current = AddTensors(current, colAttnOutput);
-
-            if (!Options.UsePreNorm && Options.UseLayerNorm)
-            {
-                current = ApplyLayerNorm(norms[normIdx++], current, batchSize);
-            }
-
-            // Row attention (inter-sample attention, if enabled)
-            if (Options.UseIntersampleAttention && _rowAttentionLayers != null)
-            {
-                var rowAttnInput = current;
-                if (Options.UsePreNorm && Options.UseLayerNorm)
-                {
-                    rowAttnInput = ApplyLayerNorm(norms[normIdx++], rowAttnInput, batchSize);
-                }
-
-                var rowAttnOutput = ApplyRowAttention(layer, rowAttnInput, batchSize);
-
-                // Residual connection
-                current = AddTensors(current, rowAttnOutput);
-
-                if (!Options.UsePreNorm && Options.UseLayerNorm)
-                {
-                    current = ApplyLayerNorm(norms[normIdx++], current, batchSize);
-                }
-            }
-
-            // Feed-forward network
-            var ffnInput = current;
-            if (Options.UsePreNorm && Options.UseLayerNorm)
-            {
-                ffnInput = ApplyLayerNorm(norms[normIdx++], ffnInput, batchSize);
-            }
-
-            var ffnOutput = ApplyFeedForward(_ffnLayers[layer], ffnInput, batchSize);
-
-            // Residual connection
-            current = AddTensors(current, ffnOutput);
-
-            if (!Options.UsePreNorm && Options.UseLayerNorm)
-            {
-                current = ApplyLayerNorm(norms[normIdx++], current, batchSize);
-            }
-        }
-
-        // Flatten and apply MLP head
-        var flattened = TabularMetrics.Flat(current, batchSize * TotalEmbeddedFeatures * Options.EmbeddingDimension)
-            .Reshape(batchSize, TotalEmbeddedFeatures * Options.EmbeddingDimension);
-
-        var mlpOutput = flattened;
-        foreach (var mlpLayer in _mlpLayers)
-        {
-            mlpOutput = mlpLayer.Forward(mlpOutput);
-        }
-
-        return mlpOutput;
+        var tokens = EmbedFeatures(numericalFeatures, categoricalIndices);
+        foreach (var layer in _backbone.Skip(1)) tokens = layer.Forward(tokens);
+        int rows = tokens.Shape[0], width = tokens.Shape[2];
+        var output = Engine.Reshape(Engine.TensorSlice(tokens, [0, 0, 0], [rows, 1, width]), [rows, width]);
+        foreach (var layer in _mlpLayers) output = layer.Forward(output);
+        return output;
     }
 
-    private Tensor<T> ApplyColumnAttention(MultiHeadAttentionLayer<T> layer, Tensor<T> input, int batchSize)
-    {
-        // Column attention: attention over the feature dimension
-        // Input shape: [batch, features, embedding_dim]
-        // Each sample attends over its features independently: one batched [batch, features, dim] call
-        var samples = input.Reshape(batchSize, TotalEmbeddedFeatures, Options.EmbeddingDimension);
-        return layer.Forward(samples).Reshape(input._shape);
-    }
-
-    private Tensor<T> ApplyRowAttention(int layer, Tensor<T> input, int batchSize)
-    {
-        // Intersample attention (Somepalli et al. 2021, sec. 3): each row's feature embeddings are concatenated and
-        // attention runs across the rows over the concatenated vectors. This used to attend across the rows
-        // separately for each feature.
-        var projections = _rowAttentionLayers ?? throw new InvalidOperationException("Row attention layers not initialized.");
-        int embDim = Options.EmbeddingDimension;
-        var tokens = input.Reshape(batchSize * TotalEmbeddedFeatures, embDim);
-        Tensor<T> Project(int j) => projections[4 * layer + j].Forward(tokens).Reshape(batchSize, TotalEmbeddedFeatures, embDim);
-
-        var context = IntersampleAttentionLayer<T>.RowAttention(Engine, Project(0), Project(1), Project(2), Options.NumHeads);
-        return projections[4 * layer + 3].Forward(context.Reshape(batchSize * TotalEmbeddedFeatures, embDim)).Reshape(input._shape);
-    }
-
-    private Tensor<T> ApplyFeedForward(FullyConnectedLayer<T> layer, Tensor<T> input, int batchSize)
-    {
-        // The feed-forward network acts on every (sample, feature) embedding independently
-        var rows = input.Reshape(batchSize * TotalEmbeddedFeatures, Options.EmbeddingDimension);
-        return layer.Forward(rows).Reshape(input._shape);
-    }
-
-    private Tensor<T> ApplyLayerNorm(LayerNormalizationLayer<T> norm, Tensor<T> input, int batchSize)
-    {
-        // Layer norm over the embedding dimension of every (sample, feature) embedding
-        var rows = input.Reshape(batchSize * TotalEmbeddedFeatures, Options.EmbeddingDimension);
-        return norm.Forward(rows).Reshape(input._shape);
-    }
-
-    private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
-    {
-        return Engine.TensorAdd(a, b);
-    }
+    private IEnumerable<LayerBase<T>> SharedLayers => _backbone.Concat(_mlpLayers);
 
     /// <summary>
     /// Updates all parameters.
     /// </summary>
     public virtual void UpdateParameters(T learningRate)
     {
-        _numericalEmbedding.UpdateParameters(learningRate);
-
-        foreach (var layer in _columnAttentionLayers)
-        {
-            layer.UpdateParameters(learningRate);
-        }
-
-        if (_rowAttentionLayers != null)
-        {
-            foreach (var layer in _rowAttentionLayers)
-            {
-                layer.UpdateParameters(learningRate);
-            }
-        }
-
-        foreach (var layer in _ffnLayers)
-        {
-            layer.UpdateParameters(learningRate);
-        }
-
-        foreach (var layer in _mlpLayers)
-        {
-            layer.UpdateParameters(learningRate);
-        }
+        foreach (var layer in SharedLayers) layer.UpdateParameters(learningRate);
     }
 
     /// <summary>
-    /// The live tensors a tape training step updates: the embeddings, the column and row attention, feed-forward and norm layers, the MLP and the task head.
+    /// The live tensors a tape training step updates: the shared layers and the task head.
     /// </summary>
     protected IEnumerable<Tensor<T>> GetTrainableTensors()
     {
-        var tensors = new List<Tensor<T>>();
-        if (_categoricalEmbeddings != null) tensors.AddRange(_categoricalEmbeddings);
-        if (_columnEmbeddings != null) tensors.Add(_columnEmbeddings);
-        var layers = new List<ILayer<T>> { _numericalEmbedding };
-        layers.AddRange(_columnAttentionLayers);
-        if (_rowAttentionLayers != null) layers.AddRange(_rowAttentionLayers);
-        layers.AddRange(_ffnLayers);
-        if (_layerNorms != null) layers.AddRange(_layerNorms);
-        layers.AddRange(_mlpLayers);
-        layers.AddRange(GetExtraTrainableLayers().OfType<ILayer<T>>());
-        tensors.AddRange(TabularTraining.LayerTensors(layers));
-        return tensors;
+        return TabularTraining.LayerTensors(SharedLayers.Concat(GetExtraTrainableLayers().OfType<ILayer<T>>()));
     }
 
     /// <summary>
@@ -503,13 +187,16 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
     /// <returns>The loss before the update.</returns>
     protected T TrainWithTape(Func<Tensor<T>> objective, T learningRate)
     {
+        // The dropout works only while training.
+        foreach (var layer in SharedLayers) layer.SetTrainingMode(true);
         try
         {
             return TabularTraining.SgdStep(GetTrainableTensors, objective, learningRate);
         }
         finally
         {
-            ResetState();
+            // No ResetState here: it would also start the dropout's draws over, giving every step the same mask.
+            foreach (var layer in SharedLayers) layer.SetTrainingMode(false);
         }
     }
 
@@ -518,29 +205,6 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
     /// </summary>
     public virtual void ResetState()
     {
-        _numericalEmbedding.ResetState();
-
-        foreach (var layer in _columnAttentionLayers)
-        {
-            layer.ResetState();
-        }
-
-        if (_rowAttentionLayers != null)
-        {
-            foreach (var layer in _rowAttentionLayers)
-            {
-                layer.ResetState();
-            }
-        }
-
-        foreach (var layer in _ffnLayers)
-        {
-            layer.ResetState();
-        }
-
-        foreach (var layer in _mlpLayers)
-        {
-            layer.ResetState();
-        }
+        foreach (var layer in SharedLayers) layer.ResetState();
     }
 }

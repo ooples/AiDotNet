@@ -37,7 +37,7 @@ namespace AiDotNet.NeuralNetworks;
 /// This class provides the foundation for building different types of neural networks.
 /// </para>
 /// </remarks>
-public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable,
+public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNetworkModel<T>, IInterpretableModel<T>, IInputGradientComputable<T>, IConfigurableModel<T>, IModelShape, IDisposable, AiDotNet.Models.IConfiguredStepOptimizer,
     IStreamingModelSerializer,
     IParameterizable<T, Tensor<T>, Tensor<T>>, IFeatureAware, IGradientComputable<T, Tensor<T>, Tensor<T>>,
     IOwnTrainingSetup<T>, ISupportsLossFunction<T>, AiDotNet.Models.Parameters.IParameterManifestProvider,
@@ -10897,7 +10897,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // optimizer's per-parameter state (Adam m/v) advances exactly
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
-            var optimizer = GetOrCreateBaseOptimizer();
+            var optimizer = PreferredBaseOptimizer();
             var paramsList = CollectModelTrainableTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
@@ -16666,6 +16666,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         return session;
+    }
+
+    /// <summary>
+    /// Prepares a new training run on the current engine: a plan compiled for another engine is replaced at the next step,
+    /// which continues from its optimizer state (see <see cref="Training.FusedTrainingSession{T}.ContinueOnCurrentEngine"/>).
+    /// </summary>
+    internal void ContinueTrainingOnCurrentEngine()
+    {
+        FusedSession.ContinueOnCurrentEngine(_baseTrainOptimizer);
+        if (_objectiveSessions is null) return;
+        foreach (var entry in _objectiveSessions.ToArray())
+            entry.Value.ContinueOnCurrentEngine(entry.Key);
     }
 
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.
@@ -22857,7 +22869,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             for (int i = 0; i < members.Count; i++)
             {
                 var network = members[i].Network;
-                var optimizer = members[i].Optimizer ?? network.GetOrCreateBaseOptimizer();
+                var optimizer = members[i].Optimizer ?? network.PreferredBaseOptimizer();
                 memberOptimizers[i] = optimizer;
                 if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { RegularizesAfterClip: true })
                     continue;
@@ -23243,7 +23255,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// itself, such as a GAN's generator and discriminator, the first of them, whose options declare its epochs.
     /// </summary>
     internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ResolveTrainingOptimizer()
-        => FirstOfSeveralOwnOptimizers() ?? GetOrCreateBaseOptimizer();
+        => FirstOfSeveralOwnOptimizers() ?? PreferredBaseOptimizer();
+
+    // The order in which Train chooses. A family that overrides GetOrCreateBaseOptimizer only supplies its default there:
+    // asked first, it hid the optimizer the model was given, so a build set the options of the wrong one, a batch run in
+    // parts stepped with it, and a copy or a loaded model went on with it.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PreferredBaseOptimizer()
+        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : TrainingOptimizer ?? _baseTrainOptimizer)
+            ?? GetOrCreateBaseOptimizer();
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
     {
@@ -24266,6 +24285,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// Lazily initialized on first use (Adam with default settings).
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _baseTrainOptimizer;
+
+    string? AiDotNet.Models.IConfiguredStepOptimizer.ConfiguredOptimizerField
+        => _baseTrainOptimizerExplicitlyConfigured ? nameof(_baseTrainOptimizer) : null;
 
     /// <summary>
     /// The rate the persistent optimizer was created with, by the learning-rate overload or from
@@ -26806,13 +26828,29 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             validatedCopy._chainValidatedFromTrace = true;
         }
 
-        if (copy is NeuralNetworkBase<T> maskedCopy)
+        if (copy is NeuralNetworkBase<T> trainable)
         {
-            GiveCopyItsOwnMaskedOptimizers(maskedCopy);
-            maskedCopy.ClipsEachParameterSeparately = ClipsEachParameterSeparately;
+            GiveCopyTheConfiguredOptimizer(trainable);
+            GiveCopyItsOwnMaskedOptimizers(trainable);
+            trainable.ClipsEachParameterSeparately = ClipsEachParameterSeparately;
         }
 
         return copy;
+    }
+
+    // An optimizer configured for the base training step may be held by no field of the model's own, so the constructor that
+    // built the copy could not be given it and configured its default instead.
+    private void GiveCopyTheConfiguredOptimizer(NeuralNetworkBase<T> copy)
+    {
+        if (ReferenceEquals(copy, this) || !_baseTrainOptimizerExplicitlyConfigured || _baseTrainOptimizer is not { } configured) return;
+        // Held by a field of the model's own as well: the constructor was given it, and the copy has one of its own already.
+        if (copy._baseTrainOptimizerExplicitlyConfigured && !IsSameInstance(copy._baseTrainOptimizer, configured)
+            && GetOwnedOptimizerPlan(GetType()).Optimizers.Any(field =>
+                field.DeclaringType != typeof(NeuralNetworkBase<T>) && ReferenceEquals(field.GetValue(this), configured)))
+            return;
+
+        copy.SetBaseTrainOptimizer(
+            (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.RebuildOptimizer(configured, copy));
     }
 
     /// <summary>

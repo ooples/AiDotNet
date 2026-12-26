@@ -400,10 +400,8 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
             SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, tau);
         }
 
-        if (_updateCount < int.MaxValue)
-        {
-            _updateCount++;
-        }
+        // Past the end of int the count goes back by whole intervals, so the targets keep their schedule.
+        _updateCount = _updateCount < int.MaxValue ? _updateCount + 1 : int.MaxValue - targetInterval + 1;
 
         T loss = NumOps.Add(criticLoss, policyLoss);
         LossHistory.Add(loss);

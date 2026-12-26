@@ -298,6 +298,23 @@ internal sealed class FusedTrainingSession<T>
     /// <summary>True once a fused step has trained the model; later steps must stay fused or fail loudly.</summary>
     public bool IsCommitted { get; private set; }
 
+    // The engine the committed plan was compiled for.
+    private WeakReference<IEngine>? _committedEngine;
+
+    /// <summary>
+    /// Lets a new training run continue on the current engine. A committed plan belongs to the engine it was compiled
+    /// for, and a step on another one is refused as a change during a run. Between runs the plan is dropped instead, and
+    /// <paramref name="optimizer"/> hands its state (moments, step count) to the next plan.
+    /// </summary>
+    public void ContinueOnCurrentEngine(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+    {
+        if (!IsCommitted || (_committedEngine is { } committed && committed.TryGetTarget(out var engine)
+                && ReferenceEquals(engine, AiDotNetEngine.Current.Unwrap())))
+            return;
+        (optimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.CarryLiveFusedStateToNextPlan();
+        Reset(stickyDisable: false);
+    }
+
     // The training loop's momentum in the last step (see GradientBasedOptimizerBase.ActiveLoopMomentum).
     private double _loopMomentum;
 
@@ -960,6 +977,7 @@ internal sealed class FusedTrainingSession<T>
             }
         }
 
+        if (!IsCommitted) _committedEngine = new WeakReference<IEngine>(AiDotNetEngine.Current.Unwrap());
         IsCommitted = true;
         if (trace is not null)
         {
@@ -1154,12 +1172,16 @@ internal sealed class FusedTrainingSession<T>
     /// <remarks>
     /// A device fault says nothing about the model, so the plan is dropped for this run (sticky, with a warning that
     /// names the cause) and the kind is returned: the caller continues on the eager tape and adds only what it alone
-    /// can do, as a network switching to streaming training on out-of-memory. Any other failure throws, because the
+    /// can do, as a network switching to streaming training on out-of-memory. An input the model refused for its shape
+    /// throws that refusal and leaves the plan in place for the next batch. Any other failure throws, because the
     /// plan's optimizer moments cannot move to the eager optimizer and a silent switch would change the trajectory.
     /// </remarks>
     public CommittedFailureKind DropAfterCommittedFailure()
     {
         var cause = LastFallbackException;
+        // The model refused the input itself, before the plan ran. The caller is told which shape it expects.
+        if (cause is Exceptions.TensorShapeMismatchException)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();
         CommittedFailureKind kind;
         if (TapeTrainingStepper<T>.IsGpuOutOfMemoryFailure(cause))
             kind = CommittedFailureKind.DeviceOutOfMemory;

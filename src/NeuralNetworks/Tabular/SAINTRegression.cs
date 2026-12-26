@@ -27,7 +27,6 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// var options = new SAINTOptions&lt;double&gt;
 /// {
 ///     EmbeddingDimension = 32,
-///     NumLayers = 6,
 ///     UseIntersampleAttention = true
 /// };
 /// var regressor = new SAINTRegression&lt;double&gt;(numFeatures: 10, outputDim: 1, options);
@@ -50,7 +49,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 public class SAINTRegression<T> : SAINTBase<T>
 {
     private readonly int _outputDimension;
-    private readonly FullyConnectedLayer<T> _regressionHead;
+    private readonly DenseLayer<T> _regressionHead;
 
     /// <summary>
     /// Gets the output dimension.
@@ -77,10 +76,7 @@ public class SAINTRegression<T> : SAINTBase<T>
         _outputDimension = outputDimension;
 
         // Regression head
-        _regressionHead = new FullyConnectedLayer<T>(
-            MLPOutputDimension,
-            outputDimension,
-            (IActivationFunction<T>?)null);
+        _regressionHead = CreateOutputLayer(outputDimension);
     }
 
     /// <summary>

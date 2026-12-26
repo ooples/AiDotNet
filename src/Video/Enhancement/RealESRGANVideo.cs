@@ -276,6 +276,12 @@ public partial class RealESRGANVideo<T> : VideoSuperResolutionBase<T>
         var target = NormalizeFrames(expectedOutput);
         var sharp = Sharpened(target);
         _lastFake = null;
+        if (_average is { HasAverage: false })
+        {
+            // RealESRGANModel.init_training_settings: model_ema(0) copies the weights before the first step.
+            ResolveLazyLayerShapes();
+            _average.Update(GeneratorParameters());
+        }
         return new[]
         {
             new TrainingObjective<T>(new[] { input, sharp }, data =>

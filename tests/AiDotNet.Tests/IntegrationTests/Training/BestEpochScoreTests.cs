@@ -58,6 +58,37 @@ public sealed class BestEpochScoreTests
             Assert.Equal(whole, optimizer.MeanHeldOutLoss(network, loss, x, y, 257, chunk), 5);
     }
 
+    /// <summary>
+    /// A variational autoencoder's decoder takes a latent sample, not the encoder's output. Scoring an epoch ran the layers
+    /// one after the other all the same: the decoder's trained weights were made anew for the encoder's width, and the next
+    /// epoch stopped with an error.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task ScoringAModelWithItsOwnLearningRule_KeepsItsWeights()
+    {
+        await Task.Yield();
+        AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<float> Create() => new(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 6),
+            new TVAEOptions<float> { LatentDimension = 8, EncoderDimensions = new[] { 12 }, DecoderDimensions = new[] { 12 } });
+        var x = new Tensor<float>(new[] { 20, 6 }, new Vector<float>(Enumerable.Range(0, 120).Select(i => (float)Math.Sin(i)).ToArray()));
+
+        using var network = Create();
+        var prediction = network.Predict(x);
+        var weights = network.GetParameters().ToArray();
+        var loss = new MeanSquaredErrorLoss<float>();
+        float score = network.EvaluateHeldOutLoss(x, x, loss);
+        Assert.Equal(weights, network.GetParameters().ToArray());
+        Assert.Equal(prediction.ToArray().Zip(x.ToArray(), (p, t) => (p - t) * (p - t)).Average(), score, 4);
+
+        using var trained = Create();
+        trained.Predict(x);
+        int size = trained.GetParameters().Length;
+        var optimizer = new Adam(trained, new AdamOptions { MaxIterations = 3 });
+        await new Builder().ConfigureModel(trained).ConfigureOptimizer(optimizer)
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, x)).BuildAsync();
+        Assert.Equal(size, trained.GetParameters().Length);
+    }
+
     [Fact]
     public void HeldOutCrossEntropy_WeightsSupervisedTargetsOnly()
     {

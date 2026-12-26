@@ -65,6 +65,14 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         // the first step's draw.
         "EoMT",
 
+        // LISA and VideoLISA opt out only for steps whose images are resized for CLIP, and MIAVSR only when it fine-tunes
+        // its flow estimator, whose weights join the training after the plan was built.
+        "LISA", "VideoLISA", "MIAVSR",
+
+        // RepViTSAM and SAMHQ draw each step's prompts on the host, and RepViTSAM picks later points from the step's own
+        // predictions. The visual chat models resize their images on host pixels.
+        "RepViTSAM", "SAMHQ", "VisualChatModelBase",
+
         // Video models whose step depends on values computed on the host from the step's own data, which a compiled
         // plan would bake at trace time and replay for every later step (the opt-out also covers their declared and
         // custom objectives, which would otherwise descend the first step's frozen draw):

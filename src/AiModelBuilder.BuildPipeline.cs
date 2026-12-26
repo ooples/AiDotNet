@@ -5565,13 +5565,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void InstallTrainingOptimizer(
         NeuralNetworks.NeuralNetworkBase<T> network, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        if (_trainsWithModelOptimizer)
-        {
-            FollowModelOptimizer(network);
-            return;
-        }
-
-        network.SetBaseTrainOptimizer(optimizer);
+        if (_trainsWithModelOptimizer) FollowModelOptimizer(network);
+        else network.SetBaseTrainOptimizer(optimizer);
+        network.ContinueTrainingOnCurrentEngine();
     }
 
     /// <summary>

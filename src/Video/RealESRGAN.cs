@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using AiDotNet.Video.Enhancement;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Exceptions;
@@ -34,7 +35,7 @@ namespace AiDotNet.Video;
 ///
 /// The network works by:
 /// 1. Extracting deep features from low-resolution input using RRDB blocks
-/// 2. Upsampling using pixel shuffle (efficient sub-pixel convolution)
+/// 2. Upsampling with nearest-neighbour doubling and convolutions
 /// 3. Training with adversarial loss to add realistic textures
 /// 4. Using perceptual loss to ensure visual quality
 ///
@@ -62,6 +63,18 @@ namespace AiDotNet.Video;
 /// // Inference
 /// var highRes = model.Upscale(lowResImage);
 /// </code>
+/// </para>
+/// <para>
+/// Networks and training follow the authors' release (xinntao/Real-ESRGAN: options/train_realesrgan_x4plus.yml,
+/// realesrgan/models/realesrgan_model.py). Images are in [0, 1]. The generator steps first, on an L1 loss and a VGG19
+/// perceptual loss against the unsharp-masked target plus 0.1 times the GAN loss; the discriminator then scores the
+/// target itself and the output of that same step. Prediction uses a 0.999 moving average of the generator's weights;
+/// <see cref="Generator"/> holds the weights being trained.
+/// </para>
+/// <para>
+/// The release starts from the L1-trained Real-ESRNet and an ImageNet-pretrained VGG19. Here all networks start from
+/// their initializations, so load pretrained weights for both before relying on the perceptual loss, or set
+/// <see cref="RealESRGANOptions.PerceptualLambda"/> to 0, which leaves the VGG19 out.
 /// </para>
 /// <para>
 /// <b>Reference:</b> Wang et al., "Real-ESRGAN: Training Real-World Blind Super-Resolution
@@ -148,7 +161,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
     private readonly double _ganLambda;
 
     /// <summary>
-    /// The upscaling factor (2, 4, or 8).
+    /// The upscaling factor (1, 2, 4, or 8).
     /// </summary>
     private readonly int _scaleFactor;
 
@@ -208,7 +221,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
     /// <remarks>
     /// <para>
     /// The generator uses Residual in Residual Dense Blocks (RRDB) for deep feature
-    /// extraction, followed by pixel shuffle upsampling. This architecture is highly
+    /// extraction, followed by nearest-neighbour upsampling with convolutions. This architecture is highly
     /// effective for super-resolution tasks.
     /// </para>
     /// <para>
@@ -446,7 +459,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
         // Create U-Net discriminator (lazy on input H/W and channel count).
         Discriminator = new UNetDiscriminator<T>(
             numChannels: 64,
-            numBlocks: 4);
+            numBlocks: 3);
 
         _generatorOptimizer = generatorOptimizer;
         _discriminatorOptimizer = discriminatorOptimizer;
@@ -454,6 +467,7 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
             ?? PaperOptimizerFactory.VerifyHandBuilt(this, CreatePaperAdam(), "generator");
         _discriminatorStepOptimizer = discriminatorOptimizer
             ?? PaperOptimizerFactory.VerifyHandBuilt(this, CreatePaperAdam(), "discriminator");
+        _average = new ParameterAverage<T>(EmaMomentum);
 
         InitializeLayers();
     }
@@ -616,13 +630,82 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
             EnableGradientClipping = false,
         });
 
-    // The discriminator scores the target as real and the generator's detached output as fake.
-    private TrainingObjective<T> DiscriminatorObjective(Tensor<T> lowRes, Tensor<T> highRes)
+    // The release's ema_decay of 0.999.
+    private const double EmaMomentum = 0.001;
+
+    // USMSharp() and its defaults: weight 0.5, radius 50 (an odd kernel of 51), threshold 10.
+    private const double UnsharpWeight = 0.5;
+    private const int UnsharpKernelSize = 51;
+    private const double UnsharpThreshold = 10;
+
+    private readonly ParameterAverage<T>? _average;
+    private Vgg19PerceptualBlock<T>? _vgg;
+
+    // The generator's output from the step's generator objective, detached, which the discriminator step scores.
+    private Tensor<T>? _lastFake;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Prediction evaluates with the averaged weights, which the parameter vector does not carry.
+        state.Declare(nameof(RealESRGAN<T>) + ".EmaWeights", () => _average?.ToVector(), restored => _average?.Restore(restored));
+    }
+
+    /// <inheritdoc/>
+    // Prediction uses the average of the trained weights.
+    private protected override bool StepHooksChangeTraining => _average is not null;
+
+    /// <inheritdoc/>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (LayerShapesResolved || Generator is null || Discriminator is null) return;
+        // VGG19 halves its input four times.
+        Generator.ResolveFromShape(new[] { Generator.GetInputShape()[0], 16, 16 });
+        Discriminator.ResolveFromShape(new[] { 3, 16, 16 });
+        if (_vgg is not null)
+        {
+            using var _ = new NoGradScope<T>();
+            var image = new Tensor<T>(new[] { 1, 3, 16, 16 });
+            _vgg.Loss(Engine, Layers, image, image);
+        }
+
+        MarkLayerShapesResolved();
+    }
+
+    // The gradient passes through the discriminator, but only the generator's parameters step.
+    private TrainingObjective<T> GeneratorObjective(Tensor<T> lowRes, Tensor<T> sharpHighRes)
+        => new(
+            new[] { lowRes, sharpHighRes },
+            data =>
+            {
+                var output = ProcessThroughGenerator(data[0]);
+                _lastFake = Engine.StopGradient(output);
+                var target = MatchTarget(data[1], output);
+                var images = AsImages(output);
+                var loss = (_realESRGANLoss ?? throw new InvalidOperationException("RealESRGAN loss not initialized."))
+                    .ComputeTapeLoss(output, target);
+                if (_vgg is not null)
+                {
+                    var perceptual = _vgg.Loss(Engine, Layers, images, AsImages(target));
+                    loss = Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(perceptual, NumOps.FromDouble(_perceptualLambda)));
+                }
+
+                var adversarial = VanillaGanLoss(DiscriminatorRequired.Forward(images), targetIsReal: true);
+                return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(adversarial, NumOps.FromDouble(_ganLambda)));
+            })
+        {
+            Optimizer = _generatorStepOptimizer,
+            EagerReason = UncompiledStepReason,
+            Parameters = () => ParametersOf(GeneratorRequired),
+        };
+
+    // The discriminator scores the target, not sharpened, as real and the output of the generator's step as fake.
+    private TrainingObjective<T> DiscriminatorObjective(Tensor<T> highRes)
         => new(
             () =>
             {
-                using var _ = new NoGradScope<T>();
-                var fake = ProcessThroughGenerator(lowRes);
+                var fake = _lastFake ?? throw new InvalidOperationException("The generator step did not run.");
                 return new[] { AsImages(MatchTarget(highRes, fake)), AsImages(fake) };
             },
             data => Engine.TensorAdd(
@@ -634,23 +717,15 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
             Parameters = () => ParametersOf(DiscriminatorRequired),
         };
 
-    // The gradient passes through the discriminator, but only the generator's parameters step.
-    private TrainingObjective<T> GeneratorObjective(Tensor<T> lowRes, Tensor<T> highRes)
-        => new(
-            new[] { lowRes, highRes },
-            data =>
-            {
-                var output = ProcessThroughGenerator(data[0]);
-                var loss = (_realESRGANLoss ?? throw new InvalidOperationException("RealESRGAN loss not initialized."))
-                    .ComputeTapeLoss(output, MatchTarget(data[1], output));
-                var adversarial = VanillaGanLoss(DiscriminatorRequired.Forward(AsImages(output)), targetIsReal: true);
-                return Engine.TensorAdd(loss, Engine.TensorMultiplyScalar(adversarial, NumOps.FromDouble(_ganLambda)));
-            })
-        {
-            Optimizer = _generatorStepOptimizer,
-            EagerReason = UncompiledStepReason,
-            Parameters = () => ParametersOf(GeneratorRequired),
-        };
+    private Tensor<T> Sharpened(Tensor<T> target)
+    {
+        // The mask works on images in [0, 1] and clips to them, so another scale would be cut off without a word.
+        var values = ConversionsHelper.ToDoubles<T>(target.ToArray());
+        if (values.Length > 0 && (values.Min() < -1e-6 || values.Max() > 1 + 1e-6))
+            throw new ArgumentException(
+                "RealESRGAN trains on images in [0, 1]; the target has values outside that range.", nameof(target));
+        return RealBasicVsrCore<T>.UnsharpMask(target, UnsharpWeight, UnsharpKernelSize, UnsharpThreshold);
+    }
 
     private static IReadOnlyList<Tensor<T>> ParametersOf(ILayer<T> network)
         => TapeTrainingStep<T>.CollectParameters(new[] { network }, structureVersion: -1);
@@ -709,8 +784,10 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
 
         if (_useNativeMode)
         {
-            // Native mode: use generator network (with batch handling)
-            return ProcessThroughGenerator(lowResImage);
+            // The release evaluates its moving average of the generator.
+            return _average is { HasAverage: true }
+                ? _average.WithAverage(ParametersOf(GeneratorRequired), () => ProcessThroughGenerator(lowResImage))
+                : ProcessThroughGenerator(lowResImage);
         }
         else
         {
@@ -765,8 +842,21 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
     {
         ThrowIfNativeModeUnavailable();
 
-        _lastDiscriminatorLoss = TrainDeclaredObjective(DiscriminatorObjective(input, expectedOutput));
-        _lastGeneratorLoss = TrainDeclaredObjective(GeneratorObjective(input, expectedOutput));
+        // RealESRGANModel.optimize_parameters: generator, discriminator, moving average.
+        ResolveLazyLayerShapes();
+        // model_ema(0) copies the weights before the first step.
+        if (_average is { HasAverage: false }) _average.Update(ParametersOf(GeneratorRequired));
+        try
+        {
+            _lastGeneratorLoss = TrainDeclaredObjective(GeneratorObjective(input, Sharpened(expectedOutput)));
+            _lastDiscriminatorLoss = TrainDeclaredObjective(DiscriminatorObjective(expectedOutput));
+        }
+        finally
+        {
+            _lastFake = null;
+        }
+
+        _average?.Update(ParametersOf(GeneratorRequired));
 
         _generatorLosses.Add(_lastGeneratorLoss);
         if (_generatorLosses.Count > 100)
@@ -782,9 +872,10 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
     /// <inheritdoc/>
     protected override void InitializeLayers()
     {
-        // Layers are managed by Generator and Discriminator networks
-        // The combined architecture is primarily for metadata
+        // Generator and Discriminator are held on their own; Layers holds the frozen VGG19 of the perceptual loss. A zero
+        // weight leaves its 20 million parameters out.
         ClearLayers();
+        _vgg = _useNativeMode && _perceptualLambda > 0 ? new Vgg19PerceptualBlock<T>(Layers) : null;
     }
 
     #endregion
@@ -814,14 +905,39 @@ public partial class RealESRGAN<T> : VideoSuperResolutionBase<T>, AiDotNet.Model
         }
 
         if (rank is 3 or 4)
-            return GeneratorRequired.Forward(input);
+            return RunGenerator(input);
         if (rank == 2)
-            return GeneratorRequired.Forward(Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }));
+            return RunGenerator(Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }));
 
         // Engine reshapes, not array copies: the gradient has to flow back through them.
-        var output = GeneratorRequired.Forward(AsImages(input));
+        var output = RunGenerator(AsImages(input));
         var outputShape = input._shape.Take(rank - 3).Concat(output._shape.Skip(1)).ToArray();
         return Engine.Reshape(output, outputShape);
+    }
+
+    // Scales 2 and 1 fold the image into channels, so its sides must be multiples of 2 and 4. RealESRGANer.pre_process
+    // extends the bottom and right edges by reflection and post_process cuts the extension off again.
+    private Tensor<T> RunGenerator(Tensor<T> images)
+    {
+        int multiple = _scaleFactor == 1 ? 4 : _scaleFactor == 2 ? 2 : 1;
+        int rank = images.Rank, height = images.Shape[rank - 2], width = images.Shape[rank - 1];
+        var padded = ReflectEnd(ReflectEnd(images, rank - 2, multiple), rank - 1, multiple);
+        var output = GeneratorRequired.Forward(padded);
+        if (ReferenceEquals(padded, images)) return output;
+        return Engine.TensorNarrow(
+            Engine.TensorNarrow(output, rank - 2, 0, height * _scaleFactor), rank - 1, 0, width * _scaleFactor);
+    }
+
+    private Tensor<T> ReflectEnd(Tensor<T> images, int axis, int multiple)
+    {
+        int size = images.Shape[axis], missing = (multiple - size % multiple) % multiple;
+        if (missing == 0) return images;
+        if (missing >= size)
+            throw new ArgumentException($"RealESRGAN at scale {_scaleFactor} needs images of at least {missing + 1} pixels a side; got {size}.");
+        var parts = new Tensor<T>[missing + 1];
+        parts[0] = images;
+        for (int i = 1; i <= missing; i++) parts[i] = Engine.TensorNarrow(images, axis, size - 1 - i, 1);
+        return Engine.TensorConcatenate(parts, axis);
     }
 
     /// <summary>
