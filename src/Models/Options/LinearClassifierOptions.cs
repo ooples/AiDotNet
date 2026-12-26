@@ -30,7 +30,7 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the learning rate for gradient-based optimization.
     /// </summary>
     /// <value>
-    /// A positive learning rate. Default is 0.01.
+    /// A positive learning rate. Default is 0.01, and 1 for <c>PerceptronClassifier</c>, as in scikit-learn.
     /// </value>
     /// <remarks>
     /// <para>
@@ -39,7 +39,27 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     /// - Too low: Training will be slow to converge
     /// </para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
+    public double LearningRate
+    {
+        get => _learningRate ?? _defaultLearningRate;
+        set => _learningRate = value;
+    }
+
+    // A classifier's own default counts only while nobody has set the value.
+    private double? _learningRate;
+    private double _defaultLearningRate = 0.01;
+    private LinearPenalty? _penalty;
+    private LinearPenalty _defaultPenalty = LinearPenalty.L2;
+    private double? _tolerance;
+    private double _defaultTolerance = 1e-3;
+
+    /// <summary>Sets what the settings are while nobody has set them.</summary>
+    internal void UseDefaults(double learningRate, LinearPenalty penalty, double tolerance)
+    {
+        _defaultLearningRate = learningRate;
+        _defaultPenalty = penalty;
+        _defaultTolerance = tolerance;
+    }
 
     /// <summary>
     /// Gets or sets the maximum number of training iterations.
@@ -53,12 +73,17 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the convergence tolerance.
     /// </summary>
     /// <value>
-    /// The tolerance for convergence check. Default is 1e-4.
+    /// The tolerance for convergence check. Default is 1e-3, scikit-learn's default (tol).
     /// </value>
     /// <remarks>
-    /// Training stops early if the loss improvement is below this threshold.
+    /// Training stops when the mean training objective hasn't become smaller than its best value by at least this much for
+    /// five epochs in a row, as in scikit-learn.
     /// </remarks>
-    public double Tolerance { get; set; } = 1e-4;
+    public double Tolerance
+    {
+        get => _tolerance ?? _defaultTolerance;
+        set => _tolerance = value;
+    }
 
     /// <summary>
     /// Gets or sets whether to fit an intercept term (bias).
@@ -100,9 +125,13 @@ public class LinearClassifierOptions<T> : ClassifierOptions<T>
     /// Gets or sets the penalty type for regularization.
     /// </summary>
     /// <value>
-    /// The penalty type. Default is L2.
+    /// The penalty type. Default is L2, and None for <c>PerceptronClassifier</c>, as in scikit-learn.
     /// </value>
-    public LinearPenalty Penalty { get; set; } = LinearPenalty.L2;
+    public LinearPenalty Penalty
+    {
+        get => _penalty ?? _defaultPenalty;
+        set => _penalty = value;
+    }
 
     /// <summary>
     /// Gets or sets the elastic-net mixing parameter, scikit-learn's <c>l1_ratio</c>: the share of

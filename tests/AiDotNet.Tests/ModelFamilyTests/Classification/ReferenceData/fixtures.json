@@ -15530,7 +15530,7 @@
   "PassiveAggressiveClassifier": {
    "fixture": "PassiveAggressiveClassifier",
    "aidotnet_type": "AiDotNet.Classification.Linear.PassiveAggressiveClassifier`1",
-   "reference": "sklearn.linear_model.SGDClassifier(loss='hinge', penalty=None, learning_rate='pa1', eta0=1.0, max_iter=1000, tol=None)",
+   "reference": "sklearn.linear_model.SGDClassifier(loss='hinge', penalty=None, learning_rate='pa1', eta0=1.0, max_iter=1000, tol=0.001)",
    "dataset": "wine_std",
    "generator": "scripts/reference-fixtures/classification.py",
    "versions": {
@@ -15612,7 +15612,7 @@
   "PerceptronClassifier": {
    "fixture": "PerceptronClassifier",
    "aidotnet_type": "AiDotNet.Classification.Linear.PerceptronClassifier`1",
-   "reference": "sklearn.linear_model.Perceptron(max_iter=1000, tol=None)",
+   "reference": "sklearn.linear_model.Perceptron(max_iter=1000, tol=0.001)",
    "dataset": "wine_std",
    "generator": "scripts/reference-fixtures/classification.py",
    "versions": {
@@ -15751,16 +15751,16 @@
      1,
      1,
      0,
-     1,
-     0,
-     0,
-     1,
-     0,
      0,
      0,
      0,
      1,
+     0,
+     0,
+     0,
+     0,
      1,
+     0,
      0,
      0,
      0,
@@ -15781,7 +15781,7 @@
      1,
      0,
      0,
-     0,
+     1,
      1,
      1,
      1,
@@ -17058,7 +17058,7 @@
   "SGDClassifier": {
    "fixture": "SGDClassifier",
    "aidotnet_type": "AiDotNet.Classification.Linear.SGDClassifier`1",
-   "reference": "sklearn.linear_model.SGDClassifier(loss='hinge', penalty='l2', alpha=0.0001, learning_rate='constant', eta0=0.01, max_iter=1000, tol=None)",
+   "reference": "sklearn.linear_model.SGDClassifier(loss='hinge', penalty='l2', alpha=0.0001, learning_rate='constant', eta0=0.01, max_iter=1000, tol=0.001)",
    "dataset": "wine_std",
    "generator": "scripts/reference-fixtures/classification.py",
    "versions": {

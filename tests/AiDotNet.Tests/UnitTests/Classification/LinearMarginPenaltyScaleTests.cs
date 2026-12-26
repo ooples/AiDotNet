@@ -127,7 +127,7 @@ public class LinearMarginPenaltyScaleTests
             L1Ratio = l1Ratio,
             LearningRate = 0.01,
             MaxIterations = 20,
-            Tolerance = 0.0,
+            Tolerance = double.NegativeInfinity, // tol=None
             Shuffle = false
         });
         model.Train(x, y);
@@ -159,6 +159,7 @@ public class LinearMarginPenaltyScaleTests
             L1Ratio = 0.5,
             LearningRate = 1.0,
             MaxIterations = 10,
+            Tolerance = double.NegativeInfinity, // tol=None
             Shuffle = false
         });
         model.Train(x, y);

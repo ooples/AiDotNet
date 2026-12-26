@@ -128,16 +128,20 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
                 : Enumerable.Range(0, x.Rows).ToArray();
             var sampleLosses = new T[indices.Length];
             int sampleCount = 0;
+            double objective = 0.0;
 
             foreach (int i in indices)
             {
                 // Penalty and data step per sample, in scikit-learn's order: the objective is
                 // alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss.
-                sampleLosses[sampleCount++] = SgdStep(GetSample(x, i), yBinary[i], learningRate, alpha);
+                if (!KeepsEarlierStopping) objective += PenaltyTerm();
+                T loss = SgdStep(GetSample(x, i), yBinary[i], learningRate, alpha, ref objective);
+                sampleLosses[sampleCount++] = loss;
             }
 
-            // Check for convergence on the mean epoch loss
-            if (HasConverged(sampleLosses, x.Rows, tolerance, ref prevLoss))
+            if (KeepsEarlierStopping
+                ? HasConverged(sampleLosses, x.Rows, tolerance, ref prevLoss)
+                : StopsAfter(objective, x.Rows))
             {
                 break;
             }
@@ -186,7 +190,9 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
             case LinearLoss.Log:
                 // Log loss (logistic regression)
                 T expNegMargin = NumOps.Exp(NumOps.Negate(margin));
-                loss = NumOps.Log(NumOps.Add(NumOps.One, expNegMargin));
+                loss = NumOps.IsInfinity(expNegMargin)
+                    ? NumOps.Negate(margin)
+                    : NumOps.Log(NumOps.Add(NumOps.One, expNegMargin));
                 T sigmoid = NumOps.Divide(NumOps.One, NumOps.Add(NumOps.One, expNegMargin));
                 gradient = NumOps.Multiply(NumOps.Subtract(sigmoid, NumOps.One), target);
                 break;
@@ -240,10 +246,12 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
     /// One SGD step on a single sample, in scikit-learn's order: the loss gradient at the current weights, the L2
     /// shrink, the data step w -= lr * gradient * x, then the cumulative L1 penalty. Returns the sample's loss.
     /// </summary>
-    private T SgdStep(Vector<T> sample, T target, T learningRate, T alpha)
+    private T SgdStep(Vector<T> sample, T target, T learningRate, T alpha, ref double objective)
     {
         // Compute loss and gradient based on loss type
         ComputeLossAndGradient(DecisionFunction(sample), target, out T loss, out T gradient);
+
+        objective += NumOps.ToDouble(loss);
 
         ApplyL2PenaltyPart(learningRate, alpha);
         T scale = NumOps.Multiply(learningRate, gradient);
