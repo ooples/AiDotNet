@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using AiDotNet.Enums;
 using AiDotNet.Finance.Trading.Agents;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -243,7 +244,8 @@ public sealed class TradingAgentsReferenceTests
         Assert.InRange(alpha, 1e-6, 0.9);
     }
 
-    // A file from before the logarithm was learned has no such entry, and its value is the temperature itself.
+    // A file from before the logarithm was learned has no such entry, its value is the temperature itself, and its stored
+    // SAC options say so.
     [Fact]
     public void Sac_ReadsTheTemperatureOfAnOlderFile()
     {
@@ -279,9 +281,30 @@ public sealed class TradingAgentsReferenceTests
         current.Deserialize(FileWith(temperature, 0.5));
         Assert.Equal(Math.Exp(0.5), current.GetMetrics()["Alpha"], 12);
 
+        var saved = (FinancialSACAgentOptions<double>)typeof(FinancialSACAgent<double>)
+            .GetField("_sacOptions", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(agent)!;
+        saved.TemperatureParameter = SacTemperatureParameter.Alpha;
+        byte[] olderFile = WithoutEntry(FileWith(temperature, 0.5), "FinancialSACAgent.$temperature");
+        double[] action = agent.SelectAction(State(StateSize, salt: 3), training: false).ToArray();
+
         using var older = Agent();
-        older.Deserialize(WithoutEntry(FileWith(temperature, 0.5), "FinancialSACAgent.$temperature"));
+        older.Deserialize(olderFile);
         Assert.Equal(0.5, older.GetMetrics()["Alpha"], 12);
+        Assert.Equal(action, older.SelectAction(State(StateSize, salt: 3), training: false).ToArray());
+
+        // Saved again, it is a current file, and it trains on with a positive temperature.
+        using var again = Agent();
+        again.Deserialize(older.Serialize());
+        Assert.Equal(0.5, again.GetMetrics()["Alpha"], 12);
+        for (int i = 0; i < 16; i++)
+        {
+            var state = State(StateSize, salt: i);
+            older.StoreExperience(state, older.SelectAction(state), 0.001, State(StateSize, salt: i + 1), done: false);
+        }
+
+        for (int update = 0; update < 5; update++) older.Train();
+        Assert.InRange(older.GetMetrics()["Alpha"], 1e-6, 1.0);
+        Assert.NotEqual(0.5, older.GetMetrics()["Alpha"]);
 
         using var refused = Agent();
         Assert.Throws<InvalidDataException>(
