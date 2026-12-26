@@ -396,6 +396,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         int epochCount = epochs ?? _options.VAEEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        RequireRowMakerEpochs(_options.DiffusionEpochs, $"Set {nameof(_options.DiffusionEpochs)} to 1 or more.");
 
         _columns = PrepareColumns(data, columns);
 
@@ -472,6 +473,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         int epochCount = epochs ?? _options.VAEEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        RequireRowMakerEpochs(_options.DiffusionEpochs, $"Set {nameof(_options.DiffusionEpochs)} to 1 or more.");
 
         _columns = PrepareColumns(data, columns);
 

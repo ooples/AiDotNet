@@ -155,6 +155,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
+        byte[]? firstOptimizer = view is null ? null : OptimizerState(view.TrainingOptimizer);
         int? passes = view?.BestPass;
         if (view is not null && passes is int chosen)
         {
@@ -179,6 +180,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (!series.StoppedFromOutside) return series;
 
         firstFit?.Restore();
+        if (view is not null && firstOptimizer is not null)
+            using (ModelPersistenceGuard.InternalOperation()) view.TrainingOptimizer.Deserialize(firstOptimizer);
         return first;
     }
 
@@ -311,7 +314,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     // Null for an optimizer that cannot be saved, which then has no checkpoint either.
-    private static byte[]? OptimizerState(GradientBasedOptimizerBase<T, TInput, TOutput> optimizer)
+    private static byte[]? OptimizerState(IModelSerializer optimizer)
     {
         try
         {

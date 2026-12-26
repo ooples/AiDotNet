@@ -130,6 +130,9 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
     }
 
     [ParameterAlias(nameof(_network))]
+    /// <summary>The optimizer that trains the network.</summary>
+    internal IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> TrainingOptimizer => ((IOwnTrainingSetup<T>)Network).ResolveTrainingOptimizer();
+
     private ForecastingModelBase<T> Network => _network
         ?? throw new InvalidOperationException("This time-series model holds no network yet: load a saved one first.");
 

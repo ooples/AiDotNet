@@ -83,6 +83,19 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         }
     }
 
+    /// <summary>
+    /// Refuses a plan that never trains the networks that make the rows, before the fit changes anything. Such a fit used to
+    /// complete, and the generator then made rows from random weights.
+    /// </summary>
+    /// <param name="epochs">The planned epochs of those networks.</param>
+    /// <param name="remedy">What the caller can change.</param>
+    /// <exception cref="ArgumentException">No epoch is planned for them.</exception>
+    private protected void RequireRowMakerEpochs(int epochs, string remedy)
+    {
+        if (epochs < 1)
+            throw new ArgumentException($"{GetType().Name} would not train the network that makes the rows, which would then be random. {remedy}");
+    }
+
     /// <summary>Called at the start of every epoch of a fit. False when the fit must end here.</summary>
     /// <param name="epoch">The epoch that is about to start, counted from 0 over all phases of the fit.</param>
     /// <param name="epochs">The planned number of epochs of all phases.</param>

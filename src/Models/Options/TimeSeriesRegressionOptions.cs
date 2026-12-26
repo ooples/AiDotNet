@@ -107,6 +107,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// The target. When it is not set, a series model made from a network uses the target set on the network's own options;
     /// without one it is <see cref="AiDotNet.Enums.ForecastTarget.Value"/>.
     /// </value>
+    /// <exception cref="ArgumentOutOfRangeException">The value is no <see cref="AiDotNet.Enums.ForecastTarget"/>.</exception>
     /// <remarks>
     /// <para>It applies to a forecasting network used as a series model (<c>AsTimeSeriesModel</c>). Every other time series
     /// model learns the values, and refuses to train with another target. Data given to a network as tensors is
@@ -118,7 +119,9 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     public AiDotNet.Enums.ForecastTarget Target
     {
         get => ConfiguredTarget ?? AiDotNet.Enums.ForecastTarget.Value;
-        set => ConfiguredTarget = value;
+        set => ConfiguredTarget = value is AiDotNet.Enums.ForecastTarget.Value or AiDotNet.Enums.ForecastTarget.ChangeFromLastValue
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(Target), value, "Unknown forecast target.");
     }
 
     /// <summary>Gets or sets the target that was set, or null when it was left to the default.</summary>

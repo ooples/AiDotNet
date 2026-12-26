@@ -358,6 +358,8 @@ public partial class TimeGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         // described in the class docs is no longer what's being trained.
         if (epochCount <= 0)
             throw new ArgumentOutOfRangeException(nameof(epochCount), epochCount, "epochCount must be greater than 0.");
+        RequireRowMakerEpochs(epochCount / 3, $"{epochCount} epochs were asked for, and TimeGAN divides them over three phases, of which "
+            + "the last trains the generator. Use at least 3 epochs.");
         if (_options.SequenceLength < 2)
             throw new InvalidOperationException(
                 "TimeGAN requires SequenceLength >= 2 for the supervisor + temporal-supervision objectives. "

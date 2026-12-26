@@ -159,6 +159,37 @@ public class RowGeneratorBuildTests
         else Assert.Throws<InvalidOperationException>(() => generator.Generate(5));
     }
 
+    /// <summary>
+    /// A plan without an epoch for the networks that make the rows completed, and rows then came from random weights. It is
+    /// refused before it changes anything, so a fitted generator stays fitted.
+    /// </summary>
+    [Theory(Timeout = 240000)]
+    [InlineData("TabSyn")]
+    [InlineData("TimeGAN")]
+    [InlineData("MedGAN")]
+    public async Task APlanThatNeverTrainsTheRowMaker_IsRefused(string kind)
+    {
+        await Task.Yield();
+        var table = Table().ToMatrix();
+        var generator = Small(kind);
+        void FitWithoutRowMaker()
+        {
+            if (generator is TabSynGenerator<double> tabSyn) ((TabSynOptions<double>)tabSyn.GetOptions()).DiffusionEpochs = 0;
+            // MedGAN's Small() gives its first two epochs to the autoencoder; TimeGAN divides them over three phases.
+            generator.Fit(table, Columns(), 2);
+        }
+
+        Assert.Throws<ArgumentException>(FitWithoutRowMaker);
+        Assert.False(generator.IsFitted);
+
+        if (generator is TabSynGenerator<double> again) ((TabSynOptions<double>)again.GetOptions()).DiffusionEpochs = 2;
+        generator.Fit(table, Columns());
+        var weights = ((IFullModel<double, Tensor<double>, Tensor<double>>)generator).GetParameters().ToArray();
+        Assert.Throws<ArgumentException>(FitWithoutRowMaker);
+        Assert.True(generator.IsFitted);
+        Assert.Equal(weights, ((IFullModel<double, Tensor<double>, Tensor<double>>)generator).GetParameters().ToArray());
+    }
+
     /// <summary>A refit replaces the networks, so a fitted generator whose refit is cancelled is not fitted any more.</summary>
     [Theory(Timeout = 240000)]
     [InlineData("TabSyn")]

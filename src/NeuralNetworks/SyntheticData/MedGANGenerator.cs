@@ -452,6 +452,12 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         }
 
         int epochCount = epochs ?? _options.Epochs;
+        int pretrainEpochs = Math.Max(0, Math.Min(epochCount, _options.AutoencoderPretrainEpochs
+            ?? Math.Max(1, (int)Math.Round(epochCount * _options.AutoencoderPretrainFraction))));
+        RequireRowMakerEpochs(epochCount - pretrainEpochs, $"{epochCount} epochs were asked for, and the "
+            + $"autoencoder comes first. Use more epochs, or a smaller {nameof(_options.AutoencoderPretrainEpochs)}.");
+        int batchSize = Math.Min(_options.BatchSize, data.Rows);
+        if (batchSize <= 0) throw new ArgumentException("medGAN needs at least one row and a positive batch size.", nameof(data));
         _columns = new List<ColumnMetadata>(columns);
 
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
@@ -467,15 +473,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             ? ComputeNoiseMultiplier(data.Rows, epochCount)
             : 0.0;
 
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        if (batchSize <= 0) { IsFitted = true; return; }
-
         // --- Stage 1: pre-train the autoencoder on the real records ---
-        int? configuredPretrainEpochs = _options.AutoencoderPretrainEpochs;
-        int pretrainEpochs = configuredPretrainEpochs
-            ?? Math.Max(1, (int)Math.Round(epochCount * _options.AutoencoderPretrainFraction));
-        pretrainEpochs = Math.Min(pretrainEpochs, epochCount);
-
         for (int epoch = 0; epoch < pretrainEpochs; epoch++)
         {
             if (!BeginFitEpoch(epoch, epochCount)) break;

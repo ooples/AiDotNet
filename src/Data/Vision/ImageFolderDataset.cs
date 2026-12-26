@@ -136,7 +136,9 @@ public class ImageFolderDataset<T> : InputOutputDataLoaderBase<T, Tensor<T>, Ten
                 ? SearchOption.AllDirectories
                 : SearchOption.TopDirectoryOnly;
 
+            // Sorted, as torchvision's ImageFolder does: the file system promises no order.
             var files = Directory.GetFiles(classDirs[classIdx], "*.*", searchOption)
+                .OrderBy(file => file, StringComparer.Ordinal)
                 .Where(f => extensions.Contains(Path.GetExtension(f)))
                 .ToList();
 

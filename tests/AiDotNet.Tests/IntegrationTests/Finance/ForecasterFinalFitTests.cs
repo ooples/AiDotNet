@@ -270,6 +270,35 @@ public class ForecasterFinalFitTests
     }
 
     [Fact]
+    public async Task AStoppedFinalFitOfASeries_LeavesTheOptimizerOfTheFirstOne()
+    {
+        // The network went back to its first fit, but its optimizer kept the steps of the second.
+        var (times, series) = Data();
+        var optimizer = Optimizer(2);
+        int steps = 0, stepsOfTheSecond = 0;
+        await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureTrainingCallback(progress =>
+            {
+                if (progress.Epoch == 1) steps = optimizer.CurrentStep;
+                if (progress.Epoch == 2) stepsOfTheSecond = optimizer.CurrentStep;
+                return progress.Epoch < 2;
+            })
+            .ConfigureModel(new TCN<double>(Architecture(), Settings(), optimizer).AsTimeSeriesModel()).BuildAsync(times, series);
+
+        Assert.True(steps > 0);
+        Assert.InRange(stepsOfTheSecond, 1, steps - 1);
+        Assert.Equal(steps, optimizer.CurrentStep);
+    }
+
+    [Fact]
+    public void AnUnknownTarget_IsRefused()
+    {
+        var options = new TimeSeriesRegressionOptions<double> { Target = ForecastTarget.ChangeFromLastValue };
+        Assert.Equal("Target", Assert.Throws<ArgumentOutOfRangeException>(() => options.Target = (ForecastTarget)123).ParamName);
+        Assert.Equal(ForecastTarget.ChangeFromLastValue, options.Target);
+    }
+
+    [Fact]
     public void TheReasonOfAnEarlyStop_CountsEpochsFromOne()
     {
         var optimizer = new Adam(null, new AdamOptions { UseEarlyStopping = true, EarlyStoppingPatience = 3, MaxIterations = 50 });
