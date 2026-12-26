@@ -379,7 +379,10 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         bool samples = Network.SamplesFutures;
         int lookback = Lookback, horizon = samples && steps is int wanted ? wanted : Horizon;
         bool marksMissing = Network.ReadsMissingValues;
-        double[] source = ArimaEstimation.ToDoubles(values);
+        // Only the values the windows read: a long history is asked for its last window again and again.
+        int from = Enumerable.Range(0, ends.Length).Select(i => Math.Max(firsts[i], ends[i] - lookback)).DefaultIfEmpty(0).Min();
+        int until = ends.DefaultIfEmpty(0).Max();
+        double[] source = until > from ? ArimaEstimation.ToDoubles(values.GetSubVector(from, until - from)) : Array.Empty<double>();
         var result = new double[ends.Length][][];
         for (int start = 0; start < ends.Length; start += WindowsPerBatch)
         {
@@ -394,7 +397,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                     int index = Math.Max(first, end - lookback + t);
                     observed[b * lookback + t] = marksMissing && end - lookback + t < first
                         ? double.NaN
-                        : source[index] - TrendOffsetAt(times[start + b] - (end - index));
+                        : source[index - from] - TrendOffsetAt(times[start + b] - (end - index));
                 }
             }
 
@@ -482,7 +485,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             double[] next = Array.ConvertAll(
                 ForecastAfter(extended, new[] { 0 }, new[] { extended.Length }, new[] { end + forecast.Count }, null, known)[0], Point);
             forecast.AddRange(next);
-            extended = Vector<T>.Concatenate(extended, ArimaEstimation.ToVector<T>(next));
+            extended = Vector<T>.Concatenate(extended, Rounded(next));
         }
 
         return forecast.Take(steps).ToArray();

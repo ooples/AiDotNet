@@ -1796,7 +1796,6 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.SacTargetUpdateIntervalTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BuilderFailedStepTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.DisabledGroupedClippingFusedTests.|
-      FullyQualifiedName~AiDotNetTests.IntegrationTests.VisionLanguage.ReportedArchitectureTypeTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.GraphLayerTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.Layers.TransformerShapeCompatibilityTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.NeuralNetworks.NeuralNetworkBaseResolveShapesTests.|

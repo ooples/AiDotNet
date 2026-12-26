@@ -169,7 +169,7 @@ public partial class ChronosFoundationModel<T> : TimeSeriesModelBase<T>
             forecast[h] = ChronosT5<T>.Median(paths.Select(p => p[step]));
         }
 
-        return ArimaEstimation.ToVector<T>(forecast);
+        return Rounded(forecast);
     }
 
     /// <summary>

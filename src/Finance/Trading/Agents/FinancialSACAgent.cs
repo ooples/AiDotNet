@@ -503,7 +503,8 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SoftUpdateTargetNetwork(_critic1, RequireTargetCritic1(), tau);
             SoftUpdateTargetNetwork(_critic2, RequireTargetCritic2(), tau);
         }
-        if (_updateCount < int.MaxValue) _updateCount++;
+        // Past the end of int the count goes back by whole intervals, so the targets keep their schedule.
+        _updateCount = _updateCount < int.MaxValue ? _updateCount + 1 : int.MaxValue - targetInterval + 1;
 
         T loss = NumOps.Add(NumOps.Divide(NumOps.Add(qLoss1, qLoss2), NumOps.FromDouble(2.0)), policyLoss);
         LossHistory.Add(loss);

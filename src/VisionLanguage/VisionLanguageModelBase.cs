@@ -253,7 +253,13 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// </summary>
     private protected string ReportedArchitectureType<TArchitecture>(TArchitecture builtIn, TArchitecture configured)
         where TArchitecture : struct, Enum
-        => (IsOnnxMode || Architecture.Layers is { Count: > 0 } ? configured : builtIn).ToString();
+        => (IsOnnxMode || CallerSuppliedLayers ? configured : builtIn).ToString();
+
+    // A three-stream architecture keeps its layers beside Layers. A model that does not read it builds its own layers, so
+    // the model's first layer tells which of the two happened.
+    private bool CallerSuppliedLayers => Architecture.Layers is { Count: > 0 }
+        || (Architecture is TripleStreamArchitecture<T> streams
+            && (Layers.Count == 0 || (streams.VisionLayers.Count > 0 && ReferenceEquals(Layers[0], streams.VisionLayers[0]))));
 
     /// <summary>
     /// The options of a model with a two-layer MLP connector, whose <c>ProjectionDim</c> sets that connector's hidden width;

@@ -687,7 +687,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
             var normalized = new Tensor<T>(new[] { rows, lookback }, Normalized(chunk));
             var outNorm = RunForwardStack(normalized); // [rows, H]
             var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, _options.ForecastHorizon);
-            var chunkPredictions = ArimaEstimation.ToVector<T>(
+            var chunkPredictions = Rounded(
                 Denormalized(firstStep).Select((value, row) => value + TrendOffsetAt(ends[row])).ToArray());
             chunkPredictions.AsSpan().CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
         }
@@ -738,7 +738,7 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
 
     // The next value after a window that ends just before the time `end`.
     private T NextAfter(Vector<T> window, int end)
-        => NumOps.FromDouble(HorizonAfterDetrended(WithoutTrend(window, end))[0] + TrendOffsetAt(end));
+        => Rounded(new[] { HorizonAfterDetrended(WithoutTrend(window, end))[0] + TrendOffsetAt(end) })[0];
 
     /// <summary>
     /// Generates forecasts for multiple future time steps.

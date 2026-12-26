@@ -117,8 +117,9 @@ public sealed class SacTargetUpdateIntervalTests
 
         var own = (FinancialSACAgentOptions<double>)Configure(new FinancialSACAgentOptions<double>(), interval);
         var copy = new FinancialSACAgentOptions<double>(own);
-        Assert.Equal(interval.HasValue, copy.TargetUpdateFrequencyIsSet);
-        Assert.Equal(own.TargetUpdateFrequency, copy.TargetUpdateFrequency);
+        // SAC's own options state their interval, 1, themselves.
+        Assert.True(copy.TargetUpdateFrequencyIsSet);
+        Assert.Equal(interval ?? 1, copy.TargetUpdateFrequency);
     }
 
     [Theory]
@@ -133,5 +134,35 @@ public sealed class SacTargetUpdateIntervalTests
         var options = (TradingAgentOptions<double>)loaded.GetOptions();
         Assert.Equal(interval.HasValue, options.TargetUpdateFrequencyIsSet);
         Assert.Equal(interval ?? 1000, options.TargetUpdateFrequency);
+    }
+
+    /// <summary>Files from before the setting was saved hold agents that moved their targets on every update.</summary>
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(3)]
+    public void AnAgentSavedBeforeTheIntervalCounted_StillMovesItsTargetsOnEveryUpdate(int interval)
+    {
+        using var agent = Agent(Plain(interval));
+        byte[] saved = agent.Serialize();
+        // Under another name of the same length the setting is unknown, and so absent, as in those files.
+        byte[] name = System.Text.Encoding.UTF8.GetBytes("TargetUpdateFrequencyIsSet");
+        int renamed = 0;
+        for (int i = saved.AsSpan().IndexOf(name); i >= 0; i = saved.AsSpan().IndexOf(name), renamed++) saved[i] = (byte)'X';
+        Assert.True(renamed > 0, "The file does not name the setting.");
+        using var loaded = (FinancialSACAgent<double>)AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<double>(
+            typeof(FinancialSACAgent<>), new System.IO.MemoryStream(saved));
+        Assert.Equal(interval, ((TradingAgentOptions<double>)loaded.GetOptions()).TargetUpdateFrequency);
+        Assert.Equal(Always, Moves(loaded));
+    }
+
+    /// <summary>The count of updates ends at the largest int; the schedule goes on.</summary>
+    [Fact]
+    public void AfterTheLargestCount_TheTargetsStillFollowTheInterval()
+    {
+        using var agent = Agent(Plain(3));
+        typeof(FinancialSACAgent<double>).GetField("_updateCount", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(agent, int.MaxValue - 2);
+        // int.MaxValue - 1 is a multiple of 3.
+        Assert.Equal(new[] { true, false, false, true, false, false }, Moves(agent));
     }
 }

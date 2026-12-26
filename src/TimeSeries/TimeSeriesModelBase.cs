@@ -1237,7 +1237,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     protected T GuardPrediction(T value, double maxAbsValue = -1)
     {
         // Priority chain: explicit parameter > user option > auto-scaled > 1e15 fallback
-        double threshold = GuardThreshold(maxAbsValue);
+        double threshold = Math.Min(GuardThreshold(maxAbsValue), LargestValue);
 
         var d = NumOps.ToDouble(value);
         if (double.IsNaN(d) || double.IsInfinity(d) || Math.Abs(d) > threshold)
@@ -1268,9 +1268,22 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// <returns>The guarded values, flattened in row-major order.</returns>
     protected Vector<T> GuardPredictions(Tensor<T> values, double maxAbsValue = -1)
     {
-        double threshold = GuardThreshold(maxAbsValue);
+        double threshold = Math.Min(GuardThreshold(maxAbsValue), LargestValue);
         var finite = AiDotNet.Helpers.NanToNumHelper.Apply(Engine, values, 0.0, threshold, -threshold);
         return Engine.TensorClamp(finite, NumOps.FromDouble(-threshold), NumOps.FromDouble(threshold)).ToVector();
+    }
+
+    // Half ends at 65,504: a larger forecast, or a larger threshold, would be infinite once it is rounded to T.
+    private static double LargestValue => MathHelper.GetNumericOperations<T>().ToDouble(MathHelper.GetNumericOperations<T>().MaxValue);
+
+    /// <summary>
+    /// Forecasts rounded to T, once their level and trend are back: one beyond the range of T becomes the largest value
+    /// T has, not infinity.
+    /// </summary>
+    private protected static Vector<T> Rounded(double[] forecasts)
+    {
+        double largest = LargestValue;
+        return ArimaEstimation.ToVector<T>(Array.ConvertAll(forecasts, value => MathPolyfill.Clamp(value, -largest, largest)));
     }
 
     /// <summary><see cref="GuardPrediction"/> of every value in double, before it is rounded to T.</summary>
@@ -1386,7 +1399,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
     /// A forecast of the times <paramref name="start"/> onward in the model's own terms, with the fitted trend
     /// of those times put back, rounded to T.
     /// </summary>
-    private protected Vector<T> WithTrend(double[] forecast, int start) => ArimaEstimation.ToVector<T>(WithTrendInDouble(forecast, start));
+    private protected Vector<T> WithTrend(double[] forecast, int start) => Rounded(WithTrendInDouble(forecast, start));
 
     /// <summary><see cref="WithTrend"/> before it is rounded to T.</summary>
     private protected double[] WithTrendInDouble(double[] forecast, int start)

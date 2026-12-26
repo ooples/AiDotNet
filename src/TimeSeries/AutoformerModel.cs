@@ -307,7 +307,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
             var firsts = Enumerable.Range(0, n).Select(i => i * columns).ToArray();
             var ends = Enumerable.Range(1, n).Select(i => i * columns).ToArray();
             var times = Enumerable.Repeat(Math.Max(trained, columns), n).ToArray();
-            return ArimaEstimation.ToVector<T>(FirstSteps(ForecastFrom(ArimaEstimation.ToDoubles(input.ToRowVector()), firsts, ends, times)));
+            return Rounded(FirstSteps(ForecastFrom(ArimaEstimation.ToDoubles(input.ToRowVector()), firsts, ends, times)));
         }
 
         // One column: each row asks about a time (ForecastPositions). A time inside training gets the first
@@ -376,7 +376,7 @@ public partial class AutoformerModel<T> : TimeSeriesModelBase<T>, ISupportsLossF
     /// </summary>
     public Vector<T> PredictMultiple(Vector<T> input)
     {
-        return ArimaEstimation.ToVector<T>(ForecastFrom(input));
+        return Rounded(ForecastFrom(input));
     }
 
     /// <inheritdoc/>

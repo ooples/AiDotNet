@@ -500,7 +500,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
                 ?? throw new InvalidOperationException("N-HiTS has no stacks to run; the model was not initialized.");
             int horizon = _horizon;
             var firstStep = Engine.StridedGather(outNorm.Contiguous().ToVector(), 0, horizon);   // [rows, horizon] -> column 0
-            ArimaEstimation.ToVector<T>(Denormalized(firstStep)).AsSpan()
+            Rounded(Denormalized(firstStep)).AsSpan()
                 .CopyTo(predictions.AsWritableSpan().Slice(c0, rows));
         }
         return predictions;
@@ -564,7 +564,7 @@ public partial class NHiTSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFuncti
             window = TimeSeriesEngineOps<T>.Gather(input, sourceIndices);
         }
 
-        return ArimaEstimation.ToVector<T>(HorizonAfter(ArimaEstimation.ToDoubles(window)));
+        return Rounded(HorizonAfter(ArimaEstimation.ToDoubles(window)));
     }
 
     // The horizon after a window of LookbackWindow values: normalized with the training statistics, run through the same

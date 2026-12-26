@@ -1613,6 +1613,40 @@ public sealed class ForecasterHalfPrecisionTests
         AssertClose(name, expected, actual);
     }
 
+    /// <summary>A forecast beyond what Half can hold is Half's largest value, not infinity.</summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AForecastBeyondHalf_IsItsLargestValue(string name)
+    {
+        // 60,400 at the end, 600 more each step: the forecast leaves Half (65,504) after about nine steps.
+        const int steps = 20;
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(1000 + 600 * t)).ToArray();
+        var exact = Create<double>(name);
+        var exactSeries = new Vector<double>(Array.ConvertAll(series, value => (double)value));
+        exact.Train(Times<double>(Length, i => i), exactSeries);
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+        ShareWeights(half, exact);
+
+        double[] expected = exact.Forecast(exactSeries, steps).ToArray();
+        Assert.True(expected[steps - 1] > 66000, $"The fixture's last forecast is {expected[steps - 1]}, inside Half.");
+        AssertHeld(expected, half.Forecast(new Vector<Half>(series), steps).ToArray());
+        AssertHeld(
+            exact.Predict(Times<double>(Length + steps, i => i)).ToArray().Skip(Length).ToArray(),
+            half.Predict(Times(Length + steps, i => (Half)i)).ToArray().Skip(Length).ToArray());
+
+        void AssertHeld(double[] wanted, Half[] actual)
+        {
+            Assert.Equal(steps, wanted.Length);
+            Assert.Equal(steps, actual.Length);
+            for (int h = 0; h < steps; h++)
+            {
+                Assert.True(Half.IsFinite(actual[h]), $"Step {h} is {actual[h]}.");
+                if (wanted[h] > 66000) Assert.Equal(Half.MaxValue, actual[h]);
+            }
+        }
+    }
+
     /// <summary>
     /// What a Half model takes out of the series and puts back (level, scale and trend) is what the double model uses,
     /// to double's own rounding. Chronos has nothing to compare: it stores no statistics.
@@ -1707,7 +1741,9 @@ public sealed class ForecasterHalfPrecisionTests
 
         var restored = Create<double>("TiDE");
         restored.Deserialize(earlier);
-        Assert.Equal(model.Forecast(series, 3).ToArray(), restored.Forecast(series, 3).ToArray());
+        double[] forecast = model.Forecast(series, 3).ToArray();
+        Assert.Equal(3, forecast.Length);
+        Assert.Equal(forecast, restored.Forecast(series, 3).ToArray());
     }
 
     private static void AssertClose(string name, double[] expected, Half[] actual, double limit = 20)
@@ -1715,7 +1751,9 @@ public sealed class ForecasterHalfPrecisionTests
         // Half of Half's step of 32, and what the network's own arithmetic adds. DeepAR divides by the level instead of taking
         // it out, so one rounding in its network (2^-11 of the value) is up to 32 here, and 200 is about six of them.
         double tolerance = name == "DeepAR" ? 200 : limit;
-        for (int h = 0; h < expected.Length; h++) Assert.InRange((double)actual[h], expected[h] - tolerance, expected[h] + tolerance);
+        Assert.Equal(Horizon, expected.Length);
+        Assert.Equal(Horizon, actual.Length);
+        for (int h = 0; h < Horizon; h++) Assert.InRange((double)actual[h], expected[h] - tolerance, expected[h] + tolerance);
     }
 }
 #endif

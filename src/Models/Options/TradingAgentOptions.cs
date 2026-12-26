@@ -173,6 +173,9 @@ public class TradingAgentOptions<T> : ModelOptions, IConfigurationCopyCompletion
     private int _targetUpdateFrequency = 1000;
 
     /// <summary>Whether <see cref="TargetUpdateFrequency"/> was assigned, to its default value or another.</summary>
+    /// <value>False until <see cref="TargetUpdateFrequency"/> is assigned; a copy and a saved model keep it.</value>
+    /// <remarks><para><b>For Beginners:</b> SAC normally moves its target networks a little on every update, so it must not
+    /// take the default of 1000 for your choice. This records whether the number came from you.</para></remarks>
     internal bool TargetUpdateFrequencyIsSet { get; set; }
 
     /// <summary>A copy assigns every property, so it takes from its source whether the interval was chosen.</summary>

@@ -958,6 +958,11 @@ public static partial class CloneEngine
         Assign(type, options, pending);
         // A public setter can change a hidden setting, such as whether the caller chose the value.
         RestoreHidden();
+        // Files from before this setting was saved hold SAC agents that ignored the interval and moved their targets on
+        // every update; they go on doing so.
+        const string intervalIsSet = nameof(TradingAgentOptions<double>.TargetUpdateFrequencyIsSet);
+        if (saved.Hidden.All(hidden => hidden.Key != intervalIsSet))
+            type.GetProperty(intervalIsSet, BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(options, false);
         return options;
     }
 

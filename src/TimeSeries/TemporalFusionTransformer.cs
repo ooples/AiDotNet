@@ -535,7 +535,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
 
         // Empty windows keep the per-row path (ascending row order)
         foreach (int i in Enumerable.Range(0, n).Where(i => windows[i].Length == 0)) predictions[i] = NextStep(detrended[i]);
-        return ArimaEstimation.ToVector<T>(predictions.Select((value, i) => value + TrendOffsetAt(windowEnds[i])).ToArray());
+        return Rounded(predictions.Select((value, i) => value + TrendOffsetAt(windowEnds[i])).ToArray());
     }
 
     // Rows per batched predict forward; bounds activation memory (rows x length x HiddenSize per GRN).
@@ -610,7 +610,7 @@ public partial class TemporalFusionTransformer<T> : TimeSeriesModelBase<T>
         int end = Math.Max(_trainingSeries.Length, input.Length);
         var all = ForwardEngineQuantiles(WithoutTrend(input, end)); // [H*Q] denormalized, index = qi*H + h
         int horizon = _options.ForecastHorizon;
-        return ArimaEstimation.ToVector<T>(all.Select((value, k) => value + TrendOffsetAt(end + k % horizon)).ToArray());
+        return Rounded(all.Select((value, k) => value + TrendOffsetAt(end + k % horizon)).ToArray());
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────────

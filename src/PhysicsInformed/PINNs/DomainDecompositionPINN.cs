@@ -226,17 +226,16 @@ public partial class DomainDecompositionPINN<T> : PhysicsInformedNeuralNetwork<T
             // Create default subdomain networks
             for (int i = 0; i < subdomains.Count; i++)
             {
+                var subdomainOptions = new PhysicsInformedNeuralNetworkOptions
+                {
+                    MaxGradNorm = options.MaxGradNorm,
+                    NumCollocationPoints = options.NumCollocationPointsPerSubdomain,
+                    PdeWeight = options.PdeWeight,
+                    BoundaryWeight = options.BoundaryWeight,
+                };
+                subdomainOptions.CopyMaxGradNormOriginFrom(options);
                 var subNetwork = new PhysicsInformedNeuralNetwork<T>(
-                    architecture,
-                    pdeSpecification,
-                    boundaryConditions,
-                    initialCondition,
-                    options: new PhysicsInformedNeuralNetworkOptions
-                    {
-                        NumCollocationPoints = options.NumCollocationPointsPerSubdomain,
-                        PdeWeight = options.PdeWeight,
-                        BoundaryWeight = options.BoundaryWeight,
-                    });
+                    architecture, pdeSpecification, boundaryConditions, initialCondition, options: subdomainOptions);
                 _subdomainNetworks.Add(subNetwork);
             }
         }

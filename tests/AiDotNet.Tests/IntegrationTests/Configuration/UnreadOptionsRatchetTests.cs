@@ -3,7 +3,21 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.PhysicsInformed.Interfaces;
+using AiDotNet.PhysicsInformed.Options;
+using AiDotNet.PhysicsInformed.PDEs;
+using AiDotNet.PhysicsInformed.PINNs;
+using AiDotNet.PhysicsInformed.ScientificML;
+using AiDotNet.Tests.Helpers;
+using AiDotNet.VisionLanguage.Encoders;
+using AiDotNet.VisionLanguage.Generative;
+using AiDotNet.VisionLanguage.InstructionTuned;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -861,5 +875,236 @@ public class UnreadOptionsRatchetTests
     {
         int tick = typeName.IndexOf('`');
         return tick < 0 ? typeName : typeName.Substring(0, tick);
+    }
+}
+
+/// <summary>
+/// The architecture type in a vision-language model's metadata: what the model builds itself when it uses its own layers,
+/// and the configured option when the caller supplies the layers or an ONNX graph.
+/// </summary>
+public sealed class ReportedArchitectureTypeTests
+{
+    /// <summary>One model for every type that the models write themselves.</summary>
+    public static IEnumerable<object[]> Models() => new[]
+    {
+        new object[] { typeof(BLIP3<double>), nameof(GenerativeArchitectureType.QFormerBridge) },
+        new object[] { typeof(CoCa<double>), nameof(GenerativeArchitectureType.EncoderDecoder) },
+        new object[] { typeof(Emu2<double>), nameof(GenerativeArchitectureType.UnifiedGeneration) },
+        new object[] { typeof(KOSMOS1<double>), nameof(GenerativeArchitectureType.CausalMultimodal) },
+        new object[] { typeof(Qwen3VL<double>), nameof(InstructionTunedArchitectureType.CrossAttentionResampler) },
+        new object[] { typeof(Fuyu<double>), nameof(InstructionTunedArchitectureType.DirectPatch) },
+        new object[] { typeof(AquilaVL<double>), nameof(InstructionTunedArchitectureType.MLPProjection) },
+        new object[] { typeof(MiniGPT4<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MPLUGOwl3<double>), nameof(InstructionTunedArchitectureType.VisualAbstractor) },
+        new object[] { typeof(CogVLM<double>), nameof(InstructionTunedArchitectureType.VisualExpert) },
+    };
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void BuiltInLayers_ReportWhatIsBuilt(Type model, string builtIn)
+    {
+        Assert.Equal(builtIn, Reported(model, NewOptions(model)));
+
+        var options = NewOptions(model);
+        Configure(options, builtIn);
+        Assert.Equal(builtIn, Reported(model, options));
+    }
+
+    /// <summary>KOSMOS-1 refuses layers from the caller.</summary>
+    public static IEnumerable<object[]> ModelsThatTakeLayers() => Models().Where(row => (Type)row[0] != typeof(KOSMOS1<double>));
+
+    [Theory]
+    [MemberData(nameof(ModelsThatTakeLayers))]
+    public void CallerLayers_ReportTheConfiguredType(Type model, string builtIn)
+    {
+        Assert.Equal(builtIn, Reported(model, NewOptions(model), layers: OwnLayers()));
+
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, layers: OwnLayers()));
+    }
+
+    /// <summary>The models that read a three-stream architecture, whose layers are not in <c>Architecture.Layers</c>.</summary>
+    public static IEnumerable<object[]> ModelsThatTakeThreeStreams() => new[]
+    {
+        new object[] { typeof(BLIP3<double>), nameof(GenerativeArchitectureType.QFormerBridge) },
+        new object[] { typeof(Emu2<double>), nameof(GenerativeArchitectureType.UnifiedGeneration) },
+        new object[] { typeof(MiniGPT4<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MiniGPTv2<double>), nameof(InstructionTunedArchitectureType.QFormerProjection) },
+        new object[] { typeof(MPLUGOwl3<double>), nameof(InstructionTunedArchitectureType.VisualAbstractor) },
+        new object[] { typeof(Qwen3VL<double>), nameof(InstructionTunedArchitectureType.CrossAttentionResampler) },
+    };
+
+    [Theory]
+    [MemberData(nameof(ModelsThatTakeThreeStreams))]
+    public void CallerStreams_ReportTheConfiguredType(Type model, string builtIn)
+    {
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, streams: true));
+    }
+
+    /// <summary>CoCa does not read the streams: it builds its own layers beside them.</summary>
+    [Fact]
+    public void StreamsTheModelDoesNotRead_LeaveTheBuiltInType()
+    {
+        var options = NewOptions(typeof(CoCa<double>));
+        string builtIn = nameof(GenerativeArchitectureType.EncoderDecoder);
+        Configure(options, builtIn);
+        Assert.Equal(builtIn, Reported(typeof(CoCa<double>), options, streams: true));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void OnnxGraph_ReportsTheConfiguredType(Type model, string builtIn)
+    {
+        using var graphs = new OnnxVisionLanguageFixture();
+        string path = graphs.WriteEncoder(OnnxVisionLanguageFixture.EncoderKind.Image, embedding: 16, image: 28);
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        Assert.Equal(configured, Reported(model, options, onnxPath: path));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void CopiedOptions_KeepTheConfiguredType(Type model, string builtIn)
+    {
+        var options = NewOptions(model);
+        string configured = Configure(options, builtIn);
+        object copy = Activator.CreateInstance(options.GetType(), options)!;
+        Assert.Equal(configured, Configured((GenerativeVLMOptions)copy));
+    }
+
+    private static List<ILayer<double>> OwnLayers() => new() { new DenseLayer<double>(16), new DenseLayer<double>(16) };
+
+    private static string Configured(GenerativeVLMOptions options) => options is InstructionTunedVLMOptions tuned
+        ? tuned.InstructionArchitectureType.ToString()
+        : options.ArchitectureType.ToString();
+
+    /// <summary>Sets another type than the one the model builds, and returns it.</summary>
+    private static string Configure(GenerativeVLMOptions options, string builtIn)
+    {
+        if (options is InstructionTunedVLMOptions tuned)
+            tuned.InstructionArchitectureType = Enum.GetValues(typeof(InstructionTunedArchitectureType))
+                .Cast<InstructionTunedArchitectureType>().First(type => type.ToString() != builtIn);
+        else
+            options.ArchitectureType = Enum.GetValues(typeof(GenerativeArchitectureType))
+                .Cast<GenerativeArchitectureType>().First(type => type.ToString() != builtIn);
+        return Configured(options);
+    }
+
+    private static System.Reflection.ConstructorInfo Constructor(Type model, bool onnx) => model.GetConstructors()
+        .Single(c => c.GetParameters().Any(p => p.ParameterType == typeof(string)) == onnx
+            && c.GetParameters().Any(p => typeof(GenerativeVLMOptions).IsAssignableFrom(p.ParameterType)));
+
+    private static GenerativeVLMOptions NewOptions(Type model)
+    {
+        var type = Constructor(model, onnx: false).GetParameters()
+            .Single(p => typeof(GenerativeVLMOptions).IsAssignableFrom(p.ParameterType)).ParameterType;
+        var options = (GenerativeVLMOptions)Activator.CreateInstance(type)!;
+        options.ImageSize = 28;
+        options.VisionDim = 24;
+        options.DecoderDim = 16;
+        options.NumVisionLayers = 1;
+        options.NumDecoderLayers = 2;
+        options.NumHeads = 2;
+        options.VocabSize = 64;
+        options.MaxSequenceLength = 16;
+        options.DropoutRate = 0;
+        if (options is KosmosOptions kosmos)
+        {
+            kosmos.VisionHeads = 2;
+            kosmos.NumImageTokens = 2;
+            kosmos.DecoderFeedForwardDim = 32;
+        }
+        return options;
+    }
+
+    private static string Reported(Type model, GenerativeVLMOptions options, List<ILayer<double>>? layers = null, string? onnxPath = null,
+        bool streams = false)
+    {
+        var architecture = streams
+            ? new TripleStreamArchitecture<double>(OwnLayers(), OwnLayers(), OwnLayers(), inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16)
+            : new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression, inputHeight: 28, inputWidth: 28, inputDepth: 3, outputSize: 16, layers: layers);
+        var constructor = Constructor(model, onnxPath is not null);
+        var arguments = constructor.GetParameters().Select(p =>
+            p.ParameterType == typeof(string) ? onnxPath
+            : p.ParameterType.IsInstanceOfType(options) ? options
+            : p.ParameterType.IsInstanceOfType(architecture) ? architecture
+            : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+        var built = (NeuralNetworkBase<double>)constructor.Invoke(arguments);
+        using (built)
+            return (string)built.GetModelMetadata().AdditionalInfo[options is InstructionTunedVLMOptions ? "InstructionType" : "GenerativeType"];
+    }
+}
+
+/// <summary>The gradient limit of a model's options reaches every network the model builds, also through a copy.</summary>
+public sealed class ConfiguredGradientLimitTests
+{
+    private static readonly NeuralNetworkArchitecture<double> Shape = new(
+        inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 1);
+
+    private static double StepNorm(NeuralNetworkBase<double> network) => network.StepMaxGradNorm(network.ResolveTrainingOptimizer());
+
+    [Fact]
+    public void MultiFidelity_LimitsThePretrainingToo()
+    {
+        using var set = Create(new MultiFidelityPINNOptions { NumCollocationPoints = 20, MaxGradNorm = 0.1 });
+        Assert.Equal(0.1, StepNorm(set));
+        Assert.Equal(0.1, StepNorm(set.LowFidelityNetwork));
+
+        // An untouched default must not count as chosen: a chosen one overrules an optimizer that clips more loosely.
+        using var unset = Create(new MultiFidelityPINNOptions { NumCollocationPoints = 20 });
+        Assert.False(((NeuralNetworkOptions)unset.LowFidelityNetwork.GetOptions()).MaxGradNormWasSet);
+
+        static MultiFidelityPINN<double> Create(MultiFidelityPINNOptions options)
+            => new(Shape, new HeatEquation<double>(0.1), Array.Empty<IBoundaryCondition<double>>(), options: options);
+    }
+
+    [Fact]
+    public void DomainDecomposition_LimitsEverySubdomain()
+    {
+        using var set = Create(new DomainDecompositionPINNOptions { NumCollocationPointsPerSubdomain = 20, MaxGradNorm = 0.1 });
+        Assert.Equal(0.1, StepNorm(set.GetSubdomainNetwork(0)));
+        Assert.Equal(0.1, StepNorm(set.GetSubdomainNetwork(1)));
+
+        using var unset = Create(new DomainDecompositionPINNOptions { NumCollocationPointsPerSubdomain = 20 });
+        Assert.False(((NeuralNetworkOptions)unset.GetSubdomainNetwork(0).GetOptions()).MaxGradNormWasSet);
+
+        static DomainDecompositionPINN<double> Create(DomainDecompositionPINNOptions options)
+            => new(Shape, new HeatEquation<double>(0.1), Array.Empty<IBoundaryCondition<double>>(),
+                new List<SubdomainDefinition<double>>
+                {
+                    new(new[] { 0.0, 0.0 }, new[] { 0.5, 1.0 }),
+                    new(new[] { 0.5, 0.0 }, new[] { 1.0, 1.0 }),
+                },
+                options: options);
+    }
+
+    [Fact]
+    public void Hamiltonian_KeepsTheLimitOfCopiedOptions()
+    {
+        var copy = new HamiltonianNeuralNetworkOptions(new HamiltonianNeuralNetworkOptions { MaxGradNorm = 0.5 });
+        using var network = new HamiltonianNeuralNetwork<double>(Shape, stateDim: 2, options: copy);
+        Assert.Equal(0.5, StepNorm(network));
+        Assert.False(new HamiltonianNeuralNetworkOptions(new HamiltonianNeuralNetworkOptions()).MaxGradNormWasSet);
+    }
+}
+
+/// <summary>A GAN trains the networks it owns and has no layers itself, so it has no forward pass of its own to record.</summary>
+public sealed class LayerlessForwardTests
+{
+    [Fact]
+    public void ForwardWithMemory_DoesNotReturnTheInputAsTheOutput()
+    {
+        using var gan = new DCGAN<double>(new DCGANOptions
+        {
+            LatentSize = 16, ImageChannels = 1, ImageHeight = 8, ImageWidth = 8, GeneratorChannels = 8, DiscriminatorChannels = 8,
+        });
+        var noise = new Tensor<double>(new[] { 1, 16 });
+        Assert.True(gan.SupportsTraining);
+        Assert.Contains("the networks it owns", Assert.Throws<InvalidOperationException>(() => gan.ForwardWithMemory(noise)).Message);
+        Assert.Throws<InvalidOperationException>(() => gan.ForwardWithMemory(noise, new Dictionary<string, Tensor<double>>()));
     }
 }

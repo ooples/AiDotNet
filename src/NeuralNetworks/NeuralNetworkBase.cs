@@ -692,6 +692,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     public virtual bool SupportsTraining => Layers.Count > 0 || OwnsNetworkWithLayers();
 
+    private string ForwardWithMemoryUnavailable => SupportsTraining
+        ? $"{GetType().Name} has no layers of its own to run: call ForwardWithMemory on the networks it owns."
+        : "This network does not support training mode";
+
     // A GAN keeps its layers in the networks it owns (its generator and its discriminator) and none of its own.
     private bool OwnsNetworkWithLayers()
     {
@@ -2371,9 +2375,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <exception cref="InvalidOperationException">Thrown when the network doesn't support training.</exception>
     public virtual Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (!SupportsTraining)
+        // Without layers of its own (a GAN, whose networks it owns) the loop below would return the input as the output.
+        if (!SupportsTraining || Layers.Count == 0)
         {
-            throw new InvalidOperationException("This network does not support training mode");
+            throw new InvalidOperationException(ForwardWithMemoryUnavailable);
         }
 
         // Use memory-managed forward if gradient checkpointing is enabled
@@ -2412,8 +2417,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>Final output tensor.</returns>
     public virtual Tensor<T> ForwardWithMemory(Tensor<T> input, IReadOnlyDictionary<string, Tensor<T>> auxiliaryInputs)
     {
-        if (!SupportsTraining)
-            throw new InvalidOperationException("This network does not support training mode");
+        // Without layers of its own (a GAN, whose networks it owns) the loop below would return the input as the output.
+        if (!SupportsTraining || Layers.Count == 0)
+            throw new InvalidOperationException(ForwardWithMemoryUnavailable);
 
         Tensor<T> current = input;
 
