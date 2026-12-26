@@ -572,13 +572,13 @@ public class DeepLearningCausalDiscoveryTests
     }
 
     /// <summary>
-    /// The entropy is that of the graph: 1/4, 1/4 and 1/2 for the outcomes of a pair at initialization.
+    /// The entropy is the sum of those of the directed edges, each with probability 1/4 at initialization.
     /// </summary>
     [Fact]
-    public void DECI_GraphPosterior_EntropyIsThatOfTheGraph()
+    public void DECI_GraphPosterior_EntropyIsThatOfTheDirectedEdges()
     {
         var posterior = new DeciGraphPosterior(2, RandomHelper.CreateSeededRandom(1));
-        Assert.Equal(1.5 * System.Math.Log(2), posterior.Entropy(), 12);
+        Assert.Equal(-2 * ((0.25 * System.Math.Log(0.25)) + (0.75 * System.Math.Log(0.75))), posterior.Entropy(), 12);
 
         const double step = 1e-6;
         var rng = RandomHelper.CreateSeededRandom(5);

@@ -83,19 +83,24 @@ internal sealed class DeciGraphPosterior
     }
 
     /// <summary>
-    /// The entropy of q over graphs, H(q(G)): that of the three outcomes of every pair. The entropy of the Bernoulli
-    /// variables would be larger, since several of their values give the same graph.
+    /// The entropy term of the evidence lower bound: the sum of the entropies of the directed edges, each a Bernoulli variable
+    /// with its marginal probability p(i -> j) = sigmoid(e_ij) sigmoid(o_ij).
     /// </summary>
+    /// <remarks>
+    /// This is the paper's q, a product over the directed edges (Section 3.1), and the default of the authors' implementation.
+    /// <see cref="Sample"/> never draws both directions of a pair, so for the drawn graphs it is an upper bound: their exact
+    /// entropy, that of three outcomes per pair, is smaller because the two directions exclude each other.
+    /// </remarks>
     public double Entropy()
     {
         double sum = 0;
-        for (int i = 0; i < _d; i++)
+        for (int e = 0; e < _d * _d; e++)
         {
-            for (int j = i + 1; j < _d; j++)
-            {
-                var (forward, reverse, absent) = LogProbabilities(i, j);
-                sum -= (Math.Exp(forward) * forward) + (Math.Exp(reverse) * reverse) + (Math.Exp(absent) * absent);
-            }
+            if (e / _d == e % _d) continue;
+
+            // p log(1/p) + (1 - p) log(1/(1 - p)), which is the same for both signs of the logit.
+            double logit = Math.Abs(EdgeLogit(e));
+            sum += Math.Log(1 + Math.Exp(-logit)) + (logit * Sigmoid(-logit));
         }
 
         return sum;
@@ -104,21 +109,17 @@ internal sealed class DeciGraphPosterior
     /// <summary>The gradient of <see cref="Entropy"/> with respect to the logits.</summary>
     internal double[] EntropyGradient()
     {
-        var gradient = new double[_logits.Length];
-        for (int i = 0; i < _d; i++)
+        // dH/dlogit = -logit p (1 - p) for every edge.
+        var toEdges = new double[_d * _d];
+        for (int e = 0; e < toEdges.Length; e++)
         {
-            for (int j = i + 1; j < _d; j++)
-            {
-                // The probabilities of the outcomes sum to 1, so dH = -sum_c log(p_c) dp_c.
-                var (forward, reverse, absent) = LogProbabilities(i, j);
-                int there = (i * _d) + j, back = (j * _d) + i, pair = (_d * _d) + there;
-                double pThere = Sigmoid(_logits[there]), pBack = Sigmoid(_logits[back]), points = Sigmoid(_logits[pair]);
-                gradient[there] = pThere * (1 - pThere) * points * (absent - forward);
-                gradient[back] = pBack * (1 - pBack) * (1 - points) * (absent - reverse);
-                gradient[pair] = points * (1 - points) * ((pThere * (absent - forward)) - (pBack * (absent - reverse)));
-            }
+            if (e / _d == e % _d) continue;
+            double logit = EdgeLogit(e), p = Sigmoid(logit);
+            toEdges[e] = -logit * p * (1 - p);
         }
 
+        var gradient = new double[_logits.Length];
+        AddToLogits(toEdges, gradient);
         return gradient;
     }
 
@@ -211,6 +212,40 @@ internal sealed class DeciGraphPosterior
         double notThere = points + LogSigmoid(-there), notBack = pointsBack + LogSigmoid(-back);
         double absent = Math.Max(notThere, notBack) + Math.Log(1 + Math.Exp(-Math.Abs(notThere - notBack)));
         return (points + LogSigmoid(there), pointsBack + LogSigmoid(back), absent);
+    }
+
+    /// <summary>
+    /// The logit of p(i -> j) = sigmoid(a) sigmoid(b): -log((1 + exp(-a)) (1 + exp(-b)) - 1), computed without overflow.
+    /// </summary>
+    private double EdgeLogit(int edge)
+    {
+        double a = -_logits[edge], b = -Orientation(edge), largest = Math.Max(Math.Max(a, b), a + b);
+        return -(largest + Math.Log(Math.Exp(a - largest) + Math.Exp(b - largest) + Math.Exp(a + b - largest)));
+    }
+
+    /// <summary>The logit of the orientation from i to j.</summary>
+    private double Orientation(int edge)
+    {
+        int i = edge / _d, j = edge % _d;
+        return i < j ? _logits[(_d * _d) + edge] : -_logits[(_d * _d) + (j * _d) + i];
+    }
+
+    /// <summary>
+    /// The chain rule from the logits of the edges to those of existence a and orientation b: with p = sigmoid(a) sigmoid(b),
+    /// dlogit(p)/da = (1 - sigmoid(a)) / (1 - p), and the same for b.
+    /// </summary>
+    private void AddToLogits(double[] toEdges, double[] gradient)
+    {
+        for (int e = 0; e < toEdges.Length; e++)
+        {
+            int i = e / _d, j = e % _d;
+            if (i == j) continue;
+            double existence = _logits[e], orientation = Orientation(e), share = toEdges[e] / Sigmoid(-EdgeLogit(e));
+            gradient[e] += share * Sigmoid(-existence);
+            double toOrientation = share * Sigmoid(-orientation);
+            if (i < j) gradient[(_d * _d) + e] += toOrientation;
+            else gradient[(_d * _d) + (j * _d) + i] -= toOrientation;
+        }
     }
 
     private static double Sigmoid(double logit) => 1 / (1 + Math.Exp(-logit));
