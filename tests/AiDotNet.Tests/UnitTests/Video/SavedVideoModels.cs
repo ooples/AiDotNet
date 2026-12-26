@@ -17,13 +17,13 @@ internal static class SavedVideoModels
 {
     private const int Size = 16;
 
-    internal static NeuralNetworkBase<float> Create(string name)
+    internal static NeuralNetworkBase<float> Create(string name, int? seed = null)
     {
         // The master that wrote the files trained STTN at 32 x 32 only.
         int size = name == "STTN" ? 2 * Size : Size;
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 3);
+            inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 3) { RandomSeed = seed };
         return name switch
         {
             "RIFE" => new RIFE<float>(architecture, new RIFEOptions { NumFeatures = 8, NumFlowBlocks = 1 }),

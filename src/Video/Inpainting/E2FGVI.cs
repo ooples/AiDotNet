@@ -77,7 +77,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
 
     // Flow estimation network
     private readonly List<ConvolutionalLayer<T>> _flowNet;
-    private readonly ConvolutionalLayer<T> _flowHead;
+    private ConvolutionalLayer<T> _flowHead;
 
     // Content encoder
     private readonly List<ConvolutionalLayer<T>> _encoder;
@@ -90,7 +90,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
 
     // Decoder for final output
     private readonly List<ConvolutionalLayer<T>> _decoder;
-    private readonly ConvolutionalLayer<T> _outputHead;
+    private ConvolutionalLayer<T> _outputHead;
 
     #endregion
 
@@ -415,6 +415,9 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
 
     // "flow_weight": 1 in configs/train_e2fgvi.json.
     private const double FlowWeight = 1.0;
+    // The file of an unused model holds no weights yet, and earlier files hold a flow network with 4 input channels.
+    private protected override bool ReplacesUsedLayersOfOtherShape => true;
+
     private SpyNetTeacher<T>? _flowTeacher;
     private bool _reportedMissingFlowTeacher;
 
@@ -433,10 +436,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        state.Declare(nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State, saved =>
-        {
-            if (saved is not null) _flowTeacher = new SpyNetTeacher<T> { State = saved };
-        });
+        DeclareTrainingNetwork(state, nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State,
+            saved => _flowTeacher = new SpyNetTeacher<T> { State = saved }, () => _flowTeacher = null);
     }
 
     private protected override Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss()
@@ -446,6 +447,11 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
             using var weights = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path);
             LoadFlowTeacher(weights);
         }
+        if (_flowTeacher is not null && _flowNet[0].InputDepth is > 0 and var channels && channels != 2 * _channels)
+            throw new InvalidOperationException(
+                $"The loaded E2FGVI file holds a flow network that reads {channels} channels, as earlier versions saved it. The flow "
+                + $"completion loss (E2FGVIOptions.FlowTeacherWeightsPath) needs one that reads two frames, {2 * _channels} channels. "
+                + "Train a new model to use that loss, or load the file without the option.");
         if (_flowTeacher is { } teacher)
             return (frames, target, mask) => Engine.TensorMultiplyScalar(FlowCompletionLoss(teacher, frames, target, mask), NumOps.FromDouble(FlowWeight));
         if (!_reportedMissingFlowTeacher)

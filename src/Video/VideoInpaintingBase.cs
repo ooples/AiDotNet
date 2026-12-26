@@ -569,12 +569,19 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
-        // The discriminator only exists for training, so it is not among the parameters. Files from before it existed lack
-        // this entry; they load and it starts fresh.
-        state.Declare("VideoInpainting.Discriminator", () => _adversary?.State, saved =>
-        {
-            if (saved is not null && Adversary is { } adversary) adversary.State = saved;
-        });
+        // The discriminator only exists for training, so it is not among the parameters.
+        DeclareTrainingNetwork(state, "VideoInpainting.Discriminator", () => _adversary?.State,
+            saved =>
+            {
+                if (Adversary is { } adversary) adversary.State = saved;
+            },
+            () =>
+            {
+                _adversary = null;
+                _discriminatorOptimizer = null;
+                // The masks start over too, from the seed of the file.
+                _trainingMaskRng = null;
+            });
     }
 
     /// <inheritdoc/>

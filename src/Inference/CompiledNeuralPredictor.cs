@@ -396,7 +396,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     return true;
                 }
 
-                _package = null;
+                DropPackage();
                 _programDerivedStamp = null;
                 _programDisabled = true;
                 _planDisagreed = true;

@@ -4,6 +4,7 @@ using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Inference;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Export;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Inference;
@@ -24,14 +25,17 @@ public class CompiledPredictorReleaseTests
             .ConfigureJitCompilation(JitCompilationConfig.Default)
             .BuildForInference();
         CompiledNeuralPredictor<float> predictor;
+        ProgramPackage package;
         using (result)
         {
             for (int i = 0; i < 3; i++)
                 result.Predict(new Tensor<float>(new[] { 1, 4 }, new Vector<float>(new[] { 0.1f * i, 0.2f, 0.3f, 0.4f })));
             predictor = Assert.IsType<CompiledNeuralPredictor<float>>(Field(result, "_compiledPredictor"));
-            Assert.NotNull(Field(predictor, "_package"));
+            package = Assert.IsType<ProgramPackage>(Field(predictor, "_package"));
+            Assert.NotEmpty(package.Targets);
         }
 
+        Assert.Empty(package.Targets);
         Assert.Null(Field(result, "_compiledPredictor"));
         Assert.Null(Field(predictor, "_package"));
     }
