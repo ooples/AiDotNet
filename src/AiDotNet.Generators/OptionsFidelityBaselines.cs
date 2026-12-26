@@ -982,7 +982,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.FlowStateOptions<T>",
             "AiDotNet.Models.Options.GARCHModelOptions<T>",
             "AiDotNet.Models.Options.GLMMOptions<T>",
-            "AiDotNet.Models.Options.GOGGLEOptions<T>",
             "AiDotNet.Models.Options.GPT4TSOptions<T>",
             "AiDotNet.Models.Options.GammaRegressionOptions<T>",
             "AiDotNet.Models.Options.GaussianProcessRegressionOptions",

@@ -31310,7 +31310,6 @@ override AiDotNet.Classification.MultiLabel.BinaryRelevance<T>.RegisterState(AiD
 override AiDotNet.Classification.MultiLabel.LabelPowerset<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.MultiLabel.RAkELClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.Classification.MultiLabel.MultiLabelClassifierBase<T>.InvalidateParameterComponents() -> void
-override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.PhysicsInformed.ScientificML.SymbolicPhysicsLearner<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.CausalInference.CausalForest<T>.GetAdditionalModelData() -> System.Collections.Generic.Dictionary<string!, object!>!
 override AiDotNet.CausalInference.CausalForest<T>.LoadAdditionalModelData(Newtonsoft.Json.Linq.JObject! modelDataObj) -> void
@@ -36373,3 +36372,7 @@ override AiDotNet.Audio.Enhancement.NeuralNoiseReducer<T>.PrepareInputForTrainin
 AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 3) -> void
 override AiDotNet.Video.RealESRGAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Video.RealESRGAN<T>.ResolveLazyLayerShapes() -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+*REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! expectedOutput) -> bool
+override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
