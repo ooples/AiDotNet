@@ -425,9 +425,13 @@ internal static class ModelTypeRegistry
         var required = type.GetConstructors()
             .Select(constructor => constructor.GetParameters().Where(parameter => !parameter.IsOptional).Select(parameter => parameter.Name).ToArray())
             .OrderBy(names => names.Length).FirstOrDefault() ?? Array.Empty<string?>();
+        var optional = type.GetConstructors().SelectMany(constructor => constructor.GetParameters())
+            .Where(parameter => parameter.IsOptional && !parameter.ParameterType.IsValueType && !parameter.ParameterType.IsArray
+                && parameter.ParameterType != typeof(string))
+            .Select(parameter => parameter.Name).Except(required).ToArray();
         return new InvalidOperationException(
             $"{type.Name.Split('`')[0]} cannot be loaded from its file alone: its constructor needs {string.Join(", ", required)}, "
-            + "which the file does not hold. Build the model in code with them, and pass it to AiModelBuilder.ConfigureModel "
+            + "which the file does not hold" + (optional.Length == 0 ? "" : $" (it also takes {string.Join(", ", optional)})") + ". Build the model in code with them, and pass it to AiModelBuilder.ConfigureModel "
             + "before LoadModel, or return it from the factory given to AiModelResult.LoadModel.");
     }
 

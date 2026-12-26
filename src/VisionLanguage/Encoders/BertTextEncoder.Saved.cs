@@ -30,6 +30,7 @@ public sealed partial class BertTextEncoder<T> : ISavedWithOwner
     private static (int MaxLength, Tokenization.Interfaces.ITokenizer Tokenizer, BertConfiguration Configuration) ReadSettings(BinaryReader reader)
     {
         int maxLength = reader.ReadInt32();
+        if (maxLength is < 2 or > 512) throw new InvalidDataException($"The saved BERT reads {maxLength} tokens; it must be 2 to 512.");
         var tokenizer = Tokenization.TokenizerState.FromBytes(reader.ReadBytes(reader.ReadInt32())).ToTokenizer();
         return (maxLength, tokenizer, new BertConfiguration
         {

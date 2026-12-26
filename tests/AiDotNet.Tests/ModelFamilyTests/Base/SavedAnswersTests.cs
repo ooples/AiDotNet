@@ -214,12 +214,26 @@ public class SavedAnswersTests
         return problems.Count == 0 ? null : string.Join(Environment.NewLine, problems);
     }
 
+    [Fact]
+    public void Difference_SeesWhatIsNotFinite()
+    {
+        const double infinite = double.PositiveInfinity;
+        Assert.NotNull(Difference(new[] { infinite, 1 }, new double[] { 0, 99 }));
+        Assert.NotNull(Difference(new[] { infinite, 1 }, new[] { infinite, 99 }));
+        Assert.NotNull(Difference(new[] { infinite, 1 }, new[] { -infinite, 1 }));
+        Assert.NotNull(Difference(new[] { double.NaN, 1 }, new[] { double.NaN, 1 }));
+        Assert.Null(Difference(new[] { -infinite, 1 }, new[] { -infinite, 1 }));
+        Assert.Null(Difference(new double[] { 1, 2 }, new double[] { 1, 2 }));
+    }
+
     /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>
     internal static string? Difference(double[] expected, double[] actual)
     {
         if (expected.Length == 0) return "the model gave no answers";
         if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
-        double scale = expected.Max(value => Math.Abs(value));
+        // An infinite answer (a masked score) must be the same one; it says nothing about the size of the others.
+        if (expected.Concat(actual).Any(double.IsNaN)) return "an answer is not a number";
+        double scale = expected.Select(Math.Abs).Where(value => !double.IsInfinity(value)).DefaultIfEmpty(0).Max();
         int count = 0, worst = 0;
         double largest = 0;
         for (int i = 0; i < expected.Length; i++)
@@ -228,7 +242,6 @@ public class SavedAnswersTests
             double gap = Math.Abs(expected[i] - actual[i]);
             if (gap <= 1e-5 * scale) continue;
             count++;
-            if (double.IsNaN(gap)) gap = double.PositiveInfinity;
             if (gap <= largest) continue;
             largest = gap;
             worst = i;

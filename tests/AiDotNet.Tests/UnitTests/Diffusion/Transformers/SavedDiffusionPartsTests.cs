@@ -33,7 +33,7 @@ public class SavedDiffusionPartsTests
     [MemberData(nameof(SavedDiffusionModelTests.Families), MemberType = typeof(SavedDiffusionModelTests))]
     public void OwnSizes_AreLoadedFromTheFileAlone(string family)
     {
-        using var model = SavedDiffusionModelTests.Create(family);
+        using var model = SavedDiffusionModelTests.WithNonzeroWeights(SavedDiffusionModelTests.Create(family));
         using var loaded = Load(model);
         var x = SavedDiffusionModelTests.Latents(family);
         Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
@@ -44,7 +44,7 @@ public class SavedDiffusionPartsTests
     [InlineData(4, 0.18215)]
     public void HeadsAndVaeScale_AreLoadedFromTheFileAlone(int heads, double scale)
     {
-        using var model = StableDiffusion(null, heads, scale);
+        using var model = SavedDiffusionModelTests.WithNonzeroWeights(StableDiffusion(null, heads, scale));
         using var loaded = Load(model);
         Assert.Equal(scale, loaded.VAE.LatentScaleFactor);
         Assert.Equal(heads, ((UNetNoisePredictor<float>)loaded.NoisePredictor).NumHeads);
@@ -75,6 +75,38 @@ public class SavedDiffusionPartsTests
         AssertSameText(model.Conditioner, other.Conditioner);
     }
 
+    /// <summary>The file has two CLIPs, and the model it is loaded into uses one in both places: it cannot hold both.</summary>
+    [Fact]
+    public void TwoEncoders_AreNotLoadedIntoOne()
+    {
+        TripleTextConditioner<float> Shared(int variant)
+        {
+            var clip = Clip(variant);
+            return new TripleTextConditioner<float>(clip, clip, T5(3, hidden: 32));
+        }
+
+        using var model = StableDiffusion(Encoder("triple", 1));
+        using var other = StableDiffusion(Shared(7), seed: 9);
+        var before = Text(other.Conditioner);
+        var refusal = Assert.Throws<InvalidOperationException>(() => other.Deserialize(model.Serialize()));
+        Assert.Contains("clipGEncoder", refusal.Message, StringComparison.Ordinal);
+        Assert.Contains("two separate CLIPTextConditioner", refusal.Message, StringComparison.Ordinal);
+        Assert.Equal(before, Text(other.Conditioner));
+        Assert.Equal(9, other.UsedSeed);
+
+        // One encoder in both places, or two with the same weights, do fit.
+        using var same = StableDiffusion(Shared(1));
+        other.Deserialize(same.Serialize());
+        AssertSameText(same.Conditioner, other.Conditioner);
+        // Each new encoder draws its own weights.
+        var first = Clip(2);
+        var second = Clip(2);
+        second.SetParameters(first.GetParameters());
+        using var equal = StableDiffusion(new TripleTextConditioner<float>(first, second, T5(3, hidden: 32)));
+        other.Deserialize(equal.Serialize());
+        AssertSameText(equal.Conditioner, other.Conditioner);
+    }
+
     [Fact]
     public void SecondTextEncoder_IsLoaded()
     {
@@ -91,7 +123,7 @@ public class SavedDiffusionPartsTests
     [Fact]
     public void ResultFile_HasTheTextEncoderAndSettings_WithoutAFactory()
     {
-        using var model = StableDiffusion(Encoder("dual", 1), heads: 4, scale: 0.5);
+        using var model = SavedDiffusionModelTests.WithNonzeroWeights(StableDiffusion(Encoder("dual", 1), heads: 4, scale: 0.5));
         model.TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent;
         var result = new AiDotNet.Models.Results.AiModelResult<float, Tensor<float>, Tensor<float>> { Model = model };
         result.OptimizationResult.BestSolution = model;
@@ -116,7 +148,7 @@ public class SavedDiffusionPartsTests
     [Fact]
     public void LossAFileCannotHold_DoesNotKeepTheModelFromLoading()
     {
-        using var model = StableDiffusion(null, loss: new OwnLoss(1));
+        using var model = SavedDiffusionModelTests.WithNonzeroWeights(StableDiffusion(null, loss: new OwnLoss(1)));
         using var loaded = Load(model);
         var x = SavedDiffusionModelTests.Latents("unet");
         Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
@@ -160,9 +192,9 @@ public class SavedDiffusionPartsTests
         latentScaleFactor: scale, seed: 1);
 
     private static StableDiffusion15Model<float> StableDiffusion(
-        IConditioningModule<float>? conditioner, int heads = 2, double scale = 0.18215, ILossFunction<float>? loss = null) => new(
-        options: new DiffusionModelOptions<float> { Seed = 1, LossFunction = loss },
-        unet: UNet(16, heads), vae: Vae(scale), conditioner: conditioner, seed: 1);
+        IConditioningModule<float>? conditioner, int heads = 2, double scale = 0.18215, ILossFunction<float>? loss = null, int seed = 1) => new(
+        options: new DiffusionModelOptions<float> { Seed = seed, LossFunction = loss },
+        unet: UNet(16, heads), vae: Vae(scale), conditioner: conditioner, seed: seed);
 
     private static SDXLModel<float> Sdxl(int variant) => new(
         options: new DiffusionModelOptions<float> { Seed = 1 }, unet: UNet(32, addEmbedding: 160), vae: Vae(),

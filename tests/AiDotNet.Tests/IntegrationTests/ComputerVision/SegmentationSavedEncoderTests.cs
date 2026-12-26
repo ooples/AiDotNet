@@ -100,6 +100,49 @@ public class SegmentationSavedEncoderTests
     }
 
     [Fact(Timeout = 300000)]
+    public async Task BertEncoder_IsLoadedIntoAModelWithAnotherOne()
+    {
+        await Task.Yield();
+        var bert = Bert(12);
+        var network = (BertNetwork<double>)Encoder(bert, "_network")!;
+        foreach (var layer in network.OwnedLayers)
+        {
+            var weights = layer.GetParameters();
+            for (int i = 0; i < weights.Length; i++) weights[i] = (0.7 * weights[i]) + (0.05 * Math.Sin(0.37 * i));
+            layer.SetParameters(weights);
+        }
+
+        using var model = new CATSeg<double>(Architecture(), bert, options: OpenVocabularyTinyOptions.CatSeg(Classes));
+        using var other = new CATSeg<double>(Architecture(), Bert(10), options: OpenVocabularyTinyOptions.CatSeg(Classes));
+        Assert.NotEqual(bert.EncodeText("a small red car").ToArray(), Bert(10).EncodeText("a small red car").ToArray());
+        Predict(other);
+        other.Deserialize(model.Serialize());
+        AssertSameAnswers(model, other);
+        Assert.Equal(12, ((BertTextEncoder<double>)Encoder(other, "_textEncoder")!).MaxSequenceLength);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(513)]
+    public void BertEncoder_WithALengthItCannotRead_IsRefused(int length)
+    {
+        var bert = Bert(12);
+        using var saved = new MemoryStream();
+        using var writer = new BinaryWriter(saved);
+        ((ISavedWithOwner)bert).Save(writer);
+        saved.Position = 0;
+        writer.Write(length);
+        writer.Flush();
+        saved.Position = 0;
+        using var reader = new BinaryReader(saved);
+        Assert.Throws<InvalidDataException>(() => ((ISavedWithOwner)bert).Load(reader));
+        Assert.Equal(12, bert.MaxSequenceLength);
+    }
+
+    private static BertTextEncoder<double> Bert(int maxLength) => new(new BertTextEncoderOptions { Hidden = Width, Layers = 1, Heads = 2, MaxLength = maxLength });
+
+    [Fact(Timeout = 300000)]
     public async Task CopyInMemory_SharesTheEncoderInsteadOfItsBytes()
     {
         await Task.Yield();

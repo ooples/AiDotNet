@@ -2335,18 +2335,21 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     private void ReadSerializedPayload(Stream payload)
     {
-        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
-        // where the trailer begins -- what the array form did by copying the payload without its trailer.
-        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
-        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
         var undo = new List<Action>();
+        int? ownSeed = UsedSeed;
         try
         {
+            // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+            // where the trailer begins -- what the array form did by copying the payload without its trailer.
+            long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+            using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
             LoadState(window);
             if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add)) OnNestedWeightsLoaded();
         }
         catch
         {
+            // A refused file leaves the model its own seed.
+            UsedSeed = ownSeed;
             for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
             throw;
         }
