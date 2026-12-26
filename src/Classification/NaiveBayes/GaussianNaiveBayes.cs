@@ -148,9 +148,14 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
         var variances = engine.TensorMultiply(engine.TensorMultiply(
             engine.TensorMatMul(weightsT, engine.TensorMultiply(unit, unit)), wideScale), wideScale);
 
-        // Apply minimum variance to prevent division by zero (classes with no samples get exactly the minimum)
+        // scikit-learn's GaussianNB: epsilon_ = var_smoothing * (largest variance of a feature over all rows) is added to
+        // every variance, so the smoothing follows the scale of the data. When it is zero (constant features, or below
+        // the smallest number of T) the minimum itself keeps the variances positive.
         _means = means.ToMatrix();
-        _variances = engine.TensorClampMin(variances, minVar).ToMatrix();
+        T smoothing = _floorsVariances ? NumOps.Zero : NumOps.FromDouble(Options.MinVariance * LargestFeatureVariance(x));
+        _variances = NumOps.GreaterThan(smoothing, NumOps.Zero)
+            ? engine.TensorAddScalar(variances, smoothing).ToMatrix()
+            : engine.TensorClampMin(variances, minVar).ToMatrix();
     }
 
     /// <summary>
@@ -171,6 +176,42 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
     protected override T ComputeLogLikelihood(Vector<T> sample, int classIndex)
     {
         return SingleSampleLogLikelihood(sample, classIndex);
+    }
+
+    /// <summary>
+    /// True for a model from a file that was saved when MinVariance was the smallest allowed variance. It keeps that rule
+    /// when it is trained again.
+    /// </summary>
+    private bool _floorsVariances;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareBoolean("GaussianNaiveBayes.FloorsVariances", () => _floorsVariances, floors => _floorsVariances = floors);
+        state.ResetWhenAbsent("GaussianNaiveBayes.FloorsVariances", () => _floorsVariances = true);
+    }
+
+    /// <summary>The largest variance (over n) of a feature over all rows, in double.</summary>
+    private double LargestFeatureVariance(Matrix<T> x)
+    {
+        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        double largest = 0.0;
+        for (int column = 0; column < Math.Min(x.Columns, NumFeatures); column++)
+        {
+            double mean = 0.0, squares = 0.0;
+            for (int row = 0; row < x.Rows; row++)
+            {
+                double value = values[row * x.Columns + column];
+                double delta = value - mean;
+                mean += delta / (row + 1);
+                squares += delta * (value - mean);
+            }
+
+            largest = Math.Max(largest, squares / x.Rows);
+        }
+
+        return largest;
     }
 
     /// <inheritdoc/>
