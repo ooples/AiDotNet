@@ -53,7 +53,7 @@ public class ClassifierSeedMeansTests
         var (x, testX) = (Rows(set["trainX"]!), Rows(set["testX"]!));
         double[] y = Numbers(set["trainY"]!), testY = Numbers(set["testY"]!);
         double[] classes = y.Distinct().OrderBy(label => label).ToArray();
-        int seeds = (int)expected["seeds"]! > 1 ? (int)Fixture.Value["group"]! : 1;
+        int seeds = (int)expected["seeds"]! > 1 ? (int?)expected["group"] ?? (int)Fixture.Value["group"]! : 1;
 
         var mean = new double[testX.Rows, classes.Length];
         double accuracy = 0;
@@ -86,7 +86,8 @@ public class ClassifierSeedMeansTests
         }
 
         double distance = Math.Sqrt(squares / mean.Length);
-        double allowed = Math.Max(Allowance * (double)expected["spread"]!, SolverTolerance);
+        // The spread of a single run already is the furthest of all the reference's runs.
+        double allowed = Math.Max((seeds > 1 ? Allowance : 1) * (double)expected["spread"]!, SolverTolerance);
         string result = $"{name}/{data}: distance {distance:0.#######}, allowed {allowed:0.#######}, accuracy {accuracy:0.####}, "
             + $"reference {(double)expected["accuracy"]!:0.####}";
         _output.WriteLine(result);
@@ -120,6 +121,8 @@ public class ClassifierSeedMeansTests
     {
         "SupportVectorClassifier", "NuSupportVectorClassifier", "LinearSupportVectorClassifier", "RidgeClassifier",
         "PerceptronClassifier", "SGDClassifier", "OneVsOneClassifier", "VotingClassifier",
+        // These give labels only here, so their references are labels too.
+        "BalancedBaggingClassifier", "BalancedRandomForestClassifier", "EasyEnsembleClassifier", "SelfTrainingClassifier",
     };
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name, int seed)
@@ -147,7 +150,9 @@ public class ClassifierSeedMeansTests
             "NuSupportVectorClassifier" => new NuSupportVectorClassifier<double>(),
             "LinearSupportVectorClassifier" => new LinearSupportVectorClassifier<double>(),
             "RidgeClassifier" => new RidgeClassifier<double>(),
-            "LogisticRegression" => new AiDotNet.Regression.LogisticRegression<double>(),
+            // The solver settings of the reference: at the default tolerance of 1e-4 scikit-learn itself is 1.2e-4 off.
+            "LogisticRegression" => new AiDotNet.Regression.LogisticRegression<double>(
+                new LogisticRegressionOptions<double> { Tolerance = 1e-10, MaxIterations = 20000 }),
             "PerceptronClassifier" => new PerceptronClassifier<double>(),
             "SGDClassifier" => new SGDClassifier<double>(),
             "CalibratedClassifier" => new CalibratedClassifier<double>(),
