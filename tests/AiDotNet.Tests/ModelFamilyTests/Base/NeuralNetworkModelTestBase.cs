@@ -3215,36 +3215,112 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
         }
 
-        // The first run's updates go to a temporary file and the other runs are compared with it step by step while they
-        // train. However large the network is, the test holds two copies of the weights: before and after the step.
-        using var updates = new System.IO.FileStream(
-            System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName()), System.IO.FileMode.CreateNew,
-            System.IO.FileAccess.ReadWrite, System.IO.FileShare.None, 1 << 20, System.IO.FileOptions.DeleteOnClose);
+        // The first run's updates and the weights before the current step are kept in temporary files, and the other runs are
+        // compared with them while they train. So the test holds one copy of the weights besides the network's own, and of a
+        // network whose copy would not fit the memory of this process it holds one tensor at a time.
+        using var updates = TemporaryWeights();
+        using var previous = TemporaryWeights();
         var uncompiled = Train(compile: false, null);
         Train(compile: false, uncompiled);
         Train(compile: true, uncompiled);
 
-        // Equal for equal weights, so two builds can be compared without keeping both.
-        static ulong Fingerprint(T[] weights)
+        static System.IO.FileStream TemporaryWeights() => new(
+            System.IO.Path.Combine(System.IO.Path.GetTempPath(), System.IO.Path.GetRandomFileName()), System.IO.FileMode.CreateNew,
+            System.IO.FileAccess.ReadWrite, System.IO.FileShare.None, 1 << 20, System.IO.FileOptions.DeleteOnClose);
+
+        // Writes the starting weights to the file, and returns their number and a fingerprint that is equal for equal weights.
+        (long Count, ulong Fingerprint) ReadStart(INeuralNetworkModel<T> network, bool byTensor)
         {
+            previous.Position = 0;
+            using var writer = new System.IO.BinaryWriter(previous, System.Text.Encoding.UTF8, leaveOpen: true);
+            long count = 0;
             ulong hash = 14695981039346656037UL;
-            foreach (T weight in weights)
-                hash = unchecked((hash ^ (ulong)BitConverter.DoubleToInt64Bits(ConvertToDouble(weight) + 0.0)) * 1099511628211UL);
-            return hash;
+            foreach (var block in WeightBlocks(network, byTensor))
+            {
+                foreach (T weight in block)
+                {
+                    double value = ConvertToDouble(weight) + 0.0;
+                    hash = unchecked((hash ^ (ulong)BitConverter.DoubleToInt64Bits(value)) * 1099511628211UL);
+                    writer.Write(value);
+                }
+
+                count += block.Length;
+            }
+
+            return (count, hash);
         }
 
-        void AssertSameStart(CompiledTrainingRun expected, T[] start)
+        // Compares the step's update with the first run's, or records it when this is the first run, and keeps the new
+        // weights for the next step.
+        void ReadUpdate(INeuralNetworkModel<T> network, int step, bool recording, long count, bool byTensor, string runs, string route)
         {
-            Assert.Equal(expected.ParameterCount, start.Length);
-            Assert.True(expected.StartFingerprint == Fingerprint(start),
-                "Two builds of the network start from different weights. Without the same starting weights there is nothing to compare.");
+            const int part = 1 << 16;
+            var bytes = new byte[part * sizeof(double)];
+            var weights = new double[part];
+            var changes = new float[part];
+            double updateScale = 0, worst = 0;
+            long worstIndex = -1, done = 0;
+            foreach (var block in WeightBlocks(network, byTensor))
+            {
+                Assert.True(done + block.Length <= count, $"Step {step + 1}: the network has more than the {count} weights it started with.");
+                for (int offset = 0; offset < block.Length; offset += part)
+                {
+                    int length = Math.Min(part, block.Length - offset);
+                    long weightsAt = done * sizeof(double), changesAt = (step * count + done) * sizeof(float);
+                    ReadPart(previous, weightsAt, weights, bytes, length * sizeof(double));
+                    if (!recording) ReadPart(updates, changesAt, changes, bytes, length * sizeof(float));
+                    for (int i = 0; i < length; i++)
+                    {
+                        double to = ConvertToDouble(block[offset + i]);
+                        double update = to - weights[i];
+                        weights[i] = to;
+                        if (recording)
+                        {
+                            // Single precision keeps seven digits of each update; the comparison needs four.
+                            changes[i] = (float)update;
+                            continue;
+                        }
+
+                        double wanted = changes[i];
+                        updateScale = Math.Max(updateScale, Math.Abs(wanted));
+                        double difference = Math.Abs(update - wanted);
+                        if (double.IsNaN(difference) || difference > worst)
+                        {
+                            worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
+                            worstIndex = done + i;
+                        }
+                    }
+
+                    WritePart(previous, weightsAt, weights, bytes, length * sizeof(double));
+                    if (recording) WritePart(updates, changesAt, changes, bytes, length * sizeof(float));
+                    done += length;
+                }
+            }
+
+            Assert.Equal(count, done);
+            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
+                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
+                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
         }
 
-        // Single precision keeps seven digits of each update; the comparison needs four.
-        void WriteUpdate(T[] from, T[] to)
+        static void ReadPart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)
         {
-            using var writer = new System.IO.BinaryWriter(updates, System.Text.Encoding.UTF8, leaveOpen: true);
-            for (int p = 0; p < to.Length; p++) writer.Write((float)(ConvertToDouble(to[p]) - ConvertToDouble(from[p])));
+            file.Position = position;
+            for (int read = 0; read < length;)
+            {
+                int now = file.Read(bytes, read, length - read);
+                if (now == 0) throw new System.IO.EndOfStreamException();
+                read += now;
+            }
+
+            Buffer.BlockCopy(bytes, 0, values, 0, length);
+        }
+
+        static void WritePart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)
+        {
+            Buffer.BlockCopy(values, 0, bytes, 0, length);
+            file.Position = position;
+            file.Write(bytes, 0, length);
         }
 
         void AssertSameLoss(int step, double expected, double actual, bool compile, string route)
@@ -3255,30 +3331,6 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                     + $"of the first batch (statistics, lags, noise or a cache built from its values). Compiled route: {route}."
                 : $"Step {step + 1}: the loss is {expected:G6} and {actual:G6} in two uncompiled runs from the same weights and seed. "
                     + "Without a repeatable run there is nothing to compare the compiled one with.");
-        }
-
-        void AssertSameUpdate(int step, CompiledTrainingRun expected, T[] actualFrom, T[] actualTo, string runs, string route)
-        {
-            Assert.Equal(expected.ParameterCount, actualTo.Length);
-            updates.Position = (long)step * expected.ParameterCount * sizeof(float);
-            using var reader = new System.IO.BinaryReader(updates, System.Text.Encoding.UTF8, leaveOpen: true);
-            double updateScale = 0, worst = 0;
-            int worstIndex = -1;
-            for (int p = 0; p < actualTo.Length; p++)
-            {
-                double update = reader.ReadSingle();
-                updateScale = Math.Max(updateScale, Math.Abs(update));
-                double difference = Math.Abs(ConvertToDouble(actualTo[p]) - ConvertToDouble(actualFrom[p]) - update);
-                if (double.IsNaN(difference) || difference > worst)
-                {
-                    worst = double.IsNaN(difference) ? double.PositiveInfinity : difference;
-                    worstIndex = p;
-                }
-            }
-
-            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
-                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
-                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
         }
 
         CompiledTrainingRun Train(bool compile, CompiledTrainingRun? expected)
@@ -3300,35 +3352,59 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                         UseAdaptiveLearningRate = false,
                         EnableGradientClipping = false,
                     }));
-            var from = network.GetParameters().ToArray();
-            if (expected is not null) AssertSameStart(expected, from);
-            int parameterCount = from.Length;
+            bool byTensor = CopyExceedsMemory(network.ParameterCount);
+            var (count, fingerprint) = ReadStart(network, byTensor);
+            if (expected is not null)
+            {
+                Assert.Equal(expected.ParameterCount, count);
+                Assert.True(expected.StartFingerprint == fingerprint,
+                    "Two builds of the network start from different weights. Without the same starting weights there is nothing to compare.");
+            }
+
             var losses = new double[steps];
-            ulong fingerprint = Fingerprint(from);
             for (int i = 0; i < steps; i++)
             {
                 TrainOn(network, inputs[i], targets[i]);
                 losses[i] = ConvertToDouble(network.GetLastLoss());
-                var to = network.GetParameters().ToArray();
-                if (expected is null)
-                {
-                    WriteUpdate(from, to);
-                    from = to;
-                    continue;
-                }
-
                 string route = network is NeuralNetworkBase<T> trained
                     ? (trained.LastTrainingRoute ?? "none recorded") : "not a NeuralNetworkBase";
-                AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
-                AssertSameUpdate(i, expected, from, to, compile ? "the uncompiled and the compiled run" : "two uncompiled runs", route);
-                from = to;
+                if (expected is not null) AssertSameLoss(i, expected.Losses[i], losses[i], compile, route);
+                ReadUpdate(network, i, expected is null, count, byTensor,
+                    compile ? "the uncompiled and the compiled run" : "two uncompiled runs", route);
             }
 
-            return new CompiledTrainingRun(parameterCount, fingerprint, losses);
+            return new CompiledTrainingRun(count, fingerprint, losses);
         }
     }
 
-    private sealed record CompiledTrainingRun(int ParameterCount, ulong StartFingerprint, double[] Losses);
+    private sealed record CompiledTrainingRun(long ParameterCount, ulong StartFingerprint, double[] Losses);
+
+    /// <summary>
+    /// Whether a flat copy of this many weights takes more than an eighth of the memory this process may use. Reading them
+    /// in one piece holds the vector and its array, beside the network, its gradients and the tensors of the step.
+    /// </summary>
+    internal static bool CopyExceedsMemory(long parameterCount, long? availableBytes = null)
+    {
+        long available = availableBytes ?? 0;
+#if NET5_0_OR_GREATER
+        if (available <= 0) available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+#endif
+        // .NET Framework cannot tell: assume the 16 GB of the CI runner.
+        if (available <= 0) available = 16L << 30;
+        return parameterCount * (typeof(T) == typeof(double) ? sizeof(double) : sizeof(float)) > available / 8;
+    }
+
+    /// <summary>The network's weights in one piece, or tensor by tensor so that only one of them is copied at a time.</summary>
+    internal static IEnumerable<T[]> WeightBlocks(INeuralNetworkModel<T> network, bool byTensor)
+    {
+        if (!byTensor)
+        {
+            yield return network.GetParameters().ToArray();
+            yield break;
+        }
+
+        foreach (var tensor in network.GetParameterChunks()) yield return tensor.ToArray();
+    }
 
     // =====================================================
     // MATHEMATICAL INVARIANT: Training Should Not Degrade Performance

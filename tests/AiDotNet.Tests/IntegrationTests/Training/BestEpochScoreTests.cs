@@ -266,6 +266,42 @@ public sealed class BestEpochScoreTests
         Assert.Equal(before, Assert.Single(reported), 5);
     }
 
+    private sealed class ObservedHalfAdam()
+        : AiDotNet.Optimizers.AdamOptimizer<Half, Tensor<Half>, Tensor<Half>>(null, new AdamOptimizerOptions<Half, Tensor<Half>, Tensor<Half>>())
+    {
+        public void ObserveBatch(NeuralNetwork<Half> network, Half loss)
+        {
+            long before = RecordedLosses(network);
+            network.SetLastLossFromStepper(loss);
+            ObserveBatchLoss(network, before);
+        }
+
+        public void EndEpoch() => ObserveEpoch(0, default);
+    }
+
+    /// <summary>
+    /// The batch losses were added up in the model's own type. Two losses of 40000 pass Half's largest value, 65504, so the
+    /// epoch's loss was infinite although their mean fits.
+    /// </summary>
+    [Fact]
+    public void EpochLoss_InHalf_IsTheMeanWhenTheSumDoesNotFit()
+    {
+        var ops = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<Half>();
+        using var network = new NeuralNetwork<Half>(
+            new NeuralNetworkArchitecture<Half>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: Classes, outputSize: 1,
+                layers: new List<ILayer<Half>> { new DenseLayer<Half>(1, activationFunction: new IdentityActivation<Half>()) }),
+            lossFunction: new MeanSquaredErrorLoss<Half>());
+        var optimizer = new ObservedHalfAdam();
+        var reported = new List<Half>();
+        optimizer.SetEpochProgressCallback((_, value) => { reported.Add(value); return true; });
+
+        optimizer.ObserveBatch(network, ops.FromDouble(40000));
+        optimizer.ObserveBatch(network, ops.FromDouble(40000));
+        optimizer.EndEpoch();
+
+        Assert.Equal(40000.0, ops.ToDouble(Assert.Single(reported)));
+    }
+
     /// <summary>One linear layer that gives a score per class.</summary>
     private static NeuralNetwork<float> Linear(int outputs, NeuralNetworkTaskType task, ILossFunction<float> loss, Adam? own = null)
         => new(
