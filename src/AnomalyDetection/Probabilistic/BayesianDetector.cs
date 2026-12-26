@@ -94,7 +94,9 @@ public partial class BayesianDetector<T> : AnomalyDetectorBase<T>
     private double _logNormalizer;
 
     // The mean, the inverse shape matrix and the log normalizer in a file of version 0, null and zero otherwise
+    [Buffer]
     private Vector<T>? _posteriorMean;
+    [Buffer]
     private Matrix<T>? _posteriorPrecision;
     private T _logNormalization = MathHelper.GetNumericOperations<T>().Zero;
     private double _criticalDistance;
