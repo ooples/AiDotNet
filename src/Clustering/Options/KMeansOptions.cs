@@ -23,6 +23,9 @@ namespace AiDotNet.Clustering.Options;
 /// </remarks>
 public class KMeansOptions<T> : ClusteringOptions<T>
 {
+    // scikit-learn's n_init='auto': 1 for k-means++ and given centers, 10 for random ones
+    private protected override int DefaultNumInitializations => InitMethod == KMeansInitMethod.Random ? 10 : 1;
+
     /// <summary>
     /// Gets or sets the number of clusters to find.
     /// </summary>

@@ -4,6 +4,7 @@ using AiDotNet.AnomalyDetection;
 using AiDotNet.AnomalyDetection.AngleBased;
 using AiDotNet.AnomalyDetection.DistanceBased;
 using AiDotNet.AnomalyDetection.Ensemble;
+using AiDotNet.AnomalyDetection.NeuralNetwork;
 using AiDotNet.AnomalyDetection.Probabilistic;
 using AiDotNet.AnomalyDetection.Statistical;
 using AiDotNet.AnomalyDetection.TreeBased;
@@ -52,7 +53,7 @@ public class OfferedModelReferenceTests
         ["HampelDetector window 21"] = () => new HampelDetector<double>(21),
     };
 
-    private static readonly Dictionary<string, Func<int, AnomalyDetectorBase<double>>> Random = new()
+    private static readonly Dictionary<string, Func<int, AnomalyDetectorBase<double>>> Randomized = new()
     {
         ["IsolationForest"] = seed => new IsolationForest<double>(contamination: 0.1, randomSeed: seed),
         ["AveragingDetector"] = seed => new AveragingDetector<double>(randomSeed: seed),
@@ -66,7 +67,7 @@ public class OfferedModelReferenceTests
 
     public static IEnumerable<object[]> ExactDetectors() => Exact.Keys.Select(name => new object[] { name });
 
-    public static IEnumerable<object[]> RandomDetectors() => Random.Keys.Select(name => new object[] { name });
+    public static IEnumerable<object[]> RandomDetectors() => Randomized.Keys.Select(name => new object[] { name });
 
     [Theory(Timeout = 120000)]
     [MemberData(nameof(ExactDetectors))]
@@ -104,7 +105,7 @@ public class OfferedModelReferenceTests
         var runs = Enumerable.Range(0, Seeds).Select(seed =>
         {
             // Seeds far apart: an ensemble derives those of its members by counting on from its own
-            var detector = Random[name](1000 * seed);
+            var detector = Randomized[name](1000 * seed);
             detector.Fit(train);
             return (detector.TrainingScores ?? throw new InvalidOperationException()).ToArray()
                 .Concat(detector.ScoreAnomalies(query).ToArray()).Append(detector.Threshold).ToArray();
@@ -141,8 +142,8 @@ public class OfferedModelReferenceTests
     }
 
     /// <summary>
-    /// The objective a clustering reaches at its defaults, over ten seeds: the median is no worse than all but the worst twentieth of
-    /// the library's runs with the same settings.
+    /// The objective a clustering reaches at its defaults, over thirty seeds against the library's fifty: the mean is no worse by more
+    /// than four standard errors.
     /// </summary>
     [Theory(Timeout = 600000)]
     [InlineData("KMeans")]
@@ -159,10 +160,12 @@ public class OfferedModelReferenceTests
         {
             var x = Table(data);
             var expected = Fixture.Value.GetProperty("clusterings").GetProperty(data).GetProperty("objectives").GetProperty(name);
-            double[] reached = Enumerable.Range(0, 10).Select(seed => Objective(name, x, seed)).OrderBy(v => v).ToArray();
-            double median = (reached[4] + reached[5]) / 2, worst = expected.GetProperty("p95").GetDouble();
-            Assert.True(median <= worst + 1e-3 * Math.Abs(worst),
-                $"{name} on {data}: median {median:R} of {string.Join(", ", reached.Select(v => v.ToString("G6")))}; {expected}");
+            double[] reached = Enumerable.Range(0, 30).Select(seed => Objective(name, x, seed)).ToArray();
+            double average = reached.Average(), spread = reached.Sum(v => (v - average) * (v - average)) / (reached.Length - 1);
+            double mean = expected.GetProperty("mean").GetDouble(), sd = expected.GetProperty("sd").GetDouble();
+            double error = Math.Sqrt(spread / reached.Length + sd * sd / expected.GetProperty("seeds").GetInt32());
+            Assert.True(average <= mean + 4 * error + 1e-4 * Math.Abs(mean),
+                $"{name} on {data}: mean {average:R}, standard error {error:G3}, of {string.Join(", ", reached.Select(v => v.ToString("G6")))}; {expected}");
         }
     }
 
@@ -191,7 +194,7 @@ public class OfferedModelReferenceTests
         }
     }
 
-    /// <summary>Row groups: k-means for 2 to 8 groups, and the number with the highest mean silhouette, as with scikit-learn.</summary>
+    /// <summary>Row groups: k-means with ten starts for 2 to 8 groups, and the number with the highest mean silhouette, as with scikit-learn.</summary>
     [Fact(Timeout = 300000)]
     public async Task KMeans_NumberOfGroupsBySilhouette_IsScikitLearns()
     {
@@ -201,18 +204,19 @@ public class OfferedModelReferenceTests
             var x = Table(data);
             var expected = Fixture.Value.GetProperty("clusterings").GetProperty(data).GetProperty("groups");
             double[] inertia = Numbers(expected.GetProperty("inertia")), silhouette = Numbers(expected.GetProperty("silhouette"));
+            double[] worst = Numbers(expected.GetProperty("worst"));
             int best = 0;
             double highest = double.NegativeInfinity;
             double[] labels = Array.Empty<double>();
             for (int k = 2; k <= 8; k++)
             {
-                var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = k, Seed = 401 });
+                var model = new KMeans<double>(new KMeansOptions<double> { NumClusters = k, NumInitializations = 10, Seed = 401 });
                 var found = model.FitPredict(x);
                 double score = new SilhouetteScore<double>().Compute(x, found);
 
-                // The library's value is its best of 200 starts. Ten starts may end next to it, and then have another silhouette.
+                // Ten starts end between the library's best and worst of twenty seeds. Only the best has the reference silhouette.
                 double reached = Convert.ToDouble(model.Inertia);
-                Assert.InRange(reached, inertia[k - 2] * (1 - 1e-6), inertia[k - 2] * 1.02);
+                Assert.InRange(reached, inertia[k - 2] * (1 - 1e-6), Math.Max(worst[k - 2], inertia[k - 2]) * (1 + 1e-6));
                 if (reached <= inertia[k - 2] * (1 + 1e-6)) Assert.Equal(silhouette[k - 2], score, 1e-6);
                 if (score <= highest) continue;
                 (best, highest, labels) = (k, score, found.ToArray());
@@ -255,6 +259,108 @@ public class OfferedModelReferenceTests
         double[] expected = Seeded(Create(name, null)).Predict(x).ToArray();
         Assert.Equal(expected, Seeded((ClusteringBase<double>)trained.DeepCopy()).Predict(x).ToArray());
         Assert.Equal(expected, Seeded(loaded).Predict(x).ToArray());
+    }
+
+    /// <summary>
+    /// The settings a caller gets, one by one, where a value is a decision: the paper's, or the reference implementation's if the paper
+    /// gives none.
+    /// </summary>
+    [Fact]
+    public void Defaults_AreThoseOfThePaperOrTheReferenceImplementation()
+    {
+        // scikit-learn's n_init='auto': one start with k-means++, more with random centers
+        Assert.Equal(1, new KMeansOptions<double>().NumInitializations);
+        Assert.Equal(10, new KMeansOptions<double> { InitMethod = KMeansInitMethod.Random }.NumInitializations);
+        Assert.Equal(4, new KMeansOptions<double> { InitMethod = KMeansInitMethod.Random, NumInitializations = 4 }.NumInitializations);
+        var miniBatch = new MiniBatchKMeansOptions<double>();
+        Assert.Equal((1, 100, 0.0, 1024, 10), (miniBatch.NumInitializations, miniBatch.MaxIterations, miniBatch.Tolerance,
+            miniBatch.BatchSize, miniBatch.MaxNoImprovement));
+        Assert.Equal(3, new MiniBatchKMeansOptions<double> { InitMethod = KMeansInitMethod.Random }.NumInitializations);
+        var mixture = new GMMOptions<double>();
+        Assert.Equal((1, 100, 1e-3), (mixture.NumInitializations, mixture.MaxIterations, mixture.Tolerance));
+        Assert.Equal(KMedoidsInit.Build, new KMedoidsOptions<double>().Init); // Kaufman and Rousseeuw (1990)
+        Assert.Equal(2, new CLARANSOptions<double>().NumLocal); // Ng and Han (1994)
+    }
+
+    /// <summary>
+    /// The gradients DAGMM trains its networks with (Zong et al. 2018, Eq. 7: energy and covariance penalty, through the mixture), against
+    /// central differences.
+    /// </summary>
+    [Fact(Timeout = 60000)]
+    public async Task DagmmMixtureGradients_AreTheDerivativesOfTheObjective()
+    {
+        await Task.Yield();
+        const int rows = 12, width = 3, components = 2;
+        var random = new Random(7);
+        double[] z = Enumerable.Range(0, rows * width).Select(_ => 2 * random.NextDouble() - 1).ToArray();
+        double[] first = Enumerable.Range(0, rows).Select(_ => 0.1 + 0.8 * random.NextDouble()).ToArray();
+        double[] gamma = first.SelectMany(v => new[] { v, 1 - v }).ToArray();
+        var (byZ, byGamma) = DAGMMDetector<double>.MixtureGradients(
+            new Tensor<double>(new[] { rows, width }, new Vector<double>(z)), new Tensor<double>(new[] { rows, components }, new Vector<double>(gamma)));
+        AssertDerivative(z, byZ.ToArray(), values => MixtureObjective(values, gamma, rows, width, components));
+        AssertDerivative(gamma, byGamma.ToArray(), values => MixtureObjective(z, values, rows, width, components));
+
+        static void AssertDerivative(double[] at, double[] gradient, Func<double[], double> objective)
+        {
+            for (int i = 0; i < at.Length; i++)
+            {
+                double[] up = (double[])at.Clone(), down = (double[])at.Clone();
+                up[i] += 1e-5;
+                down[i] -= 1e-5;
+                Assert.Equal((objective(up) - objective(down)) / 2e-5, gradient[i], 1e-5);
+            }
+        }
+    }
+
+    // 0.1 mean E(z) + 0.005 sum 1 / sigma_kjj, written out from the paper's Eq. 5 to 7, with 1e-6 on the covariance diagonals
+    private static double MixtureObjective(double[] z, double[] gamma, int rows, int width, int components)
+    {
+        var densities = new double[rows];
+        double penalty = 0;
+        for (int k = 0; k < components; k++)
+        {
+            double size = Enumerable.Range(0, rows).Sum(i => gamma[i * components + k]);
+            double[] mean = Enumerable.Range(0, width)
+                .Select(j => Enumerable.Range(0, rows).Sum(i => gamma[i * components + k] * z[i * width + j]) / size).ToArray();
+            var sigma = new Matrix<double>(width, width);
+            for (int a = 0; a < width; a++)
+            {
+                for (int b = 0; b < width; b++)
+                {
+                    sigma[a, b] = Enumerable.Range(0, rows).Sum(i => gamma[i * components + k] * (z[i * width + a] - mean[a])
+                        * (z[i * width + b] - mean[b])) / size + (a == b ? 1e-6 : 0);
+                }
+
+                penalty += 1 / sigma[a, a];
+            }
+
+            // Gaussian elimination gives the determinant and sigma^-1 d
+            for (int i = 0; i < rows; i++)
+            {
+                var m = new double[width, width + 1];
+                for (int a = 0; a < width; a++)
+                {
+                    for (int b = 0; b < width; b++) m[a, b] = sigma[a, b];
+                    m[a, width] = z[i * width + a] - mean[a];
+                }
+
+                double determinant = 1, distance = 0;
+                for (int p = 0; p < width; p++)
+                {
+                    determinant *= m[p, p];
+                    distance += m[p, width] * m[p, width] / m[p, p];
+                    for (int a = p + 1; a < width; a++)
+                    {
+                        double factor = m[a, p] / m[p, p];
+                        for (int b = p; b <= width; b++) m[a, b] -= factor * m[p, b];
+                    }
+                }
+
+                densities[i] += size / rows * Math.Exp(-0.5 * distance) / Math.Sqrt(Math.Pow(2 * Math.PI, width) * determinant);
+            }
+        }
+
+        return 0.1 * densities.Average(density => -Math.Log(density)) + 0.005 * penalty;
     }
 
     private static ClusteringBase<double> Create(string name, int? seed) => name switch

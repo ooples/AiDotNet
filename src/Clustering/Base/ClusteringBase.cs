@@ -424,6 +424,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         ModelPersistenceGuard.EnforceBeforeDeserialize();
         int payloadLength = modelData.Length;
         modelData = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, modelData);
+        ShareOptions();
         // The declared state carries IsTrained itself; only a payload written before that existed needs it inferred.
         bool stateCarriedTrainedFlag = modelData.Length != payloadLength;
         var jsonString = Encoding.UTF8.GetString(modelData);

@@ -131,7 +131,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
         var distMatrix = ComputeDistanceMatrix(x, n, metric);
 
         // Compute max neighbors to explore
-        int maxNeighbor = _options.MaxNeighbor ?? Math.Max(250, (int)(0.0125 * n * k));
+        int maxNeighbor = _options.MaxNeighbor ?? Math.Max(250, (int)(0.0125 * k * (n - k)));
 
         _bestCost = NumOps.MaxValue;
         int[]? bestMedoids = null;
