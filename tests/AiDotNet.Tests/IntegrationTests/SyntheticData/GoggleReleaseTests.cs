@@ -174,10 +174,12 @@ public class GoggleReleaseTests
     }
 
     /// <summary>With one batch an epoch, the turns go on from epoch to epoch, or the graph would never be trained.</summary>
-    [Fact]
-    public void Fit_TrainsTheGraph_WithOneBatchAnEpoch()
+    [Theory]
+    [InlineData(20)]
+    [InlineData(40)] // a fifth is held out: exactly one full batch of the default size
+    public void Fit_TrainsTheGraph_WithOneBatchAnEpoch(int rows)
     {
-        var (data, columns) = Small(20);
+        var (data, columns) = Small(rows);
         var model = Create(2);
         model.Fit(data, columns, epochs: 6);
         Assert.Contains(Decoder(model).Graph.ToVector().ToArray(), entry => entry != 0.0);

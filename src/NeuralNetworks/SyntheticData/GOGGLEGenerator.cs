@@ -31,6 +31,11 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// optimizer, so they keep their first draw there.
 /// </para>
 /// <para>
+/// The release counts its batches from zero in every epoch, so a table that fills only one batch (up to 40 rows with the
+/// default batch size, as a fifth is held out) never trains its graph there. Here such a table keeps taking turns from one
+/// epoch to the next. With two or more batches an epoch, the order is the release's.
+/// </para>
+/// <para>
 /// <b>For Beginners:</b> GOGGLE works out which columns of a table depend on each other ("income depends on age"), and
 /// uses those links when it makes up new rows, so the columns of a new row fit together.
 /// </para>
@@ -237,8 +242,8 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             if (!BeginFitEpoch(epoch, epochCount)) break;
             _cutsWeakEdges = epoch > LastEpochWithAllEdges;
-            // The release starts each epoch with an autoencoder step. With one batch an epoch, it never trains the graph;
-            // there, the turns go on from epoch to epoch.
+            // The release (GoggleModel.fit, i % 2) starts each epoch with an autoencoder step. With one batch an epoch, it
+            // never trains the graph; here, the turns then go on from epoch to epoch.
             if (training.Length > batchSize) _graphStepIsNext = false;
             Shuffle(training);
             for (int start = 0; start < training.Length; start += batchSize)
