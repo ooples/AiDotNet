@@ -244,6 +244,22 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         ExtractLayerReferences();
     }
 
+    /// <inheritdoc />
+    /// <remarks>The time step has its own projection; the denoiser reads a row joined with it.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_usingCustomLayers)
+        {
+            base.ResolveLazyLayerShapes();
+            return;
+        }
+
+        int time = _options.TimestepEmbeddingDimension;
+        if (_timestepProjection is not null) ResolveChain(new ILayer<T>[] { _timestepProjection }, time);
+        int hidden = ResolveChain(_denoiserHidden, _dataWidth + time);
+        if (_denoiserOutput is not null) ResolveChain(new ILayer<T>[] { _denoiserOutput }, hidden);
+    }
+
     /// <summary>
     /// Extracts private layer references from the unified Layers list.
     /// </summary>
