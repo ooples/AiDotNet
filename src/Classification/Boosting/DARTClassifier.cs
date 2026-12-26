@@ -401,7 +401,8 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// <see cref="DARTClassifierOptions{T}.SkipDropRate"/>; otherwise each earlier round is dropped independently,
     /// with probability DropoutRate (Binomial) or DropoutRate times its weight over the mean weight (Weighted),
     /// stopping at <see cref="DARTClassifierOptions{T}.MaxDrop"/> rounds. Uniform drops a fixed
-    /// max(1, floor(rounds * DropoutRate)) rounds chosen at random.
+    /// max(1, floor(rounds * DropoutRate)) rounds chosen at random. If the draws select none,
+    /// <see cref="DARTClassifierOptions{T}.OneDrop"/> drops a random one.
     /// </summary>
     /// <remarks>
     /// The draws come from LightGBM's own dropout generator, seeded as LightGBM derives its drop_seed from its
@@ -463,6 +464,8 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             }
         }
 
+        // The paper's Algorithm 1 drops a random tree when the draws select none.
+        if (_options.OneDrop && dropped.Count == 0) dropped.Add(random.NextInt(rounds));
         return dropped;
     }
 

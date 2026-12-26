@@ -36714,3 +36714,5 @@ override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterState(AiDotNet.M
 override AiDotNet.OnlineLearning.OnlineSGDClassifier<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVoxelCNNLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numConvBlocks = 3, int baseFilters = 32) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultVoxelCNNLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int voxelResolution = 32, int numConvBlocks = 3, int baseFilters = 48) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
+AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.get -> bool
+AiDotNet.Models.Options.DARTClassifierOptions<T>.OneDrop.set -> void

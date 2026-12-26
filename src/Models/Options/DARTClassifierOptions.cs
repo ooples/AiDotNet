@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Models.Options;
@@ -21,8 +22,15 @@ namespace AiDotNet.Models.Options;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public class DARTClassifierOptions<T> : ClassifierOptions<T>
+public class DARTClassifierOptions<T> : ClassifierOptions<T>, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <inheritdoc/>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        // Files from before the option existed were trained without it.
+        if (!savedNames.Contains(nameof(OneDrop))) OneDrop = false;
+    }
+
     /// <summary>
     /// Gets or sets the number of boosting iterations.
     /// </summary>
@@ -32,13 +40,14 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>
     /// <summary>
     /// Gets or sets the learning rate (shrinkage factor).
     /// </summary>
-    /// <value>Default is 0.1.</value>
-    public double LearningRate { get; set; } = 0.1;
+    /// <value>Default is 1: the DART paper uses no shrinkage, dropout takes its place. LightGBM's default is 0.1.</value>
+    [PaperDefault(1.0, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1 and Table 2: shrinkage 1")]
+    public double LearningRate { get; set; } = 1.0;
 
     /// <summary>
     /// Gets or sets the dropout rate - fraction of trees to drop each iteration.
     /// </summary>
-    /// <value>Default is 0.1 (10% of trees dropped).</value>
+    /// <value>Default is 0.1 (10% of trees dropped), LightGBM's drop_rate; the DART paper tunes it per task.</value>
     /// <remarks>
     /// <para>
     /// Higher dropout rates provide more regularization but slower learning.
@@ -54,8 +63,21 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>
     /// <summary>
     /// Gets or sets the type of dropout selection.
     /// </summary>
-    /// <value>Default is Uniform.</value>
-    public DARTDropoutType DropoutType { get; set; } = DARTDropoutType.Uniform;
+    /// <value>Default is Binomial: the DART paper drops every tree with the same probability, independently of the others.</value>
+    [PaperDefault(DARTDropoutType.Binomial, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1")]
+    public DARTDropoutType DropoutType { get; set; } = DARTDropoutType.Binomial;
+
+    /// <summary>
+    /// Gets or sets whether a round that drops trees drops at least one.
+    /// </summary>
+    /// <value>Default is true.</value>
+    /// <remarks>
+    /// When the draws select no tree, a random one is dropped (XGBoost's one_drop). A round that skips dropout
+    /// (<see cref="SkipDropRate"/>) still drops none, and a <see cref="DropoutRate"/> of 0 turns dropout off. Set it to
+    /// false for LightGBM's behaviour.
+    /// </remarks>
+    [PaperDefault(true, Source = "Rashmi and Gilad-Bachrach 2015, Algorithm 1: if no tree was selected, a random one is dropped")]
+    public bool OneDrop { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the normalization type after dropout.
@@ -129,7 +151,7 @@ public class DARTClassifierOptions<T> : ClassifierOptions<T>
     /// <summary>
     /// Gets or sets the probability that a boosting round skips dropout altogether (LightGBM's skip_drop).
     /// </summary>
-    /// <value>Default is 0 (every round drops); LightGBM's default is 0.5.</value>
+    /// <value>Default is 0: the DART paper drops trees in every round. LightGBM's default is 0.5.</value>
     public double SkipDropRate { get; set; }
 
     /// <summary>

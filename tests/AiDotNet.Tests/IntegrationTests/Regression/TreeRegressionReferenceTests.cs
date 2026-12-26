@@ -316,6 +316,29 @@ public class TreeRegressionReferenceTests
         AssertClose(saved.Expected, again.Predict(x), 1e-9, "saved again");
     }
 
+    /// <summary>
+    /// A DARTClassifier of 0.236.1 keeps the dropout and the learning rate it was trained with, not the paper's of new models,
+    /// so it is also trained further as before.
+    /// </summary>
+    [Fact]
+    public void DART_classifier_saved_by_0_236_1_keeps_its_dropout()
+    {
+        var saved = Reference.Value.Released["DARTClassifier"];
+        var loaded = CreateReleased("DARTClassifier");
+        loaded.Deserialize(Unzip(saved.File));
+        var again = CreateReleased("DARTClassifier");
+        again.Deserialize(loaded.Serialize());
+        foreach (var model in new[] { loaded, loaded.Clone(), again })
+        {
+            var options = Assert.IsType<DARTClassifierOptions<double>>(((IConfigurableModel<double>)model).GetOptions());
+            Assert.False(options.OneDrop);
+            Assert.Equal(DARTDropoutType.Uniform, options.DropoutType);
+            Assert.Equal(0.1, options.LearningRate);
+            Assert.Equal(0.0, options.SkipDropRate);
+            AssertClose(saved.Expected, model.Predict(ReleasedInputs()), 1e-9, "older file");
+        }
+    }
+
     /// <summary>A load over a trained model leaves nothing of that model behind, and the loaded one can be trained again.</summary>
     [Theory]
     [MemberData(nameof(ReleasedModels), false)]
