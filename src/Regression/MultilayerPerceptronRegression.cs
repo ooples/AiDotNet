@@ -352,10 +352,7 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     /// <inheritdoc />
     public override void Train(Matrix<T> X, Vector<T> y)
     {
-        if (X.Rows != y.Length)
-        {
-            throw new ArgumentException($"Feature rows ({X.Rows}) must match target count ({y.Length}).", nameof(y));
-        }
+        RegressionTrainingRows.Validate(X, y);
 
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally, making the entire perceptron training path
@@ -371,6 +368,7 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         int numSamples = X.Rows;
         int numFeatures = X.Columns;
 
+        bool trainedBefore = _trainedFeatureCount > 0;
         _trainedFeatureCount = numFeatures;
 
         // Standardize the response. A network initialized with small random weights has to grow
@@ -403,7 +401,9 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         _featureScale = featureScale.ToVector();
         X = StandardizeFeatures(X);
 
-        if (_options.LayerSizes[0] != numFeatures)
+        // A model trained before starts a new network, as scikit-learn's MLPRegressor does with warm_start=False.
+        if (trainedBefore) _optimizer.Reset();
+        if (trainedBefore || _options.LayerSizes[0] != numFeatures)
         {
             // Auto-adjust first layer to match input dimensions
             _options.LayerSizes[0] = numFeatures;
@@ -832,6 +832,7 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
                 Engine.MatrixVectorMultiply(X.GetSubMatrix(0, 0, X.Rows, used), _olsCoefficients.GetSubVector(0, used)));
         }
 
+        RegressionTrainingRows.ValidateQuery(X, fitted: true, _weights.Count > 0 ? _weights[0].Columns : 0);
         if (X.Rows == 0)
         {
             return new Vector<T>(0);

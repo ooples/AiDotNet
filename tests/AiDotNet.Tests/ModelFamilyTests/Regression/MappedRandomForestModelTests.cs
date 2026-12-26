@@ -25,6 +25,8 @@ public class MappedRandomForestModelTests : RegressionModelTestBase
     // The wrapper adds no feature-space transformation for same-domain operation.
     // protected override int Features => 5;
 
+    protected override bool AcceptsMissingFeatures => true;
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
     {
         // Create a base random forest model with deterministic seed for reproducible

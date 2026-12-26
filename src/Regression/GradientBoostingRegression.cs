@@ -151,6 +151,8 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         _initialPrediction = NumOps.Zero;
     }
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
 
     private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);

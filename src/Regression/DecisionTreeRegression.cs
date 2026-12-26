@@ -177,7 +177,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     {
         // Both builders index targets by feature row. A short y would leave the fast builder's copied
         // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
-        RegressionTrainingRows.Validate(x, y);
+        RegressionTrainingRows.Validate(x, y, missingFeaturesAllowed: true);
         TrainOnMatrix(x, y, null);
     }
 
@@ -215,7 +215,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input) => PredictRows(input, UseSoftTree);
+    public override Vector<T> Predict(Matrix<T> input)
+    {
+        RegressionTrainingRows.ValidateQuery(input, Root is not null, FeatureImportances.Length, missingFeaturesAllowed: true);
+        return PredictRows(input, UseSoftTree);
+    }
 
     /// <summary>
     /// The hard-split predictions, whatever <see cref="DecisionTreeRegressionBase{T}.UseSoftTree"/> says. Boosting

@@ -256,6 +256,8 @@ public partial class DARTRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// <returns>Vector of predictions.</returns>
     public new Vector<T> Predict(Matrix<T> input)
     {
+        EnsureCanPredict(input);
+
         // Use all trees at prediction time (no dropout)
         var allIndices = Enumerable.Range(0, _trees.Count).ToArray();
         return ComputePartialPredictions(input, allIndices, Gates());

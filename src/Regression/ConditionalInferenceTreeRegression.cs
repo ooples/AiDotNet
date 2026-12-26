@@ -90,6 +90,11 @@ public partial class ConditionalInferenceTreeRegression<T> : AsyncDecisionTreeRe
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
 
+    // A row without the split's feature goes right. Training has no such side: its test statistics need every value.
+    private protected override bool AcceptsMissingFeatures => true;
+
+    private protected override bool AcceptsMissingTrainingFeatures => false;
+
     /// <summary>The tree predicts with sigmoid-gated splits when UseSoftTree is set.</summary>
     private protected override bool SupportsSoftTree => true;
 
