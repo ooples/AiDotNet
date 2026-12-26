@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json;
 using AiDotNet.ComputerVision.Segmentation.Efficient;
 using VisionMambaOptions = AiDotNet.ComputerVision.Segmentation.Mamba.VisionMambaOptions;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
@@ -6,6 +8,8 @@ using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 using System.Threading.Tasks;
@@ -124,6 +128,83 @@ public class PictureClassifierTests
         Assert.Equal(expected.Length, after.Length);
         for (int i = 0; i < after.Length; i++)
             Assert.True(Math.Abs(expected[i] - after[i]) <= 1e-5f, $"{name}: parameter {i} is {after[i]}, expected {expected[i]}.");
+    }
+
+    /// <summary>The default networks against the same networks in PyTorch
+    /// (tools/reference-data/picture_classifiers_reference.py): the output, the default loss, and that loss after one step
+    /// of gradient descent.</summary>
+    [Theory]
+    [InlineData("Residual")]
+    [InlineData("Spiking")]
+    [InlineData("Sparse")]
+    public void DefaultNetwork_MatchesPyTorch(string name)
+    {
+        const int side = 8, batch = 2;
+        string path = Path.Combine(AppContext.BaseDirectory, "UnitTests", "NeuralNetworks", "ReferenceData", "picture_classifiers_reference.json");
+        var reference = JsonDocument.Parse(File.ReadAllText(path)).RootElement.GetProperty(name);
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.ImageClassification,
+            inputHeight: side, inputWidth: side, inputDepth: 3, outputSize: Classes);
+        using NeuralNetworkBase<double> network = name switch
+        {
+            "Residual" => new ResidualNeuralNetwork<double>(architecture),
+            "Spiking" => new SpikingNeuralNetwork<double>(architecture, vectorActivation: null),
+            _ => new SparseNeuralNetwork<double>(architecture, options: new SparseNeuralNetworkOptions { Sparsity = 0 }),
+        };
+        var images = new Tensor<double>(new[] { batch, 3, side, side });
+        for (int i = 0; i < images.Length; i++) images[i] = 0.5 + 0.5 * Math.Sin(0.37 * Math.Pow(i, 1.5));
+        var labels = new Tensor<double>(new[] { batch, Classes });
+        labels[0, 0] = labels[1, 2] = 1.0;
+
+        network.Predict(images);
+        var shapes = reference.GetProperty("shapes").EnumerateArray().Select(e => e.EnumerateArray().Select(v => v.GetInt32()).ToArray()).ToArray();
+        Assert.Equal(string.Join(" ", shapes.Select(e => string.Join("x", e))),
+            string.Join(" ", network.GetParameterChunks().Select(e => string.Join("x", e.Shape.ToArray()))));
+        network.SetParameters(new Vector<double>(shapes.SelectMany(Weights).ToArray()));
+
+        var expected = reference.GetProperty("output").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        var predicted = network.Predict(images).ToArray();
+        Assert.Equal(expected.Length, predicted.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], predicted[i], 9);
+
+        network.SetTrainingMode(false);
+        var lossFunction = (LossFunctionBase<double>)network.DefaultLossFunction;
+        var parameters = AiDotNet.Training.TapeTrainingStep<double>.CollectParameters(network.Layers);
+        Dictionary<Tensor<double>, Tensor<double>> gradients;
+        using (var tape = new GradientTape<double>())
+        {
+            var loss = lossFunction.ComputeTapeLoss(Forward(), labels);
+            Assert.Equal(reference.GetProperty("loss").GetDouble(), loss[0], 9);
+            gradients = tape.ComputeGradients(loss, sources: parameters);
+        }
+
+        foreach (var parameter in parameters)
+        {
+            var gradient = gradients[parameter];
+            if (parameter is SparseTensor<double> sparse)
+                for (int i = 0; i < sparse.Values.Length; i++) sparse.Values[i] -= 0.001 * gradient[sparse.RowIndices[i], sparse.ColumnIndices[i]];
+            else
+                for (int i = 0; i < parameter.Length; i++) parameter[i] -= 0.001 * gradient[i];
+            AiDotNetEngine.Current.InvalidatePersistentTensor(parameter);
+        }
+
+        using (new NoGradScope<double>())
+            Assert.Equal(reference.GetProperty("loss_after_step").GetDouble(), lossFunction.ComputeTapeLoss(Forward(), labels)[0], 9);
+
+        Tensor<double> Forward()
+        {
+            var x = images;
+            foreach (var layer in network.Layers) x = layer.Forward(x);
+            return x;
+        }
+    }
+
+    // Parameter tensor number `index` of the reference script's `fill`.
+    private static IEnumerable<double> Weights(int[] shape, int index)
+    {
+        int length = shape.Aggregate(1, (a, b) => a * b);
+        return Enumerable.Range(0, length).Select(i => Math.Sin(index + 1.3 * Math.Pow(i, 1.2)))
+            .Select(wave => shape.Length == 1 ? 0.3 + 0.2 * wave : wave * 8 / Math.Sqrt(length));
     }
 
     /// <summary>The classifier of torchvision's mobilenet_v3 ends in nn.Linear and trains with CrossEntropyLoss, which
