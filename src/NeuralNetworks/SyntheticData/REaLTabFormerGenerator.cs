@@ -132,7 +132,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new REaLTabFormer generator with the specified architecture.
@@ -425,6 +425,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int i = rows - 1; i > 0; i--)
                 {
                     int j = _random.Next(i + 1);
@@ -442,6 +443,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
 
                     TrainBatch(batch, count, layers);
                 }
+                EndFitEpoch();
             }
         }
         finally
@@ -460,6 +462,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         await Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
             Fit(data, columns, epochCount);
         }, cancellationToken).ConfigureAwait(false);
     }

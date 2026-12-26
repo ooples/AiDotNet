@@ -18,6 +18,7 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 /// forecast back to the input's scale, conditioning on the latest observations, batched graph forecasters, and exact
 /// distribution quantiles.
 /// </summary>
+[Collection("FusedTrainingSerial")]
 public sealed class ForecasterScaleAndBatchRegressionTests
 {
     private const double Golden = 0.7548776662466927;
@@ -69,6 +70,14 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         ContextLength = 32, ForecastHorizon = 8, HiddenDimension = 32, NumLayers = 2, NumHeads = 2, IntermediateSize = 32,
         LagIndices = new[] { 1, 2, 3 }, DropoutRate = 0, Seed = 3,
     });
+
+    // MG-TSD packed the window, the noised target and the diffusion step into a tensor outside the engine, so compiled
+    // training repeated the first step's pack.
+    [Fact]
+    [Trait("category", "unit")]
+    public void Mgtsd_compiled_training_sees_the_window_and_draw_of_each_step()
+        => Video.VideoClipTrainingTests.AssertCompiledTrainingReadsEveryBatch(() => Diffusion("MGTSD"), Enumerable.Range(0, 4)
+            .Select(k => (Rows(1, 16, t => Math.Sin((0.4 + (0.3 * k)) * t)), Rows(1, 2, t => Math.Sin((0.4 + (0.3 * k)) * (16 + t))))).ToArray());
 
     [Theory]
     [Trait("category", "unit")]

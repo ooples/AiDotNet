@@ -72,12 +72,17 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
     {
         ValidateTensorInputs(X, y);
 
-        // Get indices for splitting
-        var matrixResult = SplitIndicesOnly(X.Shape[0], null);
-
-        // Build tensor result from indices
-        return BuildTensorResult(X, y, matrixResult.TrainIndices, matrixResult.TestIndices,
-            matrixResult.ValidationIndices, matrixResult.FoldIndex, matrixResult.TotalFolds);
+        _tensorFeatures = ReadsFeatureValues ? SamplesAsRows(X) : null;
+        try
+        {
+            var rows = SplitIndicesOnly(X.Shape[0], LabelsOf(y));
+            return BuildTensorResult(X, y, rows.TrainIndices, rows.TestIndices,
+                rows.ValidationIndices, rows.FoldIndex, rows.TotalFolds);
+        }
+        finally
+        {
+            _tensorFeatures = null;
+        }
     }
 
     /// <inheritdoc/>
@@ -90,8 +95,114 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
     /// <inheritdoc/>
     public virtual IEnumerable<TensorSplitResult<T>> GetTensorSplits(Tensor<T> X, Tensor<T>? y = null)
     {
-        // Default implementation: single split
-        yield return SplitTensor(X, y);
+        if (NumSplits == 1)
+        {
+            yield return SplitTensor(X, y);
+            yield break;
+        }
+
+        ValidateTensorInputs(X, y);
+
+        // The same folds, chosen by the same rule, as GetSplits gives for a matrix.
+        var features = ReadsFeatureValues ? SamplesAsRows(X) : PlaceholderFeatures(X.Shape[0]);
+        using var folds = GetSplits(features, LabelsOf(y)).GetEnumerator();
+        while (NextFoldIndices(folds))
+        {
+            var fold = folds.Current;
+            yield return BuildTensorResult(X, y, fold.TrainIndices, fold.TestIndices, fold.ValidationIndices,
+                fold.FoldIndex, fold.TotalFolds, fold.RepeatIndex, fold.TotalRepeats);
+        }
+    }
+
+    /// <summary>
+    /// Whether the rule of this splitter looks at the feature values rather than only at the number of rows
+    /// and the labels. Tensor samples are flattened to matrix rows only for splitters that do.
+    /// </summary>
+    /// <remarks>Splitters written outside this library are assumed to look at them.</remarks>
+    internal virtual bool ReadsFeatureValues => GetType().Assembly != typeof(DataSplitterBase<>).Assembly;
+
+    /// <summary>The flattened samples of the tensor being split, when the rule needs their values.</summary>
+    private Matrix<T>? _tensorFeatures;
+
+    /// <summary>True while only the row numbers of a split are wanted, so no rows are copied.</summary>
+    private bool _indicesOnly;
+
+    private bool NextFoldIndices(IEnumerator<DataSplitResult<T>> folds)
+    {
+        bool outer = _indicesOnly;
+        _indicesOnly = true;
+        try
+        {
+            return folds.MoveNext();
+        }
+        finally
+        {
+            _indicesOnly = outer;
+        }
+    }
+
+    private static Matrix<T> PlaceholderFeatures(int samples) => new(samples, 1);
+
+    /// <summary>One matrix row per sample, holding all of the sample's values in storage order.</summary>
+    private static Matrix<T> SamplesAsRows(Tensor<T> X)
+    {
+        int samples = X.Shape[0];
+        return AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Reshape(X, new[] { samples, X.Length / samples }).ToMatrix();
+    }
+
+    /// <summary>
+    /// One label per sample: the value itself, or the class number of a one-hot row. Null when the targets
+    /// hold several values per sample that are no one-hot rows, which only matters to rules that need labels.
+    /// </summary>
+    private Vector<T>? LabelsOf(Tensor<T>? y)
+    {
+        if (y is null) return null;
+
+        int samples = y.Shape[0];
+        int width = y.Length / samples;
+        if (width == 1) return y.ToVector();
+
+        if (width > 1 && y.Rank == 2 && OneHotClasses(y.ToArray(), width) is { } classes)
+        {
+            return new Vector<T>(ConversionsHelper.FromDoubles<T>(classes));
+        }
+
+        if (RequiresLabels)
+        {
+            throw new ArgumentException(
+                $"This splitter ({GetType().Name}) needs one label per sample, as a single value or a one-hot row, " +
+                $"but the targets have shape [{string.Join(", ", y.Shape.ToArray())}].", nameof(y));
+        }
+
+        return null;
+    }
+
+    /// <summary>The class numbers of one-hot rows, or null when a row is not one-hot.</summary>
+    private static double[]? OneHotClasses(T[] targets, int width)
+    {
+        var values = ConversionsHelper.ToDoubles<T>(targets);
+        var classes = new double[values.Length / width];
+        for (int row = 0; row < classes.Length; row++)
+        {
+            int ones = 0;
+            for (int column = 0; column < width; column++)
+            {
+                double value = values[(row * width) + column];
+                if (value == 1.0)
+                {
+                    ones++;
+                    classes[row] = column;
+                }
+                else if (value != 0.0)
+                {
+                    return null;
+                }
+            }
+
+            if (ones != 1) return null;
+        }
+
+        return classes;
     }
 
     /// <inheritdoc/>
@@ -246,18 +357,7 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
     /// <returns>A new tensor containing only the selected samples.</returns>
     protected Tensor<T> SelectSamples(Tensor<T> X, int[] indices)
     {
-        // Create new shape with updated first dimension
-        int[] newShape = (int[])X._shape;
-        newShape[0] = indices.Length;
-        var result = new Tensor<T>(newShape);
-
-        // Copy each selected sample
-        for (int i = 0; i < indices.Length; i++)
-        {
-            CopySample(X, result, indices[i], i);
-        }
-
-        return result;
+        return AiDotNet.Data.BatchGather.Rows(X, indices);
     }
 
     /// <summary>
@@ -311,6 +411,23 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
         int? repeatIndex = null,
         int? totalRepeats = null)
     {
+        if (_indicesOnly)
+        {
+            // The caller takes the rows from a tensor itself; copying them from the matrix would be wasted.
+            return new DataSplitResult<T>
+            {
+                XTrain = X,
+                XTest = X,
+                TrainIndices = trainIndices,
+                TestIndices = testIndices,
+                ValidationIndices = validationIndices,
+                FoldIndex = foldIndex,
+                TotalFolds = totalFolds,
+                RepeatIndex = repeatIndex,
+                TotalRepeats = totalRepeats
+            };
+        }
+
         return new DataSplitResult<T>
         {
             XTrain = SelectRows(X, trainIndices),
@@ -368,16 +485,18 @@ public abstract class DataSplitterBase<T> : IRecordsUsedSeed, IDataSplitter<T>
     protected virtual (int[] TrainIndices, int[] TestIndices, int[]? ValidationIndices, int? FoldIndex, int? TotalFolds)
         SplitIndicesOnly(int nSamples, Vector<T>? y)
     {
-        // Default implementation for simple train/test split
-        // Subclasses should override if they have different logic
-        var indices = GetShuffledIndices(nSamples);
-        int testSize = Math.Max(1, (int)(nSamples * 0.2)); // Default 20% test
-        int trainSize = nSamples - testSize;
-
-        var trainIndices = indices.Take(trainSize).ToArray();
-        var testIndices = indices.Skip(trainSize).ToArray();
-
-        return (trainIndices, testIndices, null, null, null);
+        // The splitter's own rule: the rows it would choose for a matrix with the same samples and labels.
+        bool outer = _indicesOnly;
+        _indicesOnly = true;
+        try
+        {
+            var split = Split(_tensorFeatures ?? PlaceholderFeatures(nSamples), y);
+            return (split.TrainIndices, split.TestIndices, split.ValidationIndices, split.FoldIndex, split.TotalFolds);
+        }
+        finally
+        {
+            _indicesOnly = outer;
+        }
     }
 
     /// <summary>

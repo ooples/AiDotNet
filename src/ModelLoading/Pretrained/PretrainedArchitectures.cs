@@ -78,6 +78,12 @@ public static class PretrainedArchitectures<T>
         DecoderFactory dbrx = (config, weights) => DbrxModelBuilder<T>.Build(config, weights);
         foreach (var name in DbrxModelBuilder<T>.SupportedArchitectures)
             Registry[name] = dbrx;
+
+        // MobileNetV2: torchvision / HuggingFace image classification network.
+        DecoderFactory mobileNetV2 = (config, weights) => MobileNetV2Network<T>.BuildFromPretrained(config, weights);
+        Registry["mobilenet_v2"] = mobileNetV2;
+        Registry["MobileNetV2"] = mobileNetV2;
+        Registry["MobileNetV2ForImageClassification"] = mobileNetV2;
     }
 
     /// <summary>Registers (or replaces) the factory for an architecture / model-type name.</summary>

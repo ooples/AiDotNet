@@ -189,37 +189,6 @@ public partial class AVID<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
 
 
-    /// <inheritdoc/>
-
-
-    private static Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
-    {
-        if (frames.Rank != 4)
-            throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
-        if (masks.Rank != 4)
-            throw new ArgumentException($"Masks must be rank 4 [N, 1, H, W], got rank {masks.Rank}.", nameof(masks));
-        int n = frames.Shape[0];
-        int c = frames.Shape[1];
-        int h = frames.Shape[2];
-        int w = frames.Shape[3];
-        if (masks.Shape[0] != n || masks.Shape[2] != h || masks.Shape[3] != w)
-            throw new ArgumentException($"Masks spatial dimensions must match frames. Frames: [{n},{c},{h},{w}], Masks: [{masks.Shape[0]},{masks.Shape[1]},{masks.Shape[2]},{masks.Shape[3]}].", nameof(masks));
-        var combined = new Tensor<T>([n, c + 1, h, w]);
-        int frameSize = c * h * w;
-        int maskSize = h * w;
-        int combinedSize = (c + 1) * h * w;
-        for (int f = 0; f < n; f++)
-        {
-            // Copy frame channels
-            for (int i = 0; i < frameSize; i++)
-                combined.Data.Span[f * combinedSize + i] = frames.Data.Span[f * frameSize + i];
-            // Copy mask channel
-            for (int i = 0; i < maskSize; i++)
-                combined.Data.Span[f * combinedSize + frameSize + i] = masks.Data.Span[f * maskSize + i];
-        }
-        return combined;
-    }
-
     private void ThrowIfDisposed()
     {
         if (_disposed) throw new ObjectDisposedException(GetType().FullName ?? nameof(AVID<T>));

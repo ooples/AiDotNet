@@ -22,7 +22,18 @@ namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
 public class VisionTransformerHeadContractTests
 {
     private const int Size = 8, Channels = 3, Patch = 4, Classes = 5;
-    private static readonly VisionTransformerOptions Small = new() { HiddenDim = 16, NumLayers = 1, NumHeads = 2, MlpDim = 32 };
+    private static readonly VisionTransformerOptions Small = new()
+    {
+        ImageHeight = Size,
+        ImageWidth = Size,
+        InputChannels = Channels,
+        PatchSize = Patch,
+        NumClasses = Classes,
+        HiddenDim = 16,
+        NumLayers = 1,
+        NumHeads = 2,
+        MlpDim = 32
+    };
 
     private static NeuralNetworkArchitecture<float> Architecture(ILayer<float>? head = null)
     {
@@ -40,7 +51,7 @@ public class VisionTransformerHeadContractTests
     }
 
     private static VisionTransformer<float> Build(ILayer<float>? head = null, ILossFunction<float>? loss = null)
-        => new(Architecture(head), Size, Size, Channels, Patch, Classes, loss, Small);
+        => new(Architecture(head), loss, Small);
 
     private static DenseLayer<float> SoftmaxHead()
         => new(Classes, (IVectorActivationFunction<float>)new SoftmaxActivation<float>());
