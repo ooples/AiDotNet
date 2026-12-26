@@ -48,6 +48,56 @@ internal static class ForecasterOptionFixture
     internal static int TrainingSteps<T>(INeuralNetworkModel<T> network, string option, int steps)
         => UsesPaperSchedule(network, option) && network is not Timer<T> ? Math.Max(steps, 4) : steps;
 
+    /// <summary>
+    /// Measures an option of the fitting loop (epochs, batch size) by fitting four windows with the model's own optimizer:
+    /// single training steps have neither epochs nor batches.
+    /// </summary>
+    internal static void AssertFitSchedule<T>(Type fixtureType, string option, Func<INeuralNetworkModel<T>> create, int[] inputShape)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        int features = inputShape.Length > 1 ? inputShape[inputShape.Length - 1] : 1;
+        int steps = inputShape.Length > 1 ? inputShape[inputShape.Length - 2] : inputShape[0];
+        Tensor<T> Wave(int[] shape, double phase)
+        {
+            var values = new Tensor<T>(shape);
+            for (int i = 0; i < values.Length; i++) values[i] = ops.FromDouble(0.5 * Math.Sin(0.37 * i + phase));
+            return values;
+        }
+
+        const int windows = 4;
+        var input = Wave(inputShape.Length > 1 ? new[] { windows, steps, features } : new[] { windows, steps }, 0.1);
+
+        INeuralNetworkModel<T> Create()
+        {
+            var model = create();
+            OptionSensitivityFixtureSetup.UseConstructorDefaults(model);
+            return model;
+        }
+
+        void Fit(INeuralNetworkModel<T> model)
+        {
+            var optimizer = (GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)((IOwnTrainingSetup<T>)model).ResolveTrainingOptimizer();
+            ((GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions()).UseTrainingLossAsFitness = true;
+            var target = Wave(model.Predict(input).Shape.ToArray(), 1.3);
+            optimizer.Optimize(new AiDotNet.Models.Inputs.OptimizationInputData<T, Tensor<T>, Tensor<T>>
+            {
+                XTrain = input, YTrain = target, XValidation = input, YValidation = target, XTest = input, YTest = target,
+            });
+            if (optimizer.CurrentStep == 0) throw new InvalidOperationException("The fit made no update.");
+        }
+
+        var probe = new OptionSensitivityProbe<INeuralNetworkModel<T>>(Create,
+            model => OptionSensitivityHarness.Fingerprint(model.GetParameters().Concat(model.Predict(input).ToArray()).Select(ops.ToDouble)),
+            Fit,
+            options =>
+            {
+                options.GetType().GetProperty("Epochs")?.SetValue(options, 2);
+                options.GetType().GetProperty("BatchSize")?.SetValue(options, 1);
+            },
+            controlGroup: "forecaster-fit-schedule");
+        OptionSensitivityHarness.AssertChangesObservableBehaviour(fixtureType, option, probe);
+    }
+
     /// <summary>Turns on what the option acts in, for the control and the candidate alike.</summary>
     internal static void PrepareOptions(ModelOptions options, string option)
     {

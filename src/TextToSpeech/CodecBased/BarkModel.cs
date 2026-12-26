@@ -770,19 +770,15 @@ public partial class BarkModel<T> : TtsModelBase<T>
         return SemanticLogits(BuildSemanticPrompt(textTokenIds, history), Array.Empty<int>(), useCache: false);
     }
 
-    /// <summary>
-    /// The coarse stage's logits for the first token it writes after <paramref name="semanticTokens"/> (no history): what
-    /// its prompt contributes before any sampling, like <see cref="FirstSemanticLogits"/> for the semantic stage.
-    /// </summary>
-    internal Vector<T> FirstCoarseLogits(IReadOnlyList<int> semanticTokens)
+    /// <summary>The coarse stage's logits for its first token, before any sampling.</summary>
+    internal Vector<T> FirstCoarseLogits(IReadOnlyList<int> semanticTokens, BarkHistoryPrompt? history = null)
     {
         ThrowIfDisposed();
         if (semanticTokens is null) throw new ArgumentNullException(nameof(semanticTokens));
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         double ratio = _options.CoarseRateHz / _options.SemanticRateHz * _options.NumberOfCoarseCodebooks;
-        var (semantic, coarse, start) = BuildCoarseContexts(semanticTokens, history: null, ratio);
-        return _coarse.LastTokenLogits(_coarse.ForwardUncached(
-            ToTokenTensor(BuildCoarseWindow(semantic, coarse, start, 0, ratio))));
+        var (semantic, coarse, baseIndex) = BuildCoarseContexts(semanticTokens, history, ratio);
+        return _coarse.LastTokenLogits(_coarse.ForwardUncached(ToTokenTensor(BuildCoarseWindow(semantic, coarse, baseIndex, 0, ratio))));
     }
 
     // The prompt fills one position per text token, not two: the history's embeddings are added to the text's. If the block is

@@ -305,6 +305,9 @@ public partial class MARS5TTS<T> : TtsModelBase<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the text's tokens (<see cref="TextToTokens"/>), synthesized as a shallow clone
     /// (the tokens carry no transcript).</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

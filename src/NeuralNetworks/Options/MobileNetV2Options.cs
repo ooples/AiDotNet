@@ -25,6 +25,7 @@ public class MobileNetV2Options : ModelHyperparameterOptions
             throw new ArgumentNullException(nameof(other));
 
         MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         Seed = other.Seed;
         DisableFusedOptimizerStep = other.DisableFusedOptimizerStep;
     }

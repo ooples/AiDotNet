@@ -458,6 +458,9 @@ public partial class SoundStorm<T> : TtsModelBase<T>, ICodecTts<T>
     // ---------------------------------------------------------------- synthesis
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks>
     /// <paramref name="input"/> is the text as ByT5 ids (<see cref="PreprocessText"/>); the output is the waveform
     /// <c>[samples]</c>. With a <see cref="TtsModelBase{T}.Voice"/>, its recording and semantic tokens are the prompt.

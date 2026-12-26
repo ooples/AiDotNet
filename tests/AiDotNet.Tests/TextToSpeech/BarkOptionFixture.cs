@@ -33,6 +33,9 @@ internal static class BarkOptionFixture
         for (int q = 0; q < historyCodes.GetLength(0); q++)
             for (int t = 0; t < historyCodes.GetLength(1); t++) historyCodes[q, t] = (3 * q + t) % 16;
         var history = new BarkHistoryPrompt { SemanticTokens = new[] { 1, 3, 5, 7, 9, 11, 13, 15 }, CodecTokens = historyCodes };
+        // The marker is one of many prompt tokens: it moves the logits, not always the token sampled from them.
+        if (option == "CoarseInferenceTokenId")
+            return TtsPaperNumerics.Fingerprint(model.FirstCoarseLogits(new[] { 2, 4, 6, 8 }, history).Select(value => ops.ToDouble(value)));
         var coarse = model.GenerateCoarseTokens(new[] { 2, 4, 6, 8, 10, 12, 14, 16 }, generation, history);
         if (option == "FineWindowLength")
             return TtsPaperNumerics.Fingerprint(model.GenerateFineTokens(coarse, generation, history).Cast<int>().Select(value => (double)value));

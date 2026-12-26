@@ -435,6 +435,9 @@ public partial class StyleTTS2<T> : TtsModelBase<T>, IEndToEndTts<T>
     }
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is the phoneme symbol ids (<see cref="PreprocessText"/>); the output is the
     /// waveform at the model's sample rate.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

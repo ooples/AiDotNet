@@ -117,6 +117,9 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         DiscountFactor = numOps.FromDouble(0.95);
         BatchSize = 1024;
         ReplayBufferSize = 1000000;
+        // The target networks follow every update by TargetUpdateTau (Lowe et al. 2017, Algorithm 1), which does not clip.
+        TargetUpdateFrequency = 1;
+        MaxGradientNorm = 0.0;
     }
 
     /// <summary>
@@ -141,6 +144,9 @@ public class MADDPGOptions<T> : ReinforcementLearningOptions<T>
         UsePrioritizedReplay = other.UsePrioritizedReplay;
         EpsilonStart = other.EpsilonStart;
         EpsilonEnd = other.EpsilonEnd;
+        EpsilonDecay = other.EpsilonDecay;
+        WarmupSteps = other.WarmupSteps;
+        MaxGradientNorm = other.MaxGradientNorm;
 
         // Copy MADDPG-specific properties
         NumAgents = other.NumAgents;

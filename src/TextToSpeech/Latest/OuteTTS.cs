@@ -452,6 +452,9 @@ public partial class OuteTTS<T> : TtsModelBase<T>, ICodecTts<T>
         : new List<string> { text };
 
     /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => HasPaperLayers;
+
+    /// <inheritdoc />
     /// <remarks><paramref name="input"/> is a text's token ids (<see cref="PreprocessText"/>); the waveform of the codes
     /// the model writes after its completion prompt with the current speaker (in one pass), empty when it writes none.</remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)

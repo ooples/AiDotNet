@@ -29,6 +29,8 @@ public class FinancialSACAgentOptions<T> : TradingAgentOptions<T>
         ReplayBufferSize = 1_000_000;
         // The 2018a paper holds the temperature fixed (as a reward scale); the 2018b preset learns it.
         AutoTuneAlpha = false;
+        // The target follows every gradient step by Tau (Table 1: target update interval 1).
+        TargetUpdateFrequency = 1;
     }
 
     /// <summary>Creates a copy of another options instance.</summary>

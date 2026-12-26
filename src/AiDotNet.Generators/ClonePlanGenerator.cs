@@ -493,13 +493,13 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         // wider one with defaults filled in and re-deriving from more state is better. CloneEngine
         // walks them in this order and takes the first whose required arguments the instance holds.
         //
-        // A constructor that builds NEW options from its own arguments and forwards them comes last, however
-        // wide it is. The instance keeps the full options, and rebuilding it through such a constructor would
-        // reset every option the constructor has no parameter for.
+        // The exception is an overload that builds the configuration object itself, out of a few loose values
+        // (`PointNetPlusPlus(numClasses, samplingRates, ...) : this(new Options { NumClasses = numClasses, ... })`).
+        // It can be the widest and still carry the least: every setting without a parameter of its own (learning
+        // rate, seed, dropout) goes back to its default in the copy. It is tried after the ones that take the object.
         var candidates = new List<ConstructorSourceCandidate>();
 
-        foreach (var constructor in constructors
-                     .OrderBy(c => ForwardsNewOptions(type, c) ? 1 : 0)
+        foreach (var constructor in constructors.OrderBy(c => BuildsForwardedConfiguration(c) || ForwardsNewOptions(type, c) ? 1 : 0)
                      .ThenByDescending(c => c.Parameters.Length))
         {
             var mapped = new ConstructorArgumentSource?[constructor.Parameters.Length];
@@ -579,6 +579,32 @@ public partial class ClonePlanGenerator : IIncrementalGenerator
         }
 
         return candidates.Count == 0 ? null : candidates;
+    }
+
+    /// <summary>
+    /// Whether a constructor forwards to another one an object it creates from its own parameters, as in
+    /// <c>: this(new Options { Width = width })</c>. A copy of one parameter, <c>new Options(options)</c>, carries
+    /// all of it and does not count.
+    /// </summary>
+    private static bool BuildsForwardedConfiguration(IMethodSymbol constructor)
+    {
+        foreach (var syntaxReference in constructor.DeclaringSyntaxReferences)
+        {
+            if (syntaxReference.GetSyntax() is not ConstructorDeclarationSyntax { Initializer: { } initializer }
+                || !initializer.ThisOrBaseKeyword.IsKind(SyntaxKind.ThisKeyword))
+                continue;
+
+            foreach (var argument in initializer.ArgumentList.Arguments)
+            {
+                if (argument.Expression is BaseObjectCreationExpressionSyntax { Initializer: { } members }
+                    && members.DescendantNodes().OfType<IdentifierNameSyntax>().Any(name =>
+                        !(name.Parent is AssignmentExpressionSyntax assignment && assignment.Left == name)
+                        && constructor.Parameters.Any(parameter => parameter.Name == name.Identifier.ValueText)))
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static readonly DiagnosticDescriptor ShadowedPlanMemberDescriptor = new DiagnosticDescriptor(
