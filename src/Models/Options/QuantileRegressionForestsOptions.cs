@@ -44,6 +44,8 @@ namespace AiDotNet.Models.Options;
 /// This class lets you configure how the forest of trees is built and processed.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxFeatures), 1.0 / 3.0, Source = "Meinshausen 2006, settings of the numerical examples: mtry is equal to one-third of all variables")]
+[AiDotNet.Attributes.PaperDefault(nameof(MinSamplesLeaf), 11, Source = "Meinshausen 2006, settings of the numerical examples: more than 10 observations in each node")]
 public class QuantileRegressionForestsOptions : DecisionTreeOptions
 {
     /// <summary>Creates options with the default values.</summary>
@@ -100,6 +102,7 @@ public class QuantileRegressionForestsOptions : DecisionTreeOptions
     /// one of the easier parameters to tune: lower it only when training takes too long.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1000, Source = "Meinshausen 2006, settings of the numerical examples: k = 1000 trees")]
     public int NumberOfTrees { get; set; } = 1000;
 
     /// <summary>

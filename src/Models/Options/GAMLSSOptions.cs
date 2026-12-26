@@ -84,7 +84,7 @@ public class GAMLSSOptions
     /// <summary>
     /// Gets or sets whether to use regularization for parameter estimation.
     /// </summary>
-    /// <value>Default is false: gamlss fits linear terms by maximum likelihood without a penalty (Rigby and Stasinopoulos 2005).</value>
+    /// <value>Default is false: the authors' R package gamlss fits parametric terms by maximum likelihood and penalizes only smooth ones.</value>
     public bool UseRegularization { get; set; } = false;
 
     /// <summary>

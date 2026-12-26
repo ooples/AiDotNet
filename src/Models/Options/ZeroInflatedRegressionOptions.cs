@@ -88,7 +88,7 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the count model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0, plain maximum likelihood as in Lambert (1992) and statsmodels. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0, plain maximum likelihood as in statsmodels' ZeroInflatedPoisson.fit. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>The fit minimizes the negative log-likelihood, summed over the rows, + L1 * sum|b| + L2 / 2 * sum b^2, without
@@ -113,7 +113,7 @@ public class ZeroInflatedRegressionOptions : ModelOptions
     /// <summary>
     /// Gets or sets the L2 penalty on the coefficients of the zero-inflation model, which shrinks them all towards 0.
     /// </summary>
-    /// <value>Default is 0, plain maximum likelihood as in Lambert (1992) and statsmodels. Negative, NaN and infinite values are refused at
+    /// <value>Default is 0, plain maximum likelihood as in statsmodels' ZeroInflatedPoisson.fit. Negative, NaN and infinite values are refused at
     /// training.</value>
     /// <remarks>
     /// <para>Has no effect when <see cref="ModelZeroInflation"/> is off: a constant probability has no coefficients.</para>

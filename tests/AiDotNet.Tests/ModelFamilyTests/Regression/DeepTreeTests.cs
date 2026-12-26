@@ -35,6 +35,14 @@ public class DeepTreeTests
         Assert.Equal((int.MaxValue, 1000, 1.0 / 3.0, 11),
             (quantile.MaxDepth, quantile.NumberOfTrees, quantile.MaxFeatures, quantile.MinSamplesLeaf));
 
+        // Quinlan (1992): a set is split until it holds few cases or varies little, a subtree gives way only to a model
+        // with a lower estimated error, and the smoothing constant is 15.
+        var m5 = new M5ModelTreeOptions();
+        Assert.Equal((int.MaxValue, 0.0, 15.0), (m5.MaxDepth, m5.PruningFactor, m5.SmoothingConstant));
+
+        // LightGBM: skip_drop = 0.5, drop_rate = 0.1.
+        Assert.Equal((0.5, 0.1), (new DARTOptions().SkipDropRate, new DARTOptions().DropoutRate));
+
         // partykit: ctree_control(minsplit = 20, minbucket = 7, maxdepth = Inf, alpha = 0.05).
         var conditional = new ConditionalInferenceTreeOptions();
         Assert.Equal((int.MaxValue, 20, 7, 0.05),
@@ -47,7 +55,7 @@ public class DeepTreeTests
         var gamlss = new GAMLSSOptions();
         Assert.Equal((20, 0.001, false), (gamlss.MaxOuterIterations, gamlss.Tolerance, gamlss.UseRegularization));
 
-        // Lambert (1992): maximum likelihood without a penalty.
+        // statsmodels: ZeroInflatedPoisson.fit is maximum likelihood without a penalty.
         var zeroInflated = new ZeroInflatedRegressionOptions();
         Assert.Equal((0.0, 0.0), (zeroInflated.CountL2Regularization, zeroInflated.ZeroInflationL2Regularization));
     }
@@ -138,6 +146,21 @@ public class DeepTreeTests
         }
 
         Assert.Equal(expected + (reach * Rows), tree.Predict(query)[0], 6);
+    });
+
+    /// <summary>One feature explains all of a prediction: its SHAP value is the prediction minus the mean target.</summary>
+    [Fact]
+    public void Tree_shap_follows_a_chain_of_8000_levels() => OnSmallStack(() =>
+    {
+        var (x, y) = Data(8000, i => i % 2);
+        var tree = new DecisionTreeRegression<double>();
+        tree.Train(x, y);
+        var root = tree.FittedRoot ?? throw new InvalidOperationException("The tree has no root.");
+        var explainer = new AiDotNet.Interpretability.Explainers.TreeSHAPExplainer<double>(root, 1, 0.5);
+        foreach (int row in new[] { 0, 4001, 7998 })
+        {
+            Assert.Equal(y[row] - 0.5, explainer.Explain(x.GetRow(row)).ShapValues[0], 9);
+        }
     });
 
     [Theory]

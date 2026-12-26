@@ -207,7 +207,7 @@ public class DARTOptions : ModelOptions
     /// <summary>
     /// Gets or sets the probability of skipping dropout for a whole boosting round.
     /// </summary>
-    /// <value>Default is 0.0 (dropout runs every round).</value>
+    /// <value>Default is 0.5, as LightGBM's <c>skip_drop</c>; the drop rate of 0.1 is LightGBM's too.</value>
     /// <remarks>
     /// <para>
     /// This is XGBoost's and LightGBM's <c>skip_drop</c>. At the start of each round (after
@@ -234,7 +234,7 @@ public class DARTOptions : ModelOptions
         }
     }
 
-    private double _skipDropRate;
+    private double _skipDropRate = 0.5;
 }
 
 /// <summary>

@@ -20,6 +20,8 @@ namespace AiDotNet.Models.Options;
 /// same way. This randomness helps the model avoid focusing too much on specific patterns that might just be
 /// coincidences in your training data.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MinSamplesSplit), 5, Source = "Geurts et al. 2006, Sec. 2.2 and 3: default n_min = 5 in regression")]
+[AiDotNet.Attributes.PaperDefault(nameof(MaxFeatures), 1.0, Source = "Geurts et al. 2006, Sec. 2.2: K = n in regression")]
 public class ExtremelyRandomizedTreesRegressionOptions : DecisionTreeOptions
 {
     /// <summary>Creates options with the default values.</summary>
@@ -50,6 +52,7 @@ public class ExtremelyRandomizedTreesRegressionOptions : DecisionTreeOptions
     /// For simple problems, you might reduce this to 50 or even 10 trees. For complex problems where accuracy
     /// is critical, you might increase it to 200 or more.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(100, Source = "Geurts et al. 2006, Sec. 2.2: the common value of M = 100")]
     public int NumberOfTrees { get; set; } = 100;
 
     /// <summary>

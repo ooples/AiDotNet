@@ -67,14 +67,15 @@ public class M5ModelTreeOptions : DecisionTreeOptions
     /// <summary>
     /// Gets or sets the pruning factor that controls the trade-off between model complexity and error.
     /// </summary>
-    /// <value>The pruning factor, defaulting to 0.05 (5%).</value>
+    /// <value>The pruning factor, defaulting to 0.</value>
     /// <remarks>
     /// <para>
     /// The pruning factor is used during the post-pruning phase of the M5 algorithm. It represents the
     /// acceptable increase in error when replacing a subtree with a leaf node containing a linear model.
     /// A higher value leads to more aggressive pruning, resulting in smaller trees, while a lower value
     /// preserves more of the tree structure. The pruning process helps reduce overfitting by removing
-    /// branches that do not significantly contribute to the model's predictive performance.
+    /// branches that do not significantly contribute to the model's predictive performance. The default 0 is Quinlan's
+    /// (1992) rule: of a node's own model and its subtree, the one with the lower estimated error stays.
     /// </para>
     /// <para><b>For Beginners:</b> This setting controls how aggressively the algorithm simplifies
     /// the tree after building it.
@@ -84,8 +85,9 @@ public class M5ModelTreeOptions : DecisionTreeOptions
     /// - You might replace a complicated section with a simpler approach if the results are similar enough
     /// 
     /// The pruning factor determines what "similar enough" means:
-    /// - The default value of 0.05 means you'll simplify parts of the tree if doing so increases the error
-    ///   by less than 5%
+    /// - The default value of 0 means you'll simplify a part of the tree only if doing so does not increase the
+    ///   estimated error
+    /// - A value of 0.05 also accepts an increase of up to 5%
     /// - Higher values (like 0.1) allow more simplification, potentially making the model easier to understand
     ///   and less prone to overfitting, but possibly less accurate
     /// - Lower values (like 0.01) preserve more of the tree's complexity, potentially maintaining higher
@@ -95,7 +97,8 @@ public class M5ModelTreeOptions : DecisionTreeOptions
     /// minimal pruning preserves more details but might be harder to follow.
     /// </para>
     /// </remarks>
-    public double PruningFactor { get; set; } = 0.05;
+    [AiDotNet.Attributes.PaperDefault(0.0, Source = "Quinlan 1992, Sec. 2: the model or the subtree is kept, whichever has the lower estimated error")]
+    public double PruningFactor { get; set; }
 
     /// <summary>
     /// Gets or sets whether to use linear regression models at leaf nodes instead of constant values.
@@ -199,5 +202,6 @@ public class M5ModelTreeOptions : DecisionTreeOptions
     /// If your model seems too generalized and misses important local variations, try decreasing it.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(15.0, Source = "Quinlan 1992, Sec. 2: smoothing constant k, default 15")]
     public double SmoothingConstant { get; set; } = 15.0;
 }

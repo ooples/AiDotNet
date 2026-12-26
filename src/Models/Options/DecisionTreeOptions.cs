@@ -27,8 +27,7 @@ public class DecisionTreeOptions : ModelOptions
     /// <para><b>For Beginners:</b> This controls how many questions the tree can ask in sequence before making a prediction.
     /// A higher value allows the tree to learn more complex patterns but might cause "overfitting" (memorizing the training data
     /// instead of learning general patterns). By default the tree grows until every leaf is pure or too small to split, as
-    /// scikit-learn's <c>max_depth=None</c> does for its decision tree, random forest and extra trees; Breiman (2001) also
-    /// grows a forest's trees without pruning. Set a limit such as 10 for a smaller, faster model.</para>
+    /// scikit-learn's <c>max_depth=None</c> does for its decision tree and random forest. Set a limit such as 10 for a smaller, faster model.</para>
     /// </remarks>
     public int MaxDepth { get; set; } = int.MaxValue;
 

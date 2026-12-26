@@ -24,7 +24,7 @@ public class AdaBoostR2RegressionOptions : DecisionTreeOptions
     /// <summary>Creates options with the default values.</summary>
     /// <remarks>
     /// <see cref="DecisionTreeOptions.MaxDepth"/> starts at 3 here: scikit-learn's AdaBoostRegressor boosts
-    /// DecisionTreeRegressor(max_depth=3). Drucker (1997) prunes its trees and gives no depth.
+    /// DecisionTreeRegressor(max_depth=3).
     /// </remarks>
     public AdaBoostR2RegressionOptions()
     {
