@@ -354,14 +354,14 @@ public class EnsembleAnomalyDetectionTests
         // counts 3, 0, 0, 1, so the first bin wins and the detectors with .1 <= r <= .3 are competent.
         // Row 2: .5, .5 is flat, so the range is [0, 1] with 2 bins (edges 0, .5, 1); both fall in the last
         // bin (numpy closes the last bin) and both are competent.
-        // Row 3: 0, 1 with edges 0, .5, 1: one per bin, the tie goes to the last bin, only r = 1 is competent.
+        // Row 3: 0, 1 with edges 0, .5, 1: one per bin. PyOD's argmaxn returns both bins, so both are competent.
         var detector = new LSCPDetector<double>(nEstimators: 4);
         var correlations = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(
             new[] { 0.1, 0.2, 0.25, 0.9 }, new[] { 1, 4 });
         Assert.Equal(new[] { 1.0, 1.0, 1.0, 0.0 }, detector.CompetentDetectors(correlations).ToArray());
 
         var flat = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { 0.5, 0.5, 0.0, 1.0 }, new[] { 2, 2 });
-        Assert.Equal(new[] { 1.0, 1.0, 0.0, 1.0 }, detector.CompetentDetectors(flat).ToArray());
+        Assert.Equal(new[] { 1.0, 1.0, 1.0, 1.0 }, detector.CompetentDetectors(flat).ToArray());
     }
 
     [Fact(Timeout = 120000)]

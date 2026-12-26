@@ -435,15 +435,16 @@ def exact_clusterings(x):
 
 
 def row_groups(x):
-    """KMeans for 2 to 8 groups, and the number of groups with the best silhouette; with 10 starts, and the best of 200 as the optimum."""
+    """KMeans for 2 to 8 groups with 10 starts and 1000 seeds: the best, the mean over the seeds, and the number of groups with the best silhouette."""
     from sklearn.cluster import KMeans
     from sklearn.metrics import silhouette_score
-    runs = {k: [KMeans(k, n_init=10, random_state=s).fit(x) for s in range(20)] for k in range(2, 9)}
+    runs = {k: [KMeans(k, n_init=10, random_state=s).fit(x) for s in range(1000)] for k in range(2, 9)}
     fits = {k: min(models, key=lambda m: m.inertia_) for k, models in runs.items()}
     scores = {k: float(silhouette_score(x, m.labels_)) for k, m in fits.items()}
     best = max(scores, key=scores.get)
     return {"inertia": [float(fits[k].inertia_) for k in range(2, 9)], "silhouette": [scores[k] for k in range(2, 9)],
-            "worst": [float(max(m.inertia_ for m in runs[k])) for k in range(2, 9)],
+            "mean": [float(np.mean([m.inertia_ for m in runs[k]])) for k in range(2, 9)],
+            "sd": [float(np.std([m.inertia_ for m in runs[k]], ddof=1)) for k in range(2, 9)],
             "best": best, "labels": fits[best].labels_.tolist()}
 
 

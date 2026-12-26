@@ -109,8 +109,12 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override void RestartOwnStream(int seed) => _random = RandomHelper.CreateSeededRandom(seed);
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        ApplyChangedSeed();
         ValidateInputData(x);
         var (centers, iterations) = FitMiniBatch(x);
         _numIterations = iterations;
@@ -353,6 +357,7 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     /// <param name="x">The batch of data to fit.</param>
     public void PartialFit(Matrix<T> x)
     {
+        ApplyChangedSeed();
         if (ClusterCenters is null)
         {
             // First call: initialize centers

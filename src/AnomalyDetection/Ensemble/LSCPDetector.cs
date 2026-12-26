@@ -54,8 +54,11 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>
+    /// Version 1: the base detectors have fewer values in the parameter vector. The scores are the same. Version 2: when several
+    /// bins hold the most detectors, the detectors of all of them are competent, as in PyOD, not only those of the last bin.
+    /// </remarks>
+    private protected override int ScoringVersion => 2;
 
     private protected override bool ReadsOldFilesByName => true;
 
@@ -63,7 +66,11 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
     private protected override bool CanLoad(int savedVersion) => true;
 
     /// <inheritdoc/>
-    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        _usesLastBinOnly = true;
+        if (savedVersion < 1) AllowForRounding();
+    }
 
     private readonly int _nEstimators;
     private readonly int _localRegionSize;
@@ -72,6 +79,8 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
     private Matrix<T>? _trainingData;
     [Buffer]
     private Vector<T>[]? _detectorScores;
+    // True for a file of version 1 or older, whose threshold was set with that rule
+    private bool _usesLastBinOnly;
 
     /// <summary>
     /// Gets the number of estimators.
@@ -118,6 +127,7 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int n = X.Rows;
+        _usesLastBinOnly = false;
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
@@ -359,8 +369,9 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
 
     // PyOD _get_competent_detectors: a numpy histogram of each row of correlations ([m, e]) with
     // min(10, e) equal-width bins over [min, max] ([min - 0.5, max + 0.5] when they are equal); the
-    // detectors whose correlation lies in the closed range of the most populated bin (the last such bin
-    // on ties) are competent. 0/1 mask [m, e].
+    // detectors whose correlation lies in the closed range of the most populated bin are competent. Its argmaxn
+    // returns every bin that ties for the most, and a detector on the edge between two of them counts twice.
+    // Returns how often each detector counts, [m, e].
     internal Tensor<T> CompetentDetectors(Tensor<T> correlations)
     {
         var engine = Engine;
@@ -395,21 +406,25 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
             new[] { 1, 1, bins + 1 }), shape);
         var binIndex = engine.ReduceSum(engine.TensorMultiply(atOrAbove, interior), new[] { 2 }, false);
 
-        // Histogram counts and the most populated bin (last among equals)
+        // Histogram counts and the most populated bins
         var binPositions = engine.TensorBroadcastTo(engine.Reshape(AnomalyTensorOps.Range(bins).Cast<T>(), new[] { 1, 1, bins }),
             new[] { m, e, bins });
         var oneHot = engine.TensorEquals(engine.TensorBroadcastTo(engine.Reshape(binIndex, new[] { m, e, 1 }), new[] { m, e, bins }),
             binPositions);
         var histogram = engine.ReduceSum(oneHot, axis1, false);
-        var best = AnomalyTensorOps.LastArgMaxRows(histogram);
+        var binShape = new[] { m, bins };
+        var chosen = _usesLastBinOnly
+            ? engine.TensorEquals(AnomalyTensorOps.BroadcastRow(AnomalyTensorOps.Range(bins).Cast<T>(), m),
+                AnomalyTensorOps.BroadcastColumn(AnomalyTensorOps.LastArgMaxRows(histogram).Cast<T>(), bins))
+            : engine.TensorEquals(histogram, engine.TensorBroadcastTo(engine.ReduceMax(histogram, axis1, true), binShape));
 
-        // Competent: edge[best] <= correlation <= edge[best + 1]
-        var bestColumn = engine.Reshape(best, new[] { m, 1 });
-        var lower = engine.TensorTakeAlongDim(edges, bestColumn, 1);
-        var upper = engine.TensorTakeAlongDim(edges, engine.TensorAddScalar(bestColumn, 1), 1);
-        var belowLower = engine.TensorLessThan(correlations, engine.TensorBroadcastTo(lower, new[] { m, e }));
-        var aboveUpper = engine.TensorGreaterThan(correlations, engine.TensorBroadcastTo(upper, new[] { m, e }));
-        return engine.TensorMultiply(engine.ScalarMinusTensor(NumOps.One, belowLower),
-            engine.ScalarMinusTensor(NumOps.One, aboveUpper));
+        // Competent: edge[bin] <= correlation <= edge[bin + 1] for a chosen bin
+        var perBin = new[] { m, e, bins };
+        Tensor<T> PerDetector(Tensor<T> rows) => engine.TensorBroadcastTo(engine.Reshape(rows, new[] { m, 1, bins }), perBin);
+        var values = engine.TensorBroadcastTo(engine.Reshape(correlations, new[] { m, e, 1 }), perBin);
+        var below = engine.TensorLessThan(values, PerDetector(engine.TensorSlice(edges, new[] { 0, 0 }, binShape)));
+        var above = engine.TensorGreaterThan(values, PerDetector(engine.TensorSlice(edges, new[] { 0, 1 }, binShape)));
+        var inside = engine.TensorMultiply(engine.ScalarMinusTensor(NumOps.One, below), engine.ScalarMinusTensor(NumOps.One, above));
+        return engine.ReduceSum(engine.TensorMultiply(inside, PerDetector(chosen)), new[] { 2 }, false);
     }
 }
