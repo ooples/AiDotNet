@@ -281,7 +281,10 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     private protected override bool UsesSignedFrames => true;
 
     /// <inheritdoc />
-    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
+    private protected override bool TrainsOnNetworkScale => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
 
     // Shared entry for BOTH inference (PredictCore) and training (ForwardForTraining): apply the
     // (zero) mask, concatenate the single-channel mask, and run the differentiable image path so the

@@ -162,8 +162,15 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
     {
         var pair = base.PrepareTrainingPair(input, target, draw);
-        return (pair.Input, pair.Target is null ? null : PrepareTrainingTarget(pair.Target));
+        return pair.Target is null ? pair : PrepareTrainingFrames(pair.Input, pair.Target);
     }
+
+    /// <summary>
+    /// Puts the frames and the target of one training step on their scales. Override it when both must share a pixel
+    /// scale that is read from the data.
+    /// </summary>
+    private protected virtual (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
+        => (input, PrepareTrainingTarget(target));
 
     /// <summary>
     /// Runs inference using ONNX model(s).
