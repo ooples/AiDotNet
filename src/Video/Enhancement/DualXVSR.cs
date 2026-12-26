@@ -245,7 +245,10 @@ public partial class DualXVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunClips(PreprocessFrames(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunClips(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     // Spectral normalization's power iteration runs on the host, which a compiled plan would bake at trace time.
     /// <inheritdoc />

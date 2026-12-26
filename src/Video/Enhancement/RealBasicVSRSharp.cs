@@ -240,7 +240,10 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunClips(PreprocessFrames(input), TrainingCleaningThreshold).Output;
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunClips(PreprocessFrames(input), TrainingCleaningThreshold).Output;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     // The cleaning passes stop on a host read of the residue, and spectral normalization's power iteration runs on the
     // host, both of which a compiled plan would bake at trace time.

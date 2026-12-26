@@ -152,6 +152,20 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     protected abstract Tensor<T> PostprocessOutput(Tensor<T> modelOutput);
 
     /// <summary>
+    /// Puts the caller's training target on the scale <c>ForwardForTraining</c> predicts on. A model that divides its
+    /// frames by 255 for the network must divide the target too: a bounded output never reaches a 0-255 target, so its
+    /// loss stays flat.
+    /// </summary>
+    private protected virtual Tensor<T> PrepareTrainingTarget(Tensor<T> target) => target;
+
+    /// <inheritdoc />
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var pair = base.PrepareTrainingPair(input, target, draw);
+        return (pair.Input, pair.Target is null ? null : PrepareTrainingTarget(pair.Target));
+    }
+
+    /// <summary>
     /// Runs inference using ONNX model(s).
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>

@@ -262,7 +262,7 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
         }
 
         var concatenated = ConcatenateChannels(frame1, frame2);
-        var result = ProcessInterpolation(concatenated, timestep);
+        var result = PostprocessOutput(ProcessInterpolation(PreprocessFrames(concatenated), timestep));
 
         if (!hasBatch)
         {
@@ -307,7 +307,7 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         // Input should be concatenated frames [B, 2*C, H, W]
-        return ProcessInterpolation(input, 0.5);
+        return PostprocessOutput(ProcessInterpolation(PreprocessFrames(input), 0.5));
     }
 
     /// <inheritdoc/>
@@ -322,8 +322,11 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        return ProcessInterpolation(input, 0.5);
+        return ProcessInterpolation(PreprocessFrames(input), 0.5);
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     #endregion
 
@@ -490,16 +493,17 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
 
         // Official RIFE reconstruction (model/IFNet.py): blend the two
         // backward-warped frames with sigmoid(mask), then add the FusionNet
-        // residual and clamp to the normalized image range. Returning the raw
-        // output convolution here discarded both source frames and produced
-        // unconstrained values whose loss grew rapidly under training.
+        // residual. Returning the raw output convolution here discarded both
+        // source frames and produced unconstrained values whose loss grew
+        // rapidly under training. The clamp to the image range belongs to
+        // PostprocessOutput: it has no gradient outside [0, 1], so on the
+        // training output it would stop every pixel that overshoots from learning.
         var inverseMask = Engine.TensorAddScalar(
             Engine.TensorNegate(_cachedFusionMask), NumOps.One);
         var blended = Engine.TensorAdd(
             Engine.TensorMultiply(_cachedFrame1Warped, _cachedFusionMask),
             Engine.TensorMultiply(_cachedFrame2Warped, inverseMask));
-        var rifeOutput = Engine.TensorClamp(
-            Engine.TensorAdd(blended, residual), NumOps.Zero, NumOps.One);
+        var rifeOutput = Engine.TensorAdd(blended, residual);
         return addedBatch
             ? Engine.Reshape(rifeOutput, [rifeOutput.Shape[1], rifeOutput.Shape[2], rifeOutput.Shape[3]])
             : rifeOutput;
@@ -669,6 +673,12 @@ public partial class RIFE<T> : FrameInterpolationBase<T>
     #endregion
 
     #region Base Class Abstract Methods
+
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)

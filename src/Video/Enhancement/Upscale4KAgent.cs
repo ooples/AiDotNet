@@ -394,7 +394,10 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunVideo(PreprocessFrames(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunVideo(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     // The agent's choice reads host-side quality scores, which a compiled plan would bake at trace time.
     /// <inheritdoc />

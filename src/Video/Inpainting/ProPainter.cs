@@ -194,6 +194,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             throw new ArgumentException("Number of frames and masks must match.");
 
         var result = new List<Tensor<T>>();
+        ChooseFrameScale(frames);
 
         for (int i = 0; i < frames.Count; i++)
         {
@@ -272,13 +273,18 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         return RunReconstruction(input);
     }
 
+    // The released training configuration's Adam rate. The shared 1e-3 default drives the default-size network's sigmoid
+    // head into saturation within a few steps.
+    private protected override double? DefaultBaseOptimizerLearningRate => 1e-4;
+
     // Shared entry for BOTH inference (PredictCore) and training (ForwardForTraining): apply the
     // (zero) mask, concatenate the single-channel mask, and run the differentiable image path so the
     // two forwards are bit-identical and inference reflects exactly what training optimized.
     private Tensor<T> RunReconstruction(Tensor<T> input)
     {
         var mask = new Tensor<T>(input._shape);
-        return RunImagePath(ConcatenateChannelsDim1(ApplyMask(input, mask), SingleChannelMask(mask)));
+        return PostprocessOutput(RunImagePath(
+            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask))));
     }
 
 
@@ -319,8 +325,10 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         {
             // Attention block. Project to Q/K/V, sum the three channel groups (so every QKV channel
             // carries gradient) as a tape-tracked channel-mixing stand-in for the raw-loop per-head
-            // attention, then the output projection — all with a residual connection.
-            var qkv = _transformerQKV[i].Forward(x);
+            // attention, then the output projection — all with a residual connection. Pre-norm, as in the
+            // paper and InpaintFrame: without it the features grow in every block, and at the default depth
+            // the sigmoid head starts saturated, where it has no gradient to learn from.
+            var qkv = _transformerQKV[i].Forward(LayerNorm(x));
             int sb = qkv.Shape[0], sh = qkv.Shape[2], sw = qkv.Shape[3];
             var q = Engine.TensorSlice(qkv, [0, 0, 0, 0], [sb, featChannels, sh, sw]);
             var k = Engine.TensorSlice(qkv, [0, featChannels, 0, 0], [sb, featChannels, sh, sw]);
@@ -329,7 +337,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             x = Engine.TensorAdd(x, att);
 
             // Feed-forward block (expand -> GELU -> contract) with a residual connection.
-            var f = Gelu(_transformerFFN[i * 2].Forward(x));
+            var f = Gelu(_transformerFFN[i * 2].Forward(LayerNorm(x)));
             f = _transformerFFN[i * 2 + 1].Forward(f);
             x = Engine.TensorAdd(x, f);
         }
@@ -446,7 +454,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
 
         // Step 3: Encode the propagated frame with the remaining hole mask
         var maskedFrame = ApplyMask(propagated, remainingMask);
-        var encodedInput = ConcatenateChannelsDim1(maskedFrame, SingleChannelMask(remainingMask));
+        var encodedInput = ConcatenateChannelsDim1(ToNetworkScale(maskedFrame), SingleChannelMask(remainingMask));
 
         var imageFeatures = encodedInput;
         foreach (var encoder in _imageEncoder)
@@ -492,7 +500,9 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
         }
 
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
-        var output = ResizeTo(outputConv.Forward(decoded), frame.Shape[2], frame.Shape[3]);
+        // The head is trained through a sigmoid (see RunImagePath), so its raw output is not a pixel value.
+        var output = PostprocessOutput(
+            ResizeTo(Engine.TensorSigmoid(outputConv.Forward(decoded)), frame.Shape[2], frame.Shape[3]));
 
         // Step 6: known pixels pass through, propagated pixels keep their neighbor values, and only the
         // remaining holes come from the network.
@@ -879,13 +889,13 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)
     {
-        return NormalizeFrames(rawFrames);
+        return NormalizeInpaintFrames(rawFrames);
     }
 
     /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
     {
-        return DenormalizeFrames(modelOutput);
+        return DenormalizeInpaintFrames(modelOutput);
     }
 
     #endregion

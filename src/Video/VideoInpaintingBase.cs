@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
@@ -347,10 +348,20 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected Tensor<T> NormalizeInpaintFrames(Tensor<T> frames)
     {
         _frameNormalizationScale = InferFrameScale(frames);
-        return _frameNormalizationScale == 1.0
+        return ToNetworkScale(frames);
+    }
+
+    /// <summary>
+    /// Chooses one scale for a whole list of frames, so a dark frame of a [0, 255] clip is not taken for a [0, 1] one.
+    /// </summary>
+    private protected void ChooseFrameScale(IReadOnlyList<Tensor<T>> frames)
+        => _frameNormalizationScale = frames.Any(frame => InferFrameScale(frame) != 1.0) ? 255.0 : 1.0;
+
+    /// <summary>Divides frames by the scale chosen last; <see cref="DenormalizeInpaintFrames"/> is the inverse.</summary>
+    private protected Tensor<T> ToNetworkScale(Tensor<T> frames)
+        => _frameNormalizationScale == 1.0
             ? frames
             : Engine.TensorDivideScalar(frames, NumOps.FromDouble(_frameNormalizationScale));
-    }
 
     /// <summary>
     /// Inverse of <see cref="NormalizeInpaintFrames"/>: rescales the model output by the scale the
@@ -413,6 +424,11 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         try
         {
             _ = PredictCore(new Tensor<T>([1, c, 32, 32]));
+
+            // 32x32 is the probe's size, not the caller's. Without this the upsampling layers keep declaring it, and
+            // the first training step at any other frame size is refused.
+            foreach (var layer in Layers)
+                if (layer is LayerBase<T> resolved) resolved.RelaxPropagatedSpatialAxes();
         }
         catch (Exception)
         {

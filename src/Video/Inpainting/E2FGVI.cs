@@ -205,6 +205,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
         var results = new List<Tensor<T>>();
 
+        ChooseFrameScale(frames);
+
         // First pass: estimate flows between all frames
         var flows = EstimateAllFlows(frames);
 
@@ -274,8 +276,10 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             input = ConcatenateChannels(input, mask);
         }
 
-        // Encode input (frame + mask)
-        var features = input;
+        // Encode input (frame + mask), the frame on the network's [0, 1] scale like the mask
+        var pixels = Engine.TensorNarrow(input, 1, 0, _channels);
+        var holes = Engine.TensorNarrow(input, 1, _channels, input.Shape[1] - _channels);
+        var features = ConcatenateChannels(PreprocessFrames(pixels), holes);
         foreach (var layer in _encoder)
         {
             features = layer.Forward(features);
@@ -314,7 +318,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = Upsample2x(decoded);
 
         var output = _outputHead.Forward(decoded);
-        output = ApplySigmoid(output);
+        output = PostprocessOutput(ApplySigmoid(output));
         output = BlendKnownPixels(input, output);
 
         if (!hasBatch)
@@ -405,7 +409,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
     {
         // Concatenate frames
-        var concat = ConcatenateChannels(frame1, frame2);
+        var concat = ConcatenateChannels(ToNetworkScale(frame1), ToNetworkScale(frame2));
 
         // Process through flow network
         var features = concat;
@@ -474,7 +478,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     {
         // Encode current frame with mask
         var maskedFrame = ApplyMask(frame, mask);
-        var concat = ConcatenateChannels(maskedFrame, mask);
+        var concat = ConcatenateChannels(ToNetworkScale(maskedFrame), mask);
 
         var features = concat;
         foreach (var layer in _encoder)
@@ -519,7 +523,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = Upsample2x(decoded);
 
         var output = _outputHead.Forward(decoded);
-        output = ApplySigmoid(output);
+        output = PostprocessOutput(ApplySigmoid(output));
 
         // Blend with original frame
         return BlendWithOriginal(frame, output, mask);
@@ -537,7 +541,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         {
             // Encode neighbor
             var maskedNeighbor = ApplyMask(neighborFrame, neighborMask);
-            var concat = ConcatenateChannels(maskedNeighbor, neighborMask);
+            var concat = ConcatenateChannels(ToNetworkScale(maskedNeighbor), neighborMask);
 
             var neighborFeatures = concat;
             foreach (var layer in _encoder)
@@ -722,7 +726,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)
     {
-        return NormalizeFrames(rawFrames);
+        return NormalizeInpaintFrames(rawFrames);
     }
 
     /// <inheritdoc />
@@ -761,7 +765,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
     {
-        return DenormalizeFrames(modelOutput);
+        return DenormalizeInpaintFrames(modelOutput);
     }
 
     #endregion

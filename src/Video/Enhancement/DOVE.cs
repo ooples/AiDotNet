@@ -381,7 +381,12 @@ public partial class DOVE<T> : VideoSuperResolutionBase<T>, ITrainingObjectivePr
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : PostprocessOutput(RunClips(PreprocessFrames(input), InferenceRandom()));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : PostprocessOutput(RunClips(PreprocessFrames(input), InferenceRandom()));
+
+    /// <inheritdoc />
+    // The native forward above already returns 0-255 pixels.
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target)
+        => _usingCustomLayers ? PreprocessFrames(target) : target;
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdamW(double rate)
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

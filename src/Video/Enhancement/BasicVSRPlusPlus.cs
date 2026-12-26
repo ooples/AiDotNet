@@ -496,6 +496,12 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         if (frames == null)
             throw new ArgumentNullException(nameof(frames));
 
+        return PostprocessOutput(EnhanceNormalized(PreprocessFrames(frames)));
+    }
+
+    // The network itself: frames in [0, 1] in, unclamped frames on the same scale out.
+    private Tensor<T> EnhanceNormalized(Tensor<T> frames)
+    {
         if (_useNativeMode)
         {
             if (frames.Rank == 3)
@@ -535,7 +541,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         {
             new Training.TrainingObjective<T>(
                 new[] { input, expectedOutput },
-                data => loss.ComputeTapeLoss(EnhanceVideo(data[0]), data[1]))
+                data => loss.ComputeTapeLoss(EnhanceNormalized(PreprocessFrames(data[0])), NormalizeFrames(data[1])))
             {
                 Optimizer = PlainSgd(),
                 Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
@@ -547,13 +553,16 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     /// <remarks>
     /// BasicVSR++ is recurrent, so the generic sequential <see cref="NeuralNetworkBase{T}.ForwardForTraining"/>
     /// (which would feed SPyNet a single frame and throw) does not model it. Route the tape forward
-    /// through the real recurrent <see cref="EnhanceVideo"/> so that <see cref="NeuralNetworkBase{T}.ComputeGradients"/>
+    /// through the real recurrent graph behind <see cref="EnhanceVideo"/> so that <see cref="NeuralNetworkBase{T}.ComputeGradients"/>
     /// — and the finite-difference gradient check built on it (#1872) — trace the true computation graph.
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        return _useNativeMode ? EnhanceVideo(input) : base.ForwardForTraining(input);
+        return _useNativeMode ? EnhanceNormalized(PreprocessFrames(input)) : base.ForwardForTraining(input);
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     #endregion
 
@@ -1010,8 +1019,14 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
     public override Tensor<T> Upscale(Tensor<T> lowResFrames)
     {
         if (lowResFrames is null) throw new ArgumentNullException(nameof(lowResFrames));
-        return PostprocessOutput(EnhanceVideo(PreprocessFrames(lowResFrames)));
+        return EnhanceVideo(lowResFrames);
     }
+
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)

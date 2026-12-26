@@ -3,9 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.ComputerVision.Segmentation.Common;
 using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Enhancement;
+using AiDotNet.Video.FrameInterpolation;
 using AiDotNet.Video.Inpainting;
 using AiDotNet.Video.Matting;
 using AiDotNet.Video.Options;
@@ -21,6 +24,10 @@ namespace AiDotNet.Tests.UnitTests.Video;
 /// </summary>
 public class VideoMemoryAndInpaintingRegressionTests
 {
+    private readonly Xunit.Abstractions.ITestOutputHelper _output;
+
+    public VideoMemoryAndInpaintingRegressionTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
+
     private static NeuralNetworkArchitecture<double> Frame(int size) => new(
         inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
         inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 2);
@@ -292,6 +299,189 @@ public class VideoMemoryAndInpaintingRegressionTests
 
         Assert.Equal(new[] { 1, 2, 3, 32, 32 }, output.Shape.ToArray());
         for (int i = 0; i < single.Length; i++) Assert.Equal(single[i], output[i], 10);
+    }
+
+    // ---- Training and prediction share one pixel scale ----
+
+    private static NeuralNetworkArchitecture<float> PixelArch(int size, IEnumerable<ILayer<float>>? layers = null) => new(
+        inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
+        inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 3, layers: layers?.ToList());
+
+    // A smooth moving pattern in 0-255 pixels, so the frames between two frames are predictable.
+    private static Tensor<float> Pixels(int size, params double[] times)
+    {
+        var clip = new Tensor<float>(new[] { times.Length, 3, size, size });
+        for (int t = 0; t < times.Length; t++)
+            for (int c = 0; c < 3; c++)
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                        clip[t, c, y, x] = (float)(60 + 25 * c + 50 * Math.Sin(6.28 * ((x + 0.5) / size + 0.05 * times[t]))
+                            * Math.Cos(6.28 * (y + 0.5) / size));
+        return clip;
+    }
+
+    private static (NeuralNetworkBase<float> Model, Tensor<float> Input, Tensor<float> Target) PixelCase(string name)
+    {
+        const int size = 16;
+        var pair = Pixels(size, 0, 2).Reshape(new[] { 6, size, size });
+        var middle = Pixels(size, 1).Reshape(new[] { 3, size, size });
+        var clip = Pixels(size, 0, 1);
+        var upscaled = Pixels(size * 2, 0, 1);
+        return name switch
+        {
+            "RIFE" => (new RIFE<float>(PixelArch(size), new RIFEOptions { NumFeatures = 8, NumFlowBlocks = 1 }), pair, middle),
+            "FILM" => (new FILM<float>(PixelArch(size), options: new FILMOptions { NumScales = 3, NumFeatures = 16 }), pair, middle),
+            "E2FGVI" => (new E2FGVI<float>(PixelArch(size), new E2FGVIOptions { NumFeatures = 8 }), clip, clip),
+            "ProPainter" => (new ProPainter<float>(PixelArch(size),
+                new ProPainterOptions { NumFeatures = 8, NumTransformerBlocks = 1, NumHeads = 2 }), clip, clip),
+            "VRT" => (new VRT<float>(PixelArch(size),
+                new VRTOptions { EmbedDim = 8, NumFrames = 2, NumBlocks = 4, ScaleFactor = 2 }), clip, upscaled),
+            "BasicVSRPlusPlus" => (new BasicVSRPlusPlus<float>(PixelArch(size), options: new BasicVSRPlusPlusOptions
+                { ScaleFactor = 2, NumFeatures = 8, NumResidualBlocks = 1, NumPropagations = 1 }), clip, upscaled),
+            "VideoGigaGAN" => (new VideoGigaGAN<float>(PixelArch(size), new VideoGigaGANOptions
+                { ScaleFactor = 2, NumFeatures = 8, NumResBlocks = 1, NumStyleLayers = 1, FlowPyramidLevels = 1 }), clip, upscaled),
+            "MIAVSR" => (new MIAVSR<float>(PixelArch(size), new MIAVSROptions
+                {
+                    NumFeatures = 8, NumHeads = 2, WindowSize = 4, FeedForwardRatio = 2, NumPropagationBranches = 2,
+                    BlocksPerBranch = 1, ScaleFactor = 2, ReconstructionChannels = 8, Seed = 1234
+                }), clip.Reshape(new[] { 1, 2, 3, size, size }), upscaled.Reshape(new[] { 1, 2, 3, size * 2, size * 2 })),
+            "ABME-custom" => (new ABME<float>(PixelArch(size, CustomLayers())), pair.Reshape(new[] { 1, 6, size, size }),
+                middle.Reshape(new[] { 1, 3, size, size })),
+            "BasicVSR-custom" => (new BasicVSR<float>(PixelArch(size, CustomLayers())), clip, clip),
+            _ => throw new ArgumentOutOfRangeException(nameof(name)),
+        };
+    }
+
+    private static ILayer<float>[] CustomLayers() => new ILayer<float>[]
+    {
+        new ConvolutionalLayer<float>(8, 3, 1, 1), new ConvolutionalLayer<float>(3, 3, 1, 1),
+    };
+
+    private static double MeanAbsoluteError(Tensor<float> a, Tensor<float> b)
+    {
+        Assert.Equal(b.Length, a.Length);
+        double sum = 0;
+        for (int i = 0; i < a.Length; i++) sum += Math.Abs((double)a[i] - b[i]);
+        return sum / a.Length;
+    }
+
+    [Theory]
+    [InlineData("RIFE")]
+    [InlineData("FILM")]
+    [InlineData("E2FGVI")]
+    [InlineData("ProPainter")]
+    public void TrainingOnPixels_ChangesTheWeights_AndLowersTheLossAndThePredictionError(string name)
+    {
+        var (model, input, target) = PixelCase(name);
+        using var owned = model;
+        double errorBefore = MeanAbsoluteError(model.Predict(input), target);
+        var weightsBefore = model.GetParameters().ToArray();
+
+        var losses = new List<double>();
+        for (int step = 0; step < 40; step++)
+        {
+            model.Train(input, target);
+            losses.Add(Convert.ToDouble(model.GetLastLoss()));
+        }
+
+        var weightsAfter = model.GetParameters().ToArray();
+        double errorAfter = MeanAbsoluteError(model.Predict(input), target);
+        string measured = $"{name}: loss {losses[0]:G5} -> {losses.Last():G5}, prediction error {errorBefore:G5} -> {errorAfter:G5}";
+        _output.WriteLine(measured);
+
+        Assert.True(weightsBefore.Where((w, i) => w != weightsAfter[i]).Any(), measured);
+        // The masks are drawn anew every step for the inpainting models, so compare the ends as averages.
+        Assert.True(losses.Skip(35).Average() < 0.97 * losses.Take(5).Average(), measured);
+        Assert.True(errorAfter < 0.97 * errorBefore, measured);
+    }
+
+    [Theory]
+    [InlineData("VRT")]
+    [InlineData("BasicVSRPlusPlus")]
+    [InlineData("VideoGigaGAN")]
+    [InlineData("MIAVSR")]
+    [InlineData("ABME-custom")]
+    [InlineData("BasicVSR-custom")]
+    public void TrainingForward_IsThePredictionOnTheNetworkScale(string name)
+    {
+        // Training used to run these networks on 0-255 pixels while Upscale or Interpolate ran them on 0-1.
+        var (model, input, _) = PixelCase(name);
+        using var owned = model;
+        var predicted = model.Predict(input);
+        if (model is AiDotNet.Video.VideoSuperResolutionBase<float> upscaler)
+            Assert.True(MeanAbsoluteError(upscaler.Upscale(input), predicted) < 1e-3, "Upscale and Predict disagree.");
+
+        // MIA-VSR samples its masks in training, so only its scale can be compared, against a gray that a raw-pixel
+        // forward (255 times too large, so clamped to black and white) is far from.
+        var trained = model.ForwardForTraining(input);
+        var pixels = new Tensor<float>(trained.Shape.ToArray());
+        for (int i = 0; i < pixels.Length; i++) pixels[i] = Math.Min(255f, Math.Max(0f, trained[i] * 255f));
+        double difference = MeanAbsoluteError(pixels, predicted);
+        Assert.True(difference < (name == "MIAVSR" ? 60.0 : 1e-2), $"{name}: training and prediction differ by {difference} pixels.");
+    }
+
+    [Theory]
+    [InlineData("STTN", 48)]
+    [InlineData("AVID", 48)]
+    [InlineData("FlowLens", 48)]
+    [InlineData("FuseFormer", 48)]
+    [InlineData("STTN", 16)]
+    public void FreshInpaintingModel_TrainsAtAnyFrameSize(string name, int size)
+    {
+        // The 32x32 shape probe pinned its own size on the upsampling layers, and the first training step threw.
+        AiDotNet.Video.VideoInpaintingBase<float> model = name switch
+        {
+            "STTN" => new STTN<float>(PixelArch(size), new STTNOptions { NumFeatures = 8 }),
+            "AVID" => new AVID<float>(PixelArch(size), new AVIDOptions { NumFeatures = 8 }),
+            "FlowLens" => new FlowLens<float>(PixelArch(size), new FlowLensOptions { NumFeatures = 8 }),
+            _ => new FuseFormer<float>(PixelArch(size), new FuseFormerOptions { NumFeatures = 8 }),
+        };
+        using var owned = model;
+        var clip = Pixels(size, 0, 1);
+
+        model.Train(clip, clip);
+
+        Assert.False(float.IsNaN(model.GetLastLoss()) || float.IsInfinity(model.GetLastLoss()));
+        Assert.Equal(clip.Shape.ToArray(), model.Predict(clip).Shape.ToArray());
+    }
+
+    [Fact]
+    public void ProPainter_AtItsDefaultSize_LearnsInsteadOfSaturating()
+    {
+        // Without pre-norm and at ten times the released learning rate, three steps pushed the sigmoid head to 0 and 1
+        // everywhere, where it has no gradient, and the loss stayed there.
+        using var model = new ProPainter<float>(PixelArch(16));
+        var clip = Pixels(16, 0, 1);
+
+        for (int step = 0; step < 12; step++) model.Train(clip, clip);
+
+        var output = model.Predict(clip);
+        int saturated = output.ToArray().Count(v => v < 1f || v > 254f);
+        string measured = $"{saturated} of {output.Length} saturated, prediction error {MeanAbsoluteError(output, clip):G5}";
+        _output.WriteLine(measured);
+        Assert.True(saturated < output.Length / 4, measured);
+        Assert.True(MeanAbsoluteError(output, clip) < 30, measured);
+    }
+
+    [Fact]
+    public void VRT_AtTheDefaultDepth_Learns()
+    {
+        // Every temporal block used to double its features: the first output was above 1e8 and no weight ever changed.
+        using var model = new VRT<float>(PixelArch(16), new VRTOptions { EmbedDim = 16, NumFrames = 2, NumBlocks = 8, ScaleFactor = 4 });
+
+        var clip = Pixels(16, 0, 1);
+        var target = Pixels(64, 0, 1);
+
+        var losses = new List<double>();
+        for (int step = 0; step < 12; step++)
+        {
+            model.Train(clip, target);
+            losses.Add(Convert.ToDouble(model.GetLastLoss()));
+        }
+
+        string measured = $"loss {losses[0]:G5} -> {losses.Last():G5}";
+        _output.WriteLine(measured);
+        Assert.True(losses.Last() < 0.1 * losses[0], measured);
     }
 
     // ---- Items 2-3: Cutie reads content-dependent memory; XMem and Cutie return the first-frame mask exactly ----

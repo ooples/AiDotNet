@@ -248,12 +248,7 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-        ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        EnsureFlowContract();
-        return _diffusionCore is not null
-            ? UpscaleNative(input, null, null)
-            : Forward(input);
+        return Upscale(input);
     }
 
     private void EnsureFlowContract()
@@ -294,6 +289,12 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
             return _diffusionCore.GetLastTrainingParameterGradients();
         return base.GetParameterGradients();
     }
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
+
     /// <inheritdoc />
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
 

@@ -401,7 +401,10 @@ public partial class FlashVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunClips(PreprocessFrames(input), InferenceRandom());
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunClips(PreprocessFrames(input), InferenceRandom());
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> PaperAdamW()
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

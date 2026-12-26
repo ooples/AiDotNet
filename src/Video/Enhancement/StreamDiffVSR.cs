@@ -382,7 +382,10 @@ public partial class StreamDiffVSR<T> : VideoSuperResolutionBase<T>, ITrainingOb
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunVideo(PreprocessFrames(input), InferenceRandom());
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunVideo(PreprocessFrames(input), InferenceRandom());
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     private AdamWOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdamW(int warmup)
         => new(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
