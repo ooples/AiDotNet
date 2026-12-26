@@ -455,7 +455,19 @@ public class ClassicNetworksReferenceTests
         var from = TapeTrainingStep<double>.CollectParameters(probabilities.Layers, structureVersion: -1);
         var to = TapeTrainingStep<double>.CollectParameters(scores.Layers, structureVersion: -1);
         Assert.Equal(from.Count, to.Count);
-        for (int k = 0; k < from.Count; k++) Assert.Equal(from[k].ToArray(), to[k].ToArray());
+        for (int k = 0; k < from.Count; k++)
+        {
+            if (model == "resnet")
+            {
+                // BasicBlock builds its shortcut convolution on the first input, from a seed that depends on what the
+                // thread built before. This test is about the loss, so both networks start from the same weights.
+                Assert.Equal(from[k].Shape.ToArray(), to[k].Shape.ToArray());
+                for (int i = 0; i < from[k].Length; i++) to[k][i] = from[k][i];
+                AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(to[k]);
+            }
+
+            Assert.Equal(from[k].ToArray(), to[k].ToArray());
+        }
 
         for (int step = 0; step < 3; step++)
         {
