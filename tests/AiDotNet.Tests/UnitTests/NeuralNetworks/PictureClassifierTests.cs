@@ -173,8 +173,11 @@ public class PictureClassifierTests
             if (parameters[p] is SparseTensor<double> full)
             {
                 Assert.Equal(weights.Length, full.Values.Length); // Sparsity 0: every weight is there.
-                for (int i = 0; i < weights.Length; i++)
-                    full.Values[i] = weights[full.RowIndices[i] * shapes[p][1] + full.ColumnIndices[i]];
+                // SparseTensor.Values hands out a copy; the values themselves are in DataVector, in the same order.
+                var stored = full.DataVector.AsWritableSpan();
+                int[] rows = full.RowIndices, columns = full.ColumnIndices;
+                for (int i = 0; i < weights.Length; i++) stored[i] = weights[rows[i] * shapes[p][1] + columns[i]];
+                full.IncrementVersion();
             }
             else
             {
@@ -203,9 +206,17 @@ public class PictureClassifierTests
         {
             var gradient = gradients[parameter];
             if (parameter is SparseTensor<double> sparse)
-                for (int i = 0; i < sparse.Values.Length; i++) sparse.Values[i] -= 0.001 * gradient[sparse.RowIndices[i], sparse.ColumnIndices[i]];
+            {
+                var stored = sparse.DataVector.AsWritableSpan();
+                int[] rows = sparse.RowIndices, columns = sparse.ColumnIndices;
+                for (int i = 0; i < rows.Length; i++) stored[i] -= 0.001 * gradient[rows[i], columns[i]];
+                sparse.IncrementVersion();
+            }
             else
+            {
                 for (int i = 0; i < parameter.Length; i++) parameter[i] -= 0.001 * gradient[i];
+            }
+
             AiDotNetEngine.Current.InvalidatePersistentTensor(parameter);
         }
 
