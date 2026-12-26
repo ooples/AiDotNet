@@ -286,6 +286,9 @@ public partial class NeRF<T> : AiDotNet.NeuralNetworks.VectorModelLayoutBase<T>,
 
     #region Public Properties
 
+    /// <inheritdoc />
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
+
     /// <summary>
     /// Gets whether this network supports training.
     /// </summary>

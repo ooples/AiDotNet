@@ -7,6 +7,8 @@ using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Segmentation.Panoptic;
 using AiDotNet.DistributedTraining;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Models.Options;
 using AiDotNet.NER.Options;
@@ -188,6 +190,43 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
             yield return ("Clone", cloned);
     }
 
+    /// <summary>
+    /// SwinUNETR is copied with the options it was built with and then takes its current ones, and a file holds every
+    /// option's value. Either way each option is assigned, which must not turn the untouched default into a choice.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopiedAndReloadedNetworks_RememberWhetherTheNormWasAssigned(bool assigned)
+    {
+        var options = new SwinUNETROptions { NumClasses = 2, ModelSize = SwinUNETRModelSize.Tiny, SpatialDimensions = 2 };
+        if (assigned) options.MaxGradNorm = 1.0;
+        using var network = new SwinUNETR<double>(new NeuralNetworkArchitecture<double>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.ImageSegmentation,
+            inputHeight: 32, inputWidth: 32, inputDepth: 1, outputSize: 2), options: options);
+        using var copy = Assert.IsType<SwinUNETR<double>>(network.Clone());
+        Assert.Equal(assigned, NormWasSet(network));
+        Assert.Equal(assigned, NormWasSet(copy));
+
+        var plainOptions = new FeedForwardNeuralNetworkOptions();
+        if (assigned) plainOptions.MaxGradNorm = 1.0;
+        using var plain = new FeedForwardNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple, inputSize: 12, outputSize: 1), options: plainOptions);
+        plain.Predict(new Tensor<double>(new[] { 1, 12 }));
+        byte[] saved = plain.Serialize();
+        using var file = new System.IO.MemoryStream(saved, writable: false);
+        using var reloaded = Assert.IsType<FeedForwardNeuralNetwork<double>>(
+            ModelTypeRegistry.CreateInstance<double>(plain.GetType(), file));
+        Assert.Equal(assigned, NormWasSet(plain));
+        Assert.Equal(assigned, NormWasSet(reloaded));
+        reloaded.Deserialize(saved);
+        Assert.Equal(assigned, NormWasSet(reloaded));
+    }
+
+    private static bool NormWasSet(NeuralNetworkBase<double> network)
+        => Assert.IsAssignableFrom<NeuralNetworkOptions>(network.GetOptions()).MaxGradNormWasSet;
+
     [Fact(Timeout = 120000)]
     public async Task ShardedTraining_ClipsByTheNormOfAllTheGradients()
     {
@@ -231,8 +270,7 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
                 new BiLSTMCRFOptions
                 {
                     EmbeddingDimension = 6, HiddenDimension = 8, NumLSTMLayers = 1, NumLabels = 5, MaxSequenceLength = 8,
-                    LabelNames = new[] { "O", "A", "B", "C", "D" }, DropoutRate = 0.0, UseCRF = useCrf, LearningRate = LearningRate,
-                    Seed = 7, // The size of the gradient depends on the starting weights.
+                    LabelNames = new[] { "O", "A", "B", "C", "D" }, DropoutRate = 0.0, UseCRF = useCrf, LearningRate = LearningRate, Seed = 7,
                 });
             var tokens = new Tensor<double>(new[] { 8, 6 });
             var labels = new Tensor<double>(new[] { 8 });
