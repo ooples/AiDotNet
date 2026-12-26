@@ -114,7 +114,7 @@ public class NestedNetworkTests
     public Task LoadedIntoAModelWithAnotherNetwork_AnswersTheSameOrNamesTheNetwork(string model, string parameter)
         => CheckAsync(model, parameter, (fixture, trained, file) =>
         {
-            object other = BuildWith(fixture.CreateFixtureModel(), parameter, type => Network(type, fixture.NumericType, variant: 2)).Model;
+            object other = BuildWith(fixture.CreateFixtureModel(), parameter, wanted => Network(wanted, fixture.NumericType, 2, trained.GetType())).Model;
             // Fills whatever the model computes once from its network.
             fixture.Answer(other);
             ((IModelSerializer)other).Deserialize(file);
@@ -169,7 +169,7 @@ public class NestedNetworkTests
         object? trained = null, loaded = null;
         try
         {
-            (trained, object network) = BuildWith(fixture.CreateFixtureModel(), parameter, wanted => Network(wanted, fixture.NumericType, variant: 1));
+            (trained, object network) = BuildWith(fixture.CreateFixtureModel(), parameter, wanted => Network(wanted, fixture.NumericType, 1, type));
             double[] answers = fixture.Answer(trained);
             double[] nested = Probe(network, fixture.NumericType);
             byte[] file = ((IModelSerializer)trained).Serialize();
@@ -242,7 +242,28 @@ public class NestedNetworkTests
             return (Unwrap(() => constructor.Invoke(BindingFlags.OptionalParamBinding, null, arguments, null)), network);
         }
 
-        throw new InvalidOperationException($"No recorded constructor of {type.Name} takes {parameter} with what its fixture holds.");
+        // A recorded constructor is not replayed with a missing optimizer or loss, which a caller may well pass as null.
+        foreach (var constructor in type.GetConstructors().OrderBy(c => c.GetParameters().Length))
+        {
+            var parameters = constructor.GetParameters();
+            int index = Array.FindIndex(parameters, p => p.Name == parameter);
+            if (index < 0) continue;
+            var arguments = parameters.Select(p => HeldFor(type, p, source) ?? (p.HasDefaultValue ? Type.Missing : null)).ToArray();
+            object network = create(parameters[index].ParameterType);
+            arguments[index] = network;
+            return (Unwrap(() => constructor.Invoke(BindingFlags.OptionalParamBinding, null, arguments, null)), network);
+        }
+
+        throw new InvalidOperationException($"No public constructor of {type.Name} takes {parameter}.");
+    }
+
+    private static object? HeldFor(Type type, ParameterInfo parameter, object source)
+    {
+        string name = parameter.Name ?? string.Empty;
+        if (name.Length == 0) return null;
+        foreach (string member in new[] { char.ToUpperInvariant(name[0]) + name.Substring(1), "_" + name })
+            if (CloneEngine.TryReadMember(type, member, source, out object? value) && parameter.ParameterType.IsInstanceOfType(value)) return value;
+        return null;
     }
 
     private static FieldInfo? FieldHolding(object model, object network)
@@ -253,7 +274,7 @@ public class NestedNetworkTests
         return null;
     }
 
-    private static object Network(Type wanted, Type numeric, int variant) => Generic(nameof(CreateNetwork), numeric, wanted, variant)!;
+    private static object Network(Type wanted, Type numeric, int variant, Type owner) => Generic(nameof(CreateNetwork), numeric, wanted, variant, owner)!;
 
     private static double[] Probe(object network, Type numeric) => (double[])Generic(nameof(Ask), numeric, network)!;
 
@@ -276,12 +297,16 @@ public class NestedNetworkTests
 
     private static object CreateFromFile<T>(Type model, Stream payload) => ModelTypeRegistry.CreateInstance<T>(model, payload);
 
-    private static object CreateNetwork<T>(Type wanted, int variant)
+    private static object CreateNetwork<T>(Type wanted, int variant, Type owner)
     {
+        // The published widths two models insist on.
+        string ownerName = owner.Name.Split('`')[0];
+        int hidden = ownerName == "UpscaleAVideoModel" ? 1024 : 16;
+        int projection = ownerName == "SDXLModel" ? 1280 : 16;
         object network = new Func<object>[]
             {
                 () => new CLIPTextConditioner<T>(ClipTokenizerFactory.CreateSimple(), options: new CLIPTextConditionerOptions
-                    { HiddenSize = 16, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, ProjectionSize = 16 }),
+                    { HiddenSize = hidden, NumLayers = 1, NumHeads = 2, IntermediateSize = 32, ProjectionSize = projection }),
                 () => new MedCLIP<T>(
                     new NeuralNetworkArchitecture<T>(InputType.ThreeDimensional, NeuralNetworkTaskType.ImageClassification,
                         inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 16),
@@ -294,10 +319,13 @@ public class NestedNetworkTests
             }
             .Zip(new[] { typeof(CLIPTextConditioner<T>), typeof(MedCLIP<T>), typeof(NeuralNetwork<double>) },
                 (create, type) => (Create: create, Type: type))
-            .Where(choice => wanted.IsAssignableFrom(choice.Type)).Select(choice => choice.Create()).FirstOrDefault()
+            // A conditioner is a network too, but not one that takes an image or a feature vector.
+            .Where(choice => wanted.IsAssignableFrom(choice.Type) && (choice.Type == typeof(NeuralNetwork<double>) || wanted != typeof(INeuralNetwork<T>))).Select(choice => choice.Create()).FirstOrDefault()
             ?? FromFixture<T>(wanted);
 
         // Layers get their weights on the first use; then every weight is moved, so that no new network has the same ones.
+        // In inference mode, so that the tests see what is saved and not what training mode changes.
+        (network as NeuralNetworkBase<T>)?.SetTrainingMode(false);
         Ask<T>(network);
         if (network is not IParameterSource<T> weights) return network;
         var values = weights.GetParameters();
@@ -321,8 +349,15 @@ public class NestedNetworkTests
                 .FirstOrDefault(candidate => !candidate.IsAbstract && candidate.Name == type.Name.Split('`')[0] + "Tests"
                     && typeof(INestedNetworkFixture).IsAssignableFrom(candidate));
             if (fixture is null) continue;
-            object network = ((INestedNetworkFixture)Activator.CreateInstance(fixture)!).CreateFixtureModel();
-            if (wanted.IsInstanceOfType(network)) return network;
+            var maker = (INestedNetworkFixture)Activator.CreateInstance(fixture)!;
+            object network = maker.CreateFixtureModel();
+            if (wanted.IsInstanceOfType(network))
+            {
+                // Its layers get their sizes and weights from the first input.
+                maker.Answer(network);
+                return network;
+            }
+
             (network as IDisposable)?.Dispose();
         }
 
