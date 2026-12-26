@@ -17,7 +17,7 @@ namespace AiDotNetTests.IntegrationTests.Finance;
 /// <summary>DeepAR on a table: covariates, the age feature and forecasts drawn from its own distribution.</summary>
 public class DeepARTimeSeriesViewTests
 {
-    private const int Lookback = 8, Horizon = 3, Length = 60;
+    private const int Lookback = 8, Horizon = 3, Length = 80;
 
     private static DeepAR<double> Network(int covariates, bool age = true, string likelihood = "Gaussian") => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1),
@@ -47,14 +47,13 @@ public class DeepARTimeSeriesViewTests
     private static AiModelResult<double, Matrix<double>, Vector<double>> Trained(
         DeepAR<double> network, TimeSeriesRegressionOptions<double>? options = null)
     {
-        // Forecasts below use exactly the first 60 rows as history. Give the builder 10 more
-        // rows each for validation and testing, with a chronological split at that boundary.
-        const int rows = Length + 20;
-        var x = network.CovariateCount == 0 ? new Matrix<double>(rows, 1) : Covariates(0, rows);
+        // 60 rows train the first fit and 10 each validate and test it, in time order. The builder then trains the
+        // forecaster again on all 80, so the history below is all of them.
+        var x = network.CovariateCount == 0 ? new Matrix<double>(Length, 1) : Covariates(0, Length);
         return new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(network.AsTimeSeriesModel(options))
             .ConfigureDataSplitter(new TrainValTestSplitter<double>(trainSize: 0.75, validationSize: 0.125, shuffle: false))
-            .Build(x, Series(rows));
+            .Build(x, Series());
     }
 
     [Theory(Timeout = 120000)]
@@ -103,7 +102,8 @@ public class DeepARTimeSeriesViewTests
         var missing = Assert.Throws<ArgumentException>(() => result.Forecast(other, 4, Covariates(Length, 4)));
         Assert.Contains("not the training series", missing.Message);
         Assert.Equal(4, result.Forecast(other, 4, Covariates(0, Length + 4)).Length);
-        // The extra held-out rows were never fitted, even though the builder received them.
+        // The rows of the first fit alone are not what the returned model was trained on, nor are more rows than it had.
+        Assert.Throws<ArgumentException>(() => result.Forecast(Series(Length - 20), 4, Covariates(Length - 20, 4)));
         Assert.Throws<ArgumentException>(() => result.Forecast(Series(Length + 20), 4, Covariates(Length + 20, 4)));
 
         // For the training series both forms say the same.
@@ -151,7 +151,7 @@ public class DeepARTimeSeriesViewTests
 
         // Check the uneven final batch against the seeded tensor API. There is no fitted trend,
         // so the sampled values use the series units. Age and both covariates are standardized
-        // from the training rows alone, including when the value is known for a future step.
+        // from the training rows, all 80 of them, including when the value is known for a future step.
         var input = new Tensor<double>(new[] { 1, Lookback + steps, 4 });
         var history = Series();
         var known = Covariates(0, Length + steps);
