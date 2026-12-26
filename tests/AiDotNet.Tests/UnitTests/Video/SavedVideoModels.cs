@@ -19,9 +19,11 @@ internal static class SavedVideoModels
 
     internal static NeuralNetworkBase<float> Create(string name)
     {
+        // The master that wrote the files trained STTN at 32 x 32 only.
+        int size = name == "STTN" ? 2 * Size : Size;
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional, taskType: NeuralNetworkTaskType.Regression,
-            inputHeight: Size, inputWidth: Size, inputDepth: 3, outputSize: 3);
+            inputHeight: size, inputWidth: size, inputDepth: 3, outputSize: 3);
         return name switch
         {
             "RIFE" => new RIFE<float>(architecture, new RIFEOptions { NumFeatures = 8, NumFlowBlocks = 1 }),
@@ -41,6 +43,7 @@ internal static class SavedVideoModels
         {
             "RIFE" => (Noise(6, Size, Size), Noise(3, Size, Size)),
             "VideoGigaGAN" or "VRT" => (Noise(2, 3, Size, Size), Noise(2, 3, 2 * Size, 2 * Size)),
+            "STTN" => (Noise(2, 3, 2 * Size, 2 * Size), Noise(2, 3, 2 * Size, 2 * Size)),
             _ => (Noise(2, 3, Size, Size), Noise(2, 3, Size, Size)),
         };
 
