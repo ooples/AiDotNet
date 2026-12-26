@@ -1768,6 +1768,16 @@ public abstract class LayerTestBase<T>
         for (int i = 0; i < len; i++) sum += ToD(output[i]) * ToD(projection[i]);
         return sum;
     }
+
+    // A step compiled on one batch computes the next batch from that batch's values (CompiledReplayCheck).
+    [ScaledFact(30000)]
+    public async Task CompiledTraining_FollowsTheSecondBatch()
+    {
+        await Task.Yield();
+        var layer = CreateLayer();
+        CompiledReplayCheck.FollowsTheSecondBatch(layer, new[] { CreateConformingInput(layer, InputShape, 1) },
+            new[] { CreateConformingInput(layer, InputShape, 2) }, x => Run(layer, x[0]));
+    }
 }
 
 /// <summary>Default-precision alias for existing hand-written fixtures.</summary>

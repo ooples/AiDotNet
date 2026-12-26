@@ -262,6 +262,15 @@ public abstract class MultiInputLayerTestBase<T>
         Assert.True(anyDifferent,
             "Changing the last input should change the output — layer may be ignoring some inputs.");
     }
+
+    // A step compiled on one batch computes the next batch from that batch's values (CompiledReplayCheck).
+    [ScaledFact(30000)]
+    public async Task CompiledTraining_FollowsTheSecondBatch()
+    {
+        await Task.Yield();
+        var layer = CreateLayer();
+        CompiledReplayCheck.FollowsTheSecondBatch(layer, CreateInputs(1), CreateInputs(101), x => ForwardMulti(layer, x));
+    }
 }
 
 /// <summary>Default-precision alias for existing hand-written fixtures.</summary>
