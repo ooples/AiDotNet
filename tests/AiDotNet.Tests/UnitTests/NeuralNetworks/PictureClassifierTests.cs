@@ -1,6 +1,10 @@
 using System.IO;
 using System.Text.Json;
 using AiDotNet.ComputerVision.Segmentation.Efficient;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Training;
 using VisionMambaOptions = AiDotNet.ComputerVision.Segmentation.Mamba.VisionMambaOptions;
 using AiDotNet.ComputerVision.Segmentation.Semantic;
 using AiDotNet.Enums;
@@ -255,7 +259,28 @@ public class PictureClassifierTests
             () => new SegNeXt<float>(Pictures(), options: new SegNeXtOptions { NumClasses = 1 }));
         Assert.Contains("NumClasses", refused.Message);
         Assert.Throws<ArgumentException>(() => new PIDNetOptions { NumClasses = 1 }.Validate());
-        Assert.Throws<ArgumentException>(() => new VisionMambaOptions { NumClasses = 1 }.Validate());
+        Assert.Contains("NumClasses", Assert.Throws<ArgumentException>(
+            () => new AiDotNet.ComputerVision.Segmentation.Mamba.VisionMamba<float>(Pictures(), options: new VisionMambaOptions { NumClasses = 1 })).Message);
         new SegNeXtOptions { NumClasses = 2 }.Validate();
+    }
+
+    /// <summary>A 3D convolution starts with the same weights whichever way its ReLU was given.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Conv3D_StartsTheSame_WithEitherKindOfReLU()
+    {
+        await Task.Yield();
+        double[] Start(Conv3DLayer<double> layer)
+        {
+            layer.RandomSeed = 3;
+            layer.Forward(new Tensor<double>(new[] { 1, 2, 4, 4, 4 }));
+            return TapeTrainingStep<double>.CollectParameters(new ILayer<double>[] { layer }, structureVersion: -1)[0].ToArray();
+        }
+
+        var scalar = Start(new Conv3DLayer<double>(4, 3, 1, 1, (IActivationFunction<double>)new ReLUActivation<double>()));
+        Assert.Equal(scalar, Start(new Conv3DLayer<double>(4, 3, 1, 1, (IVectorActivationFunction<double>)new ReLUActivation<double>())));
+
+        // The uniform distribution of variance 2 / fan_in reaches sqrt(6 / fan_in); without the gain it ends at sqrt(3 / fan_in).
+        double limit = Math.Sqrt(6.0 / (2 * 27));
+        Assert.InRange(scalar.Max(value => Math.Abs(value)), 0.9 * limit, limit);
     }
 }

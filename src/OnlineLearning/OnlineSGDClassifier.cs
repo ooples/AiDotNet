@@ -81,6 +81,11 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
     /// <param name="l1Penalty">The L1 (lasso) penalty, applied by soft thresholding; zero for none.</param>
     /// <param name="l2Penalty">The L2 (ridge) penalty.</param>
     /// <param name="fitIntercept">Whether each learner has an intercept.</param>
+    /// <remarks>
+    /// Files of releases before these settings were saved are read with the defaults of those releases: a model with a
+    /// constant rate gets the InverseScaling schedule, and one without an L2 penalty gets 0.0001, because the file can't
+    /// tell a default from the same value given on purpose.
+    /// </remarks>
     public OnlineSGDClassifier(
         double learningRate = 0.01,
         LearningRateSchedule learningRateSchedule = LearningRateSchedule.Constant,
@@ -99,13 +104,12 @@ public partial class OnlineSGDClassifier<T> : OnlineLinearClassifierBase<T>
     {
         base.RegisterState(state);
 
-        // Files without the settings come from releases whose defaults were a decaying rate and a penalty of 0.0001. A model
-        // that was given other settings keeps them.
+        // Files without the settings come from releases whose defaults were a decaying rate and a penalty of 0.0001. Each
+        // setting that has today's default gets its earlier one, whatever the others are; other values stay.
         state.ResetWhenAbsent("OnlineSGDClassifier._l2Penalty", () =>
         {
-            if (Rate != (0.01, LearningRateSchedule.Constant) || _l1Penalty != 0.0 || _l2Penalty != 0.0) return;
-            Rate = (0.01, LearningRateSchedule.InverseScaling);
-            _l2Penalty = 0.0001;
+            if (Rate.Schedule == LearningRateSchedule.Constant) Rate = (Rate.InitialRate, LearningRateSchedule.InverseScaling);
+            if (_l2Penalty == 0.0) _l2Penalty = 0.0001;
         });
     }
 

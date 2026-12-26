@@ -144,9 +144,11 @@ def main():
         old = json.load(f)
     for name, case in data.items():
         assert old[name]["shapes"] == case["shapes"], name
-        for a, b in zip(old[name]["output"] + [old[name]["loss"], old[name]["loss_after_step"]],
-                        case["output"] + [case["loss"], case["loss_after_step"]]):
+        assert len(old[name]["output"]) == len(case["output"]), name
+        for a, b in zip(old[name]["output"], case["output"]):
             assert abs(a - b) < 1e-9, (name, a, b)
+        for field in ("loss", "loss_after_step"):
+            assert abs(old[name][field] - case[field]) < 1e-9, (name, field, old[name][field], case[field])
     print("verified")
 
 

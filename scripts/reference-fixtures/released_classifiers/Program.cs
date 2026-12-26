@@ -1,5 +1,6 @@
 // Saves classifiers and a survival forest with a released AiDotNet package, as that release writes them, with their
 // answers before saving and after training the same model again on other rows. OlderClassifierFilesTests reads the result.
+// In this folder: dotnet run -c Release -p:ReleasedVersion=<version> -- <output.json>
 using System.IO.Compression;
 using System.Text.Json;
 using AiDotNet.Classification.Boosting;

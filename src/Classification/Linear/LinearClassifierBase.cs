@@ -86,7 +86,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     /// <param name="regularization">Optional regularization strategy.</param>
     protected LinearClassifierBase(LinearClassifierOptions<T>? options = null,
         IRegularization<T, Matrix<T>, Vector<T>>? regularization = null)
-        : base(options ?? new LinearClassifierOptions<T>(), regularization, new HingeLoss<T>())
+        : base((options ?? new LinearClassifierOptions<T>()).Own(), regularization, new HingeLoss<T>())
     {
         Intercept = NumOps.Zero;
     }

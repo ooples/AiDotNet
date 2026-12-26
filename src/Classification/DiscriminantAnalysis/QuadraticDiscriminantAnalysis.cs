@@ -243,21 +243,19 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         int[] members = Enumerable.Range(0, classes.Length).Where(r => classes[r] == classIndex).ToArray();
         rows = members.Length;
         var values = new double[checked(rows * NumFeatures)];
-        var largest = new double[NumFeatures];
         for (int c = 0; c < NumFeatures; c++)
         {
             double mean = 0.0;
             for (int i = 0; i < rows; i++)
             {
                 double value = values[i * NumFeatures + c] = all[members[i] * NumFeatures + c];
-                largest[c] = Math.Max(largest[c], Math.Abs(value));
                 mean += (value - mean) / (i + 1);
             }
 
             for (int i = 0; i < rows; i++) values[i * NumFeatures + c] -= mean;
         }
 
-        return new WithinClassCovariance(values, largest, NumFeatures);
+        return new WithinClassCovariance(values, NumFeatures);
     }
 
     /// <summary>
@@ -282,9 +280,9 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         var mean = Tensor<T>.FromMatrix(_classMeans.GetSubMatrix(classIndex, 0, 1, NumFeatures));
         var centered = engine.TensorMultiply(engine.TensorSubtract(Tensor<T>.FromMatrix(x), mean), inClass);
 
-        // Sum of outer products divided by (n - 1) for unbiased estimate; the deviations are scaled by
-        // 1 / sqrt(n - 1) before the products, so the sums only overflow Half when the covariance does
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, count - 1))));
+        // Sum of outer products divided by n, as scikit-learn's QuadraticDiscriminantAnalysis does since 1.9; the deviations
+        // are scaled by 1 / sqrt(n) before the products, so the sums only overflow Half when the covariance does
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, count))));
         return engine.TensorMatMul(engine.TensorTranspose(scaled), scaled).ToMatrix();
     }
 

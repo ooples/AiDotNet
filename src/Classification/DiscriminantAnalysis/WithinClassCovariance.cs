@@ -19,10 +19,11 @@ internal sealed class WithinClassCovariance
     private readonly double[] _values;
     private readonly double[] _vectors;
 
-    /// <param name="deviations">The rows minus their class means, one row of <paramref name="columns"/> values after another.</param>
-    /// <param name="largest">The largest magnitude in each column before the means were subtracted, which sets the size of rounding.</param>
+    /// <param name="deviations">The rows minus their class means, one row of <paramref name="columns"/> values after another.
+    /// The means must be running means (mean += (value - mean) / count): the running mean of equal values is that value
+    /// without rounding, so a column that is constant within every class has deviations of exactly zero.</param>
     /// <param name="columns">The number of columns.</param>
-    internal WithinClassCovariance(double[] deviations, double[] largest, int columns)
+    internal WithinClassCovariance(double[] deviations, int columns)
     {
         int rows = columns == 0 ? 0 : deviations.Length / columns;
         Columns = columns;
@@ -31,10 +32,7 @@ internal sealed class WithinClassCovariance
         {
             double squares = 0.0;
             for (int r = 0; r < rows; r++) squares += deviations[r * columns + c] * deviations[r * columns + c];
-            double spread = Math.Sqrt(squares / Math.Max(1, rows));
-
-            // A constant column leaves only the rounding of its mean, which must not be scaled up to a spread of one.
-            _spread[c] = spread > 1e-14 * largest[c] ? spread : 0.0;
+            _spread[c] = Math.Sqrt(squares / Math.Max(1, rows));
         }
 
         var scaled = new double[checked(columns * columns)];

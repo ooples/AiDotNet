@@ -1246,6 +1246,16 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultResNetLayers(NeuralNetworkArchitecture<T> architecture, int blockCount = 3, int blockSize = 2)
+        => CreateDefaultResNetLayers(architecture, blockCount, blockSize, loss: null);
+
+    /// <summary>Creates the default ResNet layers with the output layer that a loss function reads.</summary>
+    /// <param name="architecture">The neural network architecture configuration.</param>
+    /// <param name="blockCount">Number of residual blocks.</param>
+    /// <param name="blockSize">Number of layers in each block.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default. A loss that takes raw scores gets
+    /// an output layer without softmax or sigmoid.</param>
+    /// <returns>A collection of layers forming a ResNet.</returns>
+    internal static IEnumerable<ILayer<T>> CreateDefaultResNetLayers(NeuralNetworkArchitecture<T> architecture, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         ValidateLayerParameters(blockCount, blockSize, architecture.OutputSize);
 
@@ -1255,7 +1265,7 @@ public static partial class LayerHelper<T>
         if (inputShape.Length == 1)
         {
             // 1D input: Use Dense layers with residual connections (MLP-style ResNet)
-            foreach (var layer in CreateDefaultResNet1DLayers(architecture, inputShape[0], blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet1DLayers(architecture, inputShape[0], blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1263,7 +1273,7 @@ public static partial class LayerHelper<T>
         else if (inputShape.Length == 2)
         {
             // 2D input: Treat as single-channel image [1, height, width]
-            foreach (var layer in CreateDefaultResNet2DLayers(architecture, inputShape, blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet2DLayers(architecture, inputShape, blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1271,7 +1281,7 @@ public static partial class LayerHelper<T>
         else
         {
             // 3D input: Standard CNN-based ResNet
-            foreach (var layer in CreateDefaultResNet3DLayers(architecture, inputShape, blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet3DLayers(architecture, inputShape, blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1281,7 +1291,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates ResNet layers for 1D (flat vector) input using Dense layers with residual connections.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet1DLayers(NeuralNetworkArchitecture<T> architecture, int inputSize, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet1DLayers(NeuralNetworkArchitecture<T> architecture, int inputSize, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         int hiddenSize = Math.Max(64, inputSize);
         int currentSize = inputSize;
@@ -1319,23 +1329,23 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Final output layer — use softmax for classification, identity for regression
-        IActivationFunction<T> finalActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
+        // Final output layer: the activation the loss reads
+        IActivationFunction<T> usual = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
             ? new SoftmaxActivation<T>()
             : new IdentityActivation<T>();
-        yield return new DenseLayer<T>(architecture.OutputSize, finalActivation);
+        yield return new DenseLayer<T>(architecture.OutputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
     /// Creates ResNet layers for 2D input by treating it as a single-channel image.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet2DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet2DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         // For 2D input [height, width], treat as single-channel image [1, height, width]
         int inputHeight = inputShape[0];
         int inputWidth = inputShape[1];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize, loss))
         {
             yield return layer;
         }
@@ -1344,12 +1354,12 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates ResNet layers for 3D input (standard CNN-based ResNet).
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet3DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet3DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         int inputHeight = inputShape[1];
         int inputWidth = inputShape[2];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize, loss))
         {
             yield return layer;
         }
@@ -1366,7 +1376,7 @@ public static partial class LayerHelper<T>
     /// channels and a 3x3 max pooling of stride 2 (Table 1), and for CIFAR's 32x32 pictures a single 3x3 convolution with 16
     /// channels (Sec. 4.2). The paper has nothing between those sizes; pictures with a side under 64 take the second.
     /// </remarks>
-    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputHeight, int inputWidth, int stageCount, int blocksPerStage)
+    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputHeight, int inputWidth, int stageCount, int blocksPerStage, ILossFunction<T>? loss)
     {
         const int smallPicture = 64;
         const int widestStage = 512;
@@ -1397,14 +1407,14 @@ public static partial class LayerHelper<T>
         );
         yield return new FlattenLayer<T>();
 
-        // The output has the form the task's default loss reads.
-        IActivationFunction<T> output = NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType) switch
+        // The output has the form the loss reads.
+        IActivationFunction<T> usual = NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType) switch
         {
             CategoricalCrossEntropyLoss<T> => new SoftmaxActivation<T>(),
             BinaryCrossEntropyLoss<T> or DiceLoss<T> => new SigmoidActivation<T>(),
             _ => new IdentityActivation<T>(),
         };
-        yield return new DenseLayer<T>(architecture.OutputSize, output);
+        yield return new DenseLayer<T>(architecture.OutputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
@@ -3842,6 +3852,21 @@ public static partial class LayerHelper<T>
         IReadOnlyList<int> hiddenLayerSizes)
         => CreateDefaultFeedForwardLayers(architecture, hiddenLayerSizes, loss: null);
 
+    /// <summary>
+    /// Creates default layers for a feed-forward neural network with the output layer that a loss function reads.
+    /// </summary>
+    /// <param name="architecture">The neural network architecture configuration that defines input and output shapes.</param>
+    /// <param name="hiddenLayerSizes">The width of each hidden layer, input side first. Each must be positive.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
+    /// <returns>A collection of layers forming a feed-forward neural network.</returns>
+    /// <remarks>
+    /// <para>
+    /// A loss over probabilities gets a softmax or sigmoid output. A loss that applies them itself, such as
+    /// <see cref="CrossEntropyWithLogitsLoss{T}"/>, gets raw scores, and the network then predicts raw scores.
+    /// </para>
+    /// <para><b>For Beginners:</b> A classifier can end in probabilities that add up to one, or in plain scores where the
+    /// largest wins. Training only works when the loss function expects the kind the last layer produces.</para>
+    /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultFeedForwardLayers(
         NeuralNetworkArchitecture<T> architecture,
         IReadOnlyList<int> hiddenLayerSizes,
@@ -4597,6 +4622,24 @@ public static partial class LayerHelper<T>
         int baseFilters = 48)
         => CreateDefaultVoxelCNNLayers(architecture, voxelResolution, numConvBlocks, baseFilters, loss: null);
 
+    /// <summary>
+    /// Creates default VoxelCNN layers with the output layer that a loss function reads.
+    /// </summary>
+    /// <param name="architecture">The neural network architecture configuration.</param>
+    /// <param name="voxelResolution">The number of voxels along each side of the grid.</param>
+    /// <param name="numConvBlocks">The number of 3D convolutions.</param>
+    /// <param name="baseFilters">The number of filters of the first convolution.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
+    /// <returns>A collection of layers forming a VoxelCNN.</returns>
+    /// <remarks>
+    /// <para>
+    /// A loss over probabilities gets a softmax or sigmoid output. A loss that applies them itself, such as
+    /// <see cref="CrossEntropyWithLogitsLoss{T}"/>, gets raw scores, and the network then predicts raw scores.
+    /// </para>
+    /// <para><b>For Beginners:</b> The last layer can give probabilities or plain scores. This picks the kind that the
+    /// loss function expects, because training doesn't work with the other one.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when the architecture has invalid input or output dimensions.</exception>
     internal static IEnumerable<ILayer<T>> CreateDefaultVoxelCNNLayers(
         NeuralNetworkArchitecture<T> architecture,
         int voxelResolution,
