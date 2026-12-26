@@ -1,10 +1,14 @@
 using System.Collections.Generic;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Training;
+using AiDotNet.Video.Inpainting;
 
 namespace AiDotNet.Video;
 
@@ -238,11 +242,14 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     }
 
     /// <summary>The frames <c>[N, C, H, W]</c> with their hole masks <c>[N, 1, H, W]</c> as one more channel.</summary>
+    /// <param name="frames">The frames.</param>
+    /// <param name="masks">The masks, 1 in the hole.</param>
+    /// <param name="blankHoles">Whether the frames are zero in the hole, as the releases that show the network no hidden pixel do.</param>
     /// <remarks>
     /// The encoder takes its input depth from the first call, so a mask with more channels would shape the weights for an
     /// input that no later call has.
     /// </remarks>
-    private protected Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks)
+    private protected Tensor<T> ConcatFramesAndMasks(Tensor<T> frames, Tensor<T> masks, bool blankHoles = false)
     {
         if (frames.Rank != 4)
             throw new ArgumentException($"Frames must be rank 4 [N, C, H, W], got rank {frames.Rank}.", nameof(frames));
@@ -255,7 +262,7 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
                 $"Masks must match the frames in count, height and width. Frames: [{string.Join(",", frames.Shape.ToArray())}], "
                 + $"Masks: [{string.Join(",", masks.Shape.ToArray())}].", nameof(masks));
         // Through the engine: a host copy is a constant to compiled training, which then repeats the first clip and mask.
-        return Engine.TensorConcatenate(new[] { frames, masks }, 1);
+        return Engine.TensorConcatenate(new[] { blankHoles ? BlankHoles(frames, masks) : frames, masks }, 1);
     }
 
     // Resolve the same seed as the network's layers, including options and builder seeds.
@@ -372,10 +379,84 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected Tensor<T> NormalizeInpaintFrames(Tensor<T> frames)
     {
         _frameNormalizationScale = InferFrameScale(frames);
-        return _frameNormalizationScale == 1.0
+        return ToNetworkScale(frames);
+    }
+
+    /// <summary>
+    /// Chooses one scale for a whole list of frames, so a dark frame of a [0, 255] clip is not taken for a [0, 1] one.
+    /// </summary>
+    private protected void ChooseFrameScale(IReadOnlyList<Tensor<T>> frames)
+        => _frameNormalizationScale = frames.Any(frame => InferFrameScale(frame) != 1.0) ? 255.0 : 1.0;
+
+    /// <summary>
+    /// <see cref="NormalizeInpaintFrames"/> for frames <c>[N, C, H, W]</c> with holes: only the visible pixels choose the
+    /// scale, so what a hole hides cannot change what the network sees around it.
+    /// </summary>
+    private protected Tensor<T> NormalizeVisibleFrames(Tensor<T> frames, Tensor<T> masks)
+    {
+        // Masks of another shape are refused where they are joined to the frames.
+        bool fits = frames.Rank == 4 && masks.Rank == 4 && masks.Shape[0] == frames.Shape[0] && masks.Shape[1] == 1
+            && masks.Shape[2] == frames.Shape[2] && masks.Shape[3] == frames.Shape[3];
+        ChooseFrameScale([fits ? BlankHoles(frames, masks) : frames]);
+        return ToNetworkScale(frames);
+    }
+
+    /// <summary>
+    /// Whether the network reads and writes frames in [-1, 1], with a zero (mid-gray) hole, instead of [0, 1].
+    /// </summary>
+    private protected virtual bool UsesSignedFrames => false;
+
+    /// <summary>Whether the loss compares output and target on the network's scale instead of in pixels.</summary>
+    private protected virtual bool TrainsOnNetworkScale => false;
+
+    /// <summary>
+    /// Chooses one pixel scale for the whole pair, so a dark target of [0, 255] frames is not taken for a [0, 1] one, nor
+    /// dark frames with a bright target. The input is returned in [0, 1], which the forward pass leaves as it is.
+    /// </summary>
+    private protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
+    {
+        if (!TrainsOnNetworkScale) return base.PrepareTrainingFrames(input, target);
+        ChooseFrameScale([input, target]);
+        return (ToUnitScale(input), PrepareTrainingTarget(target));
+    }
+
+    /// <summary>
+    /// Puts frames on the network's scale, by the pixel scale chosen last; <see cref="DenormalizeInpaintFrames"/> is
+    /// the inverse. Blank a hole after this call: zero is black before it and mid-gray after it.
+    /// </summary>
+    private protected Tensor<T> ToNetworkScale(Tensor<T> frames)
+    {
+        var unit = ToUnitScale(frames);
+        return UsesSignedFrames
+            ? Engine.TensorAddScalar(Engine.TensorMultiplyScalar(unit, NumOps.FromDouble(2.0)), NumOps.FromDouble(-1.0))
+            : unit;
+    }
+
+    /// <summary>Frames <c>[N, C, H, W]</c> with zeros where the mask <c>[N, 1, H, W]</c> is 1.</summary>
+    private protected Tensor<T> BlankHoles(Tensor<T> frames, Tensor<T> masks)
+    {
+        var holes = Engine.TensorBroadcastTo(masks, frames.Shape.ToArray());
+        return Engine.TensorMultiply(frames, Engine.TensorSubtract(Engine.TensorOnesLike(holes), holes)).Contiguous();
+    }
+
+    /// <summary>
+    /// Cuts the network's output to the size of its frames. The halvings of the encoder round up, so the decoder returns
+    /// more rows or columns than a frame whose side they do not divide; the extra ones lie past its bottom and right edge.
+    /// </summary>
+    private protected Tensor<T> CropToFrames(Tensor<T> output, Tensor<T> frames)
+    {
+        if (output.Rank != 4 || frames.Rank != 4) return output;
+        for (int axis = 2; axis < 4; axis++)
+            if (output.Shape[axis] > frames.Shape[axis])
+                output = Engine.TensorNarrow(output, axis, 0, frames.Shape[axis]);
+        return output;
+    }
+
+    /// <summary>Puts frames in [0, 1], by the pixel scale chosen last.</summary>
+    private protected Tensor<T> ToUnitScale(Tensor<T> frames)
+        => _frameNormalizationScale == 1.0
             ? frames
             : Engine.TensorDivideScalar(frames, NumOps.FromDouble(_frameNormalizationScale));
-    }
 
     /// <summary>
     /// Inverse of <see cref="NormalizeInpaintFrames"/>: rescales the model output by the scale the
@@ -384,6 +465,8 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     protected Tensor<T> DenormalizeInpaintFrames(Tensor<T> frames)
     {
         double scale = _frameNormalizationScale;
+        if (UsesSignedFrames)
+            frames = Engine.TensorMultiplyScalar(Engine.TensorAddScalar(frames, NumOps.One), NumOps.FromDouble(0.5));
         var restored = scale == 1.0
             ? frames
             : Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(scale));
@@ -438,6 +521,11 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         try
         {
             _ = PredictCore(new Tensor<T>([1, c, 32, 32]));
+
+            // 32x32 is the probe's size, not the caller's. Without this the upsampling layers keep declaring it, and
+            // the first training step at any other frame size is refused.
+            foreach (var layer in Layers)
+                if (layer is LayerBase<T> resolved) resolved.RelaxPropagatedSpatialAxes();
         }
         catch (Exception)
         {
@@ -454,4 +542,90 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         var mask = CreateDefaultInpaintingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         return Inpaint(input, mask);
     }
+
+    #region Released training step
+
+    // Generator first: ResolveTrainingOptimizer takes the first of a network's optimizers as the one that trains it.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _releaseOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private InpaintingAdversary<T>? _adversary;
+
+    /// <summary>
+    /// The release's GAN step for a model that trains with one, or null to train the prediction against the target.
+    /// </summary>
+    private protected virtual InpaintingAdversary<T>? CreateAdversary() => null;
+
+    /// <summary>The discriminator and losses of <see cref="CreateAdversary"/>.</summary>
+    internal InpaintingAdversary<T>? Adversary => _adversary ??= CreateTrainingNetwork("Discriminator", CreateAdversary);
+
+    /// <summary>The network on frames [N, C, H, W] in pixels or 0 to 1 with the holes of a mask [N, 1, H, W], on its own scale.</summary>
+    private protected virtual Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
+        => throw new NotSupportedException($"{GetType().Name} trains with a discriminator but does not say how it reconstructs.");
+
+    /// <summary>A further loss term from frames in 0 to 1, complete frames on the network's scale and mask, or null for none.</summary>
+    private protected virtual Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss() => null;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // The discriminator only exists for training, so it is not among the parameters.
+        DeclareTrainingNetwork(state, "VideoInpainting.Discriminator", () => _adversary?.State,
+            saved =>
+            {
+                if (Adversary is { } adversary) adversary.State = saved;
+            },
+            () =>
+            {
+                _adversary = null;
+                _discriminatorOptimizer = null;
+                // The masks start over too, from the seed of the file.
+                _trainingMaskRng = null;
+            });
+    }
+
+    /// <inheritdoc/>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
+        => TrainingOptimizer is null && Adversary is { } adversary
+            ? _releaseOptimizer ??= adversary.ReleaseAdam(this)
+            : base.GetOrCreateBaseOptimizer();
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+    {
+        if (Adversary is not { } adversary) return null;
+        // The step gets the caller's pair, before PrepareTrainingPair.
+        var (frames, complete) = PrepareReleasePair(input, target);
+        var mask = CreateTrainingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        // The generator's first: a network adopts the first optimizer built for it as its own.
+        var generatorOptimizer = TrainingOptimizer ?? GetOrCreateBaseOptimizer();
+        _discriminatorOptimizer ??= adversary.ReleaseAdam(this);
+        return adversary.Objectives(frames, complete, mask, ReconstructMasked,
+            () => TapeTrainingStep<T>.CollectParameters(Layers), generatorOptimizer, _discriminatorOptimizer,
+            ExtraTrainingLoss(), loss => LastLoss = loss);
+    }
+
+    private (Tensor<T> Frames, Tensor<T> Complete) PrepareReleasePair(Tensor<T> input, Tensor<T> target)
+    {
+        var (frames, complete) = PrepareTrainingFrames(AsFrameBatch(input), AsFrameBatch(target));
+        return (frames, complete ?? throw new InvalidOperationException($"{GetType().Name} trains without complete frames."));
+    }
+
+    private Tensor<T> AsFrameBatch(Tensor<T> frames)
+        => frames.Rank == 3 ? Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] }) : frames;
+
+    /// <summary>
+    /// The reconstruction terms of the release's loss under the fixed centre hole, so that two calls can be compared.
+    /// </summary>
+    private protected T EvaluateReconstruction(Tensor<T> input, Tensor<T> target)
+    {
+        using var noGrad = new NoGradScope<T>();
+        if (Adversary is null) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
+        var (frames, complete) = PrepareReleasePair(input, target);
+        var mask = CreateDefaultInpaintingMask(frames.Shape[0], frames.Shape[2], frames.Shape[3]);
+        return InpaintingAdversary<T>.ReconstructionLoss(
+            ReconstructMasked(frames, mask), complete, mask)[0];
+    }
+
+    #endregion
 }
