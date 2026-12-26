@@ -567,7 +567,7 @@ public class ForecasterTimeSeriesViewTests
         foreach (var set in new Action<TimeSeriesRegressionOptions<double>>[]
         {
             o => o.Trend = AutoRegressiveTrend.None,
-            o => { o.Trend = AutoRegressiveTrend.ConstantAndLinear; o.SeasonalPeriod = 8; },
+            o => { o.Trend = AutoRegressiveTrend.ConstantAndLinear; o.SeasonalPeriod = 5; },
             o => o.MaxPredictionAbsValue = 0.01,
         })
         {
