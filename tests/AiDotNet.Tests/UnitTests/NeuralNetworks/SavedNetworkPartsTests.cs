@@ -45,6 +45,52 @@ public class SavedNetworkPartsTests
         Assert.Equal(network.DefaultLossFunction.CalculateLoss(Predicted, Actual), rebuilt.DefaultLossFunction.CalculateLoss(Predicted, Actual), 12);
     }
 
+    /// <summary>Training with class numbers as targets leaves the rank and the class count in the loss. They are not settings.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    public void ALossThatHasSeenClassNumbers_ComesBack(int? classAxis)
+    {
+        var loss = classAxis is { } axis ? new CrossEntropyWithLogitsLoss<double>(axis) : new CrossEntropyWithLogitsLoss<double>();
+        using var network = new FeedForwardNeuralNetwork<double>(Architecture(), lossFunction: loss);
+        var logits = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.1, 0.7, -0.4, 1.2, 0.3, 0.5 }));
+        var labels = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { 1.0, 0.0 }));
+        double before = loss.ComputeTapeLoss(logits, labels)[0];
+
+        using var rebuilt = Rebuild(network);
+        var restored = Assert.IsType<CrossEntropyWithLogitsLoss<double>>(rebuilt.DefaultLossFunction);
+        Assert.Equal(classAxis, restored.ClassAxis);
+        Assert.Equal(before, restored.ComputeTapeLoss(logits, labels)[0], 12);
+    }
+
+    [Fact]
+    public void ASparseLossThatHasSeenClassNumbers_ComesBack()
+    {
+        var loss = new SparseCategoricalCrossEntropyLoss<double>();
+        using var network = new FeedForwardNeuralNetwork<double>(Architecture(), lossFunction: loss);
+        var scores = new Tensor<double>(new[] { 2, 3 }, new Vector<double>(new[] { 0.2, 0.5, 0.3, 0.6, 0.1, 0.3 }));
+        var labels = new Tensor<double>(new[] { 2 }, new Vector<double>(new[] { 1.0, 0.0 }));
+        double before = loss.ComputeTapeLoss(scores, labels)[0];
+
+        using var rebuilt = Rebuild(network);
+        var restored = Assert.IsType<SparseCategoricalCrossEntropyLoss<double>>(rebuilt.DefaultLossFunction);
+        Assert.Equal(before, restored.ComputeTapeLoss(scores, labels)[0], 12);
+    }
+
+    [Fact]
+    public void ASpectrogramLossThatHasBeenUsed_KeepsItsFrameSizes()
+    {
+        var loss = new MultiResolutionStftLoss<double>(new[] { 16, 32 });
+        using var network = new FeedForwardNeuralNetwork<double>(Architecture(), lossFunction: loss);
+        var played = new Tensor<double>(new[] { 1, 96 }, new Vector<double>(Enumerable.Range(0, 96).Select(i => Math.Sin(0.3 * i)).ToArray()));
+        var wanted = new Tensor<double>(new[] { 1, 96 }, new Vector<double>(Enumerable.Range(0, 96).Select(i => Math.Cos(0.2 * i)).ToArray()));
+        double before = loss.ComputeTapeLoss(played, wanted)[0];
+
+        using var rebuilt = Rebuild(network);
+        var restored = Assert.IsType<MultiResolutionStftLoss<double>>(rebuilt.DefaultLossFunction);
+        Assert.Equal(before, restored.ComputeTapeLoss(played, wanted)[0], 12);
+    }
+
     [Fact]
     public void ALossAFileCannotHold_IsNamed()
     {
