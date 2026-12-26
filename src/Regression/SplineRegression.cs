@@ -376,6 +376,7 @@ public partial class SplineRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        RegressionTrainingRows.ValidateQuery(input, _coefficients.Length > 0, _knots.Count);
         var basisFunctions = GenerateBasisFunctions(input);
         return basisFunctions.Multiply(_coefficients);
     }

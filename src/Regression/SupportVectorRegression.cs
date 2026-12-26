@@ -281,6 +281,8 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
             return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(used, _olsCoefficients), _olsIntercept);
         }
 
+        EnsureCanPredict(input);
+
         // Note: SVR doesn't transform input data - predictions use kernel similarity
         return KernelPredict(input);
     }

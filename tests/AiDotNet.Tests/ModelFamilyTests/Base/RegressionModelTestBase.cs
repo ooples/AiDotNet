@@ -1130,6 +1130,59 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.False(string.IsNullOrWhiteSpace(error!.Message));
     }
 
+    /// <summary>Whether the model has a place for missing features, in training and in prediction.</summary>
+    protected virtual bool AcceptsMissingFeatures => false;
+
+    [Theory(Timeout = 120000)]
+    [InlineData("before training")]
+    [InlineData("a column too many")]
+    [InlineData("a column too few")]
+    public async Task RowsTheModelCannotAnswer_AreRefusedWithAReason(string fault)
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        int columns = fault == "a column too many" ? Features + 1 : fault == "a column too few" ? Features - 1 : Features;
+        if (columns == 0) return;
+        var (query, _) = ModelTestHelpers.GenerateLinearData(TestSamples, columns, rng);
+
+        using var model = CreateModel();
+        if (fault != "before training") model.Train(ToT(trainX), ToTarget(trainY));
+        var error = Record.Exception(() => model.Predict(ToT(query)));
+        Assert.True(error is ArgumentException and not ArgumentOutOfRangeException or InvalidOperationException,
+            $"{model.GetType().Name}, {fault}: {(error is null ? "answered" : error.GetType().Name + ": " + error.Message)}");
+        Assert.False(string.IsNullOrWhiteSpace(error!.Message));
+    }
+
+    /// <summary>
+    /// A model with a place for missing features learns from them and answers with a number. Any other model refuses to
+    /// train on them, and never gives such a row an ordinary number as its answer.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task MissingFeatures_AreLearnedOrRefused()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        var (query, _) = ModelTestHelpers.GenerateLinearData(TestSamples, Features, rng);
+        var gaps = ToT(trainX);
+        for (int row = 0; row < gaps.Rows; row += 7) gaps[row, 0] = NumOps.FromDouble(double.NaN);
+        var asked = ToT(query);
+        asked[0, 0] = NumOps.FromDouble(double.NaN);
+
+        using var model = CreateModel();
+        if (AcceptsMissingFeatures)
+        {
+            model.Train(gaps, ToTarget(trainY));
+            Assert.All(ToD(model.Predict(asked)).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            return;
+        }
+
+        var error = Record.Exception(() => model.Train(gaps, ToTarget(trainY)));
+        Assert.True(error is ArgumentException and not ArgumentOutOfRangeException or InvalidOperationException,
+            $"{model.GetType().Name}: {(error is null ? "trained without an error" : error.GetType().Name + ": " + error.Message)}");
+    }
+
     // =====================================================
     // CONTRACT: Metadata Should Exist After Training
     // =====================================================

@@ -91,6 +91,13 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
 
     /// <summary>Reused initializer, so re-initializing layers continues the same sequence.</summary>
     private Random? _initializationRandom;
+
+    /// <summary>
+    /// Whether the weights come from a fit or a file. Training then starts a new network, as scikit-learn's MLPRegressor
+    /// does with warm_start=False.
+    /// </summary>
+    [AiDotNet.Attributes.Scratch]
+    private bool _hasFittedWeights;
     private Vector<T>? _olsCoefficients;
 
 
@@ -250,6 +257,8 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> X, Vector<T> y)
     {
+        RegressionTrainingRows.Validate(X, y);
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally, making the entire neural-network training path
         // below unreachable. A caller asking for a neural network received a linear least-squares
@@ -260,14 +269,20 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         // coefficients rather than silently changing behaviour on load.
         _useOLS = false;
 
-        // Auto-adjust first layer to match input dimensions if needed
-        if (_options.LayerSizes.Count > 0 && _options.LayerSizes[0] != X.Columns)
+        // A new fit starts from the seed's own weights, batch order and moments, whatever was trained before it.
+        bool resize = _options.LayerSizes.Count > 0 && _options.LayerSizes[0] != X.Columns;
+        if (resize) _options.LayerSizes[0] = X.Columns;
+        if (resize || _hasFittedWeights)
         {
-            _options.LayerSizes[0] = X.Columns;
             _weights.Clear();
             _biases.Clear();
+            _initializationRandom = null;
             InitializeNetwork();
         }
+
+        if (_hasFittedWeights) _optimizer.Reset();
+        _shuffleRandom = null;
+        _hasFittedWeights = true;
 
         // Standardize the targets so they sit in the range a freshly initialized network can reach.
         T sum = y.Length > 0 ? Engine.Sum(y) : NumOps.Zero;
@@ -919,6 +934,7 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
                 Engine.MatrixVectorMultiply(X.GetSubMatrix(0, 0, X.Rows, used), _olsCoefficients.GetSubVector(0, used)));
         }
 
+        RegressionTrainingRows.ValidateQuery(X, fitted: true, _weights.Count > 0 ? _weights[0].Columns : 0);
         if (X.Rows == 0)
         {
             return new Vector<T>(0);
@@ -1173,6 +1189,8 @@ public partial class NeuralNetworkRegression<T> : NonLinearRegressionBase<T>
         int baseDataLength = reader.ReadInt32();
         byte[] baseData = reader.ReadBytes(baseDataLength);
         base.Deserialize(baseData);
+
+        _hasFittedWeights = true;
 
         // Deserialize NeuralNetworkRegression specific data
         int layerCount = reader.ReadInt32();
