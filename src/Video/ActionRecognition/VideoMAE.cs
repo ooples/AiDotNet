@@ -472,8 +472,7 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         // single unbatched clip [T, C, H, W] to rank 5 before encoding; the
         // training forward must do the same or PatchEmbed reads a missing axis
         // (IndexOutOfRange) on the rank-4 input the harness feeds. The batch
-        // dim is prepended on the raw leaf input, so no gradient flows back
-        // through the copy and the tape is unaffected. The output is left
+        // dim is prepended with an engine reshape. The output is left
         // batched ([1, NumClasses]); TrainWithTape reshapes the target to a
         // matching leading-1 batch, so no tape-severing RemoveBatchDimension
         // is needed on the logits.
@@ -1145,17 +1144,10 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         return Engine.Softmax(input);
     }
 
+    // A reshape through the engine: a copy made outside it is a constant to compiled training, which then trains every
+    // later step on the first clip.
     private Tensor<T> AddBatchDimension5D(Tensor<T> tensor)
-    {
-        int t = tensor.Shape[0];
-        int c = tensor.Shape[1];
-        int h = tensor.Shape[2];
-        int w = tensor.Shape[3];
-
-        var result = new Tensor<T>([1, t, c, h, w]);
-        tensor.Data.Span.CopyTo(result.Data.Span);
-        return result;
-    }
+        => Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2], tensor.Shape[3]]);
 
     private Tensor<T> RemoveBatchDimension(Tensor<T> tensor)
     {
@@ -1165,9 +1157,7 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
             newShape[i] = tensor.Shape[i + 1];
         }
 
-        var result = new Tensor<T>(newShape);
-        tensor.Data.Span.CopyTo(result.Data.Span);
-        return result;
+        return Engine.Reshape(tensor, newShape);
     }
 
     #endregion

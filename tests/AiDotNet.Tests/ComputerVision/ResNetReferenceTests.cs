@@ -74,9 +74,14 @@ public class ResNetReferenceTests
         var k = Fixture().GetProperty("cases")[index];
         const int classes = 5;
         var variant = k.GetProperty("bottleneck").GetBoolean() ? ResNetVariant.ResNet50 : ResNetVariant.ResNet18;
-        var configuration = new ResNetConfiguration(variant, classes, inputHeight: 40, inputWidth: 36)
-            .WithShape(Ints(k.GetProperty("blocks")), Ints(k.GetProperty("widths")));
-        var net = new ResNetNetwork<double>(Architecture(40, 36, classes), configuration);
+        var options = new AiDotNet.NeuralNetworks.Options.ResNetOptions
+        {
+            Variant = variant,
+            NumClasses = classes,
+            InputHeight = 40,
+            InputWidth = 36
+        }.WithShape(Ints(k.GetProperty("blocks")), Ints(k.GetProperty("widths")));
+        var net = new ResNetNetwork<double>(Architecture(40, 36, classes), options: options);
         var state = k.GetProperty("state");
         net.LoadTorchWeights((name, shape) =>
         {
@@ -149,7 +154,7 @@ public class ResNetReferenceTests
             new NeuralNetworkArchitecture<float>(inputType: InputType.ThreeDimensional,
                 taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3,
                 outputSize: 1000),
-            new ResNetConfiguration(variant, 1000, inputHeight: 32, inputWidth: 32));
+            options: new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = variant, NumClasses = 1000, InputHeight = 32, InputWidth = 32 });
         // torchvision counts trainable tensors; this library's BatchNorm also counts its two running-statistic buffers.
         static long Trainable(IEnumerable<LayerBase<float>> layers) => layers.Sum(l => (long)l.GetTrainableParameters().Sum(t => t.Length));
         static long Buffers(IEnumerable<LayerBase<float>> layers) => layers.OfType<BatchNormalizationLayer<float>>().Sum(n => 2L * n.GetGamma().Length);
@@ -167,7 +172,8 @@ public class ResNetReferenceTests
     {
         await Task.Yield();
         var random = new Random(7);
-        var classifier = new ResNetNetwork<double>(Architecture(64, 64, 10), new ResNetConfiguration(ResNetVariant.ResNet18, 10, 64, 64));
+        var classifier = new ResNetNetwork<double>(Architecture(64, 64, 10),
+            options: new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 64, InputWidth = 64 });
         var backbone = new ResNet<double>(new ResNetBackboneOptions { Variant = ResNetVariant.ResNet18 });
         // Give the classifier non-trivial BatchNorm statistics, then copy its trunk into the backbone by name.
         var named = new Dictionary<string, double[]>();
