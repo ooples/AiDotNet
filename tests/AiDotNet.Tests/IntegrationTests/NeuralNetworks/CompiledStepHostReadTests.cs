@@ -327,6 +327,9 @@ public class CompiledStepHostReadTests
     {
         await System.Threading.Tasks.Task.Yield();
         int[] batches = { 4, 4, 4, 3, 4, 4, 3, 4 };
+        // Values near one: on the growing ones of Batch the weights reach millions, where rounding alone passes 9 decimals.
+        static Tensor<double> Small(int step, int width, int rows)
+            => new(new[] { rows, width }, new Vector<double>(Batch(step % 2, width, rows).ToArray().Select(value => 0.1 * value).ToArray()));
         var original = TensorCodecOptions.Current;
         try
         {
@@ -344,7 +347,7 @@ public class CompiledStepHostReadTests
                 for (int step = 0; step < batches.Length; step++)
                 {
                     int before = reader.Forwards;
-                    network.Train(Batch(step, 6, batches[step]), Batch(step + 7, 2, batches[step]));
+                    network.Train(Small(step, 6, batches[step]), Small(step + 1, 2, batches[step]));
                     if (batches[step] == 3) forwardsOfTheLastShortBatch = reader.Forwards - before;
                     trained.Add(network.GetLastLoss());
                     trained.AddRange(network.GetParameters().ToArray());
