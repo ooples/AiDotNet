@@ -211,8 +211,8 @@ public partial class GOGGLEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         int epochCount = epochs ?? _options.Epochs;
         var rows = Tensor<T>.FromMatrix(FitEncoding(data, columns));
         int width = rows.Shape[1];
-        bool again = IsFitted;
-        // A second fit starts over. Before the first one, weights that fit the encoded table are trained on: the encoding
+        bool again = NextFitStartsOver;
+        // A second fit starts over, also after one that was cancelled. Before the first one, weights that fit the encoded table are trained on: the encoding
         // sets the width, so it need not be the one the networks were built for.
         if (again || _dataWidth != width)
             BuildFromConstructionSequence(() => BuildLayers(width));

@@ -237,6 +237,13 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null)
     {
         int epochCount = epochs ?? _options.Epochs;
+        // The authors drop a last batch that is not full.
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, data.Rows));
+        int criticSteps = Math.Max(1, _options.DiscriminatorSteps);
+        long criticBatches = (long)epochCount * (data.Rows / batchSize);
+        RequireRowMakerEpochs((int)Math.Min(int.MaxValue, criticBatches / criticSteps),
+            $"The fit has {criticBatches} batches, and the generators step once after {criticSteps}. Use more epochs, a smaller "
+            + $"{nameof(_options.BatchSize)} or a smaller {nameof(_options.DiscriminatorSteps)}.");
         // Li et al. 2019: the missing entries of the data are the mask, m = 1 - isnan(x), and the data networks
         // see only the observed part x ⊙ m. The mask was a fresh Bernoulli(1 - MissingRate) draw per row, unrelated
         // to the data, and the data's NaNs flowed into the transformer and the networks.
@@ -250,10 +257,12 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         _columns = columns.ToList();
         _transformer = transformer;
 
-        // A second fit starts over; weights given before the first one are trained on when they fit the encoded table.
-        if (IsFitted || _dataWidth != transformedData.Columns)
+        // A second fit starts over, also after one that was cancelled; weights given before the first one are trained on when
+        // they fit the encoded table.
+        bool again = NextFitStartsOver;
+        if (again || _dataWidth != transformedData.Columns)
             BuildFromConstructionSequence(() => BuildNetworks(transformedData.Columns));
-        if (IsFitted)
+        if (again)
         {
             if (!_dataGenOptimizerIsGiven) _dataGenOptimizer = CreateAdam();
             _maskGenOptimizer = CreateAdam();
@@ -263,9 +272,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         var rows = Tensor<T>.FromMatrix(transformedData);
         var masks = Tensor<T>.FromMatrix(observedMask);
-        // The authors drop a last batch that is not full.
-        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, data.Rows));
-        int criticSteps = Math.Max(1, _options.DiscriminatorSteps);
         int criticUpdates = 0;
         var order = Enumerable.Range(0, data.Rows).ToArray();
         SetTrainingMode(true);

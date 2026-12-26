@@ -185,6 +185,27 @@ public class GoggleReleaseTests
         Assert.Contains(Decoder(model).Graph.ToVector().ToArray(), entry => entry != 0.0);
     }
 
+    /// <summary>A cancelled fit leaves half-trained weights; the next one must not go on from them.</summary>
+    [Fact]
+    public void FitAfterACancelledOne_StartsOver()
+    {
+        var (data, columns) = Small(20);
+        var model = Create(2);
+        using var stop = new System.Threading.CancellationTokenSource();
+        using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 4), (_, _) =>
+            {
+                stop.Cancel();
+                return true;
+            }));
+        Assert.False(model.IsFitted);
+        var halfTrained = model.Layers[0];
+
+        model.Fit(data, columns, epochs: 2);
+        Assert.True(model.IsFitted);
+        Assert.NotSame(halfTrained, model.Layers[0]);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
