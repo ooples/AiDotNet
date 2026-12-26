@@ -129,6 +129,39 @@ public sealed class FinancialA2CRolloutContractTests
         Assert.False(firstUpdate.SequenceEqual(fixture.Agent.GetParameters().ToArray()));
     }
 
+    /// <summary>
+    /// The recording layer makes a compiled step refuse its trace. The refused step must leave nothing behind, and the plan is
+    /// not tried again: one more forward per network over the whole run, and the same weights after every update.
+    /// </summary>
+    [Fact]
+    public void A_refused_compiled_step_trains_like_an_uncompiled_one_and_is_tried_once()
+    {
+        (double[][] Weights, int Actor, int Critic) Run(bool compile)
+        {
+            using var fixture = new RolloutFixture(batchSize: 2, compile: compile);
+            var weights = new double[4][];
+            for (int update = 0; update < weights.Length; update++)
+            {
+                fixture.Store(2, start: 2 * update);
+                fixture.Agent.Train();
+                weights[update] = fixture.Agent.GetParameters().ToArray();
+            }
+
+            return (weights, fixture.Actor.TrainingInputs.Count, fixture.Critic.TrainingInputs.Count);
+        }
+
+        var eager = Run(compile: false);
+        var refused = Run(compile: true);
+        for (int update = 0; update < eager.Weights.Length; update++)
+        {
+            Assert.Equal(eager.Weights[update].Length, refused.Weights[update].Length);
+            for (int i = 0; i < eager.Weights[update].Length; i++) Assert.Equal(eager.Weights[update][i], refused.Weights[update][i], 12);
+        }
+
+        Assert.Equal(eager.Actor + 1, refused.Actor);
+        Assert.Equal(eager.Critic + 1, refused.Critic);
+    }
+
     [Fact]
     public void Stored_vectors_are_owned_snapshots()
     {
@@ -258,8 +291,11 @@ public sealed class FinancialA2CRolloutContractTests
         public FinancialA2CAgent<double> Agent { get; }
         public RecordingDenseLayer Actor { get; } = new(3);
         public RecordingDenseLayer Critic { get; } = new(1);
-        public RolloutFixture(int batchSize, int warmup = 0, int capacity = 100)
+        // The recording layer reads its input on the host. A compiled step refuses such a trace and runs the forward again.
+        private readonly AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions _outer = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current;
+        public RolloutFixture(int batchSize, int warmup = 0, int capacity = 100, bool compile = false)
         {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(new() { EnableCompilation = compile });
             var options = Options(A2C, 4, 3, seed: 14);
             options.BatchSize = batchSize;
             options.WarmupSteps = warmup;
@@ -285,6 +321,10 @@ public sealed class FinancialA2CRolloutContractTests
                 Agent.StoreExperience(state, SampleActionForIndex(Agent, state, i % 3), 1.0 + i, State(4, i + 1), true);
             }
         }
-        public void Dispose() => Agent.Dispose();
+        public void Dispose()
+        {
+            AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.SetCurrent(_outer);
+            Agent.Dispose();
+        }
     }
 }

@@ -67,35 +67,29 @@ public sealed partial class StreamingTrainingConfigurationTests
         {
             if (Recording)
             {
-                var output = ForwardRecorded(input);
-                if (IsBFloat16Product(input, GetWeights(), GetBiases(), output))
-                {
-                    ForwardCallsWithBFloat16Products++;
-                }
-
-                return output;
+                var output = base.ForwardTraced(input);
+                // Declared, so that a compiled plan runs the check on every step instead of being refused for reading the
+                // step's values. It is zero, and only a value the output needs is computed again.
+                var zero = AiDotNet.Training.CompiledStepHostValue<float>.ComputeStateful(
+                    "PrecisionProbe", this, 0, new[] { input, GetWeights(), GetBiases(), output }, output.Shape.ToArray(),
+                    static (probe, _, values, result) =>
+                    {
+                        probe.Record(values[0], values[1], values[2], values[3]);
+                        result.Fill(0f);
+                    });
+                return Engine.TensorAdd(output, zero);
             }
 
             return base.ForwardTraced(input);
         }
 
-        private Tensor<float> ForwardRecorded(Tensor<float> input)
+        private void Record(Tensor<float> input, Tensor<float> weights, Tensor<float> biases, Tensor<float> output)
         {
-            if (Recording)
-            {
-                ForwardCalls++;
-                if (GetTrainableParameters().All(IsHeldExactlyByHalf))
-                {
-                    ForwardCallsWithEveryWeightInHalfPrecision++;
-                }
-
-                if (GetTrainableParameters().All(IsHeldExactlyByBFloat16))
-                {
-                    ForwardCallsWithEveryWeightInBFloat16++;
-                }
-            }
-
-            return base.ForwardTraced(input);
+            ForwardCalls++;
+            var parameters = new[] { weights, biases };
+            if (parameters.All(IsHeldExactlyByHalf)) ForwardCallsWithEveryWeightInHalfPrecision++;
+            if (parameters.All(IsHeldExactlyByBFloat16)) ForwardCallsWithEveryWeightInBFloat16++;
+            if (IsBFloat16Product(input, weights, biases, output)) ForwardCallsWithBFloat16Products++;
         }
     }
 
@@ -561,9 +555,8 @@ public sealed partial class StreamingTrainingConfigurationTests
 
         // Every forward pass ran in the configured precision. FP16, which has no CPU product kernel, runs the eager step
         // on FP16 working weights (checked by bit pattern on every step). BF16 runs as the CPU engine's matmul autocast
-        // on the fused compiled plan, as the FP32 run does: the weights stay the FP32 masters, and every forward the
-        // probe sees (the plan's trace and its replay-agreement check; the replays keep the traced precision)
-        // multiplies BF16-rounded operands, checked against an explicit BF16 product.
+        // on the fused compiled plan, as the FP32 run does: the weights stay the FP32 masters, and every step multiplies
+        // BF16-rounded operands, checked against an explicit BF16 product.
         if (precision == MixedPrecisionType.FP16)
         {
             Assert.Equal("eager tape", mixedModel.LastTrainingRoute);
@@ -574,7 +567,7 @@ public sealed partial class StreamingTrainingConfigurationTests
         else
         {
             Assert.Equal("compiled fused plan", mixedModel.LastTrainingRoute);
-            Assert.True(mixedProbe.ForwardCalls >= 1, "The probe saw no forward pass.");
+            Assert.True(mixedProbe.ForwardCalls >= steps, $"The probe saw {mixedProbe.ForwardCalls} forward passes for {steps} steps.");
             Assert.Equal(mixedProbe.ForwardCalls, mixedProbe.ForwardCallsWithBFloat16Products);
             Assert.Equal(0, mixedProbe.ForwardCallsWithEveryWeightInBFloat16);
         }
