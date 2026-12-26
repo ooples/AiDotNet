@@ -177,12 +177,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     {
         // Both builders index targets by feature row. A short y would leave the fast builder's copied
         // target array zero-padded, training silently on invented targets; TrainWithWeights already rejects it.
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException(
-                $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
-        }
-
+        RegressionTrainingRows.Validate(x, y, missingFeaturesAllowed: true);
         TrainOnMatrix(x, y, null);
     }
 
@@ -220,7 +215,11 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     /// ```
     /// </para>
     /// </remarks>
-    public override Vector<T> Predict(Matrix<T> input) => PredictRows(input, UseSoftTree);
+    public override Vector<T> Predict(Matrix<T> input)
+    {
+        RegressionTrainingRows.ValidateQuery(input, Root is not null, FeatureImportances.Length, missingFeaturesAllowed: true);
+        return PredictRows(input, UseSoftTree);
+    }
 
     /// <summary>
     /// The hard-split predictions, whatever <see cref="DecisionTreeRegressionBase{T}.UseSoftTree"/> says. Boosting
@@ -451,17 +450,10 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     }
 
     /// <summary>The number of nodes in the fitted tree, leaves included.</summary>
-    internal int CountNodes() => CountNodes(Root, leavesOnly: false);
+    internal int CountNodes() => TreeNodes.Count(Root);
 
     /// <summary>The number of leaves in the fitted tree.</summary>
-    internal int CountLeaves() => CountNodes(Root, leavesOnly: true);
-
-    private static int CountNodes(DecisionTreeNode<T>? node, bool leavesOnly)
-    {
-        if (node is null) return 0;
-        if (node.IsLeaf || node.Left is null || node.Right is null) return 1;
-        return (leavesOnly ? 0 : 1) + CountNodes(node.Left, leavesOnly) + CountNodes(node.Right, leavesOnly);
-    }
+    internal int CountLeaves() => TreeNodes.ParentsFirst(Root).Count(node => node.IsLeaf || node.Left is null || node.Right is null);
 
     /// <summary>
     /// Re-estimates every leaf from the training rows that reach it: the leaf's value becomes
@@ -481,10 +473,20 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
     {
         if (Root is null || rows.Length == 0) return;
         var order = (int[])rows.Clone();
-        RefitNode(Root, columns, order, 0, order.Length, numerator, denominator, scale, new int[order.Length]);
+        var right = new int[order.Length];
+        var pending = new Stack<(DecisionTreeNode<T> Node, int Start, int Count)>();
+        pending.Push((Root, 0, order.Length));
+        while (pending.Count > 0)
+        {
+            var (node, start, count) = pending.Pop();
+            int leftCount = RefitNode(node, columns, order, start, count, numerator, denominator, scale, right);
+            if (node.IsLeaf || node.Left is null || node.Right is null) continue;
+            pending.Push((node.Right, start + leftCount, count - leftCount));
+            pending.Push((node.Left, start, leftCount));
+        }
     }
 
-    private void RefitNode(
+    private int RefitNode(
         DecisionTreeNode<T> node, double[][] columns, int[] rows, int start, int count,
         double[] numerator, double[] denominator, double scale, int[] right)
     {
@@ -499,7 +501,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             }
 
             node.Prediction = NumOps.FromDouble(Math.Abs(sumDenominator) < 1e-150 ? 0.0 : scale * sumNumerator / sumDenominator);
-            return;
+            return 0;
         }
 
         // The same routing as BuildNode and PredictRow: strictly below the split value goes left.
@@ -512,8 +514,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         }
 
         new ReadOnlySpan<int>(right, 0, rightCount).CopyTo(segment.Slice(leftCount));
-        RefitNode(node.Left, columns, rows, start, leftCount, numerator, denominator, scale, right);
-        RefitNode(node.Right, columns, rows, start + leftCount, rightCount, numerator, denominator, scale, right);
+        return leftCount;
     }
 
     // Strictly below the split value goes left, as in training; a missing value goes where the split sends it.
@@ -680,30 +681,14 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
     private void ImportancesFromTree(int numFeatures)
     {
-        _featureImportances = new Vector<T>([.. Enumerable.Repeat(NumOps.Zero, numFeatures)]);
-        CalculateFeatureImportancesRecursive(Root, numFeatures);
+        var splits = TreeNodes.ParentsFirst(Root).Where(node => !node.IsLeaf).ToArray();
+        double[] gains = ConversionsHelper.ToDoubles<T>(splits.Select(node => node.NodeImportance).ToArray());
+        var totals = new double[numFeatures];
+        for (int i = 0; i < splits.Length; i++) totals[splits[i].FeatureIndex] += gains[i];
+        _featureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(totals));
         NormalizeFeatureImportances();
         // Copy to the public property from base class so ensemble methods can access it
         FeatureImportances = _featureImportances;
-    }
-
-    /// <summary>
-    /// Recursively calculates feature importances by traversing the tree.
-    /// </summary>
-    /// <param name="node">The current node in the traversal.</param>
-    /// <param name="numFeatures">The total number of features in the model.</param>
-    private void CalculateFeatureImportancesRecursive(DecisionTreeNode<T>? node, int numFeatures)
-    {
-        if (node == null || node.IsLeaf)
-        {
-            return;
-        }
-
-        T nodeImportance = node.NodeImportance;
-        _featureImportances[node.FeatureIndex] = NumOps.Add(_featureImportances[node.FeatureIndex], nodeImportance);
-
-        CalculateFeatureImportancesRecursive(node.Left, numFeatures);
-        CalculateFeatureImportancesRecursive(node.Right, numFeatures);
     }
 
     /// <summary>

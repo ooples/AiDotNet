@@ -563,7 +563,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     public virtual Vector<T> GetParameters()
     {
         // Get the total number of nodes in the tree
-        int nodeCount = CountNodes(Root);
+        int nodeCount = TreeNodes.Count(Root);
 
         // For each node, we store:
         // 1. Feature index (as converted double)
@@ -584,7 +584,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
 
         // Traverse the tree and store each node's parameters
         int currentIndex = 1;
-        SerializeNodeToVector(Root, parameters, ref currentIndex);
+        TreeNodes.WriteTo(Root, parameters, ref currentIndex);
 
         return parameters;
     }
@@ -674,7 +674,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
 
         // Reconstruct the tree from the parameter vector
         int currentIndex = 1;
-        ((DecisionTreeRegressionBase<T>)newModel).Root = DeserializeNodeFromVector(parameters, ref currentIndex);
+        ((DecisionTreeRegressionBase<T>)newModel).Root = TreeNodes.ReadFrom(parameters, ref currentIndex, parameters.Length);
         if (currentIndex != parameters.Length)
         {
             throw new ArgumentException("The parameter vector does not describe one complete tree.", nameof(parameters));
@@ -717,7 +717,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     public virtual IEnumerable<int> GetActiveFeatureIndices()
     {
         var activeFeatures = new HashSet<int>();
-        CollectActiveFeatures(Root, activeFeatures);
+        activeFeatures.UnionWith(TreeNodes.SplitFeatures(Root));
         return activeFeatures;
     }
 
@@ -744,7 +744,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     /// </remarks>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        return IsFeatureUsedInSubtree(Root, featureIndex);
+        return TreeNodes.SplitFeatures(Root).Contains(featureIndex);
     }
 
     /// <summary>
@@ -758,8 +758,8 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
             return new Dictionary<string, T>();
         }
 
-        var importanceScores = new Dictionary<int, T>();
-        CalculateFeatureImportanceRecursive(Root, importanceScores);
+        // A simple count: every split that uses a feature adds one to it, whatever the split gained.
+        var importanceScores = TreeNodes.SplitCounts(Root);
 
         var result = new Dictionary<string, T>();
         foreach (var kvp in importanceScores)
@@ -771,35 +771,6 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         }
 
         return result;
-    }
-
-    private void CalculateFeatureImportanceRecursive(DecisionTreeNode<T>? node, Dictionary<int, T> importanceScores)
-    {
-        if (node == null || node.IsLeaf)
-            return;
-
-        if (!importanceScores.ContainsKey(node.FeatureIndex))
-        {
-            importanceScores[node.FeatureIndex] = NumOps.Zero;
-        }
-
-        // Calculate weighted importance based on the quality of the split.
-        // For regression trees, we use variance reduction as the weight:
-        // importance = (n_node / n_total) * (variance_parent - (n_left * variance_left + n_right * variance_right) / n_node)
-        //
-        // Since we don't have access to the sample counts and variances at each node in this base class,
-        // we use a simplified approach: count each split where the feature is used.
-        // Derived classes that track sample counts and variances can override GetFeatureImportance()
-        // to provide variance-weighted importance scores.
-        //
-        // This count-based approach provides a reasonable approximation:
-        // - Features used more frequently in splits tend to be more important
-        // - Features used higher in the tree (closer to root) are counted more times
-        // - This correlates well with true variance reduction in practice
-        importanceScores[node.FeatureIndex] = NumOps.Add(importanceScores[node.FeatureIndex], NumOps.One);
-
-        CalculateFeatureImportanceRecursive(node.Left, importanceScores);
-        CalculateFeatureImportanceRecursive(node.Right, importanceScores);
     }
 
     /// <summary>
@@ -865,7 +836,7 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         // Deep copy the tree structure
         if (Root != null)
         {
-            ((DecisionTreeRegressionBase<T>)clone).Root = DeepCloneNode(Root);
+            ((DecisionTreeRegressionBase<T>)clone).Root = TreeNodes.Clone(Root);
         }
 
         // Copy feature importances
@@ -915,153 +886,10 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
     protected virtual IFullModel<T, Matrix<T>, Vector<T>> CreateNewInstance()
         => (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
 
-    /// <summary>
-    /// Counts the total number of nodes in the tree.
-    /// </summary>
-    /// <param name="node">The current node being counted.</param>
-    /// <returns>The total number of nodes in the subtree rooted at the given node.</returns>
-    private int CountNodes(DecisionTreeNode<T>? node)
-    {
-        if (node == null)
-            return 0;
-
-        return 1 + CountNodes(node.Left) + CountNodes(node.Right);
-    }
-
-    /// <summary>
-    /// Serializes a node and its children to a parameter vector.
-    /// </summary>
-    /// <param name="node">The node to serialize.</param>
-    /// <param name="parameters">The parameter vector to write to.</param>
-    /// <param name="currentIndex">The current index in the parameter vector.</param>
-    private void SerializeNodeToVector(DecisionTreeNode<T> node, Vector<T> parameters, ref int currentIndex)
-    {
-        // Store the node's parameters
-        parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
-        parameters[currentIndex++] = node.SplitValue;
-        parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
-
-        // Recursively serialize child nodes
-        if (node.Left != null)
-            SerializeNodeToVector(node.Left, parameters, ref currentIndex);
-
-        if (node.Right != null)
-            SerializeNodeToVector(node.Right, parameters, ref currentIndex);
-    }
-
-    /// <summary>
-    /// Deserializes a node and its children from a parameter vector.
-    /// </summary>
-    /// <param name="parameters">The parameter vector to read from.</param>
-    /// <param name="currentIndex">The current index in the parameter vector.</param>
-    /// <returns>The reconstructed node.</returns>
-    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex)
-    {
-        if (parameters.Length - currentIndex < 4)
-        {
-            throw new ArgumentException("A split is missing a child in the parameter vector.", nameof(parameters));
-        }
-
-        // Read the node's parameters
-        int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
-        T splitValue = parameters[currentIndex++];
-        T prediction = parameters[currentIndex++];
-        int kind = NumOps.ToInt32(parameters[currentIndex++]);
-        bool isLeaf = kind == 1;
-
-        // Create the node
-        var node = new DecisionTreeNode<T>
-        {
-            FeatureIndex = featureIndex,
-            SplitValue = splitValue,
-            Prediction = prediction,
-            IsLeaf = isLeaf,
-            MissingGoesLeft = kind == 2
-        };
-
-        // If it's not a leaf node, recursively deserialize child nodes
-        if (!isLeaf)
-        {
-            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex);
-            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex);
-        }
-
-        return node;
-    }
-
-    /// <summary>
-    /// Collects all feature indices used in the tree.
-    /// </summary>
-    /// <param name="node">The current node being examined.</param>
-    /// <param name="activeFeatures">The set of active feature indices.</param>
-    private void CollectActiveFeatures(DecisionTreeNode<T>? node, HashSet<int> activeFeatures)
-    {
-        if (node == null)
-            return;
-
-        // If it's not a leaf node, add its feature index to the set
-        if (!node.IsLeaf)
-        {
-            activeFeatures.Add(node.FeatureIndex);
-        }
-
-        // Recursively collect features from child nodes
-        CollectActiveFeatures(node.Left, activeFeatures);
-        CollectActiveFeatures(node.Right, activeFeatures);
-    }
-
-    /// <summary>
-    /// Checks if a specific feature is used in a subtree.
-    /// </summary>
-    /// <param name="node">The current node being examined.</param>
-    /// <param name="featureIndex">The index of the feature to check for.</param>
-    /// <returns>True if the feature is used in the subtree; otherwise, false.</returns>
-    private bool IsFeatureUsedInSubtree(DecisionTreeNode<T>? node, int featureIndex)
-    {
-        if (node == null)
-            return false;
-
-        // Check if this node uses the feature
-        if (!node.IsLeaf && node.FeatureIndex == featureIndex)
-            return true;
-
-        // Recursively check child nodes
-        return IsFeatureUsedInSubtree(node.Left, featureIndex) ||
-               IsFeatureUsedInSubtree(node.Right, featureIndex);
-    }
-
-    /// <summary>
-    /// Creates a deep clone of a node and its children.
-    /// </summary>
-    /// <param name="node">The node to clone.</param>
-    /// <returns>A new node that is an exact copy of the original node and its subtree.</returns>
-    private DecisionTreeNode<T> DeepCloneNode(DecisionTreeNode<T> node)
-    {
-        var clone = new DecisionTreeNode<T>
-        {
-            FeatureIndex = node.FeatureIndex,
-            SplitValue = node.SplitValue,
-            Prediction = node.Prediction,
-            IsLeaf = node.IsLeaf,
-            MissingGoesLeft = node.MissingGoesLeft,
-            LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
-        };
-
-        // Recursively clone child nodes
-        if (node.Left != null)
-            clone.Left = DeepCloneNode(node.Left);
-
-        if (node.Right != null)
-            clone.Right = DeepCloneNode(node.Right);
-
-        return clone;
-    }
-
     /// <inheritdoc />
     public virtual long ParameterCount
     {
-        get { return CountNodes(Root) * 4 + 1; }
+        get { return TreeNodes.Count(Root) * 4 + 1; }
     }
 
     /// <inheritdoc/>
@@ -1384,30 +1212,44 @@ public abstract partial class DecisionTreeRegressionBase<T> : IRecordsUsedSeed, 
         if (copy is DecisionTreeRegressionBase<T> tree) tree._soft = _soft;
     }
 
-    /// <summary>
-    /// The soft-tree prediction of one row: at every split the row goes left with weight
-    /// <c>sigma((threshold - x[feature]) / temperature)</c> and right with the rest, so the output is the leaf values
-    /// weighted by the products of the gates on their paths.
-    /// </summary>
     [AiDotNet.Attributes.ScalarKernel("A soft tree walk visits every node once per row and blends the two children by a scalar gate.")]
     private protected T SoftPredict(DecisionTreeNode<T>? node, ReadOnlySpan<T> features, GateTemperatures gates)
     {
-        if (node == null)
+        // The blends still open above the current node: the right side to visit, then the left side's answer. The walk keeps
+        // them itself, because a tree without a depth limit can be deeper than the thread's stack.
+        Stack<(DecisionTreeNode<T>? Right, double LeftShare, T LeftValue, bool LeftDone)>? open = null;
+        while (true)
         {
-            return NumOps.Zero;
-        }
+            while (node is { IsLeaf: false })
+            {
+                double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue), NumOps.ToDouble(features[node.FeatureIndex]),
+                    gates.Of(node.FeatureIndex), node.MissingGoesLeft);
+                if (left <= 0.0)
+                {
+                    node = node.Right;
+                    continue;
+                }
 
-        if (node.IsLeaf)
-        {
-            return node.Prediction;
-        }
+                if (!(left >= 1.0)) (open ??= new()).Push((node.Right, left, NumOps.Zero, false));
+                node = node.Left;
+            }
 
-        double left = SoftSplit.LeftWeight(NumOps.ToDouble(node.SplitValue), NumOps.ToDouble(features[node.FeatureIndex]),
-            gates.Of(node.FeatureIndex), node.MissingGoesLeft);
-        if (left >= 1.0) return SoftPredict(node.Left, features, gates);
-        if (left <= 0.0) return SoftPredict(node.Right, features, gates);
-        return NumOps.FromDouble(left * NumOps.ToDouble(SoftPredict(node.Left, features, gates))
-            + (1.0 - left) * NumOps.ToDouble(SoftPredict(node.Right, features, gates)));
+            T value = node is null ? NumOps.Zero : node.Prediction;
+            while (true)
+            {
+                if (open is null || open.Count == 0) return value;
+                var blend = open.Pop();
+                if (!blend.LeftDone)
+                {
+                    open.Push((null, blend.LeftShare, value, true));
+                    node = blend.Right;
+                    break;
+                }
+
+                value = NumOps.FromDouble(blend.LeftShare * NumOps.ToDouble(blend.LeftValue)
+                    + (1.0 - blend.LeftShare) * NumOps.ToDouble(value));
+            }
+        }
     }
 
     // --- IDisposable (issue #1136 plan part 3) ---

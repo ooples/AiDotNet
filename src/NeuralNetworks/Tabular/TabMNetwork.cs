@@ -67,16 +67,26 @@ namespace AiDotNet.NeuralNetworks.Tabular;
     Year = 2024,
     Authors = "Yury Gorishniy, Akim Kotelnikov, Artem Babenko")]
 [PaperOptimizer(OptimizerKind.AdamW,
-                Source = "Gorishniy et al. 2024, Sec. 4: the AdamW optimizer. No rate, decay or batch "
-                        + "is declared because the paper's table gives tuning distributions (UniformInt, "
-                        + "LogUniform) rather than chosen values, and the Adam appearing elsewhere is "
-                        + "the author Adam Paszke in a PyTorch citation.")]
+                LearningRate = 2e-3,
+                WeightDecay = 3e-4,
+                Source = "Gorishniy et al. 2024, Sec. 4: the AdamW optimizer. The paper tunes the rate and the decay for each "
+                        + "dataset; the values are those of the authors' example (yandex-research/tabm, example.ipynb).")]
 public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
 {
     private readonly TabMOptions<T> _options;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private ILossFunction<T> _lossFunction;
+
+    // The rate of the default optimizer. Saved, because files from before the authors' rate was the default were trained
+    // with 0.001 and are trained further with it.
+    private double _defaultLearningRate = 2e-3;
+
+    [Scratch]
+    private readonly bool _buildsOptimizer;
+
+    [Scratch]
+    private (double Rate, double Decay) _builtWith;
 
     /// <summary>
     /// Gets the TabM-specific options.
@@ -108,19 +118,39 @@ public partial class TabMNetwork<T> : TabularNeuralNetworkBase<T>
         _options = options;
         base.Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        // WeightDecay is a published knob on TabMOptions; a bare AdamOptimizer
-        // ignored it entirely. AdamW applies it as decoupled decay, and its learning-rate
-        // default matches plain Adam's, so nothing else about training changes. A declared
-        // paper recipe still takes precedence over this default.
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, weightDecayOverride: _options.WeightDecay)
+        _buildsOptimizer = optimizer is null;
+        _optimizer = optimizer ?? DefaultOptimizer();
+
+        InitializeLayers();
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> DefaultOptimizer()
+    {
+        _builtWith = (_defaultLearningRate, _options.WeightDecay);
+        return PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
+                learningRateOverride: _defaultLearningRate, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
+                    InitialLearningRate = _defaultLearningRate,
                     WeightDecay = _options.WeightDecay,
                 });
+    }
 
-        InitializeLayers();
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("TabMNetwork._defaultLearningRate", () => _defaultLearningRate = 1e-3);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (!_buildsOptimizer || _builtWith == (_defaultLearningRate, _options.WeightDecay)) return;
+        _optimizer = DefaultOptimizer();
+        ReplaceDefaultedOptimizer(_optimizer);
     }
 
     /// <inheritdoc/>

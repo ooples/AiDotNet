@@ -387,6 +387,9 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         _fittedPipelineJson = _preprocessingPipeline?.ToJson();
         Evolve(trainX, cleanY);
 
+        // The expression needs no support vectors; the empty table keeps the number of columns, as in the base class.
+        SupportVectors = new Matrix<T>(0, x.Columns);
+
         // The fitness calculator scores the final expression and the fit detector diagnoses it, both on the data the
         // expression was fitted to.
         var evaluation = RegressionEvaluation<T>.Evaluate(Expression().Predict(trainX), trainX, cleanY);
@@ -724,6 +727,7 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <returns>The predictions.</returns>
     public override Vector<T> Predict(Matrix<T> X)
     {
+        EnsureCanPredict(X);
         return Expression().Predict(Preprocess(X));
     }
 

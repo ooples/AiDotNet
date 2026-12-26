@@ -184,13 +184,24 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         Networks.Add(_critic);
         Networks.Add(_targetCritic);
         Networks.Add(_targetPolicyNetwork);
-        UseConfiguredLearningRate(_policyNetwork);
-        UseConfiguredLearningRate(_critic);
+        UseUnclippedAdam(_policyNetwork);
+        UseUnclippedAdam(_critic);
         ReplayBuffer = new UniformReplayBuffer<T, Vector<T>, Vector<T>>(options.ReplayBufferSize, options.Seed, sampleWithReplacement: true);
 
         SoftUpdateTargetNetwork(_critic, _targetCritic, 1.0);
         SoftUpdateTargetNetwork(_policyNetwork, _targetPolicyNetwork, 1.0);
     }
+
+    // Lillicrap et al. 2016, section 7, and Stable-Baselines3 td3/td3.py: Adam, without gradient clipping.
+    private void UseUnclippedAdam(INeuralNetwork<T> network)
+        => ((NeuralNetworkBase<T>)network).SetBaseTrainOptimizer(new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+            (IFullModel<T, Tensor<T>, Tensor<T>>)network,
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(TradingOptions.LearningRate),
+                UseAdaptiveBetas = false,
+                EnableGradientClipping = false,
+            }));
 
     /// <summary>Action-space ascent step turning the deterministic policy gradient into a regression target.</summary>
     private const double ActorPolicyGradientStep = 0.05;
@@ -525,7 +536,9 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         return $" The checkpoint holds {savedParameterCount} parameters but this agent has "
             + $"{currentParameterCount}, so the saved parameter layout does not match. This is a shape "
             + "mismatch rather than a pre-critic checkpoint: load it into an agent built with the same "
-            + "options (StateSize, ActionSize and HiddenLayers) as the one that saved it.";
+            + "options (StateSize, ActionSize and HiddenLayers) as the one that saved it, or train it again. This agent has "
+            + $"StateSize {_mmOptions.StateSize}, ActionSize {_mmOptions.ActionSize} and HiddenLayers "
+            + $"[{string.Join(", ", _mmOptions.HiddenLayers)}]; the default HiddenLayers were [64, 64] before they became [400, 300].";
     }
 
     #endregion

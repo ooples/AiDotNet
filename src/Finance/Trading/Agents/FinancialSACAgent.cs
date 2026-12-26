@@ -108,6 +108,10 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private readonly Tensor<T>? _temperature;
 
+    // Set while a file is read: whether it predates the learned logarithm of plain trading options.
+    [AiDotNet.Attributes.Scratch]
+    private bool _savedTemperatureIsAlpha;
+
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _actorOptimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic1Optimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic2Optimizer;
@@ -151,7 +155,11 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         : base(options)
     {
         _options = options;
-        _sacOptions = options as FinancialSACAgentOptions<T> ?? new FinancialSACAgentOptions<T>();
+        // Plain trading options have no SAC section and turn AutoTuneAlpha on. The temperature is then learned through
+        // log α (softlearning sac.py; Stable-Baselines3 sac/sac.py), which stays positive: steps on α itself take it
+        // from 1 to 0 within 1 / LearningRate updates, where training stops with an error.
+        _sacOptions = options as FinancialSACAgentOptions<T>
+            ?? new FinancialSACAgentOptions<T> { TemperatureParameter = SacTemperatureParameter.LogAlpha };
         _actorArchitecture = actorArchitecture;
         _criticArchitecture = criticArchitecture;
         _actorHead = _sacOptions.ActorHead;
@@ -292,6 +300,34 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(previousScope);
         }
+    }
+
+    #endregion
+
+    #region Saved State
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("FinancialSACAgent.$temperature", 1, saved => _savedTemperatureIsAlpha = saved == 0);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Older files of an agent with plain trading options hold the temperature itself; this version learns its logarithm.
+    /// An agent reads its declared state before its parameters, so the value is converted here.
+    /// </remarks>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (!RestoringSavedState || !_savedTemperatureIsAlpha || _temperature is null
+            || TradingOptions is FinancialSACAgentOptions<T>) return;
+        double alpha = NumOps.ToDouble(_temperature[0]);
+        if (!(alpha > 0))
+            throw new InvalidDataException(
+                $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
+        _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
     }
 
     #endregion

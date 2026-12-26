@@ -175,6 +175,17 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     }
 
     /// <summary>
+    /// Starts the random stream of a fit from the seed in the options. A model that draws from <see cref="Random"/> calls
+    /// it first in its training, as scikit-learn's estimators do (check_random_state(self.random_state) in fit): without it
+    /// a second fit went on where the first one stopped, so a model trained again differed from its loaded or copied twin.
+    /// </summary>
+    private protected void RestartRandom()
+    {
+        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+    }
+
+    /// <summary>
     /// Gets or sets the feature names.
     /// </summary>
     /// <value>
@@ -281,6 +292,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public void Train(Matrix<T> x, Vector<T> y)
     {
         ThrowIfSoftTreeUnsupported(SoftOptions.Enabled);
+        RegressionTrainingRows.Validate(x, y, AcceptsMissingTrainingFeatures);
         ParallelProcessingHelper.WaitFor(() => TrainAsync(x, y));
     }
 
@@ -325,8 +337,20 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public Vector<T> Predict(Matrix<T> input)
     {
+        EnsureCanPredict(input);
         return ParallelProcessingHelper.WaitFor(() => PredictAsync(input));
     }
+
+    /// <summary>Gets whether the splits have a side for missing features. Other models refuse them.</summary>
+    private protected virtual bool AcceptsMissingFeatures => false;
+
+    /// <summary>Gets whether training also learns a side for missing features.</summary>
+    private protected virtual bool AcceptsMissingTrainingFeatures => AcceptsMissingFeatures;
+
+    /// <summary>Refuses rows an unfitted model, or one trained on other columns, would answer with a meaningless number.</summary>
+    private protected void EnsureCanPredict(Matrix<T> input)
+        => RegressionTrainingRows.ValidateQuery(
+            input, FeatureImportances.Length > 0 || FittedTrees.Count > 0, FeatureImportances.Length, AcceptsMissingFeatures);
 
     // Version 1 added every tree setting and the side missing values take; the unversioned layout before it had neither.
     private const int SavedFormatVersion = 1;
@@ -508,12 +532,12 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             parameters[0] = NumOps.Zero;
         }
 
-        var nodeCounts = ConversionsHelper.FromDoubles<T>(roots.Select(root => (double)CountNodes(root)).ToArray());
+        var nodeCounts = ConversionsHelper.FromDoubles<T>(roots.Select(root => (double)TreeNodes.Count(root)).ToArray());
         for (int t = 0; t < roots.Count; t++)
         {
             nodeCounts.AsSpan(t, 1).CopyTo(parameters.AsWritableSpan().Slice(currentIndex, 1));
             currentIndex++;
-            SerializeNodeToVector(roots[t], parameters, ref currentIndex);
+            TreeNodes.WriteTo(roots[t], parameters, ref currentIndex);
         }
 
         return parameters;
@@ -638,7 +662,8 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             int nodeCount = (int)count;
             if (nodeCount == 0) continue;
             int end = currentIndex + (4 * nodeCount);
-            if (DeserializeNodeFromVector(parameters, ref currentIndex, end) is not { } root || currentIndex != end)
+            var root = TreeNodes.ReadFrom(parameters, ref currentIndex, end);
+            if (currentIndex != end)
             {
                 throw new ArgumentException("The parameter vector does not describe complete trees.", nameof(parameters));
             }
@@ -678,7 +703,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     public virtual IEnumerable<int> GetActiveFeatureIndices()
     {
         var activeFeatures = new HashSet<int>();
-        foreach (var root in FittedTrees) CollectActiveFeatures(root, activeFeatures);
+        foreach (var root in FittedTrees) activeFeatures.UnionWith(TreeNodes.SplitFeatures(root));
 
         // Models that don't use tree structure (EBM, DeepHit, DeepSurv, etc.)
         // have null Root. Return all feature indices based on FeatureImportances.
@@ -714,7 +739,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
     /// </remarks>
     public virtual bool IsFeatureUsed(int featureIndex)
     {
-        return FittedTrees.Any(root => IsFeatureUsedInSubtree(root, featureIndex));
+        return FittedTrees.Any(root => TreeNodes.SplitFeatures(root).Contains(featureIndex));
     }
 
     /// <summary>
@@ -736,8 +761,8 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
             return ensemble;
         }
 
-        var importanceScores = new Dictionary<int, T>();
-        CalculateFeatureImportanceRecursive(Root, importanceScores);
+        // A simple count: every split that uses a feature adds one to it, whatever the split gained.
+        var importanceScores = TreeNodes.SplitCounts(Root);
 
         var result = new Dictionary<string, T>();
         foreach (var kvp in importanceScores)
@@ -749,26 +774,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         }
 
         return result;
-    }
-
-    private void CalculateFeatureImportanceRecursive(DecisionTreeNode<T>? node, Dictionary<int, T> importanceScores)
-    {
-        if (node == null || node.IsLeaf)
-            return;
-
-        if (!importanceScores.ContainsKey(node.FeatureIndex))
-        {
-            importanceScores[node.FeatureIndex] = NumOps.Zero;
-        }
-
-        // NOTE: This is a simple count-based approach to feature importance.
-        // It increments the score for each time a feature is used to split a node,
-        // but does NOT account for the quality of the split (e.g., reduction in impurity or error).
-        // This limitation means the importance scores may not reflect the true predictive power of each feature.
-        importanceScores[node.FeatureIndex] = NumOps.Add(importanceScores[node.FeatureIndex], NumOps.One);
-
-        CalculateFeatureImportanceRecursive(node.Left, importanceScores);
-        CalculateFeatureImportanceRecursive(node.Right, importanceScores);
     }
 
     /// <summary>
@@ -880,149 +885,6 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         => (IFullModel<T, Matrix<T>, Vector<T>>)AiDotNet.Models.CloneEngine.CopyConfiguration(this);
 
     /// <summary>
-    /// Counts the total number of nodes in the tree.
-    /// </summary>
-    /// <param name="node">The current node being counted.</param>
-    /// <returns>The total number of nodes in the subtree rooted at the given node.</returns>
-    private int CountNodes(DecisionTreeNode<T>? node)
-    {
-        if (node == null)
-            return 0;
-
-        return 1 + CountNodes(node.Left) + CountNodes(node.Right);
-    }
-
-    /// <summary>
-    /// Serializes a node and its children to a parameter vector.
-    /// </summary>
-    /// <param name="node">The node to serialize.</param>
-    /// <param name="parameters">The parameter vector to write to.</param>
-    /// <param name="currentIndex">The current index in the parameter vector.</param>
-    private void SerializeNodeToVector(DecisionTreeNode<T> node, Vector<T> parameters, ref int currentIndex)
-    {
-        // Store the node's parameters
-        parameters[currentIndex++] = NumOps.FromDouble(node.FeatureIndex);
-        parameters[currentIndex++] = node.SplitValue;
-        parameters[currentIndex++] = node.Prediction;
-        parameters[currentIndex++] = NumOps.FromDouble(node.IsLeaf ? 1.0 : node.MissingGoesLeft ? 2.0 : 0.0);
-
-        // Recursively serialize child nodes
-        if (node.Left != null)
-            SerializeNodeToVector(node.Left, parameters, ref currentIndex);
-
-        if (node.Right != null)
-            SerializeNodeToVector(node.Right, parameters, ref currentIndex);
-    }
-
-    /// <summary>
-    /// Deserializes a node and its children from a parameter vector.
-    /// </summary>
-    /// <param name="parameters">The parameter vector to read from.</param>
-    /// <param name="currentIndex">The current index in the parameter vector.</param>
-    /// <param name="end">Exclusive end of this tree's block.</param>
-    /// <returns>The reconstructed node.</returns>
-    private DecisionTreeNode<T>? DeserializeNodeFromVector(Vector<T> parameters, ref int currentIndex, int end)
-    {
-        if (end - currentIndex < 4)
-            throw new ArgumentException("A split is missing a child in its tree block.", nameof(parameters));
-
-        // Read the node's parameters
-        int featureIndex = NumOps.ToInt32(parameters[currentIndex++]);
-        T splitValue = parameters[currentIndex++];
-        T prediction = parameters[currentIndex++];
-        int kind = NumOps.ToInt32(parameters[currentIndex++]);
-        if (kind is < 0 or > 2) throw new ArgumentException("Unknown tree node type.", nameof(parameters));
-        bool isLeaf = kind == 1;
-
-        // Create the node
-        var node = new DecisionTreeNode<T>
-        {
-            FeatureIndex = featureIndex,
-            SplitValue = splitValue,
-            Prediction = prediction,
-            IsLeaf = isLeaf,
-            MissingGoesLeft = kind == 2
-        };
-
-        // If it's not a leaf node, recursively deserialize child nodes
-        if (!isLeaf)
-        {
-            node.Left = DeserializeNodeFromVector(parameters, ref currentIndex, end);
-            node.Right = DeserializeNodeFromVector(parameters, ref currentIndex, end);
-        }
-
-        return node;
-    }
-
-    /// <summary>
-    /// Collects all feature indices used in the tree.
-    /// </summary>
-    /// <param name="node">The current node being examined.</param>
-    /// <param name="activeFeatures">The set of active feature indices.</param>
-    private void CollectActiveFeatures(DecisionTreeNode<T>? node, HashSet<int> activeFeatures)
-    {
-        if (node == null)
-            return;
-
-        // If it's not a leaf node, add its feature index to the set
-        if (!node.IsLeaf)
-        {
-            activeFeatures.Add(node.FeatureIndex);
-        }
-
-        // Recursively collect features from child nodes
-        CollectActiveFeatures(node.Left, activeFeatures);
-        CollectActiveFeatures(node.Right, activeFeatures);
-    }
-
-    /// <summary>
-    /// Checks if a specific feature is used in a subtree.
-    /// </summary>
-    /// <param name="node">The current node being examined.</param>
-    /// <param name="featureIndex">The index of the feature to check for.</param>
-    /// <returns>True if the feature is used in the subtree; otherwise, false.</returns>
-    private bool IsFeatureUsedInSubtree(DecisionTreeNode<T>? node, int featureIndex)
-    {
-        if (node == null)
-            return false;
-
-        // Check if this node uses the feature
-        if (!node.IsLeaf && node.FeatureIndex == featureIndex)
-            return true;
-
-        // Recursively check child nodes
-        return IsFeatureUsedInSubtree(node.Left, featureIndex) ||
-               IsFeatureUsedInSubtree(node.Right, featureIndex);
-    }
-
-    /// <summary>
-    /// Creates a deep clone of a node and its children.
-    /// </summary>
-    /// <param name="node">The node to clone.</param>
-    /// <returns>A new node that is an exact copy of the original node and its subtree.</returns>
-    private DecisionTreeNode<T> DeepCloneNode(DecisionTreeNode<T> node)
-    {
-        var clone = new DecisionTreeNode<T>
-        {
-            FeatureIndex = node.FeatureIndex,
-            SplitValue = node.SplitValue,
-            Prediction = node.Prediction,
-            IsLeaf = node.IsLeaf,
-            MissingGoesLeft = node.MissingGoesLeft,
-            LinearModel = node.LinearModel // M5 tree stores linear regression at leaves
-        };
-
-        // Recursively clone child nodes
-        if (node.Left != null)
-            clone.Left = DeepCloneNode(node.Left);
-
-        if (node.Right != null)
-            clone.Right = DeepCloneNode(node.Right);
-
-        return clone;
-    }
-
-    /// <summary>
     /// Saves the model to a file.
     /// </summary>
     /// <param name="filePath">The path where the model should be saved.</param>
@@ -1113,7 +975,7 @@ public abstract partial class AsyncDecisionTreeRegressionBase<T> : IRecordsUsedS
         get
         {
             long count = 0;
-            foreach (var root in FittedTrees) count += (4L * CountNodes(root)) + 1;
+            foreach (var root in FittedTrees) count += (4L * TreeNodes.Count(root)) + 1;
             return Math.Max(1, count);
         }
     }

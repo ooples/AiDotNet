@@ -113,7 +113,7 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
     private bool _useOLS;
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _olsCoefficients;
@@ -267,6 +267,10 @@ public partial class DeepSurv<T> : AsyncDecisionTreeRegressionBase<T>
                 nameof(events));
         }
 
+        // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
+        // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
         _numFeatures = x.Columns;
         ComputeFeatureStandardization(x);
         InitializeNetwork();

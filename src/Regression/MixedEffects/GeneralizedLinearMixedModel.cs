@@ -238,6 +238,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
         // `_useOLS = true` was set unconditionally, making the generalized mixed-effects estimation below
         // unreachable. A caller asking for a generalized linear mixed model received a plain linear fit, so neither the link function nor the random effects had any effect.
         // The real estimation now runs.
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
         TrainingFeatureCount = x.Columns;
 
         _nObservations = x.Rows;

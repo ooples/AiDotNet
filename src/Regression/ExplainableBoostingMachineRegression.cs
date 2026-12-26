@@ -138,6 +138,8 @@ public partial class ExplainableBoostingMachineRegression<T> : AsyncDecisionTree
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;  // EBM is not truly tree-based, but uses boosting
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     /// <inheritdoc/>
     /// <remarks>
     /// Opt-in soft shape functions, after NODE-GAM (Chang, Caruana and Goldenberg, ICLR 2022): with

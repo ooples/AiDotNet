@@ -110,12 +110,12 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
             (options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
             options?.TimeHorizon ?? 1,
-            lossFunction)
+            lossFunction ?? options?.LossFunction)
     {
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
         _options.Validate();
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 
@@ -153,7 +153,7 @@ public partial class NeuralCVaR<T> : RiskModelBase<T>, ITrainingObjectiveProvide
         _options = options ?? DefaultOptionsFor<NeuralCVaROptions<T>>(architecture);
         _options.Validate();
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _quantileLoss = new QuantileLoss<T>(_confidenceLevel);
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
 

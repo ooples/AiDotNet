@@ -31,8 +31,8 @@ public class GAMLSSOptions
     /// <summary>
     /// Gets or sets the maximum number of outer iterations for fitting all parameters.
     /// </summary>
-    /// <value>Default is 50.</value>
-    public int MaxOuterIterations { get; set; } = 50;
+    /// <value>Default is 20 (n.cyc in the authors' R package, gamlss.control).</value>
+    public int MaxOuterIterations { get; set; } = 20;
 
     /// <summary>
     /// Gets or sets the maximum number of inner iterations for fitting each parameter.
@@ -43,8 +43,8 @@ public class GAMLSSOptions
     /// <summary>
     /// Gets or sets the convergence tolerance.
     /// </summary>
-    /// <value>Default is 1e-6.</value>
-    public double Tolerance { get; set; } = 1e-6;
+    /// <value>Default is 0.001 (c.crit in the authors' R package, gamlss.control: the change of the global deviance).</value>
+    public double Tolerance { get; set; } = 0.001;
 
     /// <summary>
     /// Gets or sets the learning rate (step size) for the IRLS / Fisher-scoring parameter updates.
@@ -84,8 +84,8 @@ public class GAMLSSOptions
     /// <summary>
     /// Gets or sets whether to use regularization for parameter estimation.
     /// </summary>
-    /// <value>Default is true.</value>
-    public bool UseRegularization { get; set; } = true;
+    /// <value>Default is false: the authors' R package gamlss fits parametric terms by maximum likelihood and penalizes only smooth ones.</value>
+    public bool UseRegularization { get; set; } = false;
 
     /// <summary>
     /// Gets or sets the regularization strength.
