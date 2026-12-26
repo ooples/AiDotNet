@@ -262,6 +262,13 @@ public sealed class PaperOptimizerAttribute : Attribute
     /// rate, or does not say. The schedule's parameters are the properties below; which ones apply
     /// depends on the type chosen.
     /// </para>
+    /// <para>
+    /// A schedule that ends with the run spans the whole run: the builder and every other training loop of the library
+    /// passes its length before the first step, and a resumed or repeated run continues from the step it had reached. A
+    /// caller that steps <c>Train</c> itself states no length, so the rate warms up and then stays at its peak. PyTorch
+    /// trains at a constant rate there too, unless the caller builds a schedule and states its length; do the same here by
+    /// setting <c>LearningRateScheduler</c> on the optimizer options.
+    /// </para>
     /// </remarks>
     public LearningRateSchedulerType Schedule { get; set; } = LearningRateSchedulerType.Constant;
 

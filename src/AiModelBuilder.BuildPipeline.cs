@@ -1042,6 +1042,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         try
         {
+            (optimizer as Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput>)?.BeginTrainingRun(
+                StepsPerEpoch(rows, batchSize) * epochs, epochs);
             for (int epoch = 0; epoch < epochs; epoch++)
             {
                 T epochLossSum = numOps.Zero;
@@ -3071,6 +3073,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (_optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> gradientOptimizer)
         {
             gradientOptimizer.SetLearningRateScheduler(_configuredLearningRateScheduler);
+            gradientOptimizer.ScheduleForRun = null;
         }
     }
 
@@ -4202,6 +4205,48 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingCalibrationSamples = new List<TInput>();
                 }
 
+                // The updates the loop makes on the given samples of an epoch.
+                long UpdatesFor(long samples)
+                {
+                    long batchSize = Math.Max(1, distLoader?.GlobalBatchSize ?? rawLoader.BatchSize);
+                    if (distillationStep is null
+                        || (distillationAccumulator is not null && (gradientAccumulationSteps > 1 || distCoordinator is not null)))
+                        return StepsPerEpoch(StepsPerEpoch(samples, (int)batchSize), gradientAccumulationSteps);
+
+                    // Each sub-batch of a distilled batch is an update of its own.
+                    int rows = DistillationBatchSize(_knowledgeDistillationOptions
+                        ?? throw new InvalidOperationException("Distillation has no options."));
+                    return samples / batchSize * StepsPerEpoch(batchSize, rows) + StepsPerEpoch(samples % batchSize, rows);
+                }
+
+                // Fits the schedule to the updates from this epoch on. Each distillation generation restarts the optimizer,
+                // so it is a run of its own.
+                bool updatesAreCounted = true, rateIsSettled = false;
+                void BeginScheduledRun(int fromEpoch, long samplesDone)
+                {
+                    int end = Math.Min(epochs, (fromEpoch / generationEpochs + 1) * generationEpochs);
+                    long samples = Math.Max(0, rawLoader.SampleCount);
+                    var length = Training.TrainingRunLength.Of(
+                        UpdatesFor(samples), end - fromEpoch, streamingOptions?.MaxSteps - globalStep,
+                        UpdatesFor(Math.Max(0, samples - samplesDone)));
+                    BeginStreamingRun(updatesAreCounted ? length.Updates : 0, length.Epochs);
+                }
+
+                // A batch whose samples differ in shape takes one update per sample. How many such batches follow is not
+                // known, so neither is the number of updates. From then on no rate falls towards an end that is not the run's.
+                void HoldRateIfUpdatesAreUnknown()
+                {
+                    if (!updatesAreCounted && !rateIsSettled) rateIsSettled = HoldStreamingRate();
+                }
+
+                // A checkpoint written after its epoch ended has nothing left of that epoch, not even its end.
+                bool firstEpochHasEnded = cursorSamplesInEpoch >= rawLoader.SampleCount && cursorSamplesInEpoch > 0
+                    && _optimizer is Optimizers.GradientBasedOptimizerBase<T, TInput, TOutput> resumedCounters
+                    && resumedCounters.CurrentEpoch > startEpoch;
+                int firstEpoch = firstEpochHasEnded ? startEpoch + 1 : startEpoch;
+                if (!stepBudgetReached && firstEpoch < epochs)
+                    BeginScheduledRun(firstEpoch, firstEpochHasEnded ? 0 : cursorSamplesInEpoch);
+
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
                 {
@@ -4230,6 +4275,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                         _generationTeacher = teacher;
                         distillationStep = DistillationStepFor(nextKd.ForNextGeneration(teacher));
+                        BeginScheduledRun(epoch, samplesDone: 0);
                     }
 
                     _startDistillationEpoch?.Invoke(epoch % generationEpochs);
@@ -4360,6 +4406,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         // the scope puts the thread back when the batch ends and before the batch awaits, so the pooled
                         // thread is not left with them for whatever runs on it next.
                         using var batchCompilation = new SuspendableCompilationScope(PushCompilationSettings);
+                        HoldRateIfUpdatesAreUnknown();
 
                         TOutput[] processedOutputs = outputs;
                         TInput[] processedInputs = inputs;
@@ -4628,8 +4675,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     // is correctly engaged, just at a smaller per-
                                     // call batch dim.
                                     T sampleLossSum = numOps.Zero;
+                                    updatesAreCounted &= inputArray.Length <= 1;
                                     for (int i = 0; i < inputArray.Length; i++)
                                     {
+                                        HoldRateIfUpdatesAreUnknown();
                                         // Each sample is its own optimizer update, so each starts from freshly
                                         // fake-quantized weights.
                                         var sampleQatStep = streamingQat?.BeginStep(_model);
@@ -4683,7 +4732,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                 }
                                 else
                                 {
-                                    for (int i = 0; i < ownInputs.Length; i++) TrainOwn(ownInputs[i], ownTargets[i]);
+                                    updatesAreCounted &= ownInputs.Length <= 1;
+                                    for (int i = 0; i < ownInputs.Length; i++)
+                                    {
+                                        HoldRateIfUpdatesAreUnknown();
+                                        TrainOwn(ownInputs[i], ownTargets[i]);
+                                    }
                                 }
                             }
                             finally
@@ -5595,6 +5649,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
+        var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
+        neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

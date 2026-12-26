@@ -1005,6 +1005,9 @@ public static class OptionSensitivityHarness
                 ?? throw new InvalidOperationException($"{options.GetType().Name}.{_group.Name} is null.");
     }
 
+    /// <summary>Whether <paramref name="optionsType"/> has the setting a case or a baseline entry names.</summary>
+    internal static bool HasOption(Type optionsType, string option) => OptionMember.Find(optionsType, option) is not null;
+
     private static PropertyInfo? FindWritableProperty(Type optionsType, string name)
     {
         // Most-derived declaration first, so a `new` re-declaration wins over the hidden base one.
@@ -1111,6 +1114,11 @@ public static class OptionSensitivityHarness
         {
             // An unset list (null usually means "none") is perturbed to one default element.
             yield return BuildList(propertyType, element, new List<object?> { DefaultElement(element) });
+            // A list with one value per stage or scale has the model's length, which the options do not state.
+            if (IsNumeric(Nullable.GetUnderlyingType(element) ?? element))
+                foreach (int length in new[] { 2, 3, 4 })
+                    yield return BuildList(propertyType, element, Enumerable.Range(1, length).Select(value => (object?)
+                        Convert.ChangeType(value, Nullable.GetUnderlyingType(element) ?? element, System.Globalization.CultureInfo.InvariantCulture)).ToList());
             yield break;
         }
 

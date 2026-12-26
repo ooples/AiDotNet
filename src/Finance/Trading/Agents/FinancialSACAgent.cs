@@ -487,7 +487,12 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         }
 
         double tau = TradingOptions.Tau;
-        if (v1)
+        bool targetsFollow = (_updateCount + 1L) % Math.Max(1, _sacOptions.TargetUpdateFrequency) == 0;
+        if (!targetsFollow)
+        {
+            // The targets stay as they are until the next multiple of TargetUpdateFrequency.
+        }
+        else if (v1)
         {
             SoftUpdateTargetNetwork(RequireValueNetwork(), RequireTargetValueNetwork(), tau);
         }

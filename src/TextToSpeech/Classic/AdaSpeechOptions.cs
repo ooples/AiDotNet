@@ -34,6 +34,8 @@ public class AdaSpeechOptions : FastSpeech2Options
         SampleRate = 16000;
         HopSize = 200;
         FftSize = 1024;
+        // The paper's Adam (section 3) states no weight decay.
+        WeightDecay = 0.0;
     }
 
     /// <summary>Gets or sets the number of speakers in the speaker embedding table (LibriTTS: 2456).</summary>

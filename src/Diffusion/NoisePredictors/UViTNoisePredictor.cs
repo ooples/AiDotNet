@@ -291,16 +291,13 @@ public partial class UViTNoisePredictor<T> : NoisePredictorBase<T>
                 int applyLen = Math.Min(seqLen, posLen);
                 int hiddenDim = _posEmbed.Shape[2];
 
-                // Add position embeddings to the first applyLen tokens of every batch element, as a fresh tensor
-                // off the tape like the copy it replaces
-                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                {
-                    var position = Engine.TensorBroadcastTo(Engine.TensorNarrow(_posEmbed, 1, 0, applyLen), new[] { batch, applyLen, hiddenDim });
-                    var head = Engine.TensorAdd(Engine.TensorNarrow(patches, 1, 0, applyLen), position);
-                    patches = applyLen < seqLen
-                        ? Engine.TensorConcatenate(new[] { head, Engine.TensorNarrow(patches, 1, applyLen, seqLen - applyLen) }, 1)
-                        : head.Clone();
-                }
+                // Add position embeddings to the first applyLen tokens of every batch element, on the tape: the
+                // patch embedding gets its gradient through here.
+                var position = Engine.TensorBroadcastTo(Engine.TensorNarrow(_posEmbed, 1, 0, applyLen), new[] { batch, applyLen, hiddenDim });
+                var head = Engine.TensorAdd(Engine.TensorNarrow(patches, 1, 0, applyLen), position);
+                patches = applyLen < seqLen
+                    ? Engine.TensorConcatenate(new[] { head, Engine.TensorNarrow(patches, 1, applyLen, seqLen - applyLen) }, 1)
+                    : head;
             }
         }
 
@@ -387,91 +384,38 @@ public partial class UViTNoisePredictor<T> : NoisePredictorBase<T>
 
     #region Tensor Utilities
 
+    // [B, C, H, W] to [B, patches, C * p * p]. Engine ops, so that a compiled plan reads each batch's own sample. Rows and
+    // columns past the last whole patch are not embedded.
     private Tensor<T> Patchify(Tensor<T> x)
     {
-        var shape = x._shape;
-        var batch = shape[0];
-        var height = shape.Length > 2 ? shape[2] : 1;
-        var width = shape.Length > 3 ? shape[3] : 1;
+        int batch = x.Shape[0];
+        int patchH = x.Shape[2] / _patchSize;
+        int patchW = x.Shape[3] / _patchSize;
+        if (patchH * _patchSize != x.Shape[2]) x = Engine.TensorNarrow(x, 2, 0, patchH * _patchSize);
+        if (patchW * _patchSize != x.Shape[3]) x = Engine.TensorNarrow(x, 3, 0, patchW * _patchSize);
 
-        int patchH = height / _patchSize;
-        int patchW = width / _patchSize;
-        int numPatches = patchH * patchW;
-        int patchDim = _inputChannels * _patchSize * _patchSize;
-
-        var result = new T[batch * numPatches * patchDim];
-        var xSpan = x.AsSpan();
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int ph = 0; ph < patchH; ph++)
-            {
-                for (int pw = 0; pw < patchW; pw++)
-                {
-                    int patchIdx = ph * patchW + pw;
-                    int outBase = (b * numPatches + patchIdx) * patchDim;
-                    int d = 0;
-
-                    for (int c = 0; c < _inputChannels; c++)
-                    {
-                        for (int dy = 0; dy < _patchSize; dy++)
-                        {
-                            for (int dx = 0; dx < _patchSize; dx++)
-                            {
-                                int h = ph * _patchSize + dy;
-                                int w = pw * _patchSize + dx;
-                                int inIdx = ((b * _inputChannels + c) * height + h) * width + w;
-                                result[outBase + d] = inIdx < xSpan.Length ? xSpan[inIdx] : NumOps.Zero;
-                                d++;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        return new Tensor<T>(new[] { batch, numPatches, patchDim }, new Vector<T>(result));
+        var split = Engine.Reshape(x, new[] { batch, _inputChannels, patchH, _patchSize, patchW, _patchSize });
+        var permuted = Engine.TensorPermute(split, new[] { 0, 2, 4, 1, 3, 5 });
+        return Engine.Reshape(permuted, new[] { batch, patchH * patchW, _inputChannels * _patchSize * _patchSize });
     }
 
+    // The inverse of Patchify, with zeros where no whole patch fits. Through a host array the output had no gradient, so no
+    // weight of the network was ever trained.
     private Tensor<T> Unpatchify(Tensor<T> patches, int batch, int height, int width)
     {
         int patchH = height / _patchSize;
         int patchW = width / _patchSize;
-        int outPatchDim = _inputChannels * _patchSize * _patchSize;
+        int coveredH = patchH * _patchSize;
+        int coveredW = patchW * _patchSize;
 
-        var result = new T[batch * _inputChannels * height * width];
-        var pSpan = patches.AsSpan();
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int ph = 0; ph < patchH; ph++)
-            {
-                for (int pw = 0; pw < patchW; pw++)
-                {
-                    int patchIdx = ph * patchW + pw;
-                    int inBase = (b * patchH * patchW + patchIdx) * outPatchDim;
-                    int d = 0;
-
-                    for (int c = 0; c < _inputChannels; c++)
-                    {
-                        for (int dy = 0; dy < _patchSize; dy++)
-                        {
-                            for (int dx = 0; dx < _patchSize; dx++)
-                            {
-                                int h = ph * _patchSize + dy;
-                                int w = pw * _patchSize + dx;
-                                int outIdx = ((b * _inputChannels + c) * height + h) * width + w;
-                                if (outIdx < result.Length && inBase + d < pSpan.Length)
-                                    result[outIdx] = pSpan[inBase + d];
-                                d++;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        return new Tensor<T>(new[] { batch, _inputChannels, height, width }, new Vector<T>(result));
+        var split = Engine.Reshape(patches, new[] { batch, patchH, patchW, _inputChannels, _patchSize, _patchSize });
+        var permuted = Engine.TensorPermute(split, new[] { 0, 3, 1, 4, 2, 5 });
+        var image = Engine.Reshape(permuted, new[] { batch, _inputChannels, coveredH, coveredW });
+        if (coveredW < width)
+            image = Engine.Concat(new[] { image, new Tensor<T>(new[] { batch, _inputChannels, coveredH, width - coveredW }) }, 3);
+        if (coveredH < height)
+            image = Engine.Concat(new[] { image, new Tensor<T>(new[] { batch, _inputChannels, height - coveredH, width }) }, 2);
+        return image;
     }
 
     // A time embedding is [1, hidden] (shared by the batch) or [batch, hidden]; as a token it is [batch, 1, hidden].
