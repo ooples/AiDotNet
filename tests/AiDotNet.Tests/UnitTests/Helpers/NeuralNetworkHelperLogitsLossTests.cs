@@ -26,9 +26,14 @@ public class NeuralNetworkHelperLogitsLossTests
         var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
             NeuralNetworkTaskType.ImageClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3,
             outputSize: 3);
-        var configuration = new ResNetConfiguration(ResNetVariant.ResNet18, numClasses: 3,
-            inputHeight: 32, inputWidth: 32);
-        using var network = new ResNetNetwork<double>(architecture, configuration);
+        var options = new AiDotNet.NeuralNetworks.Options.ResNetOptions
+        {
+            Variant = ResNetVariant.ResNet18,
+            NumClasses = 3,
+            InputHeight = 32,
+            InputWidth = 32
+        };
+        using var network = new ResNetNetwork<double>(architecture, options: options);
         Assert.IsType<CrossEntropyWithLogitsLoss<double>>(network.DefaultLossFunction);
 
         var head = network.Classifier!;
@@ -37,7 +42,7 @@ public class NeuralNetworkHelperLogitsLossTests
         for (int i = 0; i < logits.Length; i++)
             parameters[parameters.Length - logits.Length + i] = logits[i];
         head.UpdateParameters(parameters);
-        var output = head.Forward(new Tensor<double>([1, configuration.Trunk.OutputChannels[3]]));
+        var output = head.Forward(new Tensor<double>([1, options.Trunk.OutputChannels[3]]));
         for (int i = 0; i < logits.Length; i++)
             Assert.Equal(logits[i], output.GetFlat(i), 12);
     }
@@ -69,16 +74,23 @@ public class NeuralNetworkHelperLogitsLossTests
             {
                 new DenseLayer<double>(outputSize: 2, activationFunction: new SoftmaxActivation<double>())
             });
-        var configuration = new DenseNetConfiguration(DenseNetVariant.Custom, numClasses: 2,
-            inputHeight: 32, inputWidth: 32, inputChannels: 3, customBlockLayers: [1]);
-        using var network = new DenseNetNetwork<double>(architecture, configuration);
+        var options = new AiDotNet.NeuralNetworks.Options.DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom,
+            NumClasses = 2,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3,
+            CustomBlockLayers = [1]
+        };
+        using var network = new DenseNetNetwork<double>(architecture, options: options);
         var loss = Assert.IsType<CategoricalCrossEntropyLoss<double>>(network.DefaultLossFunction);
         Assert.Equal(-Math.Log(0.8), loss.CalculateLoss(new Vector<double>([0.8, 0.2]),
             new Vector<double>([1.0, 0.0])), 10);
 
         var explicitLoss = new MeanSquaredErrorLoss<double>();
-        using var custom = new DenseNetNetwork<double>(architecture.CloneForModelConstruction(), configuration,
-            lossFunction: explicitLoss);
+        using var custom = new DenseNetNetwork<double>(architecture.CloneForModelConstruction(),
+            lossFunction: explicitLoss, options: options);
         Assert.Same(explicitLoss, custom.DefaultLossFunction);
     }
 
