@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -6,6 +7,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Portfolio;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -59,9 +61,34 @@ public class BlackLittermanNeuralReferenceTests
         var model = Build();
         model.Predict(Input());
         double[] weights = Values("parameters");
-        Assert.Equal(weights.Length, model.GetParameters().Length);
-        model.SetParameters(new Vector<double>(weights));
+        int[] trained = TrainedPositions(model);
+        Assert.Equal(weights.Length, trained.Length);
+        var all = model.GetParameters();
+        for (int i = 0; i < trained.Length; i++) all[trained[i]] = weights[i];
+        model.SetParameters(all);
         return model;
+    }
+
+    // GetParameters also holds each batch normalization's running mean and variance, after its scale and shift. PyTorch
+    // keeps them as buffers, so the fixture's vectors do not have them.
+    private static int[] TrainedPositions(BlackLittermanNeural<double> model)
+    {
+        var positions = new List<int>();
+        int offset = 0;
+        foreach (var layer in model.Layers)
+        {
+            int count = layer.GetParameters().Length;
+            positions.AddRange(Enumerable.Range(offset, layer is BatchNormalizationLayer<double> ? count / 2 : count));
+            offset += count;
+        }
+
+        return positions.ToArray();
+    }
+
+    private static double[] Trained(BlackLittermanNeural<double> model)
+    {
+        var all = model.GetParameters();
+        return TrainedPositions(model).Select(i => all[i]).ToArray();
     }
 
     private static void AssertClose(double[] expected, double[] actual, double tolerance)
@@ -90,7 +117,7 @@ public class BlackLittermanNeuralReferenceTests
         model.Train(Input(), Target());
 
         Assert.Equal(Fixture.Value.GetProperty("loss").GetDouble(), model.GetLastLoss(), 10);
-        AssertClose(Values("stepped"), model.GetParameters().ToArray(), 1e-8);
+        AssertClose(Values("stepped"), Trained(model), 1e-8);
         // Inference reads the running statistics, which the step updated as BatchNorm1d does.
         AssertClose(Values("heads_after"), model.Predict(Input()).ToArray(), 1e-8);
     }
