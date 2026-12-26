@@ -128,6 +128,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                _declaredState.DeclareConstruction(this);
             }
             return _declaredState;
         }
@@ -2275,6 +2276,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         SaveState(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -2285,7 +2287,17 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // where the trailer begins -- what the array form did by copying the payload without its trailer.
         long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
         using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
-        LoadState(window);
+        var undo = new List<Action>();
+        try
+        {
+            LoadState(window);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add)) OnNestedWeightsLoaded();
+        }
+        catch
+        {
+            for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
+            throw;
+        }
     }
 
     // The file header uses an empty shape when the dimensions are unavailable. A

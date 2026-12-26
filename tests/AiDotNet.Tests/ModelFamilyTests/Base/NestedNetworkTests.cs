@@ -111,6 +111,45 @@ public class NestedNetworkTests
             return other;
         });
 
+    public static IEnumerable<object[]> DiffusionModels()
+        => typeof(NeuralNetworkBase<>).Assembly.GetTypes()
+            .Where(type => type is { IsAbstract: false, IsPublic: true, IsGenericTypeDefinition: true } && IsDiffusionModel(type))
+            .Select(type => type.FullName!).OrderBy(name => name, StringComparer.Ordinal).Select(name => new object[] { name });
+
+    private static bool IsDiffusionModel(Type type)
+    {
+        for (var current = type.BaseType; current is not null; current = current.BaseType)
+            if (current.IsGenericType && current.GetGenericTypeDefinition() == typeof(AiDotNet.Diffusion.DiffusionModelBase<>)) return true;
+        return false;
+    }
+
+    /// <summary>The fixtures have small networks of their own, so a model the constructor makes by default does not fit the file.</summary>
+    [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
+    [MemberData(nameof(DiffusionModels))]
+    public async Task DiffusionModel_LoadedFromItsFile_AnswersTheSame(string model)
+    {
+        await Task.Yield();
+        var fixture = Fixture(typeof(NeuralNetworkBase<>).Assembly.GetType(model, throwOnError: true)!);
+        await fixture.InitializeAsync();
+        object? saved = null, loaded = null;
+        try
+        {
+            saved = fixture.CreateFixtureModel();
+            double[] answers = fixture.Answer(saved);
+            byte[] file = ((IModelSerializer)saved).Serialize();
+            using var payload = new MemoryStream(file, writable: false);
+            loaded = Generic(nameof(CreateFromFile), fixture.NumericType, saved.GetType(), payload)!;
+            ((IModelSerializer)loaded).Deserialize(file);
+            Assert.Null(SavedAnswersTests.Difference(answers, fixture.Answer(loaded)));
+        }
+        finally
+        {
+            (loaded as IDisposable)?.Dispose();
+            (saved as IDisposable)?.Dispose();
+            await fixture.DisposeAsync();
+        }
+    }
+
     private static async Task CheckAsync(string model, string parameter, Func<INestedNetworkFixture, object, byte[], object> load)
     {
         await Task.Yield();

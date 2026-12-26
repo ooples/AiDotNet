@@ -45,6 +45,10 @@ public static partial class CloneEngine
     [ThreadStatic]
     private static RecordScope? t_record;
 
+    // A diffusion model's file has its scheduler and all registered weights outside the construction record.
+    [ThreadStatic]
+    private static bool t_diffusionFile;
+
     // The networks with weights read so far from the current record, which a later argument can name again.
     [ThreadStatic]
     private static List<SavedReference>? t_readNetworks;
@@ -68,7 +72,7 @@ public static partial class CloneEngine
         var type = model.GetType();
         var record = t_record;
         // A copy in memory, an owner that saves the weights itself, or a network without any: how it was built is enough.
-        if (t_fileSave is not { } save || record?.Owner is not INestedWeightOwner owner || !HasWeights(model) || owner.SavesWeightsOf(model))
+        if (t_fileSave is not { } save || record?.Owner is not INestedWeightOwner owner || owner.SavesWeightsOf(model) || !HasWeights(model))
         {
             if (NestedConstruction(model) is not { } construction) return false;
             writer.Write((byte)SavedValueKind.Model);
@@ -124,6 +128,19 @@ public static partial class CloneEngine
         finally
         {
             t_fileSave = save;
+        }
+    }
+
+    /// <summary>Whether a file can say how <paramref name="model"/> was built.</summary>
+    internal static bool DescribesConstruction(object model)
+    {
+        try
+        {
+            return CanBeBuilt(model);
+        }
+        catch (Exception ex) when (ex is System.Reflection.TargetInvocationException or InvalidOperationException or NotSupportedException)
+        {
+            return false;
         }
     }
 
@@ -294,8 +311,19 @@ public static partial class CloneEngine
     internal static object? BuildFromFile(byte[] record, Type type)
     {
         object? built;
-        using (var buffer = new MemoryStream(record, writable: false))
-        using (var reader = new BinaryReader(buffer)) built = ReadConstruction(reader, type);
+        bool outer = t_diffusionFile;
+        t_diffusionFile = Implements(type, typeof(IDiffusionModel<>));
+        try
+        {
+            using var buffer = new MemoryStream(record, writable: false);
+            using var reader = new BinaryReader(buffer);
+            built = ReadConstruction(reader, type);
+        }
+        finally
+        {
+            t_diffusionFile = outer;
+        }
+
         if (built is null) return null;
         try
         {
@@ -311,6 +339,31 @@ public static partial class CloneEngine
         return built;
     }
 
+    private static bool Implements(Type type, Type openInterface)
+        => (type.IsGenericType && type.GetGenericTypeDefinition() == openInterface)
+            || type.GetInterfaces().Any(face => face.IsGenericType && face.GetGenericTypeDefinition() == openInterface);
+
+    private static bool IsWeightSource(Type type) => Implements(type, typeof(IParameterSource<>));
+
+    /// <summary>
+    /// Restores a part its owner did not build itself. False leaves the owner's default: a diffusion model reads its scheduler
+    /// from the rest of the file, and a loss or an optimizer a file cannot hold changes training only, not what it generates.
+    /// </summary>
+    private static bool TryRestorePart(SavedReference part, Type target, string path, out object? value)
+    {
+        value = Type.Missing;
+        if (t_diffusionFile && Implements(target, typeof(INoiseScheduler<>))) return false;
+        try
+        {
+            value = Restore(part, target, path);
+            return true;
+        }
+        catch (InvalidOperationException) when (t_diffusionFile && (Implements(target, typeof(ILossFunction<>)) || IsOptimizer(target)))
+        {
+            return false;
+        }
+    }
+
     private static void MarkBuiltWithWeights(object model)
     {
         s_builtWithWeights.Remove(model);
@@ -324,7 +377,7 @@ public static partial class CloneEngine
         foreach (var (saved, live, path) in NestedNetworks(record, built))
         {
             if (saved.Kind != SavedValueKind.Model || live is null) continue;
-            if (HasWeights(live) && !owner.SavesWeightsOf(live)) throw WeightsNotHeld(path, saved.TypeName.Split(',')[0]);
+            if (!owner.SavesWeightsOf(live) && HasWeights(live)) throw WeightsNotHeld(path, saved.TypeName.Split(',')[0]);
             RequireWeights(saved.Descriptor, live);
         }
     }
@@ -343,8 +396,22 @@ public static partial class CloneEngine
         if (ModelStateEnvelope.FindEntry(source, ModelStateEnvelope.ConstructionEntry) is not { } record) return false;
 
         var loaded = new List<object>();
+        LoadNestedWeights(record, model, onUndo, loaded);
+        return loaded.Count > 0;
+    }
+
+    private static void LoadNestedWeights(byte[] record, object model, Action<Action> onUndo, List<object> loaded)
+    {
         foreach (var (saved, live, _) in NestedNetworks(record, model))
         {
+            // A conditioner made of several encoders has no weights of its own.
+            if (saved.Kind == SavedValueKind.Model && live is INestedWeightOwner { HasWeights: false }
+                && string.Equals(SavedTypeName(live.GetType()), saved.TypeName, StringComparison.Ordinal))
+            {
+                LoadNestedWeights(saved.Descriptor, live, onUndo, loaded);
+                continue;
+            }
+
             if (saved.Payload.Length == 0 || live is null
                 || !string.Equals(SavedTypeName(live.GetType()), saved.TypeName, StringComparison.Ordinal)
                 || loaded.Exists(earlier => ReferenceEquals(earlier, live))) continue;
@@ -353,8 +420,6 @@ public static partial class CloneEngine
             LoadNested(live, saved.Payload);
             loaded.Add(live);
         }
-
-        return loaded.Count > 0;
     }
 
     private static byte[] SaveNested(object nested)
