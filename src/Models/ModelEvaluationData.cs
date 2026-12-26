@@ -65,6 +65,9 @@ namespace AiDotNet.Models
         /// </remarks>
         public DataSetStats<T, TInput, TOutput> TrainingSet { get; set; } = new();
 
+        /// <summary>True when only the score of an epoch was computed, so the statistics here are still empty.</summary>
+        internal bool IsScoreOnly { get; set; }
+
         /// <summary>
         /// Gets or sets the statistics for the validation dataset.
         /// </summary>

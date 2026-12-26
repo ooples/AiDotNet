@@ -65,6 +65,9 @@ public class SequenceSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => _sequenceIds is null;
+
+    /// <inheritdoc/>
     public override string Description => $"Sequence split ({_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

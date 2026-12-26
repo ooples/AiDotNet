@@ -140,7 +140,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Initializes a new AutoDiff-Tab generator with the specified architecture.
@@ -303,7 +303,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!_usingCustomLayers && !IsFitted && MustBuildForWidth(_dataWidth, width))
+        if (!_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             int teDim = _options.TimestepEmbeddingDimension;
@@ -494,11 +494,13 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
+                if (!BeginFitEpoch(epoch, epochCount)) break;
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
                     TrainBatch(transformedData, b, end, lr);
                 }
+                EndFitEpoch();
             }
         }
         finally { SetTrainingMode(false); }
@@ -540,12 +542,14 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
+                    if (!BeginFitEpoch(epoch, epochCount)) break;
                     ct.ThrowIfCancellationRequested();
                     for (int b = 0; b < data.Rows; b += batchSize)
                     {
                         int end = Math.Min(b + batchSize, data.Rows);
                         TrainBatch(transformedData, b, end, lr);
                     }
+                    EndFitEpoch();
                 }
             }
             finally { SetTrainingMode(false); }

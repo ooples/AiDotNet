@@ -23,13 +23,16 @@ public class VisionTransformerTests : NeuralNetworkModelTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new VisionTransformer<float>(
-            new NeuralNetworkArchitecture<float>(
-                inputType: InputType.ThreeDimensional,
-                taskType: NeuralNetworkTaskType.MultiClassClassification,
-                inputHeight: ImageSize,
-                inputWidth: ImageSize,
-                inputDepth: 3,
-                outputSize: 1000),
-            imageHeight: ImageSize, imageWidth: ImageSize, channels: 3, patchSize: 16, numClasses: 1000,
-            options: new VisionTransformerOptions { HiddenDim = 64, NumLayers = 2, NumHeads = 2, MlpDim = 256 });
+            new VisionTransformerOptions
+            {
+                ImageHeight = ImageSize,
+                ImageWidth = ImageSize,
+                InputChannels = 3,
+                PatchSize = 16,
+                NumClasses = 1000,
+                HiddenDim = 64,
+                NumLayers = 2,
+                NumHeads = 2,
+                MlpDim = 256
+            });
 }

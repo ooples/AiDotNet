@@ -189,8 +189,8 @@ internal static class CifarDdpBenchmark
     {
         public GradientRetainingResNet(NeuralNetworkArchitecture<float> architecture,
             StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>> optimizer, int seed)
-            : base(architecture, new ResNetConfiguration(ResNetVariant.ResNet18, 10, 32, 32), optimizer,
-                new CrossEntropyWithLogitsLoss<float>(), new ResNetOptions { Seed = seed, MaxGradNorm = 0 })
+            : base(architecture, optimizer, new CrossEntropyWithLogitsLoss<float>(),
+                new ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10, InputHeight = 32, InputWidth = 32, Seed = seed, MaxGradNorm = 0 })
         {
         }
 
