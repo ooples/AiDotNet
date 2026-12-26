@@ -77,7 +77,7 @@ public abstract partial class RiskModelBase<T> : FinancialModelBase<T>, IRiskMod
 
     /// <summary>The clipping norm of the model's options, when they set one.</summary>
     private protected override double OwnMaxGradNorm
-        => GetOptions() is NeuralNetworkOptions { MaxGradNormWasSet: true } own ? own.MaxGradNorm : base.OwnMaxGradNorm;
+        => GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } own ? own.MaxGradNorm : base.OwnMaxGradNorm;
 
     /// <summary>
     /// Gets the time horizon for risk calculations.
