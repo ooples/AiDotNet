@@ -7,6 +7,10 @@ using AiDotNet.VisionLanguage.Generative;
 namespace AiDotNet.VisionLanguage.InstructionTuned;
 
 /// <summary>Options for Qwen2-VL. The defaults are <c>Qwen/Qwen2-VL-7B-Instruct</c>.</summary>
+/// <remarks>
+/// <c>ImageSize</c> is 0 here: an image is read at about its own size. Any other value reads every
+/// image at that square, in whole tokens and between <see cref="MinPixels"/> and <see cref="MaxPixels"/>.
+/// </remarks>
 public class Qwen2VLOptions : InstructionTunedVLMOptions
 {
     /// <summary>Initializes a new instance by copying from another instance.</summary>
@@ -42,7 +46,6 @@ public class Qwen2VLOptions : InstructionTunedVLMOptions
         SystemPrompt = other.SystemPrompt;
         VisionNumHeads = other.VisionNumHeads;
         VisionFfnDim = other.VisionFfnDim;
-        DecoderNumHeads = other.DecoderNumHeads;
         DecoderNumKeyValueHeads = other.DecoderNumKeyValueHeads;
         DecoderFfnDim = other.DecoderFfnDim;
         RoPETheta = other.RoPETheta;
@@ -62,8 +65,10 @@ public class Qwen2VLOptions : InstructionTunedVLMOptions
     {
         InstructionArchitectureType = InstructionTunedArchitectureType.MLPProjection;
         ArchitectureType = GenerativeArchitectureType.CausalMultimodal;
+        ImageSize = 0;
         VisionDim = 1280;
         DecoderDim = 3584;
+        // The hidden width of the merger: VisionDim times the four patches joined into a token.
         ProjectionDim = 5120;
         NumVisionLayers = 32;
         NumDecoderLayers = 28;
@@ -84,10 +89,7 @@ public class Qwen2VLOptions : InstructionTunedVLMOptions
     /// <summary>The feed-forward width of the vision transformer.</summary>
     public int VisionFfnDim { get; set; } = 5120;
 
-    /// <summary>The query heads of the language model.</summary>
-    public int DecoderNumHeads { get; set; } = 28;
-
-    /// <summary>The key and value heads of the language model.</summary>
+    /// <summary>The key and value heads of the language model; <see cref="GenerativeVLMOptions.NumHeads"/> are its query heads.</summary>
     public int DecoderNumKeyValueHeads { get; set; } = 4;
 
     /// <summary>The feed-forward width of the language model.</summary>

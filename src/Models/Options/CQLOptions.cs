@@ -135,6 +135,7 @@ public class CQLOptions<T> : OffPolicyAgentOptions<T>
     /// <summary>The first updates in which the policy imitates the data instead of following the critics.</summary>
     /// <value>Defaults to 40,000 updates.</value>
     /// <remarks>
+    /// <para>The paper does not mention this phase; the default is this library's choice.</para>
     /// <para><b>For Beginners:</b> The policy first learns to reproduce recorded actions. Set this to zero to start
     /// learning from the critic estimates immediately.</para>
     /// </remarks>

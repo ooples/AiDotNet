@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using System.Linq;
 using System.Text.Json;
 using AiDotNet.Enums;
+using AiDotNet.Extensions;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
 using AiDotNet.Regularization;
@@ -142,6 +143,68 @@ public class GeneralizedAdditiveModelPaperTests
         model.SetActiveFeatureIndices(new[] { 1 });
         Assert.Equal(new[] { 1 }, model.GetActiveFeatureIndices().ToArray());
         Close(effect.Select(v => v + model.Intercept).ToArray(), model.Predict(x).ToArray(), 1e-12, "one feature");
+    }
+
+    // A selection made before training used to be forgotten, and the model trained on every feature.
+    [Fact]
+    public void ASelection_LastsThroughTrainingSavingAndTrainingAgain()
+    {
+        var (x, y) = Data("Normal");
+        var cut = x.GetColumns(new[] { 1 });
+        var reference = new GeneralizedAdditiveModel<double>();
+        reference.Train(cut, y);
+        double[] expected = reference.Predict(cut).ToArray();
+        // The other column is never read.
+        var unread = x.Clone();
+        for (int i = 0; i < unread.Rows; i++) unread[i, 0] = double.NaN;
+
+        foreach (var data in new[] { x, cut })
+        {
+            var model = new GeneralizedAdditiveModel<double>();
+            model.SetActiveFeatureIndices(new[] { 1 });
+            Assert.Equal(new[] { 1 }, model.GetActiveFeatureIndices().ToArray());
+            model.Train(data, y);
+            var loaded = new GeneralizedAdditiveModel<double>();
+            loaded.Train(x, y);
+            loaded.Deserialize(model.Serialize());
+            var again = (GeneralizedAdditiveModel<double>)model.Clone();
+            again.Train(x, y);
+            foreach (var selected in new[] { model, loaded, again })
+            {
+                Assert.Equal(expected, selected.Predict(cut).ToArray());
+                Assert.Equal(expected, selected.Predict(unread).ToArray());
+                Assert.Equal(reference.PredictMeanInterval(cut).Lower.ToArray(), selected.PredictMeanInterval(x).Lower.ToArray());
+                Assert.Equal(new[] { 1 }, selected.GetActiveFeatureIndices().ToArray());
+                Assert.False(selected.IsFeatureUsed(0));
+                Assert.All(selected.PartialEffect(0, x.GetColumn(0)).ToArray(), effect => Assert.Equal(0.0, effect));
+            }
+        }
+    }
+
+    [Fact]
+    public void ANewSelection_NarrowsTheFitOrDiscardsIt()
+    {
+        var (x, y) = Data("Normal");
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Train(x, y);
+        model.SetActiveFeatureIndices(new[] { 1 });
+        double[] narrowed = model.Predict(x).ToArray();
+        var loaded = new GeneralizedAdditiveModel<double>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(narrowed, loaded.Predict(x).ToArray());
+
+        // The dropped feature adds nothing to the interval or the importances any more.
+        var moved = x.Clone();
+        for (int i = 0; i < moved.Rows; i++) moved[i, 0] = x[0, 0];
+        Assert.Equal(model.PredictMeanInterval(x).Upper.ToArray(), model.PredictMeanInterval(moved).Upper.ToArray());
+        Assert.Equal(0.0, model.GetFeatureImportance().Values.First());
+
+        // Its effect is gone, so it can only come back by training.
+        model.SetActiveFeatureIndices(new[] { 0 });
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+        model.Train(x, y);
+        Assert.Equal(new[] { 0 }, model.GetActiveFeatureIndices().ToArray());
+        Assert.Throws<ArgumentException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
     }
 
     [Fact]
@@ -314,6 +377,19 @@ public class GeneralizedAdditiveModelPaperTests
     [InlineData(2)]
     public void ReleasedModels_RequireMatchingScalesAndCannotChangeFeatures(int scaleCount)
     {
+        var model = new GeneralizedAdditiveModel<double>();
+        model.Deserialize(ReleasedKnots(scaleCount));
+        var row = new Matrix<double>(new double[,] { { 1.0 } });
+        if (scaleCount == 1)
+            Assert.Throws<InvalidDataException>(() => model.Predict(row));
+        else
+            Assert.Equal(scaleCount == 0 ? 3.0 : 1.5, model.Predict(row)[0], 10);
+        Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
+    }
+
+    /// <summary>A file of one feature with one knot at 0, as the releases up to 0.237.1 wrote it.</summary>
+    private static byte[] ReleasedKnots(int scaleCount)
+    {
         var state = new ModelStateRegistry<double>();
         state.Declare("GeneralizedAdditiveModel._coefficients", () => new Vector<double>(new[] { 1.0, 2.0 }), _ => { });
         state.Declare("GeneralizedAdditiveModel._basisScales", () => new Vector<double>(Enumerable.Repeat(2.0, scaleCount).ToArray()), _ => { });
@@ -327,14 +403,89 @@ public class GeneralizedAdditiveModelPaperTests
             ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
         };
         var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
+        return Encoding.UTF8.GetBytes(data.ToString());
+    }
+
+    /// <summary>
+    /// A file between those releases and today holds the splines' ranges, but Degree + 1 more splines per feature. Of degree 1
+    /// they are hats on evenly spaced knots, so a value between two knots gets the line between their coefficients.
+    /// </summary>
+    [Fact]
+    public void EarlierSplines_PredictAsTheyDid()
+    {
+        var state = new ModelStateRegistry<double>();
+        state.Declare("GeneralizedAdditiveModel._coefficients",
+            () => new Vector<double>(new[] { 10.0, 1.0, 2.0, 4.0, 8.0, 0.0, 1.0, 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._lowest", () => new Vector<double>(new[] { 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._highest", () => new Vector<double>(new[] { 3.0, 3.0 }), _ => { });
+        // Every version saved the settings, so a model made with other ones can load the file.
+        state.DeclareOptions("GeneralizedAdditiveModel._options",
+            () => new GeneralizedAdditiveModelOptions<double> { Degree = 1, NumSplines = 2 });
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+        var inner = new JObject
+        {
+            ["Coefficients"] = new JArray(2.0, -0.4), ["Intercept"] = 10.0,
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+            ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
+        };
+        var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
+        GeneralizedAdditiveModel<double> New() => new();
+        var loaded = New();
+        loaded.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
+        var again = New();
+        again.Deserialize(loaded.Serialize());
+        // The knots of the file it had before do not belong to this one.
+        var reused = New();
+        reused.Deserialize(ReleasedKnots(scaleCount: 2));
+        reused.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
+        var rows = new Matrix<double>(new double[,] { { 1.5, 2.0 }, { 0.0, -3.0 }, { 2.25, -1.5 } });
+        foreach (var model in new[] { loaded, again, reused })
+        {
+            Close(new[] { 10 + 3 - 1.5, 10 + 1 + 0, 10 + 5 + 0.75 }, model.Predict(rows).ToArray(), 1e-12, "predictions");
+            var importance = Assert.IsType<Vector<double>>(model.GetModelMetadata().AdditionalInfo["FeatureImportance"]);
+            Close(new[] { 15.0, 4.0 }, importance.ToArray(), 1e-12, "importance");
+            Assert.Throws<InvalidOperationException>(() => model.PartialEffect(0, new Vector<double>(new[] { 1.0 })));
+        }
+    }
+
+    [Fact]
+    public void ASavedModel_PredictsWithItsOwnSplines_InAModelWithOtherSettings()
+    {
+        var (x, y) = Data("Normal");
+        // Both settings give the same number of columns to a file of the earlier layout.
+        var model = new GeneralizedAdditiveModel<double>(new() { Degree = 1, NumSplines = 4 });
+        model.Train(x, y);
+        foreach (var loaded in new[] { new GeneralizedAdditiveModel<double>(), new(new() { Degree = 2, NumSplines = 3 }) })
+        {
+            loaded.Deserialize(model.Serialize());
+            Assert.Equal(model.Predict(x).ToArray(), loaded.Predict(x).ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFileWithUnequalRangeCounts_IsReportedAsDamaged(bool earlierLayout)
+    {
+        var state = new ModelStateRegistry<double>();
+        if (earlierLayout) state.Declare("GeneralizedAdditiveModel._coefficients", () => new Vector<double>(9), _ => { });
+        state.Declare("GeneralizedAdditiveModel._lowest", () => new Vector<double>(new[] { 0.0, -3.0 }), _ => { });
+        state.Declare("GeneralizedAdditiveModel._highest", () => new Vector<double>(new[] { 3.0 }), _ => { });
+        state.DeclareOptions("GeneralizedAdditiveModel._options",
+            () => new GeneralizedAdditiveModelOptions<double> { Degree = 1, NumSplines = 2 });
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true)) state.WriteAll(writer);
+        var inner = new JObject
+        {
+            ["Coefficients"] = new JArray(1.0, 1.0, 1.0, 1.0), ["Intercept"] = 0.0,
+            ["RegularizationOptions"] = JObject.FromObject(new RegularizationOptions()),
+            ["DeclaredState"] = Convert.ToBase64String(stream.ToArray()),
+        };
+        var data = new JObject { ["ModelData"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(inner.ToString())) };
         var model = new GeneralizedAdditiveModel<double>();
         model.Deserialize(Encoding.UTF8.GetBytes(data.ToString()));
-        var row = new Matrix<double>(new double[,] { { 1.0 } });
-        if (scaleCount == 1)
-            Assert.Throws<InvalidDataException>(() => model.Predict(row));
-        else
-            Assert.Equal(scaleCount == 0 ? 3.0 : 1.5, model.Predict(row)[0], 10);
-        Assert.Throws<InvalidOperationException>(() => model.SetActiveFeatureIndices(Array.Empty<int>()));
+        Assert.Throws<InvalidDataException>(() => model.Predict(new Matrix<double>(new double[,] { { 1.0, 1.0 } })));
     }
 
     [Fact]
