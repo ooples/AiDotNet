@@ -3407,11 +3407,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>Safety:</b> only folds when the preceding layer's activation is the
     /// identity (no activation, or <see cref="IdentityActivation{T}"/>) — BatchNorm
     /// must sit directly on the linear output, before any nonlinearity, or the fold
-    /// is invalid. Channel counts must match. Anything else is left untouched.</para>
+    /// is invalid. Channel counts must match. Anything else is left untouched. A model with a forward of its own may
+    /// reach the BatchNorm through a field, so that removing it from the list leaves it in place and the affine is
+    /// applied twice; only a model that runs its layers as a chain is folded.</para>
     /// </summary>
     /// <returns>The number of BatchNorm layers folded (0 if none applicable).</returns>
     internal int FoldBatchNormForInference()
     {
+        // The two named types override PredictCore for a fused kernel only, and otherwise run the chain.
+        if (!InferenceForwardIsLayerChain
+            && !InferenceForwardDeclaredBy(typeof(ConvolutionalNeuralNetwork<T>))
+            && !InferenceForwardDeclaredBy(typeof(FeedForwardNeuralNetwork<T>)))
+            return 0;
         int folded = 0;
         // Walk back-to-front so removing a BN doesn't shift the indices of layers
         // we still have to examine.
@@ -21580,6 +21587,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
                 return true;
 
+            // The eager step of the same batch takes the draws of the refused trace.
+            if (request.RetryDraws is not null) retry = request;
             if (_stagedTrainingStep is not null)
             {
                 retry = request;
@@ -21587,7 +21596,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _stagedTrainingStep.UseRealShape();
             }
 
-            return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+            // An optimizer without a fused kernel takes the compiled gradients; why they were refused is the reason then.
+            return EmitFusedMissAndFallback((FusedSession.LastDeclineWasUnmappedOptimizer ? _pendingFusedMissReason : null)
+                ?? FusedSession.LastMissReason ?? "fused path declined the step");
         }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
