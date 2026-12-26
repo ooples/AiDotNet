@@ -1,3 +1,4 @@
+using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.CausalDiscovery.DeepLearning;
 using AiDotNet.LinearAlgebra;
@@ -465,6 +466,46 @@ public class DeepLearningCausalDiscoveryTests
         var graph = algo.DiscoverStructure(CreateLaggedTemporalData(), FeatureNames);
         CausalDiscoveryTestHelper.AssertMeaningfulGraph(graph);
         CausalDiscoveryTestHelper.AssertGraphAPIConsistency(graph);
+    }
+
+    /// <summary>
+    /// The same data in other units give exactly the same graph. The relations are linear, so that several orientations fit
+    /// almost equally well and any difference between the runs can end in another graph.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(10)]
+    [InlineData(3.7)]
+    public async Task DECI_ScaledData_GiveTheSameGraph(double factor)
+    {
+        await Task.Yield();
+        AssertDeciIgnoresUnits(factor, value => value);
+        AssertDeciIgnoresUnits(factor, value => (float)value);
+    }
+
+    private static void AssertDeciIgnoresUnits<T>(double factor, System.Func<double, T> convert)
+    {
+        var graphs = new System.Collections.Generic.List<bool[]>();
+        foreach (double unit in new[] { 1, factor })
+        {
+            var rng = RandomHelper.CreateSeededRandom(1);
+            var data = new Matrix<T>(200, 4);
+            for (int i = 0; i < data.Rows; i++)
+            {
+                double x0 = Gaussian(rng);
+                double x1 = (0.8 * x0) + (0.3 * Gaussian(rng));
+                data[i, 0] = convert(unit * x0);
+                data[i, 1] = convert(unit * x1);
+                data[i, 2] = convert(unit * ((0.6 * x1) + (0.3 * Gaussian(rng))));
+                data[i, 3] = convert(unit * ((-0.7 * x0) + (0.3 * Gaussian(rng))));
+            }
+
+            var graph = new DECIAlgorithm<T>(new CausalDiscoveryOptions { HiddenUnits = 16 }).DiscoverStructure(data);
+            graphs.Add(Enumerable.Range(0, 16)
+                .Select(e => graph.GetEndpoints(e / 4, e % 4) == (EdgeEndpoint.Tail, EdgeEndpoint.Arrow)).ToArray());
+        }
+
+        Assert.Contains(true, graphs[0]);
+        Assert.Equal(graphs[0], graphs[1]);
     }
 
     /// <summary>

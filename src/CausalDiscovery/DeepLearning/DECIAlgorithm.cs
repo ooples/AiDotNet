@@ -91,6 +91,15 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
     /// <summary>The most samples of one step; more are divided into random batches.</summary>
     private const int BatchSize = 512;
 
+    /// <summary>
+    /// The standardized samples are rounded to multiples of this. Data in other units have to give the same graph, but differ
+    /// in the last digits after standardization, which training amplifies into another optimum. The grid is far coarser than
+    /// that rounding (about 1e-14 in double and 5e-7 in float, where the data themselves are rounded in the new units) and far
+    /// finer than the sampling error of the data. A value next to the middle between two multiples can still round
+    /// differently, which only float makes likely enough to happen, in large data sets.
+    /// </summary>
+    private static readonly double SampleGrid = Precision < 1e-12 ? 1e-9 : 1e-3;
+
     private readonly int _innerSteps = 1000;
     private readonly double _maxPenalty = 1e13;
     private readonly int _seed;
@@ -144,7 +153,7 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
         if (data.Rows < 3) return new Matrix<T>(d, d);
 
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(_seed);
-        var samples = CausalTensorHelpers.ToDoubles(Engine.TensorTranspose(Tensor<T>.FromMatrix(StandardizeColumns(data))));
+        var samples = StandardizedSamples(data);
         var network = new DeciNetwork(d, HiddenUnits, random);
         var posterior = new DeciGraphPosterior(d, random);
         double alpha = 0, rho = 1;
@@ -187,6 +196,28 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
 
         DiscoveredEdgeMarks = marks;
         return StructuralWeights(StatisticsOf(data), marks);
+    }
+
+    /// <summary>
+    /// The columns of <paramref name="data"/> with zero mean and unit variance, column by column; zeros for a constant one.
+    /// </summary>
+    private static double[] StandardizedSamples(Matrix<T> data)
+    {
+        int n = data.Rows, d = data.Columns;
+        var values = CausalTensorHelpers.ToDoubles(Tensor<T>.FromMatrix(data));
+        var samples = new double[n * d];
+        var column = new double[n];
+        for (int j = 0; j < d; j++)
+        {
+            if (CausalColumns.Center(values, d, j, column) == 0) continue;
+            double deviation = Math.Sqrt(column.Sum(value => value * value) / n);
+            for (int i = 0; i < n; i++)
+            {
+                samples[(j * n) + i] = Math.Round(column[i] / deviation / SampleGrid) * SampleGrid;
+            }
+        }
+
+        return samples;
     }
 
     /// <summary>
