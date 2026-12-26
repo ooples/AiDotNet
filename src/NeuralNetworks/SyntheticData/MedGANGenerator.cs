@@ -179,7 +179,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public IReadOnlyList<ColumnMetadata> Columns => _columns.AsReadOnly();
 
     /// <inheritdoc />
-    public bool IsFitted { get; private set; }
+    public bool IsFitted { get => CanMakeRows; private set => CanMakeRows = value; }
 
     /// <summary>
     /// Gets the dimension r of the random prior z, which equals the embedding dimension unless
@@ -316,7 +316,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     {
         // Sized from the feature (last) axis: a [batch, width] input is batch rows of width features.
         int width = SyntheticTensorOps<T>.FeatureCount(input);
-        if (!IsFitted && !_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
+        if (!_usingCustomLayers && MustBuildForWidth(_dataWidth, width))
         {
             _dataWidth = width;
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
@@ -452,6 +452,12 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         }
 
         int epochCount = epochs ?? _options.Epochs;
+        int pretrainEpochs = Math.Max(0, Math.Min(epochCount, _options.AutoencoderPretrainEpochs
+            ?? Math.Max(1, (int)Math.Round(epochCount * _options.AutoencoderPretrainFraction))));
+        RequireRowMakerEpochs(epochCount - pretrainEpochs, $"{epochCount} epochs were asked for, and the "
+            + $"autoencoder comes first. Use more epochs, or a smaller {nameof(_options.AutoencoderPretrainEpochs)}.");
+        int batchSize = Math.Min(_options.BatchSize, data.Rows);
+        if (batchSize <= 0) throw new ArgumentException("medGAN needs at least one row and a positive batch size.", nameof(data));
         _columns = new List<ColumnMetadata>(columns);
 
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
@@ -467,26 +473,21 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             ? ComputeNoiseMultiplier(data.Rows, epochCount)
             : 0.0;
 
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        if (batchSize <= 0) { IsFitted = true; return; }
-
         // --- Stage 1: pre-train the autoencoder on the real records ---
-        int? configuredPretrainEpochs = _options.AutoencoderPretrainEpochs;
-        int pretrainEpochs = configuredPretrainEpochs
-            ?? Math.Max(1, (int)Math.Round(epochCount * _options.AutoencoderPretrainFraction));
-        pretrainEpochs = Math.Min(pretrainEpochs, epochCount);
-
         for (int epoch = 0; epoch < pretrainEpochs; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 PretrainAutoencoderStep(transformedData, b, Math.Min(b + batchSize, data.Rows));
             }
+            EndFitEpoch(trainsRowMaker: false);
         }
 
         // --- Stage 2: the GAN, with the decoder still training as part of theta_(g,dec) ---
         for (int epoch = pretrainEpochs; epoch < epochCount; epoch++)
         {
+            if (!BeginFitEpoch(epoch, epochCount)) break;
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, data.Rows);
@@ -496,6 +497,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 }
                 TrainGeneratorStepBatched(end - b);
             }
+            EndFitEpoch();
         }
 
         IsFitted = true;
@@ -506,7 +508,11 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         CancellationToken cancellationToken = default)
     {
         int epochCount = epochs ?? _options.Epochs;
-        return Task.Run(() => Fit(data, columns, epochCount), cancellationToken);
+        return Task.Run(() =>
+        {
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(cancellationToken);
+            Fit(data, columns, epochCount);
+        }, cancellationToken);
     }
 
     /// <inheritdoc />
@@ -516,7 +522,7 @@ public partial class MedGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </remarks>
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (_transformer is null || _decoderLayers.Count == 0)
+        if (!IsFitted || _transformer is null || _decoderLayers.Count == 0)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() before Generate().");
         }

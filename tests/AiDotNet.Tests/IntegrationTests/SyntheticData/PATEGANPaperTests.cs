@@ -111,7 +111,11 @@ public class PATEGANPaperTests
             {
                 Seed = 4, NumTeachers = 3, BatchSize = 8, LaplaceScale = noise, Epsilon = epsilon,
             }));
-            generator.Fit(data, columns, epochs: 1000);
+            // An iteration that the budget ends before the generator's step is none, and is not reported as one.
+            int reported = 0;
+            generator.FitWithProgress(
+                () => generator.Fit(data, columns, epochs: 1000), (epoch, _) => { Assert.Equal(reported++, epoch); return true; });
+            Assert.Equal(generator.IterationsTrained, reported);
             spent = generator.PrivacySpent;
             return generator.IterationsTrained;
         }

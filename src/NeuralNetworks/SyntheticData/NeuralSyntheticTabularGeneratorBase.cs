@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 
@@ -18,7 +19,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features,
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
-public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase<T>, IShapeContract
+public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase<T>, IShapeContract, IModelWithoutScores
 {
     /// <summary>Initializes the shared neural generator base.</summary>
     protected NeuralSyntheticTabularGeneratorBase(
@@ -27,6 +28,96 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         double maxGradNorm)
         : base(architecture, lossFunction, maxGradNorm)
     {
+    }
+
+    /// <summary>Invented rows have no row of the data to be compared with.</summary>
+    string IModelWithoutScores.NoScoreReason =>
+        "A generator invents new rows, so no prediction belongs to a row of the data. Make rows with GenerateSamples and " +
+        "compare their distribution with the data.";
+
+    // Who is told about the finished epochs of a fit, and may end it. Only set while a fit runs.
+    [Scratch]
+    private Func<int, int, bool>? _fitEpochEnded;
+
+    [Scratch]
+    private bool _fitStopped;
+
+    [Scratch]
+    private int _fitEpoch;
+
+    [Scratch]
+    private int _fitEpochs;
+
+    [Scratch]
+    private bool _rowMakerTrained;
+
+    private bool _canMakeRows;
+
+    /// <summary>
+    /// Whether the generator can make rows: the value behind every generator's <c>IsFitted</c>. The first epoch of a fit
+    /// clears it, so a fit that is cancelled or fails leaves no half-trained network that passes for a fitted one. A fit
+    /// that was stopped sets it only when the networks that make the rows had an epoch.
+    /// </summary>
+    private protected bool CanMakeRows
+    {
+        get => _canMakeRows;
+        set => _canMakeRows = value && (!_fitStopped || _rowMakerTrained);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="fit"/> and reports each finished epoch (its index and the planned number) to
+    /// <paramref name="epochEnded"/>, which ends the fit by returning false. The generator then keeps what it has learned.
+    /// </summary>
+    internal void FitWithProgress(Action fit, Func<int, int, bool>? epochEnded)
+    {
+        _fitEpochEnded = epochEnded;
+        _fitStopped = false;
+        try
+        {
+            fit();
+        }
+        finally
+        {
+            _fitEpochEnded = null;
+            _fitStopped = false;
+        }
+    }
+
+    /// <summary>
+    /// Refuses a plan that never trains the networks that make the rows, before the fit changes anything. Such a fit used to
+    /// complete, and the generator then made rows from random weights.
+    /// </summary>
+    /// <param name="epochs">The planned epochs of those networks.</param>
+    /// <param name="remedy">What the caller can change.</param>
+    /// <exception cref="ArgumentException">No epoch is planned for them.</exception>
+    private protected void RequireRowMakerEpochs(int epochs, string remedy)
+    {
+        if (epochs < 1)
+            throw new ArgumentException($"{GetType().Name} would not train the network that makes the rows, which would then be random. {remedy}");
+    }
+
+    /// <summary>Called at the start of every epoch of a fit. False when the fit must end here.</summary>
+    /// <param name="epoch">The epoch that is about to start, counted from 0 over all phases of the fit.</param>
+    /// <param name="epochs">The planned number of epochs of all phases.</param>
+    /// <exception cref="OperationCanceledException">The token given to <c>FitAsync</c> was cancelled.</exception>
+    private protected bool BeginFitEpoch(int epoch, int epochs)
+    {
+        if (epoch == 0) _canMakeRows = _rowMakerTrained = false;
+        BuildCancellation.ThrowIfRequested();
+        (_fitEpoch, _fitEpochs) = (epoch, epochs);
+        return !_fitStopped;
+    }
+
+    /// <summary>Called when the epoch that <see cref="BeginFitEpoch"/> started is complete, to report it.</summary>
+    /// <param name="trainsRowMaker">
+    /// Whether the epoch trained the networks that make the rows. False in a phase that only prepares for them, such as the
+    /// training of an autoencoder before the network that makes its codes.
+    /// </param>
+    private protected void EndFitEpoch(bool trainsRowMaker = true)
+    {
+        _rowMakerTrained |= trainsRowMaker;
+        // After the last epoch there is nothing left to stop.
+        if (_fitEpochEnded?.Invoke(_fitEpoch, _fitEpochs) == false && _fitEpoch + 1 < _fitEpochs) _fitStopped = true;
     }
 
     /// <summary>Gives layers that run one after another the input widths they will see, without drawing weights.</summary>
@@ -47,7 +138,7 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     }
 
     /// <summary>
-    /// Whether a generator that was not fitted must build its layers again for rows of <paramref name="width"/> features.
+    /// Whether a generator must build its layers again, which one that was fitted never does, for rows of <paramref name="width"/> features.
     /// </summary>
     /// <param name="builtWidth">The number of features the layers are for.</param>
     /// <param name="width">The number of features of the input.</param>
@@ -57,6 +148,13 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private protected bool MustBuildForWidth(int builtWidth, int width)
     {
         if (width <= 0 || width == builtWidth) return false;
+        // A fitted generator reads its columns encoded. Rows of the table itself resized its trained layers.
+        if (CanMakeRows)
+        {
+            if (builtWidth <= 0) return false;
+            throw new Exceptions.TensorShapeMismatchException(
+                new[] { builtWidth }, new[] { width }, GetType().Name, "input features of a fitted generator, which reads encoded columns");
+        }
         // The first width replaces no layer the caller supplied, so one already in use elsewhere does not stand in its way.
         var kept = builtWidth == 0 ? Architecture.Layers : null;
         if (!Layers.Any(layer => layer is Layers.LayerBase<T> { WeightsInUse: true } && kept?.Contains(layer) != true)) return true;

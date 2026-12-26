@@ -25679,6 +25679,8 @@ AiDotNet.Models.Options.CTABGANPlusOptions<T>.CTABGANPlusOptions(AiDotNet.Models
 AiDotNet.Models.Options.DPCTGANOptions<T>.DPCTGANOptions(AiDotNet.Models.Options.DPCTGANOptions<T>! other) -> void
 AiDotNet.Models.Options.FinancialNeuralNetworkOptions.FinancialNeuralNetworkOptions(AiDotNet.Models.Options.FinancialNeuralNetworkOptions! other) -> void
 AiDotNet.Models.Options.RiskModelOptions<T>.RiskModelOptions(AiDotNet.Models.Options.RiskModelOptions<T>! other) -> void
+AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.Columns.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata!>?
+AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.Columns.set -> void
 AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>.SyntheticDataGeneratorOptions(AiDotNet.Models.Options.SyntheticDataGeneratorOptions<T>! other) -> void
 *REMOVED*AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.MixtureOfExpertsLayer(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! experts, AiDotNet.Interfaces.ILayer<T>! router, int[]! inputShape, int[]! outputShape, int topK = 0, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, bool useLoadBalancing = false, T? loadBalancingWeight = default(T?)) -> void
 AiDotNet.NeuralNetworks.Layers.MixtureOfExpertsLayer<T>.MixtureOfExpertsLayer(System.Collections.Generic.List<AiDotNet.Interfaces.ILayer<T>!>! experts, AiDotNet.Interfaces.ILayer<T>! router, int[]! inputShape, int[]! outputShape, int topK = 0, AiDotNet.Interfaces.IActivationFunction<T>? activationFunction = null, bool useLoadBalancing = false, T? loadBalancingWeight = default(T?), AiDotNet.Enums.MixtureOfExpertsGatingNoise gatingNoise = AiDotNet.Enums.MixtureOfExpertsGatingNoise.LearnedNoiseWeights) -> void
@@ -30114,6 +30116,11 @@ AiDotNet.Enums.SeasonalComponent.Auto = 0 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Additive = 1 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Enums.SeasonalComponent.Multiplicative = 2 -> AiDotNet.Enums.SeasonalComponent
 AiDotNet.Models.Options.ExponentialSmoothingOptions<T>.Seasonality.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.get -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Target.set -> void
+AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.ChangeFromLastValue = 1 -> AiDotNet.Enums.ForecastTarget
+AiDotNet.Enums.ForecastTarget.Value = 0 -> AiDotNet.Enums.ForecastTarget
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.Trend.get -> AiDotNet.Enums.AutoRegressiveTrend
 override AiDotNet.TimeSeries.GARCHModel<T>.Forecast(AiDotNet.Tensors.LinearAlgebra.Vector<T>! history, int steps) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
