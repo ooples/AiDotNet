@@ -733,6 +733,86 @@ public class VideoMemoryAndInpaintingRegressionTests
         Assert.Equal(clip.Shape.ToArray(), model.Predict(clip).Shape.ToArray());
     }
 
+    [Theory]
+    [InlineData("STTN", 18, 18)]
+    [InlineData("AVID", 18, 18)]
+    [InlineData("FlowLens", 18, 18)]
+    [InlineData("FuseFormer", 18, 18)]
+    [InlineData("E2FGVI", 18, 18)]
+    [InlineData("E2FGVI", 32, 16)]
+    [InlineData("ProPainter", 18, 18)]
+    [InlineData("ProPainter", 32, 16)]
+    public void InpaintingModel_KeepsTheFrameSize(string name, int architectureSize, int size)
+    {
+        // The encoder rounds its halvings up, so 18 came back as 20 or 24; E2FGVI blew smaller frames up to the size of
+        // the architecture. The loss and the blend with the known pixels then met tensors of two sizes.
+        using NeuralNetworkBase<float> model = name switch
+        {
+            "E2FGVI" => new E2FGVI<float>(PixelArch(architectureSize), new E2FGVIOptions { NumFeatures = 8 }),
+            "ProPainter" => new ProPainter<float>(PixelArch(architectureSize),
+                new ProPainterOptions { NumFeatures = 8, NumTransformerBlocks = 1, NumHeads = 2 }),
+            _ => Inpainter(name, architectureSize),
+        };
+        var clip = Pixels(size, 0, 1);
+        var masks = new Tensor<float>(new[] { 2, 1, size, size });
+        for (int f = 0; f < 2; f++)
+            for (int i = 100; i < 140; i++) masks[f * size * size + i] = 1f;
+
+        model.Train(clip, clip);
+
+        Assert.False(float.IsNaN(model.GetLastLoss()) || float.IsInfinity(model.GetLastLoss()));
+        Assert.Equal(clip.Shape.ToArray(), model.Predict(clip).Shape.ToArray());
+        Assert.Equal(clip.Shape.ToArray(),
+            ((AiDotNet.Video.VideoInpaintingBase<float>)model).Inpaint(clip, masks).Shape.ToArray());
+    }
+
+    [Fact]
+    public void E2FGVI_FillsASmallFrame_AsANetworkOfThatSizeDoes()
+    {
+        // The convolutions fit any size, so the architecture's size must not change the picture.
+        const int size = 16;
+        using var small = new E2FGVI<float>(PixelArch(size), new E2FGVIOptions { NumFeatures = 8 });
+        using var large = new E2FGVI<float>(PixelArch(2 * size), new E2FGVIOptions { NumFeatures = 8 });
+        var clip = Pixels(size, 0, 1);
+        _ = small.Predict(clip);
+        _ = large.Predict(clip);
+        large.SetParameters(small.GetParameters());
+
+        Assert.Equal(small.Predict(clip).ToArray(), large.Predict(clip).ToArray());
+    }
+
+    [Fact]
+    public void E2FGVI_FlowNetwork_SeesAGrayHole()
+    {
+        // The flow network read the pixels to remove, so they steered the fill of a clip.
+        const int size = 16;
+        var (model, clip, _) = PixelCase("E2FGVI");
+        using var owned = (E2FGVI<float>)model;
+        var other = clip.Clone();
+        var masks = new Tensor<float>(new[] { 2, 1, size, size });
+        for (int f = 0; f < 2; f++)
+            for (int i = 100; i < 140; i++)
+            {
+                masks[f * size * size + i] = 1f;
+                for (int c = 0; c < 3; c++) other[(3 * f + c) * size * size + i] = 7f;
+            }
+
+        Tensor<float> filled;
+        Tensor<float> flowInput;
+        using (var trace = new AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<float>())
+        {
+            filled = owned.Inpaint(clip, masks);
+            flowInput = trace.Calls.Select(call => call.Input).Last(input => input.Rank == 4 && input.Shape[1] == 6);
+        }
+
+        for (int c = 0; c < 6; c++)
+        {
+            Assert.Equal(0.5f, flowInput[c * size * size + 100]);
+            Assert.Equal(clip[c * size * size] / 255f, flowInput[c * size * size], 1e-5f);
+        }
+        Assert.Equal(filled.ToArray(), owned.Inpaint(other, masks).ToArray());
+    }
+
     [Fact]
     public void ProPainter_AtItsDefaultSize_LearnsInsteadOfSaturating()
     {

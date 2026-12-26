@@ -298,8 +298,8 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
     // single-channel mask, and run the differentiable image path, so inference reflects exactly what
     // training optimized. The result is on the network's scale; only inference turns it back into pixels.
     private Tensor<T> RunReconstruction(Tensor<T> input, Tensor<T> mask)
-        => RunImagePath(
-            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask)));
+        => CropToFrames(RunImagePath(
+            ConcatenateChannelsDim1(ApplyMask(PreprocessFrames(input), mask), SingleChannelMask(mask))), input);
 
 
     /// <inheritdoc/>
@@ -538,7 +538,7 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
         var outputConv = _outputConv ?? throw new InvalidOperationException("Output convolution has not been initialized.");
         // The head is trained through a tanh (see RunImagePath), so its raw output is not a pixel value.
         var output = PostprocessOutput(
-            ResizeTo(Engine.Tanh(outputConv.Forward(decoded)), frame.Shape[2], frame.Shape[3]));
+            CropToFrames(Engine.Tanh(outputConv.Forward(decoded)), frame));
 
         // Step 6: known pixels pass through, propagated pixels keep their neighbor values, and only the
         // remaining holes come from the network.

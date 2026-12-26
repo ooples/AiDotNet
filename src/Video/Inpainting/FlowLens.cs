@@ -117,7 +117,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
         // learning identically to STTN).
         var preprocessed = NormalizeVisibleFrames(frames, masks);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
+        var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Engine.Tanh(Forward(combined)), frames);
         return PostprocessOutput(output);
     }
 
@@ -167,7 +167,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
     }
 
     private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
-        => Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask)));
+        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask))), frames);
 
     // configs/KITTI360EX-I_FlowLens.json ("lr": 0.25e-4, milestones [400e3]), model/flowlens.py (nf = 32) and core/trainer.py,
     // where the discriminator steps first. The release's flow loss is left out: this network estimates no flow.

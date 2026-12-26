@@ -111,7 +111,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         ThrowIfDisposed();
         var preprocessed = NormalizeVisibleFrames(frames, masks);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
+        var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Engine.Tanh(Forward(combined)), frames);
         return PostprocessOutput(output);
     }
 
@@ -161,7 +161,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
     }
 
     private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask)
-        => Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask)));
+        => CropToFrames(Engine.Tanh(base.ForwardForTraining(ConcatFramesAndMasks(PreprocessFrames(frames), mask))), frames);
 
     // configs/youtube-vos.json ("lr": 1e-4, "niter": 15e4, "niter_steady": 30e4: a tenth after 150k iterations and again after
     // 300k), model/sttn.py (nf = 64) and core/trainer.py, where the discriminator steps first.
