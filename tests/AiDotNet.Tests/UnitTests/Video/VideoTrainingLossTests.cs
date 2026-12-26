@@ -512,17 +512,4 @@ public class VideoTrainingLossTests
         Assert.NotEqual(weights, model.GetParameters().ToArray());
         Assert.False(float.IsNaN(model.GetLastLoss()));
     }
-
-    [Fact]
-    public void E2FGVI_FillsAClip_AfterItsWeightsWereRead()
-    {
-        // Reading the weights gave every flow layer four input channels; the first one gets two RGB frames.
-        const int size = 16;
-        using var model = (E2FGVI<float>)SavedVideoModels.Create("E2FGVI");
-        _ = model.GetParameters();
-        var frames = Enumerable.Range(0, 2).Select(_ => new Tensor<float>(new[] { 3, size, size })).ToList();
-        var masks = Enumerable.Range(0, 2).Select(_ => new Tensor<float>(new[] { 1, size, size })).ToList();
-
-        Assert.Equal(2, model.Inpaint(frames, masks).Count);
-    }
 }

@@ -691,7 +691,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
         var m = MaskPlane(mask, batchSize, channels, height, width);
         var inpaintedRegion = Engine.TensorNarrow(Engine.TensorNarrow(Engine.TensorNarrow(
             Engine.TensorNarrow(inpainted, 0, 0, batchSize), 1, 0, channels), 2, 0, height), 3, 0, width);
-        return Engine.TensorAdd(original, Engine.TensorMultiply(m, Engine.TensorSubtract(inpaintedRegion, original)));
+        var known = Engine.TensorSubtract(Engine.TensorOnesLike(m), m);
+        return Engine.TensorAdd(Engine.TensorMultiply(original, known), Engine.TensorMultiply(inpaintedRegion, m));
     }
 
     /// <summary>
