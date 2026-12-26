@@ -4,6 +4,7 @@ using AiDotNet.CrossValidators;
 using AiDotNet.Enums;
 using AiDotNet.Evaluation;
 using AiDotNet.Exceptions;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
 using AiDotNet.Models.Options;
@@ -37,6 +38,10 @@ namespace AiDotNet.AutoML;
 public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : AutoMLModelBase<T, TInput, TOutput>
 {
     private readonly Random _random;
+    [AiDotNet.Attributes.Scratch]
+    private DateTime? _searchDeadline;
+    [AiDotNet.Attributes.Scratch]
+    private int _trialsStoppedByLimit;
 
     /// <summary>
     /// Initializes a new supervised AutoML model with sensible default dependencies.
@@ -138,10 +143,14 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         CancellationToken cancellationToken)
     {
         var trialStart = DateTime.UtcNow;
+        var outer = BuildCancellation.Token;
+        using var limit = SearchLimit.LimitTo(_searchDeadline, cancellationToken, outer);
+        // Training takes no token, so the training loops look at this one.
+        using var training = BuildCancellation.Enter(limit.Token);
 
         try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            limit.Token.ThrowIfCancellationRequested();
 
             double score;
             IFullModel<T, TInput, TOutput> model;
@@ -153,8 +162,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                     modelType,
                     trialParameters,
                     trainInputs,
-                    trainTargets,
-                    cancellationToken).ConfigureAwait(false);
+                    trainTargets).ConfigureAwait(false);
             }
             else
             {
@@ -186,42 +194,59 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
 
             return (score, model);
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (SearchLimit.IsCancellation(ex))
         {
-            Status = AutoMLStatus.Cancelled;
-            throw;
+            if (!limit.IsCancellationRequested || cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
+            {
+                Status = AutoMLStatus.Cancelled;
+                if (ex is OperationCanceledException) throw;
+                throw new OperationCanceledException("The AutoML search was cancelled.", ex, cancellationToken);
+            }
+
+            // The model saw only part of its training, so it gets no score.
+            Interlocked.Increment(ref _trialsStoppedByLimit);
+            return await FailAsync(SearchLimit.Stopped(ex)).ConfigureAwait(false);
         }
-        catch (AiDotNetException ex)
+        catch (Exception ex) when (IsTrialFailure(ex))
         {
-            var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
+            if (cancellationToken.IsCancellationRequested || outer.IsCancellationRequested) Status = AutoMLStatus.Cancelled;
+            SearchLimit.ThrowIfCancelled(ex, cancellationToken, outer);
+            return await FailAsync(ex).ConfigureAwait(false);
         }
-        catch (ArgumentException ex)
+
+        async Task<(double Score, IFullModel<T, TInput, TOutput>? Model)> FailAsync(Exception error)
         {
-            var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
-        }
-        catch (InvalidOperationException ex)
-        {
-            var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
-        }
-        catch (NotSupportedException ex)
-        {
-            var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
-            return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
-        }
-        catch (ArithmeticException ex)
-        {
-            var duration = DateTime.UtcNow - trialStart;
-            await ReportTrialFailureAsync(trialParameters, ex, duration).ConfigureAwait(false);
+            await ReportTrialFailureAsync(trialParameters, error, DateTime.UtcNow - trialStart).ConfigureAwait(false);
             return (_maximize ? double.NegativeInfinity : double.PositiveInfinity, null);
         }
     }
+
+    /// <summary>
+    /// Starts a search and its clock. Until the returned moment its trials may train; one that is still training then is
+    /// stopped and recorded as failed.
+    /// </summary>
+    private protected DateTime BeginSearch(TimeSpan timeLimit)
+    {
+        ForgetEarlierSearch();
+        var deadline = SearchLimit.DeadlineAfter(timeLimit);
+        _searchDeadline = deadline;
+        _trialsStoppedByLimit = 0;
+        return deadline;
+    }
+
+    /// <summary>The error of a search that ends without a single finished trial, with the reasons.</summary>
+    private protected InvalidOperationException NoFinishedTrial()
+    {
+        return SearchLimit.NoFinishedTrial(
+            TrialsOfThisSearch(), Volatile.Read(ref _trialsStoppedByLimit), TimeLimit, "choose candidate models that train faster on this many rows");
+    }
+
+    /// <summary>Whether the error means that this candidate does not work, so that the search goes on with the next one.</summary>
+    private static bool IsTrialFailure(Exception error)
+        => error is AiDotNetException or ArgumentException or InvalidOperationException or NotSupportedException
+                or ArithmeticException or OutOfMemoryException
+            || error is AggregateException several && several.Flatten().InnerExceptions is { Count: > 0 } all
+                && all.All(inner => inner is OperationCanceledException || IsTrialFailure(inner));
 
     /// <summary>
     /// Executes a trial using k-fold cross-validation for more robust evaluation.
@@ -241,8 +266,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         Type modelType,
         Dictionary<string, object> trialParameters,
         TInput trainInputs,
-        TOutput trainTargets,
-        CancellationToken cancellationToken)
+        TOutput trainTargets)
     {
         var cvOptions = CrossValidationOptions;
         int numFolds = (cvOptions ?? throw new InvalidOperationException("cvOptions is null where it is required.")).NumberOfFolds;
@@ -288,7 +312,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         // Execute cross-validation
         for (int foldIdx = 0; foldIdx < numFolds; foldIdx++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            BuildCancellation.ThrowIfRequested();
 
             // Get validation indices for this fold
             var valIndices = folds[foldIdx];
@@ -315,6 +339,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
 
         // Calculate average score across folds
         double avgScore = foldScores.Average();
+        BuildCancellation.ThrowIfRequested();
 
         // Retrain final model on full training data
         var finalModel = await CreateModelWithHookAsync(modelType, trialParameters).ConfigureAwait(false);
@@ -415,6 +440,10 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
         DateTime deadlineUtc,
         CancellationToken cancellationToken)
     {
+        var outer = BuildCancellation.Token;
+        using var limit = SearchLimit.LimitTo(deadlineUtc, cancellationToken, outer);
+        using var training = BuildCancellation.Enter(limit.Token);
+
         try
         {
             if (!EnsembleOptions.Enabled || EnsembleOptions.MaxModelCount < 2)
@@ -487,6 +516,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
+                    limit.Token.ThrowIfCancellationRequested();
                     continue;
                 }
 
@@ -505,6 +535,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
                 catch (Exception ex) when (IsSkippableEnsemblingException(ex))
                 {
+                    limit.Token.ThrowIfCancellationRequested();
                     continue;
                 }
 
@@ -533,6 +564,7 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
             }
             catch (Exception ex) when (IsSkippableEnsemblingException(ex))
             {
+                limit.Token.ThrowIfCancellationRequested();
                 return;
             }
 
@@ -552,18 +584,25 @@ public abstract partial class SupervisedAutoMLModelBase<T, TInput, TOutput> : Au
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (SearchLimit.IsCancellation(ex))
         {
-            throw;
+            if (!limit.IsCancellationRequested || cancellationToken.IsCancellationRequested || outer.IsCancellationRequested)
+            {
+                if (ex is OperationCanceledException) throw;
+                throw new OperationCanceledException("The AutoML search was cancelled.", ex, cancellationToken);
+            }
+
+            // Out of time: the best single model stands.
         }
         catch (Exception ex) when (IsSkippableEnsemblingException(ex))
         {
+            SearchLimit.ThrowIfCancelled(ex, cancellationToken, outer);
             // Ensembling is best-effort; if it fails, keep the best single model.
         }
     }
 
     private static bool IsSkippableEnsemblingException(Exception ex)
-        => ex is InvalidOperationException or ArgumentException or NotSupportedException or ArithmeticException;
+        => IsTrialFailure(ex);
 
     /// <summary>
     /// Number of slots in the ensemble bag, as auto-sklearn's default <c>ensemble_size = 50</c>.

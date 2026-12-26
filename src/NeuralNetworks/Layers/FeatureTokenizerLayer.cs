@@ -30,7 +30,8 @@ namespace AiDotNet.NeuralNetworks.Layers;
 /// </para>
 /// <para>
 /// The feature count is resolved lazily from the first forward input (like <see cref="DenseLayer{T}"/>),
-/// so the layer adapts to the actual fed input width even when a model's declared input size differs.
+/// so the layer adapts to the actual fed input width even when a model's declared input size differs. Once the
+/// weights are in use (after a forward, or loaded from a file) another width is refused.
 /// Output is always a batched <c>[batch, features, embedding]</c> tensor (batch=1 for an unbatched
 /// <c>[features]</c> input) so the downstream encoder and head treat the feature axis unambiguously.
 /// Forward is expressed with broadcast Engine ops on the registered weight/bias tensors so the tape
@@ -67,10 +68,9 @@ public partial class FeatureTokenizerLayer<T> : LayerBase<T>, IShapeContract
     /// <para>
     /// Read off <c>ResolveShapes(new[] { _numFeatures }, new[] { _numFeatures, _embeddingDim })</c>
     /// and the reshape in <c>ForwardTraced</c>. The token count is the input's own feature width -
-    /// <c>ForwardTraced</c> opens by taking <c>input.Shape[input.Rank - 1]</c> and RESIZES the weight
-    /// table to match ("The fed input width is authoritative"), so this is <c>Same</c>, not a
-    /// <c>Fixed(_numFeatures)</c>: <c>_numFeatures</c> is a cache of the last input, not a constraint
-    /// on the next one.
+    /// <c>ForwardTraced</c> opens by taking <c>input.Shape[input.Rank - 1]</c> and sizes the weight
+    /// table to the first input, so this is <c>Same</c>, not a <c>Fixed(_numFeatures)</c>: until the
+    /// weights are in use, <c>_numFeatures</c> is only the declared width.
     /// </para>
     /// <para>
     /// The embedding width is <c>Fixed(_embeddingDim)</c>, which IS a constructor argument and is the
@@ -169,9 +169,9 @@ public partial class FeatureTokenizerLayer<T> : LayerBase<T>, IShapeContract
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         int features = input.Shape[input.Rank - 1];
-        if (!_initialized || _numFeatures != features)
+        if (MustBuildForWidth(_initialized, _numFeatures, features))
         {
-            // The fed input width is authoritative — (re)size to it.
+            // The first input decides the width.
             _initialized = false;
             _numFeatures = features;
             EnsureTokenizerInitialized();

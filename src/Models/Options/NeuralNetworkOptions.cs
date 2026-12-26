@@ -34,7 +34,7 @@ public class NeuralNetworkOptions : ModelOptions
     /// rather than left at the library's default. A network keeps an assigned bound even when it equals the default,
     /// while the default gives way to a supplied optimizer that clips more loosely.
     /// </summary>
-    internal bool MaxGradNormWasSet { get; private protected set; }
+    internal bool MaxGradNormWasSet { get; set; }
 
     /// <summary>
     /// Takes <see cref="MaxGradNormWasSet"/> from the options this instance was cloned from: the clone assigned every

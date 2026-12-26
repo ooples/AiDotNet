@@ -123,6 +123,7 @@ public partial class DecisionTreeClassifier<T>
 
     private DecisionNode<T> BuildDenseNode(int start, int count, int depth)
     {
+        BuildCancellation.ThrowIfRequested();
         var counts = new int[NumClasses];
         for (int r = start; r < start + count; r++)
             counts[_denseClasses[_denseRows[r]]]++;

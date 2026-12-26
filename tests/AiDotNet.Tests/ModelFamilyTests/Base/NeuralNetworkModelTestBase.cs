@@ -1785,17 +1785,16 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     protected static System.Collections.Generic.List<long> ComputeChunkHashes(INeuralNetworkModel<T> network)
     {
         var hashes = new System.Collections.Generic.List<long>();
-        foreach (var chunk in EnumerateParameterChunks(network))
-        {
-            long h = unchecked((long)0xcbf29ce484222325UL);
-            for (int j = 0; j < chunk.Length; j++)
-            {
-                long bits = System.BitConverter.DoubleToInt64Bits(ConvertToDouble(chunk[j]));
-                h = unchecked((h ^ bits) * (long)0x100000001b3UL);
-            }
-            hashes.Add(h);
-        }
+        foreach (var chunk in EnumerateParameterChunks(network)) hashes.Add(ContentHash(chunk));
         return hashes;
+    }
+
+    private static long ContentHash(IEnumerable<T> values)
+    {
+        long h = unchecked((long)0xcbf29ce484222325UL);
+        foreach (var value in values)
+            h = unchecked((h ^ System.BitConverter.DoubleToInt64Bits(ConvertToDouble(value))) * (long)0x100000001b3UL);
+        return h;
     }
 
     // =====================================================
@@ -2206,6 +2205,61 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                     + "the first inference changed the network's own state or took a "
                     + "materially different path."
                     + DescribeRepeatedInferenceDivergence(network, input, jitSummary));
+            }
+        }
+    }
+
+    // =====================================================
+    // CONTRACT: Predicting Changes Nothing
+    // Compiled prediction is on by default. Compiling runs the network on inputs of other sizes too, which made a model
+    // that sizes itself on its input replace its trained weights by random ones.
+    // =====================================================
+
+    [ScaledFact(120000)]
+    public async Task CompiledPrediction_KeepsWeightsBuffersAndAnswers()
+    {
+        await Task.Yield();
+        using var network = CreateNetwork();
+        SetEvalMode(network);
+        if (network is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> model) return;
+        var input = CreateRandomTensor(EffectiveInputShape, ModelTestHelpers.CreateSeededRandom());
+        model.Predict(input);
+        var expected = model.Predict(input).ToArray();
+        var before = State();
+
+        var predictor = new AiDotNet.Inference.CompiledNeuralPredictor<T>(model, AiDotNet.Configuration.JitCompilationConfig.Default);
+        for (int call = 1; call <= 2; call++) Check($"prediction {call} of the compiled predictor", predictor.Predict([input])[0]);
+
+        var result = new AiDotNet.Models.Results.AiModelResult<T, Tensor<T>, Tensor<T>>(
+            new AiDotNet.Models.Options.AiModelResultOptions<T, Tensor<T>, Tensor<T>>
+            {
+                OptimizationResult = new AiDotNet.Models.Results.OptimizationResult<T, Tensor<T>, Tensor<T>> { BestSolution = model },
+                JitCompilationConfig = AiDotNet.Configuration.JitCompilationConfig.Default,
+            });
+        for (int call = 1; call <= 2; call++) Check($"prediction {call} of the model result", result.Predict(input));
+
+        // One line for each tensor, not its values: the largest models would need gigabytes for a second copy.
+        string[] State() => model.GetParameterStateChunks().Select(chunk => Fingerprint(chunk.StableId, chunk.Tensor))
+            .Concat(model.CollectRegisteredBuffers().Select((buffer, i) => Fingerprint($"buffer {i}", buffer))).ToArray();
+
+        static string Fingerprint(string id, Tensor<T> tensor)
+            => $"{id} [{string.Join(", ", tensor.Shape.ToArray())}] {ContentHash(tensor.ToArray()):X16}";
+
+        void Check(string step, Tensor<T> answer)
+        {
+            var after = State();
+            Assert.True(before.Length == after.Length, $"{step} changed the number of weight and buffer tensors from {before.Length} to {after.Length}.");
+            for (int i = 0; i < before.Length; i++)
+                Assert.True(before[i] == after[i], $"{step} changed weight or buffer tensor {i}: {before[i]} became {after[i]}.");
+
+            var values = answer.ToArray();
+            Assert.Equal(expected.Length, values.Length);
+            double scale = Math.Max(1.0, expected.Max(value => Math.Abs(ConvertToDouble(value))));
+            for (int i = 0; i < values.Length; i++)
+            {
+                double difference = Math.Abs(ConvertToDouble(values[i]) - ConvertToDouble(expected[i]));
+                Assert.True(difference <= AiDotNet.Inference.CompiledNeuralPredictor<T>.ValueStabilityTolerance * scale,
+                    $"{step} answers {values[i]} at {i}, the uncompiled model {expected[i]}.");
             }
         }
     }
