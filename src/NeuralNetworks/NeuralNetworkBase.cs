@@ -24027,6 +24027,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             foreach (var item in EnumerateOwned(field.GetValue(this)))
                 VisitIfOptimizer(item);
 
+        // The fields above do not show these: each is kept beside its settings (StageOptimizerFor).
+        if (_ownStageOptimizers is { } stages)
+            foreach (var stage in stages.Values)
+                VisitIfOptimizer(stage.Optimizer);
+
         // Same gap one level down: a model that delegates training to sub-networks owns their
         // optimizer state transitively, and "every optimizer this instance already holds" has to mean
         // that or the promise is empty for exactly the composite families.

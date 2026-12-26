@@ -71,6 +71,38 @@ internal sealed class CompiledNeuralPredictor<T>
         internal Tensor<T>? StagedInput;
         internal T[]? TracedValues;
         internal volatile bool Confirmed;
+
+        // For a plan the reversed input could not check (the model refuses it): the positions at which an input that
+        // differed from the traced one was compared with the network. The plan may hold the traced value of any other.
+        internal bool[]? CheckedPositions;
+        internal bool ProbeRefused;
+
+        /// <summary>Whether <paramref name="input"/> differs from the traced input only where that was compared before.</summary>
+        internal bool Covers(Tensor<T> input)
+        {
+            if (CheckedPositions is not { } seen || TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var current = input.Contiguous().AsSpan();
+            for (int i = 0; i < traced.Length; i++)
+                if (!seen[i] && !EqualityComparer<T>.Default.Equals(traced[i], current[i])) return false;
+            return true;
+        }
+
+        /// <summary>Records that the plan agreed with the network on <paramref name="input"/>.</summary>
+        /// <returns>Whether every position has now been compared.</returns>
+        internal bool MarkChecked(Tensor<T> input)
+        {
+            if (TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var seen = CheckedPositions ??= new bool[traced.Length];
+            var current = input.Contiguous().AsSpan();
+            bool all = true;
+            for (int i = 0; i < traced.Length; i++)
+            {
+                seen[i] |= !EqualityComparer<T>.Default.Equals(traced[i], current[i]);
+                all &= seen[i];
+            }
+
+            return all;
+        }
     }
 
     private sealed class ParameterMutationStamp
@@ -775,7 +807,10 @@ internal sealed class CompiledNeuralPredictor<T>
                     return new[] { expected };
                 }
 
-                if (TryCreateReversedProbe(input, out var probe) && TryPredictProbe(probe, out var probeReference))
+                if (slot.Covers(input)) return Compiled(ClonePlanOutput(plan.Execute()));
+
+                Tensor<T>? probeReference = null;
+                if (!slot.ProbeRefused && TryCreateReversedProbe(input, out var probe) && !(slot.ProbeRefused = !TryPredictProbe(probe, out probeReference)))
                 {
                     AiDotNetEngine.Current.TensorCopy(probe, staged);
                     var probeReplayed = plan.Execute();
@@ -799,14 +834,23 @@ internal sealed class CompiledNeuralPredictor<T>
 
                 var reference = CaptureCompatiblePredict(_model, input);
                 // At the traced input a broken plan and a correct one agree, so wait for an input that differs.
-                if (!stability.RecordAndCheckDiffers(input)) return new[] { reference };
+                if (!stability.RecordAndCheckDiffers(input))
+                {
+                    slot.TracedValues ??= input.Contiguous().AsSpan().ToArray();
+                    return new[] { reference };
+                }
 
                 replayed = ClonePlanOutput(plan.Execute());
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
                 if (discrepancy <= ValueStabilityTolerance)
                 {
-                    slot.Confirmed = true;
-                    stability.MarkVerified();
+                    if (slot.MarkChecked(input))
+                    {
+                        slot.Confirmed = true;
+                        slot.TracedValues = null;
+                        slot.CheckedPositions = null;
+                        stability.MarkVerified();
+                    }
                     return Compiled(replayed);
                 }
                 if (stability.TryMarkPermanentlyDisabled())

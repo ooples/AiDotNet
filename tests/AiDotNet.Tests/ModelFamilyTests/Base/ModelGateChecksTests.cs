@@ -25,6 +25,16 @@ public sealed class ModelGateChecksTests
         Assert.NotNull(ModelLifecycleGate.Difference<double>(times, new double[] { 1, 5 }, 0, infinityIsAnAnswer: true));
     }
 
+    [Theory]
+    [InlineData(double.PositiveInfinity, 5)]
+    [InlineData(5, double.PositiveInfinity)]
+    [InlineData(double.PositiveInfinity, double.NegativeInfinity)]
+    public void AnInfiniteTimeThatChanges_IsADifference_WhateverTheTolerance(double before, double after)
+    {
+        Assert.NotNull(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { after }, 1e-3, infinityIsAnAnswer: true));
+        Assert.Null(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { before }, 1e-3, infinityIsAnAnswer: true));
+    }
+
     /// <summary>The name of the array type stayed the same when a value changed, so the list did not see the change.</summary>
     [Fact]
     public void AnArrayOfOwnEnumValues_IsDescribedByItsValues()

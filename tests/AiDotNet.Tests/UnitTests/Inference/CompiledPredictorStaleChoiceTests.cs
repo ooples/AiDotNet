@@ -93,6 +93,22 @@ public class CompiledPredictorStaleChoiceTests
         Assert.Null(predictor.Export(example: null));
     }
 
+    // The reversed input is refused, and the second input shares the value that the plan holds.
+    [Fact]
+    public void PlanWhoseReversedInputIsRefused_IsComparedWhereverAnInputDiffers()
+    {
+        using var network = new ReadsItsFirstValue();
+        var predictor = new CompiledNeuralPredictor<float>(network, JitCompilationConfig.Default);
+
+        foreach (var row in new[] { new[] { 1f, 2, 3, 4 }, new[] { 1f, 3, 4, 5 }, new[] { 1f, 4, 5, 6 }, new[] { 2f, 3, 4, 5 }, new[] { 3f, 4, 5, 6 } })
+        {
+            var input = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(row));
+            var expected = network.Predict(input).ToArray();
+            var answer = predictor.Predict(new[] { input })[0].ToArray();
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+        }
+    }
+
     [Fact]
     public void OrdinaryNetwork_KeepsItsPlan_ForOneExtraPrediction()
     {
@@ -189,6 +205,19 @@ public class CompiledPredictorStaleChoiceTests
         {
             float sum = (float)Math.Round(input.ToArray().Sum(value => (double)value), 4);
             return Engine.TensorMultiplyScalar(base.PredictCore(input), 1 + sum);
+        }
+    }
+
+    // Takes rising values only, as a box takes its left edge before its right one.
+    private sealed class ReadsItsFirstValue : FeedForwardNeuralNetwork<float>
+    {
+        internal ReadsItsFirstValue() : base(Architecture()) { }
+
+        protected override Tensor<float> PredictCore(Tensor<float> input)
+        {
+            var values = input.ToArray();
+            if (values[0] > values[3]) throw new InputContractViolationException("The values must rise.");
+            return Engine.TensorMultiplyScalar(base.PredictCore(input), values[0]);
         }
     }
 

@@ -105,6 +105,31 @@ public class StageTrainingOptimizerTests
         }
     }
 
+    [Fact]
+    public void AnotherStagesSetting_KeepsThisStagesOptimizer()
+    {
+        using var network = Create("Pheme");
+        var options = (AiDotNet.TextToSpeech.CodecBased.PhemeOptions)network.GetOptions();
+        var text = network.ResolveTrainingOptimizer();
+        options.AcousticTrainingSteps++;
+        Assert.Same(text, network.ResolveTrainingOptimizer());
+        options.TextTrainingSteps++;
+        Assert.NotSame(text, network.ResolveTrainingOptimizer());
+    }
+
+    [Fact]
+    public void ResettingTheOptimizerState_ReachesTheStagesOptimizer()
+    {
+        using var network = Create("Pheme");
+        var optimizer = Assert.IsAssignableFrom<AiDotNet.Optimizers.GradientBasedOptimizerBase<float, Tensor<float>, Tensor<float>>>(network.ResolveTrainingOptimizer());
+        double start = optimizer.GetCurrentLearningRate();
+        network.SetTrainingMode(true);
+        Train(Fixture("Pheme"), network, steps: 2);
+        Assert.NotEqual(start, optimizer.GetCurrentLearningRate());
+        network.ResetBaseTrainOptimizerState();
+        Assert.Equal(start, optimizer.GetCurrentLearningRate());
+    }
+
     private static float[] TrainAfterLoading(string model, PropertyInfo? stage, object? current, double rate)
     {
         var fixture = Fixture(model);

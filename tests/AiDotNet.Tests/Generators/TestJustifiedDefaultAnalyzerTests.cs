@@ -17,8 +17,8 @@ public sealed class TestJustifiedDefaultAnalyzerTests
 {
     private static async Task<ImmutableArray<Diagnostic>> RunAsync(string members, string? baseline = null, bool gate = true)
     {
-        // The rule reads syntax only, so the snippet does not need the types it names.
-        var tree = CSharpSyntaxTree.ParseText("namespace N;\npublic class Model<T>\n{\n" + members + "\n}",
+        // The rule asks only what a named value is, so the snippet needs no other types it names.
+        var tree = CSharpSyntaxTree.ParseText("namespace N;\npublic class Model<T>\n{\n" + members + "\n}\npublic enum OptimizerKind { Adam, Sgd }\npublic class Configuration { public double Rate; public const double Usual = 0.1; }",
             new CSharpParseOptions(LanguageVersion.Latest, DocumentationMode.Parse, preprocessorSymbols: new[] { "NET10_0_OR_GREATER" }));
         Assert.DoesNotContain(tree.GetDiagnostics(), d => d.Severity == DiagnosticSeverity.Error);
         var compilation = CSharpCompilation.Create("Subject", new[] { tree },
@@ -57,6 +57,7 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("// MoreData_ShouldNotDegrade diverges with the paper's options.\npublic Model()\n{\n    _o = new FooOptions { Rate = 1e-5 };\n}\nprivate object _o;", "ctor")]
     [InlineData("public Model()\n{\n    // Disabled for the unit tests.\n    UseAttention = false;\n}\npublic bool UseAttention { get; set; } = true;", "ctor")]
     [InlineData("public Model()\n{\n    // The MoreData test diverges with Adam.\n    Kind = OptimizerKind.Sgd;\n}\npublic OptimizerKind Kind { get; set; }", "ctor")]
+    [InlineData("public Model()\n{\n    // unit test budget\n    _rate = Configuration.Usual;\n}\nprivate double _rate;", "ctor")]
     [InlineData("public void Fit()\n{\n    const int epochs = 1; // unit test budget\n    TrainFor(epochs);\n}", "Fit")]
     public async Task ADefaultExplainedByATest_IsAnError(string members, string member)
     {
@@ -78,6 +79,7 @@ public sealed class TestJustifiedDefaultAnalyzerTests
     [InlineData("public void Fit(object? data = null) // unit test budget\n{ }")]
     [InlineData("public Model(FooOptions options)\n{\n    // Read once: Predict_ShouldBeDeterministic found it changed later.\n    _rate = options.Rate;\n    // Predict_ShouldBeDeterministic found stale state.\n    _state = null;\n}\nprivate double _rate;\nprivate object? _state;")]
     [InlineData("public void Fit()\n{\n    int seen = 0; // unit test budget\n}")]
+    [InlineData("public Model()\n{\n    // Preserve the configured rate in generated tests.\n    _rate = Settings.Rate;\n}\nprivate double _rate;\nprivate Configuration Settings { get; } = new();")]
     [InlineData("// Seconds before the request times out.\npublic int TimeoutSeconds { get; set; } = 30;")]
     public async Task OtherComments_AreNotReported(string members) => Assert.Empty(await RunAsync(members));
 
