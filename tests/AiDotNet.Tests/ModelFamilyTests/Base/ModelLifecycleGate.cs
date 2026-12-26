@@ -76,8 +76,14 @@ internal static class ModelLifecycleGate
             return single;
         }
 
+        // Without a seed every fit draws a new one, so two models trained again differ whatever was loaded.
+        static void FixSeed(IFullModel<T, Matrix<T>, TOutput> model)
+        {
+            if (model is IConfigurableModel<T> configurable && configurable.GetOptions() is { Seed: null } options) options.Seed = 1;
+        }
+
         Func<int, Matrix<T>>? singleRow = rowsAreIndependent ? Row : null;
-        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow);
+        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow, FixSeed);
     }
 
     /// <summary>Checks a network through AiModelBuilder and AiModelResult, trained with its own optimizer for a few passes.</summary>
