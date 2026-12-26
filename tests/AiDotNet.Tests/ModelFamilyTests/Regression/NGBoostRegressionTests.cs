@@ -8,8 +8,6 @@ namespace AiDotNet.Tests.ModelFamilyTests.Regression;
 
 public class NGBoostRegressionTests : RegressionModelTestBase
 {
-    protected override bool AcceptsMissingFeatures => true;
-
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
         => new NGBoostRegression<double>();
 

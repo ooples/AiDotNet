@@ -16,8 +16,6 @@ public class QuantileRegressionForestsTests : RegressionModelTestBase
 
     public QuantileRegressionForestsTests(ITestOutputHelper output) => _output = output;
 
-    protected override bool AcceptsMissingFeatures => true;
-
     /// <summary>Not equivariant under a shift of the targets (issue #2809); see the reason.</summary>
     protected override TargetEquivariance TranslationEquivariance => TargetEquivariance.NotEquivariant(
         "Splits with equal variance reduction in exact arithmetic (any split of a two-row node, for one) are broken by floating-point rounding, which a shift of the targets changes, so the fitted trees can differ at such ties; correctness is checked by the scikit-learn reference instead");

@@ -1130,8 +1130,16 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         Assert.False(string.IsNullOrWhiteSpace(error!.Message));
     }
 
-    /// <summary>Whether the model has a place for missing features, in training and in prediction.</summary>
-    protected virtual bool AcceptsMissingFeatures => false;
+    /// <summary>
+    /// The models with a place for missing features, in training and in prediction: decision trees, as scikit-learn's
+    /// DecisionTreeRegressor, the ensembles of them, and the models that put features into bins.
+    /// </summary>
+    private static readonly HashSet<string> MissingFeatureModels = new(StringComparer.Ordinal)
+    {
+        "DecisionTreeRegression", "RandomForestRegression", "ExtremelyRandomizedTreesRegression", "QuantileRegressionForests",
+        "GradientBoostingRegression", "AdaBoostR2Regression", "NGBoostRegression", "MappedRandomForestModel",
+        "HistGradientBoostingRegression", "ExplainableBoostingMachineRegression",
+    };
 
     [Theory(Timeout = 120000)]
     [InlineData("before training")]
@@ -1171,7 +1179,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         asked[0, 0] = NumOps.FromDouble(double.NaN);
 
         using var model = CreateModel();
-        if (AcceptsMissingFeatures)
+        if (MissingFeatureModels.Contains(StripArity(model.GetType().Name)))
         {
             model.Train(gaps, ToTarget(trainY));
             Assert.All(ToD(model.Predict(asked)).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
