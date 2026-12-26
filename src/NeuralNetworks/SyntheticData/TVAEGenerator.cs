@@ -250,6 +250,16 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         RegisterAllLayers();
     }
 
+    /// <inheritdoc />
+    /// <remarks>Not one chain: the encoder answers with mean and log-variance, the decoder reads a latent row.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        int encoded = ResolveChain(_encoderLayers, _dataWidth > 0 ? _dataWidth : Architecture.CalculatedInputSize);
+        if (_meanLayer is not null) ResolveChain(new ILayer<T>[] { _meanLayer }, encoded);
+        if (_logVarLayer is not null) ResolveChain(new ILayer<T>[] { _logVarLayer }, encoded);
+        ResolveChain(_decoderLayers, _options.LatentDimension);
+    }
+
     /// <summary>
     /// Rebuilds encoder and decoder layers with actual data dimensions discovered during Fit().
     /// </summary>

@@ -228,6 +228,17 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         BuildLayers();
     }
 
+    /// <inheritdoc />
+    /// <remarks>Every column has its own embedding and decoder, and a block's projections read the same tokens.</remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        int token = _options.EmbeddingDimension;
+        for (int c = 0; c < _colEmbeddings.Count; c++) ResolveChain(new ILayer<T>[] { _colEmbeddings[c] }, _colWidths[c]);
+        foreach (var layer in _queryLayers.Concat<ILayer<T>>(_keyLayers).Concat(_valueLayers).Concat(_colDecoders))
+            ResolveChain(new[] { layer }, token);
+        for (int b = 0; b < _ffn1.Count; b++) ResolveChain(new ILayer<T>[] { _ffn1[b], _ffn2[b] }, token);
+    }
+
     /// <summary>
     /// (Re)builds every trainable layer (column embeddings, per-layer Q/K/V
     /// projections, feed-forward blocks, LayerNorms, and column decoders) from
@@ -270,8 +281,8 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             _valueLayers.Add(new FullyConnectedLayer<T>(embDim, identity));
             _ffn1.Add(new FullyConnectedLayer<T>(ffnDim, gelu));
             _ffn2.Add(new FullyConnectedLayer<T>(embDim, identity));
-            _attnNorms.Add(new LayerNormalizationLayer<T>());
-            _ffnNorms.Add(new LayerNormalizationLayer<T>());
+            _attnNorms.Add(new LayerNormalizationLayer<T>(embDim));
+            _ffnNorms.Add(new LayerNormalizationLayer<T>(embDim));
             _ffnDropouts.Add(new DropoutLayer<T>(_options.DropoutRate));
         }
 

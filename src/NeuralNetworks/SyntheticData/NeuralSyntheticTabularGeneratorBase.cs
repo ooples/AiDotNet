@@ -29,6 +29,23 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     {
     }
 
+    /// <summary>Gives layers that run one after another the input widths they will see, without drawing weights.</summary>
+    /// <returns>The width the last layer answers with; 0 when a layer does not say it.</returns>
+    private protected static int ResolveChain(IEnumerable<ILayer<T>> layers, int width)
+    {
+        foreach (var layer in layers)
+        {
+            if (width <= 0) return 0;
+            if (layer is not Layers.LayerBase<T> known) return 0;
+            known.ResolveShapesOnly(new[] { 1, width });
+            if (known is Layers.DropoutLayer<T>) continue;
+            var output = known.GetOutputShape();
+            width = output.Length == 0 ? 0 : output[output.Length - 1];
+        }
+
+        return width;
+    }
+
     /// <summary>
     /// Whether a generator that was not fitted must build its layers again for rows of <paramref name="width"/> features.
     /// </summary>
