@@ -215,10 +215,10 @@ public class OutlierRemovalOperation<T> : IRowOperation<T>
         Tensor<T> newY;
         if (inlierCount == 0)
         {
-            int[] newXShape = (int[])X._shape;
+            int[] newXShape = X.Shape.ToArray();
             newXShape[0] = 0;
             newX = new Tensor<T>(newXShape);
-            int[] newYShape = (int[])y._shape;
+            int[] newYShape = y.Shape.ToArray();
             newYShape[0] = 0;
             newY = new Tensor<T>(newYShape);
         }
