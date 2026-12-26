@@ -194,7 +194,9 @@ public partial class ProPainter<T> : VideoInpaintingBase<T>
             throw new ArgumentException("Number of frames and masks must match.");
 
         var result = new List<Tensor<T>>();
-        ChooseFrameScale(frames);
+        ChooseFrameScale(frames.Select((frame, i) => frame.Rank == 4
+            ? ApplyMask(frame, masks[i])
+            : ApplyMask(AddBatchDimension(frame), AddBatchDimension(masks[i]))).ToList());
 
         for (int i = 0; i < frames.Count; i++)
         {

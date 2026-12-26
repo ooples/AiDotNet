@@ -117,7 +117,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>
         // different value space than training optimized, so trained improvements did not show up at
         // inference (Training_ShouldReduceLoss saw loss go 0.19 -> 0.34 even though the model was
         // learning identically to STTN).
-        var preprocessed = PreprocessFrames(frames);
+        var preprocessed = NormalizeVisibleFrames(frames, masks);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
         var output = IsOnnxMode ? RunOnnxInference(combined) : Engine.Tanh(Forward(combined));
         return PostprocessOutput(output);
