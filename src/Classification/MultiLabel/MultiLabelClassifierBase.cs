@@ -250,6 +250,9 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         NumLabels = labels.Columns;
         NumClasses = 2; // Binary classification per label
         TrainMultiLabelCore(features, labels);
+
+        // Training replaces the per-label classifiers; the registry must describe the new ones.
+        InvalidateParameterComponents();
     }
 
     /// <summary>
@@ -692,11 +695,14 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = SerializeInternalUnchecked();
+            // The declared state carries what training built (the per-label classifiers), so it goes along.
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
+                DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is MultiLabelClassifierBase<T> copyBase)
             {
-                copyBase.DeserializeInternalUnchecked(serialized);
+                copyBase.DeserializeInternalUnchecked(
+                    AiDotNet.Models.ModelStateEnvelope.ExtractOwned(copyBase.DeclaredState, serialized));
             }
             else
             {
