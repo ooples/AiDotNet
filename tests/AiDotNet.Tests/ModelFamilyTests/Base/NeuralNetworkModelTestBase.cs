@@ -3397,13 +3397,14 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     /// <summary>The network's weights in one piece, or tensor by tensor so that only one of them is copied at a time.</summary>
     internal static IEnumerable<T[]> WeightBlocks(INeuralNetworkModel<T> network, bool byTensor)
     {
-        if (!byTensor)
+        // Only the base class lists its tensors on every framework.
+        if (!byTensor || network is not NeuralNetworkBase<T> layered)
         {
             yield return network.GetParameters().ToArray();
             yield break;
         }
 
-        foreach (var tensor in network.GetParameterChunks()) yield return tensor.ToArray();
+        foreach (var tensor in layered.GetParameterChunks()) yield return tensor.ToArray();
     }
 
     // =====================================================
