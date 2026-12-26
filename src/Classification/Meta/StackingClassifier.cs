@@ -111,7 +111,18 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
         {
             if (_defaultMembers) _finalEstimator = new AiDotNet.Classification.NaiveBayes.GaussianNaiveBayes<T>();
         });
+        state.ResetWhenAbsent("StackingClassifier._shuffledFoldsAllColumns", () => _shuffledFoldsAllColumns = true);
     }
+
+    // A model of an older file keeps that version's rules, also when fitted again: shuffled folds that ignore the
+    // classes, and both probability columns of two classes.
+    private bool _shuffledFoldsAllColumns;
+
+    // Of two classes only the second one's probability is used, since the first is its complement (scikit-learn's
+    // _BaseStacking._concatenate_predictions).
+    private bool DropsFirstColumn => NumClasses == 2 && Options.UseProbabilities && !_shuffledFoldsAllColumns;
+
+    private int MetaFeaturesPerEstimator => Options.UseProbabilities && !DropsFirstColumn ? NumClasses : 1;
 
     /// <summary>
     /// Gets the stacking-specific options.
@@ -209,25 +220,9 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
         int n = x.Rows;
         int numFolds = Options.CrossValidationFolds;
         int numEstimators = _estimators.Count;
-        int metaFeaturesPerEstimator = Options.UseProbabilities ? NumClasses : 1;
+        int metaFeaturesPerEstimator = MetaFeaturesPerEstimator;
 
-        var random = Options.Seed.HasValue
-            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
-            : RandomHelper.CreateSecureRandom();
-
-        // Create fold assignments
-        var foldAssignments = new int[n];
-        for (int i = 0; i < n; i++)
-        {
-            foldAssignments[i] = i % numFolds;
-        }
-
-        // Shuffle fold assignments
-        for (int i = n - 1; i > 0; i--)
-        {
-            int j = random.Next(i + 1);
-            (foldAssignments[i], foldAssignments[j]) = (foldAssignments[j], foldAssignments[i]);
-        }
+        var foldAssignments = _shuffledFoldsAllColumns ? ShuffledFolds(n, numFolds) : StratifiedFolds(y, numFolds);
 
         // Out-of-fold predictions; rows are scattered back to their original positions
         var engine = Engine;
@@ -287,6 +282,49 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
     }
 
     /// <summary>
+    /// The fold of every row as scikit-learn's StratifiedKFold(shuffle=False) deals them: each class is spread evenly,
+    /// and its rows go to the folds in their order.
+    /// </summary>
+    private static int[] StratifiedFolds(Vector<T> y, int folds)
+    {
+        // Classes in order of appearance, their rows one after the other; every folds-th place belongs to one fold.
+        var foldOf = new int[y.Length];
+        int start = 0;
+        foreach (var rows in y.ToArray().Select((label, row) => (label, row)).GroupBy(item => item.label, item => item.row))
+        {
+            var members = rows.ToArray();
+            var sizes = new int[folds];
+            for (int i = 0; i < members.Length; i++) sizes[(start + i) % folds]++;
+
+            int next = 0;
+            for (int fold = 0; fold < folds; fold++)
+            {
+                for (int i = 0; i < sizes[fold]; i++) foldOf[members[next++]] = fold;
+            }
+
+            start += members.Length;
+        }
+
+        return foldOf;
+    }
+
+    /// <summary>The fold of every row in a model from an older file.</summary>
+    private int[] ShuffledFolds(int rows, int folds)
+    {
+        var random = Options.Seed.HasValue
+            ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
+            : RandomHelper.CreateSecureRandom();
+        var foldOf = Enumerable.Range(0, rows).Select(row => row % folds).ToArray();
+        for (int i = rows - 1; i > 0; i--)
+        {
+            int j = random.Next(i + 1);
+            (foldOf[i], foldOf[j]) = (foldOf[j], foldOf[i]);
+        }
+
+        return foldOf;
+    }
+
+    /// <summary>
     /// Creates meta-features without cross-validation.
     /// </summary>
     private Matrix<T> CreateSimpleMetaFeatures(Matrix<T> x, Vector<T> y)
@@ -321,7 +359,7 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
     private Matrix<T> BuildMetaFeatures(IReadOnlyList<IClassifier<T>> estimators, Matrix<T> input, bool includePassthrough)
     {
         int n = input.Rows;
-        int metaFeaturesPerEstimator = Options.UseProbabilities ? NumClasses : 1;
+        int metaFeaturesPerEstimator = MetaFeaturesPerEstimator;
         var blocks = new List<Tensor<T>>(estimators.Count + 1);
 
         // Get predictions from each estimator
@@ -330,9 +368,12 @@ public partial class StackingClassifier<T> : MetaClassifierBase<T>
             if (Options.UseProbabilities && ClassifierProbabilities.OrSquashedDecisions(estimator, input) is { } probabilities)
             {
                 // Columns follow the estimator's own ClassLabels (a fold may miss a class): put them in this order.
-                blocks.Add(Tensor<T>.FromMatrix(estimator.ClassLabels is { } estimatorLabels
+                var columns = estimator.ClassLabels is { } estimatorLabels
                     ? AlignProbabilities(probabilities, estimatorLabels)
-                    : LeadingColumns(probabilities, NumClasses)));
+                    : LeadingColumns(probabilities, NumClasses);
+                blocks.Add(DropsFirstColumn
+                    ? columns.GetColumn(1).AsTensor().Reshape(n, 1)
+                    : Tensor<T>.FromMatrix(columns));
             }
             else
             {

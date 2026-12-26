@@ -36351,6 +36351,7 @@ virtual AiDotNet.NeuralNetworks.Layers.OutputOffsetLayer<T>.GetParameterRoles() 
 *REMOVED*AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFeatures, int[]! hiddenDimensions, int outputDim, int numMembers = 8) -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultTabMLayers(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, int numFeatures = 50, int[]? hiddenDimensions = null, int numClasses = 2, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.TabMEnsembleLayer(int numFeatures, int[]! hiddenDimensions, int outputDim, int numMembers = 32, double dropoutRate = 0, bool useBias = true, double rankInitScale = 0, int featureEmbeddingDimension = 0) -> void
+override AiDotNet.Classification.ImbalancedEnsemble.EasyEnsembleClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.Meta.StackingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Classification.SemiSupervised.SelfTrainingClassifier<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.Layers.TabMEnsembleLayer<T>.DeclaredParameterTensors() -> System.Collections.Generic.IReadOnlyList<(AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Tensor, AiDotNet.Tensors.Engines.PersistentTensorRole Role)>!
