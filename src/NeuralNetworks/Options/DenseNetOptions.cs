@@ -13,6 +13,8 @@ public class DenseNetOptions : ModelHyperparameterOptions
     /// </summary>
     public DenseNetOptions()
     {
+        // Huang et al. 2017 state no gradient clipping.
+        MaxGradNorm = 0;
     }
 
     /// <summary>

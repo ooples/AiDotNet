@@ -70,7 +70,7 @@ namespace AiDotNet.NeuralNetworks;
                 Schedule = LearningRateSchedulerType.MultiStep, DecayRate = 0.1,
                 MilestoneFractions = [0.5, 0.75],
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+                Source = "Huang et al. 2017, Sec. 4: SGD with Nesterov momentum 0.9 without dampening and weight decay 1e-4, initial learning rate 0.1 divided by 10 at 50% and 75% of the total epochs, batch size 64 on CIFAR (256 on ImageNet). The decay points are kept as the fractions the paper states rather than transcribed for one epoch count.")]
 public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
     /// <inheritdoc/>
@@ -155,41 +155,10 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(DenseNetNetwork<T>));
 
-        // Issue #1393: switched default optimizer from vanilla Adam(lr=1e-3)
-        // to AMSGrad-mode Adam(lr=1e-4) to stop the optimizer from drifting
-        // past the converged point on small / memorization fixtures.
-        //
-        // Two compounding root causes in the prior default:
-        //   1. lr=1e-3 was aggressive for DenseNet's dense-connectivity
-        //      gradient paths — every parameter sees many backward routes,
-        //      so the effective per-step update is amplified vs a plain
-        //      sequential CNN. Lowering to 1e-4 (conventional CV-Adam base
-        //      per Kingma & Ba 2014 §2.1) shrinks per-step magnitude.
-        //   2. Vanilla Adam's per-parameter v̂ denominator can decay
-        //      alongside gradients near convergence so the effective step
-        //      size doesn't shrink in lockstep, leading to post-convergence
-        //      drift. AMSGrad (Reddi, Kale, Kumar 2018) maintains a running
-        //      v̂_max, guaranteeing the denominator can only grow —
-        //      eliminating the drift.
-        //
-        // We tested issue's Option A (paper-faithful SGD + momentum 0.9 +
-        // lr=0.1 per Huang 2017 §3) and plain Adam(1e-4); both still
-        // overshot the single-sample memorization fixture
-        // (Adam: 0.208→0.225; SGD: 0.177→0.225 short→long). AMSGrad-mode
-        // Adam(1e-4) is the same configuration NeuralNetworkBase's
-        // GetOrCreateBaseOptimizer hands out as the framework-wide tape
-        // default, just made explicit on DenseNet so the public Train()
-        // path benefits from the AMSGrad stability fix without going
-        // through the tape-only path. Callers passing an explicit
-        // optimizer are unaffected.
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = 1e-4,
-                    UseAMSGrad = true
-                }));
+        // Huang et al. 2017, Sec. 4.2: SGD with Nesterov momentum (the recipe declared above).
+        _optimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossForGeneratedLogitsHead(architecture);
 
         InitializeLayers();
