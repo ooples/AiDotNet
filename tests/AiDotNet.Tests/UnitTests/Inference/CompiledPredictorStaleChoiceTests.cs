@@ -132,6 +132,28 @@ public class CompiledPredictorStaleChoiceTests
         Assert.NotNull(predictor.Export(example: null));
     }
 
+    // MemFlow runs its batch normalizations through fields of its own. Folded into the convolutions before them, they
+    // would be applied twice.
+    [Fact(Timeout = 300000)]
+    public async Task NetworkWithItsOwnForward_KeepsItsAnswers_WhenOptimizedForInference()
+    {
+        await Task.Yield();
+        using var network = Create("MemFlow");
+        network.SetTrainingMode(false);
+        var random = new Random(1);
+        var frames = new Tensor<float>(new[] { 1, 6, 64, 64 },
+            new Vector<float>(Enumerable.Range(0, 6 * 64 * 64).Select(_ => (float)random.NextDouble()).ToArray()));
+        network.Predict(frames);
+        var norms = network.Layers.OfType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<float>>().ToArray();
+        Assert.NotEmpty(norms);
+        foreach (var norm in norms) norm.GetGamma().Fill(1.5f);
+        var expected = network.Predict(frames).ToArray();
+
+        var (optimized, _) = new InferenceOptimizer<float>().OptimizeForInference(network);
+        var answer = optimized.Predict(frames).ToArray();
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+    }
+
     // The small network of the model's own generated family test.
     private static NeuralNetworkBase<float> Create(string model)
     {
