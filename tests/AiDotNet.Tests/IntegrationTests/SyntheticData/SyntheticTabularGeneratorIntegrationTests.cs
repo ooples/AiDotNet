@@ -787,9 +787,9 @@ public class SyntheticTabularGeneratorIntegrationTests
         var restored = new MisGANGenerator<double>(arch, options);
         restored.Deserialize(bytes);
 
-        // The data-generator batch-norm layers (running mean/variance included) live outside the
-        // base Layers collection; verify they survive serialization, including their extras.
-        AssertAuxLayerListPreserved<BatchNormalizationLayer<double>>(generator, restored, "_dataGenBNLayers");
+        // The mask generator and the critics live outside the base Layers collection.
+        foreach (string network in new[] { "_maskGenLayers", "_dataDiscLayers", "_maskDiscLayers" })
+            AssertAuxLayerListPreserved<DenseLayer<double>>(generator, restored, network);
         var originalTransformer = GetPrivateField<TabularDataTransformer<double>>(generator, "_transformer");
         var restoredTransformer = GetPrivateField<TabularDataTransformer<double>>(restored, "_transformer");
         Assert.NotNull(restoredTransformer);

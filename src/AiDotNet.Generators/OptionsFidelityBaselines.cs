@@ -1033,7 +1033,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MedGANOptions<T>",
             "AiDotNet.Models.Options.MeshCNNOptions",
             "AiDotNet.Models.Options.MiniRocketOptions<T>",
-            "AiDotNet.Models.Options.MisGANOptions<T>",
             "AiDotNet.Models.Options.MixtureOfExpertsOptions<T>",
             "AiDotNet.Models.Options.ModifiedPolicyIterationOptions<T>",
             "AiDotNet.Models.Options.MonteCarloExploringStartsOptions<T>",

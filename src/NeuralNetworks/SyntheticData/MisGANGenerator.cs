@@ -1,92 +1,55 @@
-﻿using AiDotNet.ActivationFunctions;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
-using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.Models;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
 /// <summary>
-/// MisGAN generator for learning from incomplete data using dual generator/discriminator
-/// pairs for both data values and missingness patterns.
+/// MisGAN: learns to generate complete rows, and the pattern of missing values, from a table with missing values.
 /// </summary>
 /// <remarks>
 /// <para>
-/// MisGAN uses a dual-GAN architecture with four networks:
-/// - <b>Data generator (G_x)</b>: Generates complete data rows from noise
-/// - <b>Data discriminator (D_x)</b>: Judges masked data (only observed values) as real or fake
-/// - <b>Mask generator (G_m)</b>: Generates realistic missingness patterns from noise
-/// - <b>Mask discriminator (D_m)</b>: Judges missingness patterns as real or fake
-///
-/// Key innovations:
-/// - <b>Masked discrimination</b>: D_x only sees data * mask (observed values), not complete rows
-/// - <b>Missingness modeling</b>: G_m learns the missing data mechanism (MCAR/MAR/MNAR)
-/// - <b>WGAN-GP training</b>: Both discriminators use Wasserstein distance with gradient penalty
-/// - <b>Residual generators</b>: Skip connections for better gradient flow
-///
-/// This implementation follows the standard neural network architecture pattern with:
-/// - Proper inheritance from NeuralNetworkBase
-/// - Layer-based architecture using ILayer components
-/// - Full autodiff and JIT compilation support
+/// Two GANs share the work. The mask generator learns which values tend to be missing, and the data generator makes
+/// complete rows; its rows are judged only after a generated mask has hidden some of their values, as the real rows'
+/// missing values are hidden.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> MisGAN handles datasets with missing values:
-///
-/// Real datasets often have missing values (e.g., patients who skip blood tests,
-/// customers who don't fill in all survey questions). MisGAN learns two things:
-///
-/// 1. <b>What the complete data looks like</b> (the data generator)
-/// 2. <b>Which values tend to be missing</b> (the mask generator)
-///
-/// The data discriminator only sees observed values (masking out missing ones), just like
-/// in real life. This forces the data generator to produce realistic complete rows, even
-/// though it only gets feedback on partial observations.
-///
-/// If you provide custom layers in the architecture, those will be used directly
-/// for the data generator network. If not, the network creates industry-standard
-/// MisGAN layers based on the original research paper specifications.
-///
-/// Architecture:
+/// The networks and the training follow the authors' code (github.com/steveli/misgan, misgan.py with the fully connected
+/// networks of mnist_generator.py and mnist_critic.py): generators of 256 and 512 units, critics of 512, 256 and 128, all
+/// with ReLU; the Wasserstein loss with a gradient penalty of 10; four Adam optimizers (1e-4, betas 0.5 and 0.9); one
+/// step of both generators after every five batches of critic steps; and a mask generator that also follows the data
+/// critic, at a weight of 0.2. The authors generate images, whose pixels end in a sigmoid; a table's columns are encoded
+/// as in CTGAN here, so the data generator ends in the tanh and softmax of that encoding.
+/// </para>
+/// <para>
+/// <b>For Beginners:</b> Real tables have gaps, such as patients who skipped a test. MisGAN learns what the table would
+/// look like without gaps, and which values tend to be missing. Mark missing values as NaN in the data.
+/// </para>
+/// <para>
+/// Layers given in the architecture replace the data generator's.
+/// </para>
+/// <para>
+/// Example:
 /// <code>
-/// Data Generator:   z --> [FC+BN+ReLU] x L (with residual) --> complete row
-/// Data Discriminator: (row * mask) --> [FC+LeakyReLU+Dropout] x L --> real/fake score
-/// Mask Generator:   z --> [FC+BN+ReLU] x L (with residual) --> sigmoid --> mask
-/// Mask Discriminator: mask --> [FC+LeakyReLU+Dropout] x L --> real/fake score
-/// </code>
-///
-/// Training loop (per batch):
-/// <code>
-/// 1. Real masks are the data's own: m = 1 - isnan(x), the observed data x ⊙ m; fake masks come from G_m
-/// 2. Train D_x: score real masked data high, fake masked data low (+ GP)
-/// 3. Train D_m: score real masks high, fake masks low (+ GP)
-/// 4. Train G_x: make D_x score generated masked data high
-/// 5. Train G_m: make D_m score generated masks high
-/// </code>
-///
-/// Example usage:
-/// <code>
-/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(
-///     inputFeatures: 10,
-///     outputSize: 10
-/// );
-/// var options = new MisGANOptions&lt;double&gt;
-/// {
-///     Epochs = 300
-/// };
-/// var generator = new MisGANGenerator&lt;double&gt;(architecture, options);
-/// generator.Fit(data, columns, epochs: 300);
-/// var synthetic = generator.Generate(1000);
+/// var architecture = new NeuralNetworkArchitecture&lt;double&gt;(inputFeatures: 10, outputSize: 10);
+/// var misgan = new MisGANGenerator&lt;double&gt;(architecture, new MisGANOptions&lt;double&gt; { Seed = 42 });
+/// misgan.Fit(dataWithNaNs, columns);
+/// var complete = misgan.Generate(1000);
 /// </code>
 /// </para>
 /// <para>
-/// Reference: "MisGAN: Learning from Incomplete Data with GANs" (Li et al., ICLR 2019)
+/// Reference: "MisGAN: Learning from Incomplete Data with Generative Adversarial Networks" (Li et al., ICLR 2019)
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -112,6 +75,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _maskGenOptimizer;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _dataDiscOptimizer;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _maskDiscOptimizer;
+    private readonly bool _dataGenOptimizerIsGiven;
     private ILossFunction<T> _lossFunction;
 
     // Synthetic tabular data infrastructure
@@ -120,22 +84,16 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     private int _dataWidth;
     private Random _random;
 
-    // Data generator batch normalization layers (auxiliary, always paired with Layers)
-    private readonly List<BatchNormalizationLayer<T>> _dataGenBNLayers = new();
-
-    // Data discriminator layers (auxiliary, not user-overridable)
-    private readonly List<FullyConnectedLayer<T>> _dataDiscLayers = new();
+    // The networks beside the data generator, which is Layers. A critic's dropout layers are there only when it has dropout.
+    private readonly List<DenseLayer<T>> _maskGenLayers = new();
+    private readonly List<DenseLayer<T>> _dataDiscLayers = new();
     private readonly List<DropoutLayer<T>> _dataDiscDropoutLayers = new();
-
-    // Mask generator: FC(identity) + BN pairs with residual + manual ReLU
-    private readonly List<FullyConnectedLayer<T>> _maskGenLayers = new();
-    private readonly List<BatchNormalizationLayer<T>> _maskGenBNLayers = new();
-
-    // Mask discriminator: FC(identity) + Dropout with manual LeakyReLU
-    private readonly List<FullyConnectedLayer<T>> _maskDiscLayers = new();
+    private readonly List<DenseLayer<T>> _maskDiscLayers = new();
     private readonly List<DropoutLayer<T>> _maskDiscDropoutLayers = new();
 
-    // Pre-activation caches for each network
+    // misgan.py's temperature of the mask generator's sigmoid and its weight of the data critic, alpha.
+    private const double MaskTemperature = 0.66;
+    private const double DataCriticWeight = 0.2;
 
     // Whether custom layers are being used for the data generator
     private bool _usingCustomLayers;
@@ -193,19 +151,11 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         // sub-networks InitializeLayers builds get reproducible weights.
         base.Options = _options;
         _lossFunction = lossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
-        AdamOptimizer<T, Tensor<T>, Tensor<T>> MakeAdam() =>
-            new(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                Beta1 = 0.5,
-                Beta2 = 0.9,
-                UseAdaptiveLearningRate = false,
-                UseAMSGrad = false,
-            });
-        _dataGenOptimizer = optimizer ?? MakeAdam();
-        _maskGenOptimizer = MakeAdam();
-        _dataDiscOptimizer = MakeAdam();
-        _maskDiscOptimizer = MakeAdam();
+        _dataGenOptimizer = optimizer ?? CreateAdam();
+        _dataGenOptimizerIsGiven = optimizer is not null;
+        _maskGenOptimizer = CreateAdam();
+        _dataDiscOptimizer = CreateAdam();
+        _maskDiscOptimizer = CreateAdam();
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
@@ -213,136 +163,71 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         InitializeLayers();
     }
 
-    #region Layer Initialization (GANDALF Pattern)
+    private AdamOptimizer<T, Tensor<T>, Tensor<T>> CreateAdam()
+        => new(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            Beta1 = 0.5,
+            Beta2 = 0.9,
+            UseAdaptiveBetas = false,
+            EnableGradientClipping = false,
+        });
 
-    /// <summary>
-    /// Initializes the layers of the MisGAN network based on the provided architecture.
-    /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method sets up the data generator network structure:
-    /// - If you provided custom layers in the architecture, those are used for the data generator
-    /// - Otherwise, it creates the standard MisGAN data generator with residual connections
-    ///
-    /// The data discriminator, mask generator, and mask discriminator are always created
-    /// internally and are not user-overridable.
-    /// </para>
-    /// </remarks>
-    protected override void InitializeLayers()
+    #region Layer Initialization
+
+    /// <summary>Builds the four networks for the architecture's number of outputs.</summary>
+    protected override void InitializeLayers() => BuildNetworks(Architecture.OutputSize);
+
+    private void BuildNetworks(int width)
     {
-        if (Architecture.Layers != null && Architecture.Layers.Count > 0)
-        {
-            // Use the layers provided by the user for the data generator
-            Layers.AddRange(Architecture.Layers);
-            _usingCustomLayers = true;
-        }
-        else
-        {
-            // Create default data generator layers (residual FC + BN)
-            var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-            int inputDim = _options.EmbeddingDimension;
-            var dims = _options.HiddenDimensions;
+        _dataWidth = width;
+        int noise = _options.EmbeddingDimension;
+        int[] generator = _options.HiddenDimensions;
+        // The authors' critics (512, 256, 128) go through the generators' widths (256, 512) backwards and halve the last.
+        int[] critic = generator.Length == 0
+            ? []
+            : generator.Reverse().Concat(new[] { Math.Max(1, generator[0] / 2) }).ToArray();
 
-            for (int i = 0; i < dims.Length; i++)
-            {
-                int layerInput = i == 0 ? inputDim : dims[i - 1] + inputDim;
-                var fcLayer = new FullyConnectedLayer<T>(dims[i], identity);
-                Layers.Add(fcLayer);
-                _dataGenBNLayers.Add(new BatchNormalizationLayer<T>());
-            }
+        Layers.Clear();
+        _usingCustomLayers = Architecture.Layers is { Count: > 0 };
+        if (_usingCustomLayers) Layers.AddRange(Architecture.Layers!);
+        else Layers.AddRange(Stack(noise, generator, width));
+        Replace(_maskGenLayers, Stack(noise, generator, width));
+        Replace(_dataDiscLayers, Stack(width, critic, 1));
+        Replace(_maskDiscLayers, Stack(width, critic, 1));
+        Replace(_dataDiscDropoutLayers, Dropouts(critic.Length));
+        Replace(_maskDiscDropoutLayers, Dropouts(critic.Length));
 
-            int lastHidden = dims.Length > 0 ? dims[^1] + inputDim : inputDim;
-            Layers.Add(new FullyConnectedLayer<T>(Architecture.OutputSize, identity));
-            _usingCustomLayers = false;
+        static void Replace<TLayer>(List<TLayer> list, IEnumerable<TLayer> layers)
+        {
+            list.Clear();
+            list.AddRange(layers);
         }
     }
 
+    // Linear layers with torch's default initialization, with a ReLU after all but the last (fcnet.py).
+    private static List<DenseLayer<T>> Stack(int inputs, int[] hidden, int outputs)
+    {
+        var layers = hidden.Select(size => Linear(size, new ReLUActivation<T>())).ToList();
+        layers.Add(Linear(outputs, new IdentityActivation<T>()));
+        ResolveChain(layers, inputs);
+        return layers;
+    }
+
+    private static DenseLayer<T> Linear(int size, IActivationFunction<T> activation)
+        => new(size, activation, new TorchDefaultInitializationStrategy<T>());
+
+    private IEnumerable<DropoutLayer<T>> Dropouts(int count)
+        => _options.DiscriminatorDropout > 0
+            ? Enumerable.Range(0, count).Select(_ => new DropoutLayer<T>(_options.DiscriminatorDropout))
+            : [];
+
     /// <summary>
-    /// MisGAN's <see cref="LayerBase{T}"/> collection is the data GENERATOR
-    /// — it consumes a latent z of size <c>EmbeddingDimension</c>, not the
-    /// data row of size <c>Architecture.InputWidth</c>. Suppress the base
-    /// class's architecture-driven shape pre-walk so the first real
-    /// <c>DataGeneratorForward</c> call (which feeds latent z) is the one
-    /// that resolves Layer[0]'s input dim. Without this, the base walker
-    /// allocates Layer[0]'s weights with input=InputWidth and the latent-z
-    /// forward fails with "Matrix dimensions incompatible: [1,z] x [InputWidth, hidden]".
+    /// None for the default generator, whose first layer reads noise and not the architecture's input; its layers have their
+    /// sizes already. Given layers follow the architecture.
     /// </summary>
     protected override int[]? TryGetArchitectureInputShape()
-    {
-        // Custom-layers path mirrors the architecture's signal chain, so
-        // the default walk is correct there.
-        if (_usingCustomLayers) return base.TryGetArchitectureInputShape();
-        // null tells ResolveLazyLayerShapes to leave Layers lazy and resolve
-        // on first Forward — exactly what we want for the generator path.
-        return null;
-    }
-
-    /// <summary>
-    /// Builds the data discriminator network (auxiliary, not user-overridable).
-    /// </summary>
-    private void BuildDataDiscriminator()
-    {
-        _dataDiscLayers.Clear();
-        _dataDiscDropoutLayers.Clear();
-
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        var dims = _options.HiddenDimensions;
-
-        for (int i = 0; i < dims.Length; i++)
-        {
-            int layerInput = i == 0 ? _dataWidth : dims[i - 1];
-            _dataDiscLayers.Add(new FullyConnectedLayer<T>(dims[i], identity));
-            _dataDiscDropoutLayers.Add(new DropoutLayer<T>(_options.DiscriminatorDropout));
-        }
-
-        int lastHidden = dims.Length > 0 ? dims[^1] : _dataWidth;
-        _dataDiscLayers.Add(new FullyConnectedLayer<T>(1, identity));
-    }
-
-    /// <summary>
-    /// Builds the mask generator network (auxiliary, not user-overridable).
-    /// </summary>
-    private void BuildMaskGenerator()
-    {
-        _maskGenLayers.Clear();
-        _maskGenBNLayers.Clear();
-
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        int inputDim = _options.EmbeddingDimension;
-        var dims = _options.HiddenDimensions;
-
-        for (int i = 0; i < dims.Length; i++)
-        {
-            int layerInput = i == 0 ? inputDim : dims[i - 1] + inputDim;
-            _maskGenLayers.Add(new FullyConnectedLayer<T>(dims[i], identity));
-            _maskGenBNLayers.Add(new BatchNormalizationLayer<T>());
-        }
-
-        int lastHidden = dims.Length > 0 ? dims[^1] + inputDim : inputDim;
-        _maskGenLayers.Add(new FullyConnectedLayer<T>(_dataWidth, identity));
-    }
-
-    /// <summary>
-    /// Builds the mask discriminator network (auxiliary, not user-overridable).
-    /// </summary>
-    private void BuildMaskDiscriminator()
-    {
-        _maskDiscLayers.Clear();
-        _maskDiscDropoutLayers.Clear();
-
-        var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-        var dims = _options.HiddenDimensions;
-
-        for (int i = 0; i < dims.Length; i++)
-        {
-            int layerInput = i == 0 ? _dataWidth : dims[i - 1];
-            _maskDiscLayers.Add(new FullyConnectedLayer<T>(dims[i], identity));
-            _maskDiscDropoutLayers.Add(new DropoutLayer<T>(_options.DiscriminatorDropout));
-        }
-
-        int lastHidden = dims.Length > 0 ? dims[^1] : _dataWidth;
-        _maskDiscLayers.Add(new FullyConnectedLayer<T>(1, identity));
-    }
+        => _usingCustomLayers ? base.TryGetArchitectureInputShape() : null;
 
     #endregion
 
@@ -359,71 +244,52 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         var (filled, observedColumns) = FillMissingForEncoding(data);
         _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
         _transformer.Fit(filled, columns);
-        _dataWidth = _transformer.TransformedWidth;
         var observedMask = ExpandMask(observedColumns, columns.Count);
         var transformedData = Engine.TensorMultiply(
             Tensor<T>.FromMatrix(_transformer.Transform(filled)), Tensor<T>.FromMatrix(observedMask)).ToMatrix();
 
-        // Re-initialize data generator layers with actual data width if not using custom layers
-        if (!_usingCustomLayers)
+        // A second fit starts over; weights given before the first one are trained on when they fit the encoded table.
+        if (IsFitted || _dataWidth != transformedData.Columns)
+            BuildFromConstructionSequence(() => BuildNetworks(transformedData.Columns));
+        if (IsFitted)
         {
-            Layers.Clear();
-            _dataGenBNLayers.Clear();
-
-            var identity = new IdentityActivation<T>() as IActivationFunction<T>;
-            int inputDim = _options.EmbeddingDimension;
-            var dims = _options.HiddenDimensions;
-
-            for (int i = 0; i < dims.Length; i++)
-            {
-                int layerInput = i == 0 ? inputDim : dims[i - 1] + inputDim;
-                Layers.Add(new FullyConnectedLayer<T>(dims[i], identity));
-                _dataGenBNLayers.Add(new BatchNormalizationLayer<T>());
-            }
-
-            int lastHidden = dims.Length > 0 ? dims[^1] + inputDim : inputDim;
-            Layers.Add(new FullyConnectedLayer<T>(_dataWidth, identity));
+            if (!_dataGenOptimizerIsGiven) _dataGenOptimizer = CreateAdam();
+            _maskGenOptimizer = CreateAdam();
+            _dataDiscOptimizer = CreateAdam();
+            _maskDiscOptimizer = CreateAdam();
         }
 
-        // Build auxiliary networks
-        BuildDataDiscriminator();
-        BuildMaskGenerator();
-        BuildMaskDiscriminator();
-        MaterializeSubNetworks();
-
-        // Training loop
-        int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
-
-        for (int epoch = 0; epoch < epochCount; epoch++)
+        var rows = Tensor<T>.FromMatrix(transformedData);
+        var masks = Tensor<T>.FromMatrix(observedMask);
+        // The authors drop a last batch that is not full.
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, data.Rows));
+        int criticSteps = Math.Max(1, _options.DiscriminatorSteps);
+        int criticUpdates = 0;
+        var order = Enumerable.Range(0, data.Rows).ToArray();
+        SetTrainingMode(true);
+        try
         {
-            for (int batch = 0; batch < numBatches; batch++)
+            for (int epoch = 0; epoch < epochCount; epoch++)
             {
-                int batchStart = batch * batchSize;
-                int batchEnd = Math.Min(batchStart + batchSize, data.Rows);
-                int actualBatchSize = batchEnd - batchStart;
-
-                T scaledLr = NumOps.FromDouble(_options.LearningRate / actualBatchSize);
-
-                SetTrainingMode(true);
-                try
+                for (int i = order.Length - 1; i > 0; i--)
                 {
-                    // WGAN: several critic (discriminator) updates per generator update.
-                    for (int dStep = 0; dStep < Math.Max(1, _options.DiscriminatorSteps); dStep++)
-                    {
-                        TrainDataDiscriminatorStep(transformedData, observedMask, batchStart, batchEnd);
-                        TrainMaskDiscriminatorStep(observedMask, batchStart, batchEnd);
-                    }
-
-                    // Generator updates (data + mask).
-                    TrainDataGeneratorStep(batchStart, batchEnd);
-                    TrainMaskGeneratorStep(batchStart, batchEnd);
+                    int j = _random.Next(i + 1);
+                    (order[i], order[j]) = (order[j], order[i]);
                 }
-                finally
+
+                for (int start = 0; start + batchSize <= order.Length; start += batchSize)
                 {
-                    SetTrainingMode(false);
+                    var indices = order.Skip(start).Take(batchSize).ToArray();
+                    TrainCritics(SyntheticTensorOps<T>.GatherRows(rows, indices, _dataWidth), SyntheticTensorOps<T>.GatherRows(masks, indices, _dataWidth));
+                    if (++criticUpdates < criticSteps) continue;
+                    criticUpdates = 0;
+                    TrainGenerators(batchSize);
                 }
             }
+        }
+        finally
+        {
+            SetTrainingMode(false);
         }
 
         IsFitted = true;
@@ -449,345 +315,137 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }
 
-        var transformedRows = new Matrix<T>(numSamples, _dataWidth);
-
-        for (int i = 0; i < numSamples; i++)
+        var transformer = _transformer;
+        return SyntheticTensorOps<T>.DecodeInBlocks(Noise(numSamples), block =>
         {
-            var noise = CreateStandardNormalVector(_options.EmbeddingDimension);
-            var fakeRow = DataGeneratorForward(VectorToTensor(noise));
-            for (int j = 0; j < _dataWidth; j++)
-            {
-                transformedRows[i, j] = j < fakeRow.Length ? fakeRow[j] : NumOps.Zero;
-            }
-        }
-
-        return _transformer.InverseTransform(transformedRows);
+            using var noGradient = new NoGradScope<T>();
+            return transformer.InverseTransform(DataGeneratorForward(block).ToMatrix());
+        });
     }
 
     #endregion
 
-    #region Forward Passes
+    #region Networks and training
 
-    /// <summary>
-    /// Forward pass through the data generator with residual connections.
-    /// Uses Layers (the user-overridable generator layers from NeuralNetworkBase).
-    /// </summary>
-    private Tensor<T> DataGeneratorForward(Tensor<T> input)
+    private Tensor<T> Noise(int rows)
+        => SeededNoiseTensors.StandardNormal<T>(new[] { rows, _options.EmbeddingDimension }, _random);
+
+    private Tensor<T> DataGeneratorForward(Tensor<T> noise)
     {
-
-        if (_usingCustomLayers)
-        {
-            // Custom layers: simple sequential forward
-            var current = input;
-            for (int i = 0; i < Layers.Count; i++)
-            {
-                current = Layers[i].Forward(current);
-            }
-            return current;
-        }
-
-        // Default layers: residual connections with BN + ReLU
-        var h = input;
-        // The input itself, not an element-by-element host copy: engine ops never write their inputs, and the copy
-        // was a constant to a compiled training plan, so every replay concatenated the first step's noise.
-        var originalInput = input;
-
-        for (int i = 0; i < Layers.Count - 1; i++)
-        {
-            if (i > 0) h = ConcatTensors(h, originalInput);
-            h = Layers[i].Forward(h);
-            h = _dataGenBNLayers[i].Forward(h);
-            h = ApplyReLU(h);
-        }
-
-        h = ConcatTensors(h, originalInput);
-        h = Layers[^1].Forward(h);
-        return ApplyOutputActivations(h);
+        var rows = noise;
+        foreach (var layer in Layers) rows = layer.Forward(rows);
+        return _usingCustomLayers ? rows : ApplyOutputActivations(rows);
     }
 
-    /// <summary>
-    /// Forward pass through the mask generator with residual connections.
-    /// Output is passed through sigmoid to produce mask probabilities.
-    /// </summary>
-    private Tensor<T> MaskGeneratorForward(Tensor<T> input)
+    private Tensor<T> MaskGeneratorForward(Tensor<T> noise)
     {
-        var current = input;
-        // The input itself, not an element-by-element host copy: engine ops never write their inputs, and the copy
-        // was a constant to a compiled training plan, so every replay concatenated the first step's noise.
-        var originalInput = input;
-
-        for (int i = 0; i < _maskGenLayers.Count - 1; i++)
-        {
-            if (i > 0) current = ConcatTensors(current, originalInput);
-            current = _maskGenLayers[i].Forward(current);
-            current = _maskGenBNLayers[i].Forward(current);
-            current = ApplyReLU(current);
-        }
-
-        current = ConcatTensors(current, originalInput);
-        current = _maskGenLayers[^1].Forward(current);
-
-        // Apply sigmoid for mask probabilities [0, 1]
-        return ApplySigmoid(current);
+        var mask = noise;
+        foreach (var layer in _maskGenLayers) mask = layer.Forward(mask);
+        return Engine.TensorSigmoid(Engine.TensorMultiplyScalar(mask, NumOps.FromDouble(1.0 / MaskTemperature)));
     }
 
-    /// <summary>
-    /// Forward pass through the data discriminator. Input is masked data.
-    /// </summary>
-    private Tensor<T> DataDiscriminatorForward(Tensor<T> input, bool isTraining)
+    private static Tensor<T> CriticForward(List<DenseLayer<T>> layers, List<DropoutLayer<T>> dropouts, Tensor<T> rows)
     {
-        var current = input;
-
-        for (int i = 0; i < _dataDiscLayers.Count - 1; i++)
+        for (int i = 0; i < layers.Count; i++)
         {
-            current = _dataDiscLayers[i].Forward(current);
-            current = ApplyLeakyReLU(current);
-            if (isTraining) current = _dataDiscDropoutLayers[i].Forward(current);
+            rows = layers[i].Forward(rows);
+            if (i < dropouts.Count) rows = dropouts[i].Forward(rows);
+        }
+        return rows;
+    }
+
+    private Tensor<T> DataCritic(Tensor<T> rows) => CriticForward(_dataDiscLayers, _dataDiscDropoutLayers, rows);
+
+    private Tensor<T> MaskCritic(Tensor<T> masks) => CriticForward(_maskDiscLayers, _maskDiscDropoutLayers, masks);
+
+    /// <summary>
+    /// One step of both critics: the data critic on the rows with their missing values at zero against generated rows under
+    /// generated masks, the mask critic on the rows' masks against the same generated masks.
+    /// </summary>
+    private void TrainCritics(Tensor<T> maskedRows, Tensor<T> masks)
+    {
+        int count = maskedRows.Shape[0];
+        Tensor<T> madeMasks, madeRows;
+        using (new NoGradScope<T>())
+        {
+            madeMasks = MaskGeneratorForward(Noise(count));
+            madeRows = Engine.TensorMultiply(DataGeneratorForward(Noise(count)), madeMasks);
         }
 
-        current = _dataDiscLayers[^1].Forward(current);
-        return current;
+        CriticStep(_dataDiscLayers, maskedRows, madeRows, DataCritic, _dataDiscOptimizer);
+        CriticStep(_maskDiscLayers, masks, madeMasks, MaskCritic, _maskDiscOptimizer);
+    }
+
+    // CriticUpdater (utils.py): the made rows' mean score minus the real ones', plus the gradient penalty.
+    private void CriticStep(IReadOnlyList<ILayer<T>> layers, Tensor<T> real, Tensor<T> made,
+        Func<Tensor<T>, Tensor<T>> critic, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        int[] shape = real.Shape.ToArray(), mixShape = [shape[0], 1];
+        int length = real.Length;
+        double weight = _options.GradientPenaltyWeight;
+        var mix = new Tensor<T>(mixShape);
+        ConversionsHelper.FillFromSamples(mix.AsWritableSpan(), _random.NextDouble);
+        StepOver(layers, StepInputPacking<T>.Pack(real, made, mix), step =>
+        {
+            var realRows = StepInputPacking<T>.Slice(step, 0, shape);
+            var madeRows = StepInputPacking<T>.Slice(step, length, shape);
+            var distance = Engine.TensorSubtract(Mean(critic(madeRows)), Mean(critic(realRows)));
+            if (weight == 0.0) return distance;
+            var penalty = WassersteinCriticStep<T>.GradientPenalty(
+                Engine, realRows, madeRows, critic, StepInputPacking<T>.Slice(step, 2 * length, mixShape));
+            return Engine.TensorAdd(distance, Engine.TensorMultiplyScalar(penalty, NumOps.FromDouble(weight)));
+        }, optimizer);
     }
 
     /// <summary>
-    /// Forward pass through the mask discriminator.
+    /// One step of the data generator against the data critic, then, on new noise, one of the mask generator against the mask
+    /// critic and, at a weight of 0.2, the data critic.
     /// </summary>
-    private Tensor<T> MaskDiscriminatorForward(Tensor<T> input, bool isTraining)
+    private void TrainGenerators(int count)
     {
-        var current = input;
-
-        for (int i = 0; i < _maskDiscLayers.Count - 1; i++)
+        StepOver(Layers, StepInputPacking<T>.Pack(Noise(count), Noise(count)), noise =>
         {
-            current = _maskDiscLayers[i].Forward(current);
-            current = ApplyLeakyReLU(current);
-            if (isTraining) current = _maskDiscDropoutLayers[i].Forward(current);
-        }
+            var (dataNoise, maskNoise) = Parts(noise);
+            return Engine.TensorNegate(Mean(DataCritic(
+                Engine.TensorMultiply(DataGeneratorForward(dataNoise), MaskGeneratorForward(maskNoise)))));
+        }, _dataGenOptimizer);
 
-        current = _maskDiscLayers[^1].Forward(current);
-        return current;
-    }
-
-    #endregion
-
-    #region Training Steps (WGAN)
-
-    // WGAN critic loss = E[D(fake)] - E[D(real)] (minimized w.r.t. the critic);
-    // generator loss = -E[D(fake)]. Lipschitz continuity of each critic is enforced
-    // by weight clipping (Arjovsky et al. 2017). All forwards are tape-connected so
-    // autodiff backpropagates through the masked-data / mask GANs (Li et al. 2019).
-    private const double WGanClip = 0.01;
-
-    private void TrainDataDiscriminatorStep(Matrix<T> transformedData, Matrix<T> observedMask, int batchStart, int batchEnd)
-    {
-        // D_x discriminates real data under an OBSERVED mask versus generated data
-        // under a mask sampled from the mask generator G_m (Li et al. 2019) — this
-        // couples G_m to the data GAN instead of using a fixed Bernoulli mask for
-        // both sides. Weight clipping runs after EVERY critic step (WGAN).
-        var criticLayers = BuildDataDiscLayerList();
-        int width = _dataWidth;
-        int embed = _options.EmbeddingDimension;
-        for (int i = batchStart; i < batchEnd; i++)
+        StepOver(_maskGenLayers, StepInputPacking<T>.Pack(Noise(count), Noise(count)), noise =>
         {
-            var realRow = GetRow(transformedData, i);
-            var realMask = GetRow(observedMask, i);
-            var dataNoise = VectorToTensor(CreateStandardNormalVector(embed));
-            var maskNoise = VectorToTensor(CreateStandardNormalVector(embed));
-            // The critic trains on the generated sample as data: the generators run unrecorded (training mode, so their
-            // BatchNorm statistics advance as they did when this forward was taped), and only the critic is in the step.
-            Tensor<T> fakeMasked;
-            using (new NoGradScope<T>())
-                fakeMasked = ElementwiseMultiplyTensor(DataGeneratorForward(dataNoise), MaskGeneratorForward(maskNoise));
-            var packed = Training.StepInputPacking<T>.Pack(VectorToTensor(realRow), VectorToTensor(realMask), fakeMasked);
-            StepOver(criticLayers, packed, step =>
-            {
-                var realScore = DataDiscriminatorForward(ElementwiseMultiplyTensor(
-                    Engine.TensorNarrow(step, 1, 0, width), Engine.TensorNarrow(step, 1, width, width)), isTraining: true);
-                var fakeScore = DataDiscriminatorForward(
-                    Engine.Reshape(Engine.TensorNarrow(step, 1, 2 * width, fakeMasked.Length), new[] { fakeMasked.Length }), isTraining: true);
-                return Engine.TensorSubtract(ReduceToScalar(fakeScore), ReduceToScalar(realScore));
-            }, _dataDiscOptimizer);
-            ClipWeights(criticLayers);
+            var (dataNoise, maskNoise) = Parts(noise);
+            var made = MaskGeneratorForward(maskNoise);
+            var rowScore = Mean(DataCritic(Engine.TensorMultiply(DataGeneratorForward(dataNoise), made)));
+            return Engine.TensorNegate(Engine.TensorAdd(
+                Mean(MaskCritic(made)), Engine.TensorMultiplyScalar(rowScore, NumOps.FromDouble(DataCriticWeight))));
+        }, _maskGenOptimizer);
+
+        (Tensor<T> Data, Tensor<T> Mask) Parts(Tensor<T> packed)
+        {
+            int[] shape = [count, _options.EmbeddingDimension];
+            return (StepInputPacking<T>.Slice(packed, 0, shape), StepInputPacking<T>.Slice(packed, shape[0] * shape[1], shape));
         }
     }
 
-    private void TrainMaskDiscriminatorStep(Matrix<T> observedMask, int batchStart, int batchEnd)
-    {
-        var criticLayers = BuildMaskDiscLayerList();
-        int width = _dataWidth;
-        int embed = _options.EmbeddingDimension;
-        for (int i = batchStart; i < batchEnd; i++)
-        {
-            var realMask = GetRow(observedMask, i);
-            var noise = VectorToTensor(CreateStandardNormalVector(embed));
-            // The generated mask is data to the critic, as in the masked-data critic's step.
-            Tensor<T> fakeMask;
-            using (new NoGradScope<T>())
-                fakeMask = MaskGeneratorForward(noise);
-            var packed = Training.StepInputPacking<T>.Pack(VectorToTensor(realMask), fakeMask);
-            StepOver(criticLayers, packed, step =>
-            {
-                var realScore = MaskDiscriminatorForward(
-                    Engine.Reshape(Engine.TensorNarrow(step, 1, 0, width), new[] { width }), isTraining: true);
-                var fakeScore = MaskDiscriminatorForward(
-                    Engine.Reshape(Engine.TensorNarrow(step, 1, width, fakeMask.Length), new[] { fakeMask.Length }), isTraining: true);
-                return Engine.TensorSubtract(ReduceToScalar(fakeScore), ReduceToScalar(realScore));
-            }, _maskDiscOptimizer);
-            ClipWeights(criticLayers);
-        }
-    }
-
-    private void TrainDataGeneratorStep(int batchStart, int batchEnd)
-    {
-        // G_x is optimized against D_x using a mask drawn from G_m, so the data and
-        // mask generators are trained jointly against the masked-data critic. Both
-        // noise draws travel in the step's data, so a compiled plan replays each
-        // step's own.
-        var dataGenLayers = BuildDataGenLayerList();
-        int embed = _options.EmbeddingDimension;
-        for (int i = batchStart; i < batchEnd; i++)
-        {
-            var packed = Pack(CreateStandardNormalVector(embed), CreateStandardNormalVector(embed));
-            StepOver(dataGenLayers, packed, step =>
-            {
-                var fakeRow = DataGeneratorForward(Engine.TensorSlice(step, [0], [embed]));
-                var fakeMask = MaskGeneratorForward(Engine.TensorSlice(step, [embed], [embed]));
-                return Engine.TensorNegate(ReduceToScalar(
-                    DataDiscriminatorForward(ElementwiseMultiplyTensor(fakeRow, fakeMask), isTraining: true)));
-            }, _dataGenOptimizer);
-        }
-    }
-
-    private void TrainMaskGeneratorStep(int batchStart, int batchEnd)
-    {
-        var maskGenLayers = BuildMaskGenLayerList();
-        for (int i = batchStart; i < batchEnd; i++)
-        {
-            StepOver(maskGenLayers, VectorToTensor(CreateStandardNormalVector(_options.EmbeddingDimension)),
-                noise => Engine.TensorNegate(ReduceToScalar(
-                    MaskDiscriminatorForward(MaskGeneratorForward(noise), isTraining: true))),
-                _maskGenOptimizer);
-        }
-    }
-
-    #endregion
-
-    #region Tape Step Helpers
-
-    /// <summary>
-    /// Runs each sub-network once, in inference mode and recording nothing, so lazily shaped layers create their weights
-    /// before any step collects them.
-    /// </summary>
-    /// <remarks>
-    /// A FullyConnectedLayer creates (or replaces) its weight tensors on its first forward. A step collects the tensors it
-    /// trains before running its objective, so on freshly built layers the first step trained tensors the layers then
-    /// discarded: the fused plan and the eager step then trained different sets from the first step on.
-    /// </remarks>
-    private void MaterializeSubNetworks()
-    {
-        bool wasTraining = IsTrainingMode;
-        SetTrainingMode(false);
-        try
-        {
-            using (new NoGradScope<T>())
-            {
-                var noise = new Tensor<T>(new[] { _options.EmbeddingDimension });
-                var fake = DataGeneratorForward(noise);
-                var mask = MaskGeneratorForward(noise);
-                DataDiscriminatorForward(ElementwiseMultiplyTensor(fake, mask), isTraining: false);
-                MaskDiscriminatorForward(mask, isTraining: false);
-            }
-        }
-        finally
-        {
-            SetTrainingMode(wasTraining);
-        }
-    }
-
-    /// <summary>
-    /// One step over a sub-network's parameters on the shared training step: the fused plan when it applies, the
-    /// shared eager tape step otherwise. Every per-step value the objective reads travels in <paramref name="data"/>,
-    /// which a compiled plan rebinds on every replay; the other sub-networks the objective runs are read as they stand.
-    /// </summary>
+    // One step on the tensors of the given layers; whatever changes from step to step comes in through the data.
     private void StepOver(IReadOnlyList<ILayer<T>> layers, Tensor<T> data, Func<Tensor<T>, Tensor<T>> objective,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
     {
-        var trainable = Training.TapeTrainingStep<T>.CollectParameters(layers);
+        var trainable = TapeTrainingStep<T>.CollectParameters(layers);
         if (trainable.Count == 0) return;
-        LastLoss = AiDotNet.Training.FusedTrainingStep<T>.Step(
+        LastLoss = FusedTrainingStep<T>.Step(
             this, layers.OfType<ITrainableLayer<T>>().ToList(), data, data,
             forward: objective,
             computeLoss: (loss, _) => loss,
             optimizer: optimizer,
+            maxGradNorm: _options.MaxGradNorm,
             extraTensors: trainable);
     }
 
-    /// <summary>The vectors laid end to end as one step's data.</summary>
-    private static Tensor<T> Pack(params Vector<T>[] parts)
-    {
-        int total = 0;
-        foreach (var part in parts) total += part.Length;
-        var packed = new Vector<T>(total);
-        int offset = 0;
-        foreach (var part in parts)
-        {
-            for (int k = 0; k < part.Length; k++) packed[offset + k] = part[k];
-            offset += part.Length;
-        }
-        return new Tensor<T>(new[] { total }, packed);
-    }
+    private Tensor<T> Sum(Tensor<T> values)
+        => Engine.ReduceSum(values, Enumerable.Range(0, values.Rank).ToArray(), keepDims: false);
 
-    private Tensor<T> ReduceToScalar(Tensor<T> t)
-        => Engine.ReduceSum(t, Enumerable.Range(0, t.Shape.Length).ToArray(), keepDims: false);
-
-    /// <summary>WGAN weight clipping: clamp each critic parameter to [-c, c] for Lipschitz continuity.</summary>
-    /// <remarks>
-    /// In place, in each live parameter tensor. Writing the clamped values back through UpdateParameters replaced the
-    /// layers' weight tensors, which orphaned the optimizer's per-tensor state and left a compiled plan training the
-    /// replaced tensors.
-    /// </remarks>
-    private void ClipWeights(IReadOnlyList<ILayer<T>> layers)
-    {
-        T lo = NumOps.FromDouble(-WGanClip);
-        T hi = NumOps.FromDouble(WGanClip);
-        foreach (var parameter in Training.TapeTrainingStep<T>.CollectParameters(layers))
-        {
-            for (int i = 0; i < parameter.Length; i++)
-            {
-                T value = parameter.GetFlat(i);
-                if (NumOps.GreaterThan(value, hi)) parameter.SetFlat(i, hi);
-                else if (NumOps.LessThan(value, lo)) parameter.SetFlat(i, lo);
-            }
-        }
-        InvalidateWeightCachesAfterSuccessfulWeightUpdate();
-    }
-
-    private IReadOnlyList<ILayer<T>> BuildDataGenLayerList()
-    {
-        var all = new List<ILayer<T>>(Layers);
-        all.AddRange(_dataGenBNLayers);
-        return all;
-    }
-
-    private IReadOnlyList<ILayer<T>> BuildMaskGenLayerList()
-    {
-        var all = new List<ILayer<T>>(_maskGenLayers);
-        all.AddRange(_maskGenBNLayers);
-        return all;
-    }
-
-    private IReadOnlyList<ILayer<T>> BuildDataDiscLayerList()
-    {
-        var all = new List<ILayer<T>>(_dataDiscLayers);
-        all.AddRange(_dataDiscDropoutLayers);
-        return all;
-    }
-
-    private IReadOnlyList<ILayer<T>> BuildMaskDiscLayerList()
-    {
-        var all = new List<ILayer<T>>(_maskDiscLayers);
-        all.AddRange(_maskDiscDropoutLayers);
-        return all;
-    }
+    private Tensor<T> Mean(Tensor<T> values)
+        => Engine.ReduceMean(values, Enumerable.Range(0, values.Rank).ToArray(), keepDims: false);
 
     #endregion
 
@@ -812,19 +470,20 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             // Honor the ctor-supplied / task-default loss function (tape-connected) rather than hardcoding squared
             // error; fall back to the squared error only if the configured loss does not expose a tape implementation.
-            var packed = Training.StepInputPacking<T>.Pack(input, expectedOutput);
+            var packed = StepInputPacking<T>.Pack(input, expectedOutput);
             int[] inputShape = input._shape;
             int inputLength = input.Length;
             int targetLength = expectedOutput.Length;
-            StepOver(BuildDataGenLayerList(), packed, step =>
+            StepOver(Layers, packed, step =>
             {
-                var output = DataGeneratorForward(Training.StepInputPacking<T>.Slice(step, 0, inputShape));
+                var output = DataGeneratorForward(StepInputPacking<T>.Slice(step, 0, inputShape));
                 var flatOut = output.Rank == 1 ? output : Engine.Reshape(output, new[] { output.Length });
-                var target = Training.StepInputPacking<T>.Slice(step, inputLength, new[] { targetLength });
+                var target = StepInputPacking<T>.Slice(step, inputLength, new[] { targetLength });
                 return LossFunction is LossFunctions.LossFunctionBase<T> tapeLoss
                     ? tapeLoss.ComputeTapeLoss(flatOut, target)
-                    : ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(flatOut, target)));
-            }, ResolveCustomStepOptimizer(_dataGenOptimizer));        }
+                    : Sum(Engine.TensorSquare(Engine.TensorSubtract(flatOut, target)));
+            }, ResolveCustomStepOptimizer(_dataGenOptimizer));
+        }
         finally
         {
             SetTrainingMode(false);
@@ -837,11 +496,7 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
-        // The auxiliary BatchNorm/Dropout sub-networks live outside Layers, so the
-        // base walk does not reach them; propagate the mode explicitly so BatchNorm
-        // uses running stats and Dropout is disabled at inference (Predict/Generate).
-        foreach (var bn in _dataGenBNLayers) bn.SetTrainingMode(isTraining);
-        foreach (var bn in _maskGenBNLayers) bn.SetTrainingMode(isTraining);
+        // The critics are outside Layers, so the base does not reach their dropout.
         foreach (var drop in _dataDiscDropoutLayers) drop.SetTrainingMode(isTraining);
         foreach (var drop in _maskDiscDropoutLayers) drop.SetTrainingMode(isTraining);
     }
@@ -888,14 +543,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     #region Activation Functions
 
-    private Tensor<T> ApplyReLU(Tensor<T> input) => Engine.TensorReLU(input);
-
-
-    private Tensor<T> ApplyLeakyReLU(Tensor<T> input) => Engine.TensorLeakyReLU(input, NumOps.FromDouble(0.2));
-
-
-    private Tensor<T> ApplySigmoid(Tensor<T> input) => Engine.TensorSigmoid(input);
-
     private Tensor<T> ApplyOutputActivations(Tensor<T> output)
     {
         if (_transformer is null) return output;
@@ -937,41 +584,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #endregion
 
     #region Helpers
-
-    /// <summary>
-    /// Sanitizes a gradient tensor by clamping NaN/Inf and clipping to max norm.
-    /// </summary>
-    private Tensor<T> SafeGradient(Tensor<T> grad, double maxNorm)
-    {
-        var result = new Tensor<T>(grad._shape);
-        double normSq = 0;
-
-        for (int i = 0; i < grad.Length; i++)
-        {
-            double val = NumOps.ToDouble(grad[i]);
-            if (double.IsNaN(val) || double.IsInfinity(val)) val = 0;
-            result[i] = NumOps.FromDouble(val);
-            normSq += val * val;
-        }
-
-        double norm = Math.Sqrt(normSq + 1e-12);
-        if (norm > maxNorm)
-        {
-            double scale = maxNorm / norm;
-            for (int i = 0; i < result.Length; i++)
-            {
-                result[i] = NumOps.FromDouble(NumOps.ToDouble(result[i]) * scale);
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Creates a standard normal random vector of the given size.
-    /// </summary>
-    private Vector<T> CreateStandardNormalVector(int size)
-        => SeededNoiseTensors.StandardNormalVector<T>(size, _random, guard: BoxMullerGuard.Floored);
 
     /// <summary>
     /// The data with each missing (NaN) entry replaced by a value drawn uniformly from the observed entries of its
@@ -1029,57 +641,6 @@ public partial class MisGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         var expanded = columnCount == 1 ? parts[0] : engine.TensorConcatenate(parts, 1);
         return expanded.Contiguous().ToMatrix();
-    }
-
-    private Vector<T> ElementwiseMultiply(Vector<T> a, Vector<T> b)
-    {
-        int len = Math.Min(a.Length, b.Length);
-        var result = new Vector<T>(len);
-        for (int i = 0; i < len; i++)
-            result[i] = NumOps.Multiply(a[i], b[i]);
-        return result;
-    }
-
-    private Tensor<T> ElementwiseMultiplyTensor(Tensor<T> a, Tensor<T> b)
-    {
-        var a1 = a.Rank == 1 ? a : Engine.Reshape(a, new[] { a.Length });
-        var b1 = b.Rank == 1 ? b : Engine.Reshape(b, new[] { b.Length });
-        return Engine.TensorMultiply(a1, b1);
-    }
-
-    private static Vector<T> GetRow(Matrix<T> matrix, int row)
-        => matrix.GetRow(row);
-
-    private static Tensor<T> VectorToTensor(Vector<T> v) => Tensor<T>.FromVector(v);
-
-    /// <summary>The first min(length, t.Length) values of <paramref name="t"/>, zero-padded to <paramref name="length"/>.</summary>
-    private static Vector<T> TensorToVector(Tensor<T> t, int length)
-    {
-        int copyLen = Math.Min(length, t.Length);
-        if (copyLen == 0)
-            return new Vector<T>(length);
-        var engine = AiDotNetEngine.Current;
-        var flat = engine.Reshape(t, new[] { t.Length });
-        var head = copyLen == t.Length ? flat : engine.TensorSlice(flat, new[] { 0 }, new[] { copyLen });
-        if (copyLen < length)
-            head = engine.TensorConcatenate(new[] { head, new Tensor<T>(new[] { length - copyLen }) }, 0);
-        return head.ToVector();
-    }
-
-    private Tensor<T> ConcatTensors(Tensor<T> a, Tensor<T> b)
-    {
-        if (a.Rank == 2 && b.Rank == 2 && a.Shape[0] == b.Shape[0]) return Engine.TensorConcatenate(new[] { a, b }, axis: 1);
-        var a1 = a.Rank == 1 ? a : Engine.Reshape(a, new[] { a.Length });
-        var b1 = b.Rank == 1 ? b : Engine.Reshape(b, new[] { b.Length });
-        return Engine.TensorConcatenate(new[] { a1, b1 }, axis: 0);
-    }
-
-    private static Tensor<T> CloneTensor(Tensor<T> source)
-    {
-        var clone = new Tensor<T>(source._shape);
-        for (int i = 0; i < source.Length; i++)
-            clone[i] = source[i];
-        return clone;
     }
 
     #endregion

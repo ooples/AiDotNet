@@ -1446,8 +1446,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator`1::GradientPenaltyWeight", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.MisGANGenerator`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.OCTGANGenerator`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
