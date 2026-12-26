@@ -41,12 +41,25 @@ public partial class LogitSoftcapLayer<T> : LayerBase<T>, IShapeContract
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// <c>cap · tanh(x / cap)</c> (Gemma Team 2024, "Gemma 2", section 2.3; Hugging Face <c>modeling_gemma2.py</c>), with the
+    /// gradient <c>1 - tanh²(x / cap)</c>. A cast records nothing on the tape, so the layer must not compute through one.
+    /// </remarks>
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        // Keep cap representable even when it lies outside the storage type's finite range.
+        if (typeof(T) == typeof(double) || (typeof(T) == typeof(float) && _cap is >= 1e-6 and <= 1e6))
+        {
+            var cap = NumOps.FromDouble(_cap);
+            return Engine.TensorMultiplyScalar(Engine.Tanh(Engine.TensorDivideScalar(input, cap)), cap);
+        }
+
+        // The cap, or x / cap, can lie outside T's range. Value and slope are computed in double, and
+        // slope * x + (value - slope * x) has both: only the first x is on the tape.
         var wide = input.Cast<double>();
-        var scaled = Engine.TensorDivide(wide, Tensor<double>.CreateDefault(wide.Shape.ToArray(), _cap));
-        return Engine.TensorMultiplyScalar(Engine.Tanh(scaled), _cap).Cast<T>();
+        var squashed = Engine.Tanh(Engine.TensorDivideScalar(wide, _cap));
+        var slope = Engine.TensorAddScalar(Engine.TensorNegate(Engine.TensorMultiply(squashed, squashed)), 1.0);
+        var rest = Engine.TensorSubtract(Engine.TensorMultiplyScalar(squashed, _cap), Engine.TensorMultiply(slope, wide));
+        return Engine.TensorAdd(Engine.TensorMultiply(input, slope.Cast<T>()), rest.Cast<T>());
     }
 
     /// <inheritdoc/>
