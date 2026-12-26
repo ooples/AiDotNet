@@ -62,18 +62,27 @@ ForecastingModelBase<double> Create(string name, int seed, string[] settings, re
     int horizon = Number("ForecastHorizon"), features = Number("NumFeatures"), inputs = Number("LookbackWindow") * features;
     int quantiles = Property("Quantiles")?.GetValue(options) is Array q ? q.Length : Number("NumQuantiles");
     // One feature first, as the site builds them; a model that states other sizes gets its own.
-    var sizes = new[] { (1, horizon), (inputs, horizon * features), (1, horizon * quantiles), (inputs, horizon * quantiles) };
+    var sizes = new[] { (1, horizon), (inputs, horizon), (inputs, horizon * features), (1, horizon * quantiles), (inputs, horizon * quantiles) };
     for (int attempt = 0; ; attempt++)
     {
         var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.TimeSeriesForecasting,
             inputSize: sizes[attempt].Item1, outputSize: sizes[attempt].Item2);
-        object?[] given = constructor.GetParameters().Select(p =>
+        ForecastingModelBase<double> Build() => (ForecastingModelBase<double>)constructor.Invoke(constructor.GetParameters().Select(p =>
             p.ParameterType == typeof(NeuralNetworkArchitecture<double>) ? architecture
             : p.ParameterType == optionsType ? options
             : loss is not null && p.ParameterType == typeof(ILossFunction<double>) ? loss
-            : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
-        try { return (ForecastingModelBase<double>)constructor.Invoke(given); }
-        catch (TargetInvocationException problem) when (problem.InnerException is ArgumentException && attempt + 1 < sizes.Length) { }
+            : p.HasDefaultValue ? p.DefaultValue : null).ToArray());
+        try
+        {
+            // The sizes are checked at the first use, which a second model of its own does not notice.
+            var trial = Build();
+            int answer = trial.Forecast(new Tensor<double>(new[] { 1, trial.SequenceLength, trial.NumFeatures })).Length;
+            if (features > 1 && answer != horizon * features && answer != horizon * features * quantiles)
+                throw new ArgumentException($"{answer} values for {horizon} steps of {features} features.");
+            return Build();
+        }
+        catch (Exception problem) when ((problem is TargetInvocationException { InnerException: ArgumentException } or ArgumentException)
+            && attempt + 1 < sizes.Length) { }
     }
 }
 
@@ -170,14 +179,15 @@ int Single()
 
     string PathOf(string end) => Path.Combine(folder, $"{name}.{variant.Replace('/', '-')}.{end}");
 
-    static Tensor<double> Probe(ForecastingModelBase<double> network) => Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), new[] { 0, 50 }).X;
+    // The MQCNN of earlier releases reads one window at a time.
+    Tensor<double> Probe(ForecastingModelBase<double> network) => Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), name == "MQCNN" ? new[] { 0 } : new[] { 0, 50 }).X;
 
     string Save(ForecastingModelBase<double> network)
     {
         double[] z = Wave(200 + network.SequenceLength + network.PredictionHorizon);
         for (int step = 0; step < 3; step++)
         {
-            var (x, y, _) = Batch(network, z, Enumerable.Range(step * 8, 8).ToArray());
+            var (x, y, _) = Batch(network, z, Enumerable.Range(step * 8, name == "MQCNN" ? 1 : 8).ToArray());
             network.Train(x, y);
         }
         Directory.CreateDirectory(folder);
@@ -195,7 +205,7 @@ int Single()
         if (old.Length != now.Length) return $"DIFFERENT\t{old.Length} values then, {now.Length} now";
         double gap = old.Zip(now, (p, q) => Math.Abs(p - q)).Max();
         if (!(gap <= 1e-9)) return "DIFFERENT\tlargest gap " + gap.ToString("G4");
-        var (tx, ty, _) = Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), Enumerable.Range(0, 8).ToArray());
+        var (tx, ty, _) = Batch(network, Wave(200 + network.SequenceLength + network.PredictionHorizon), Enumerable.Range(0, name == "MQCNN" ? 1 : 8).ToArray());
         network.Train(tx, ty);
         return "same answers\tlargest gap " + gap.ToString("G4") + ", trains on";
     }
