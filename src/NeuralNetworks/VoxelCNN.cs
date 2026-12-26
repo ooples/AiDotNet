@@ -28,6 +28,15 @@ namespace AiDotNet.NeuralNetworks;
 /// - Detecting tumors in 3D medical scans
 /// - Understanding room layouts from depth sensors
 /// </para>
+/// <para>
+/// With default layers, <c>Predict</c> returns probabilities for classification: one per class adding up to 1 for
+/// multi-class tasks, one between 0 and 1 for a binary task, and one between 0 and 1 per label for multi-label tasks.
+/// It returns raw scores (any real number) only when a loss that reads raw scores is passed to the constructor:
+/// <see cref="AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss{T}"/>,
+/// <see cref="AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss{T}"/> or
+/// <see cref="AiDotNet.LossFunctions.CompositeLossWithLogits{T}"/>. Your own layers decide for themselves, and a
+/// network loaded from a file answers with the layers in that file.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -128,10 +137,8 @@ public partial class VoxelCNN<T> : VolumetricModelLayoutBase<T>
             inputType: Enums.InputType.ThreeDimensional,
             taskType: Enums.NeuralNetworkTaskType.Regression,
             inputHeight: 32, inputWidth: 32, inputDepth: 32,
-            // Default outputSize matches the conv feature-extraction width:
-            // baseFilters (32) × 2^(numConvBlocks-1) = 32 × 4 = 128. The
-            // parameterless ctor is a "feature extractor" preset; classification
-            // heads should configure architecture.OutputSize explicitly.
+            // The parameterless constructor is a 128-value feature extractor; classification
+            // heads configure architecture.OutputSize.
             outputSize: 128))
     {
     }
@@ -209,7 +216,8 @@ public partial class VoxelCNN<T> : VolumetricModelLayoutBase<T>
                 Architecture,
                 VoxelResolution,
                 NumConvBlocks,
-                BaseFilters));
+                BaseFilters,
+                LossFunction));
         }
     }
 

@@ -35,6 +35,19 @@ public abstract class DeclaredModelLayoutBase<T> : NeuralNetworkBase<T>
     private InputType _inputType => Architecture.InputType;
 
     /// <summary>
+    /// Runs <paramref name="forward"/> on a batch: a single picture <c>[C, H, W]</c> goes in as a batch of one and its
+    /// batch axis is dropped from the output, so the layers never read the channels as a batch. Other inputs pass as they are.
+    /// </summary>
+    private protected Tensor<T> ForwardPictures(Tensor<T> input, Func<Tensor<T>, Tensor<T>> forward)
+    {
+        if (Architecture.InputType != InputType.ThreeDimensional || input.Rank != 3) return forward(input);
+        var output = forward(PromoteToBatchedTensor(input));
+        return output.Rank > 1 && output.Shape[0] == 1
+            ? Engine.Reshape(output, output.Shape.ToArray().Skip(1).ToArray())
+            : output;
+    }
+
+    /// <summary>
     /// Builds the sub-network a composite model trains for one of its architectures: a convolutional
     /// network for image-shaped (three-dimensional) input and a feed-forward network otherwise.
     /// </summary>
@@ -48,7 +61,7 @@ public abstract class DeclaredModelLayoutBase<T> : NeuralNetworkBase<T>
     protected static NeuralNetworkBase<T> CreateSubNetworkForInputType(
         NeuralNetworkArchitecture<T> architecture, InputType inputType)
         => inputType == InputType.ThreeDimensional
-            ? new ConvolutionalNeuralNetwork<T>(architecture)
+            ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: NeuralNetworkHelper<T>.GetRawScoreLoss(architecture))
             : new FeedForwardNeuralNetwork<T>(architecture);
 }
 

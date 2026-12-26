@@ -19,7 +19,7 @@ public class VoxelCNNOptions : VoxelModelOptions
     {
         VoxelResolution = 32;
         NumConvBlocks = 3;
-        BaseFilters = 32;
+        BaseFilters = 48;
     }
 
     /// <summary>Initializes a new instance by copying another instance.</summary>
@@ -36,6 +36,7 @@ public class VoxelCNNOptions : VoxelModelOptions
         VoxelResolution = other.VoxelResolution;
         NumConvBlocks = other.NumConvBlocks;
         BaseFilters = other.BaseFilters;
+        LearningRate = other.LearningRate;
         MaxGradNorm = other.MaxGradNorm;
         MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
@@ -44,6 +45,11 @@ public class VoxelCNNOptions : VoxelModelOptions
     /// Gets or sets the number of 3D convolution blocks. Default: 3.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The blocks are those of 3D ShapeNets (Wu et al. 2015): 48 filters of 6³ with stride 2, 160 of 5³ with stride 2 and
+    /// 512 of 4³ with stride 1. Fewer blocks leave out the last ones; each block after the third repeats the third. The
+    /// filter counts keep the paper's proportions to <see cref="VoxelModelOptions.BaseFilters"/>, the first block's count.
+    /// </para>
     /// <para>
     /// Named for convolution blocks rather than encoder blocks, which is what UNet3D counts —
     /// the structures differ, so the two models keep separate names.
