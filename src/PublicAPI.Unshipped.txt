@@ -36775,6 +36775,7 @@ override AiDotNet.Finance.Trading.Agents.FinancialSACAgent<T>.OnParametersRestor
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> System.Collections.Generic.Dictionary<string!, T>!

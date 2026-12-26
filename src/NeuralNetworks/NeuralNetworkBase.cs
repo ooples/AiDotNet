@@ -26257,7 +26257,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 });
             }
 
-            if (!byId.TryGetValue(stableId, out var targetGroup) && IsUnusedSavedLayerGroup(stableId)) continue;
+            // A group without layers of its own only named layers that Layers already holds, so nothing is lost when a later
+            // version no longer declares it.
+            if (!byId.TryGetValue(stableId, out var targetGroup) && (saved.Count == 0 || IsUnusedSavedLayerGroup(stableId))) continue;
             if (targetGroup is null)
                 throw new InvalidDataException($"Serialized auxiliary-layer group '{stableId}' is not declared by {GetType().Name}.");
 
