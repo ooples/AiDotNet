@@ -161,7 +161,7 @@ public partial class LSCPDetector<T> : AnomalyDetectorBase<T>
             _baseDetectors.Add(detector);
 
             // Store training scores
-            _detectorScores[e] = detector.ScoreAnomalies(X);
+            _detectorScores[e] = DetectorScores.OfTraining(detector);
         }
 
         // Calculate scores for training data to set threshold
