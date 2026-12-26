@@ -14,7 +14,7 @@ namespace AiDotNet.Generators;
 /// </remarks>
 internal static class OptionsFidelityBaselines
 {
-    /// <summary>ADNOPT001: options properties nothing in the library reads, 2222 entries, keyed DeclaringType.Property.</summary>
+    /// <summary>ADNOPT001: options properties nothing in the library reads, 2221 entries, keyed DeclaringType.Property.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> UnreadOptions =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -221,7 +221,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.MAModelOptions<T>.LearningRate",
             "AiDotNet.Models.Options.MTGNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.NGBoostClassifierOptions<T>.ColumnSubsampleRatio",
-            "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.ColumnSubsampleRatio",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.Verbose",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>.LossFunction",
@@ -952,7 +951,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>",
             "AiDotNet.Models.Options.ExplainableBoostingMachineOptions",
             "AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>",
-            "AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions",
             "AiDotNet.Models.Options.FEDformerOptions<T>",
             "AiDotNet.Models.Options.FactorVAEOptions<T>",
             "AiDotNet.Models.Options.FinBERTOptions<T>",
@@ -996,7 +994,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.LinearSARSAOptions<T>",
             "AiDotNet.Models.Options.LocallyWeightedRegressionOptions",
             "AiDotNet.Models.Options.LogisticRegressionOptions<T>",
-            "AiDotNet.Models.Options.M5ModelTreeOptions",
             "AiDotNet.Models.Options.MADDPGOptions<T>",
             "AiDotNet.Models.Options.MAModelOptions<T>",
             "AiDotNet.Models.Options.MGTSDOptions<T>",
@@ -1057,7 +1054,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.PrioritizedSweepingOptions<T>",
             "AiDotNet.Models.Options.QLambdaOptions<T>",
             "AiDotNet.Models.Options.QMIXOptions<T>",
-            "AiDotNet.Models.Options.QuantileRegressionForestsOptions",
             "AiDotNet.Models.Options.QuantileRegressionOptions<T>",
             "AiDotNet.Models.Options.REINFORCEOptions<T>",
             "AiDotNet.Models.Options.REaLTabFormerOptions<T>",

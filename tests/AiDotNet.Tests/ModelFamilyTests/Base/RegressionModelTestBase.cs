@@ -321,7 +321,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     protected virtual IEnumerable<string> AdditionalReferences => FurtherReferences;
 
     /// <summary>
-    /// Further deterministic fixture references checked exactly like <see cref="Reference"/> by
+    /// Further fixture references checked exactly like <see cref="Reference"/> by
     /// <see cref="FurtherReferences_ReproduceHeldOutPredictions"/>, each model built by
     /// <see cref="CreateReferenceModel(RegressionReference, int)"/> -- e.g. the exact case an issue reported, at the
     /// model's default options.
@@ -347,7 +347,12 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
             return;
         }
 
-        var reference = RegressionReferenceFixtures.Get(Reference);
+        CheckReference(Reference);
+    }
+
+    private void CheckReference(string name)
+    {
+        var reference = RegressionReferenceFixtures.Get(name);
         var data = reference.LoadData();
         if (!reference.IsSeedSpread)
         {
@@ -381,13 +386,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
 
         foreach (var name in FurtherReferences)
         {
-            var reference = RegressionReferenceFixtures.Get(name);
-            Assert.False(reference.IsSeedSpread, $"{name}: further references must be deterministic.");
-            var data = reference.LoadData();
-            var model = (IFullModel<double, Matrix<double>, Vector<double>>)(object)CreateReferenceModel(reference, data.TrainX.Columns);
-            Assert.Equal(reference.Model, StripArity(model.GetType().Name));
-            model.Train(data.TrainX, data.TrainY);
-            reference.AssertMatches(model.Predict(data.TestX), data.TestY);
+            CheckReference(name);
         }
     }
 
@@ -398,6 +397,9 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     }
 
     protected virtual int TrainSamples => 100;
+
+    /// <summary>Rows for the check of every feature's sign, enough for the model to use its weakest feature.</summary>
+    protected virtual int CoefficientSignSamples => 200;
     protected virtual int TestSamples => 30;
     protected virtual int Features => 3;
 
@@ -819,7 +821,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var model = CreateModel();
         int nFeatures = Math.Max(Features, 1);
-        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(200, nFeatures, rng, noise: 0.01);
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(CoefficientSignSamples, nFeatures, rng, noise: 0.01);
 
         model.Train(ToT(trainX), ToTarget(trainY));
 
@@ -1059,6 +1061,140 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
 
         for (int i = 0; i < pred1.Length; i++)
             Assert.Equal(pred1[i], pred2[i]);
+    }
+
+    // =====================================================
+    // CONTRACT: Training Again Gives One Answer
+    // A model, its copy and the same model loaded from its bytes are one model: trained again on the same rows, all
+    // three must predict alike. A random stream that is not restarted or not restored breaks this.
+    // =====================================================
+
+    [ScaledFact(120000)]
+    public async Task TrainingAgain_GivesTheSameAnswers_ForTheModelItsCopyAndItsLoadedFile()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (firstX, firstY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        var (nextX, nextY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        var (testX, _) = ModelTestHelpers.GenerateLinearData(TestSamples, Features, rng);
+
+        using var model = CreateModel();
+        // Without a seed every fit draws its own, as scikit-learn's random_state=None does. Only this model gets one, so the
+        // copy and the file must bring it along.
+        if (model is IConfigurableModel<T> configurable && configurable.GetOptions() is { Seed: null } options) options.Seed = 0;
+        model.Train(ToT(firstX), ToTarget(firstY));
+        var copy = model.Clone();
+        using var loaded = CreateModel();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(ToD(model.Predict(ToT(testX))).ToArray(), ToD(loaded.Predict(ToT(testX))).ToArray());
+
+        model.Train(ToT(nextX), ToTarget(nextY));
+        copy.Train(ToT(nextX), ToTarget(nextY));
+        loaded.Train(ToT(nextX), ToTarget(nextY));
+
+        double[] expected = ToD(model.Predict(ToT(testX))).ToArray();
+        Assert.Equal(expected, ToD(copy.Predict(ToT(testX))).ToArray());
+        Assert.Equal(expected, ToD(loaded.Predict(ToT(testX))).ToArray());
+    }
+
+    // =====================================================
+    // CONTRACT: Unusable Rows Are Refused With a Reason
+    // =====================================================
+
+    [Theory(Timeout = 60000)]
+    [InlineData("no rows")]
+    [InlineData("a target is missing")]
+    [InlineData("a target is infinite")]
+    [InlineData("fewer targets than rows")]
+    public async Task UnusableTrainingRows_AreRefusedWithAReason(string fault)
+    {
+        await Task.Yield();
+        var (dataX, dataY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, ModelTestHelpers.CreateSeededRandom());
+        Matrix<T> x = ToT(dataX);
+        Vector<T> y = ToTarget(dataY);
+        switch (fault)
+        {
+            case "no rows":
+                x = new Matrix<T>(0, Features);
+                y = new Vector<T>(0);
+                break;
+            case "a target is missing":
+                y[1] = NumOps.FromDouble(double.NaN);
+                break;
+            case "a target is infinite":
+                y[1] = NumOps.FromDouble(double.PositiveInfinity);
+                break;
+            default:
+                y = new Vector<T>(y.ToArray().Take(y.Length - 1));
+                break;
+        }
+
+        using var model = CreateModel();
+        var error = Record.Exception(() => model.Train(x, y));
+        Assert.True(error is ArgumentException and not ArgumentOutOfRangeException or InvalidOperationException,
+            $"{model.GetType().Name}, {fault}: {(error is null ? "trained without an error" : error.GetType().Name + ": " + error.Message)}");
+        Assert.False(string.IsNullOrWhiteSpace(error!.Message));
+    }
+
+    /// <summary>
+    /// The models with a place for missing features, in training and in prediction: decision trees, as scikit-learn's
+    /// DecisionTreeRegressor, the ensembles of them, and the models that put features into bins.
+    /// </summary>
+    private static readonly HashSet<string> MissingFeatureModels = new(StringComparer.Ordinal)
+    {
+        "DecisionTreeRegression", "RandomForestRegression", "ExtremelyRandomizedTreesRegression", "QuantileRegressionForests",
+        "GradientBoostingRegression", "AdaBoostR2Regression", "NGBoostRegression", "MappedRandomForestModel",
+        "HistGradientBoostingRegression", "ExplainableBoostingMachineRegression",
+    };
+
+    [Theory(Timeout = 120000)]
+    [InlineData("before training")]
+    [InlineData("a column too many")]
+    [InlineData("a column too few")]
+    public async Task RowsTheModelCannotAnswer_AreRefusedWithAReason(string fault)
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        int columns = fault == "a column too many" ? Features + 1 : fault == "a column too few" ? Features - 1 : Features;
+        if (columns == 0) return;
+        var (query, _) = ModelTestHelpers.GenerateLinearData(TestSamples, columns, rng);
+
+        using var model = CreateModel();
+        if (fault != "before training") model.Train(ToT(trainX), ToTarget(trainY));
+        var error = Record.Exception(() => model.Predict(ToT(query)));
+        Assert.True(error is ArgumentException and not ArgumentOutOfRangeException or InvalidOperationException,
+            $"{model.GetType().Name}, {fault}: {(error is null ? "answered" : error.GetType().Name + ": " + error.Message)}");
+        Assert.False(string.IsNullOrWhiteSpace(error!.Message));
+    }
+
+    /// <summary>
+    /// A model with a place for missing features learns from them and answers with a number. Any other model refuses to
+    /// train on them, and never gives such a row an ordinary number as its answer.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task MissingFeatures_AreLearnedOrRefused()
+    {
+        await Task.Yield();
+        var rng = ModelTestHelpers.CreateSeededRandom();
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(TrainSamples, Features, rng);
+        var (query, _) = ModelTestHelpers.GenerateLinearData(TestSamples, Features, rng);
+        var gaps = ToT(trainX);
+        for (int row = 0; row < gaps.Rows; row += 7) gaps[row, 0] = NumOps.FromDouble(double.NaN);
+        var asked = ToT(query);
+        asked[0, 0] = NumOps.FromDouble(double.NaN);
+
+        using var model = CreateModel();
+        if (MissingFeatureModels.Contains(StripArity(model.GetType().Name)))
+        {
+            model.Train(gaps, ToTarget(trainY));
+            Assert.All(ToD(model.Predict(asked)).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
+            return;
+        }
+
+        var error = Record.Exception(() => model.Train(gaps, ToTarget(trainY)));
+        Assert.True(error is ArgumentException and not ArgumentOutOfRangeException or InvalidOperationException,
+            $"{model.GetType().Name}: {(error is null ? "trained without an error" : error.GetType().Name + ": " + error.Message)}");
     }
 
     // =====================================================

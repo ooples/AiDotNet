@@ -689,6 +689,8 @@ public class TreeBasedRegressionIntegrationTests
         {
             MaxDepth = 5,
             MinSamplesSplit = 2,
+            // The default of 7 rows per leaf leaves ten rows no split
+            MinSamplesLeaf = 5,
             // Use higher significance level to allow more splits with small sample size
             SignificanceLevel = 0.15
         };

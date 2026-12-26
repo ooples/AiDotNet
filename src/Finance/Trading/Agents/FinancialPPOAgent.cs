@@ -153,7 +153,8 @@ public partial class FinancialPPOAgent<T> : TradingAgentBase<T>, IGradientComput
         : base(options)
     {
         _options = options;
-        _ppoOptions = options as FinancialPPOAgentOptions<T> ?? new FinancialPPOAgentOptions<T>();
+        // Plain trading options have no PPO section, but their BatchSize is still PPO's minibatch size.
+        _ppoOptions = options as FinancialPPOAgentOptions<T> ?? new FinancialPPOAgentOptions<T> { MiniBatchSize = options.BatchSize };
         ValidatePpoOptions(_ppoOptions);
 
         EnsurePpoDefaultLayers(actorArchitecture, options.StateSize, options.ActionSize, headColumnNorm: 0.01);

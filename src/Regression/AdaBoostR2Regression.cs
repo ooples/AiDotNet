@@ -96,6 +96,8 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// </summary>
     public override int NumberOfTrees => _options.NumberOfEstimators;
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     /// <summary>Member trees are DecisionTreeRegression built from these options, so they predict as soft trees when
     /// UseSoftTree is set.</summary>
     private protected override bool SupportsSoftTree => true;
