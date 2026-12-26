@@ -114,13 +114,6 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// <summary>"executing the predicted mode action with Normal(0, 0.3) exploration noise" (Appendix A).</summary>
     private const double ExplorationStd = 0.3;
 
-    /// <summary>
-    /// "scale down gradient norms that exceed 100" (Appendix A), per model group: the authors' implementation clips
-    /// the global norm of each optimizer's variable set, and it has three optimizers, so the world model's networks
-    /// are clipped together as one group, and the action and value models each on their own.
-    /// </summary>
-    private const double MaxGradientNorm = 100.0;
-
     // Deterministic base seed for each network's lazy weight initialisation when the options carry no Seed, so a
     // Clone()'d agent (rebuilt from configuration, then given the serialized parameters) resolves exactly the
     // same weights for any network that had not materialized yet (Clone_ShouldProduceSamePolicy).
@@ -252,6 +245,8 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
         RequirePositive(options.ImaginationHorizon, nameof(options.ImaginationHorizon));
         RequirePositive(options.BatchSize, nameof(options.BatchSize));
         RequirePositive(options.ReplayBufferSize, nameof(options.ReplayBufferSize));
+        RequireNonNegative(options.MaxGradientNorm, nameof(options.MaxGradientNorm));
+        RequireNonNegative(options.WarmupSteps, nameof(options.WarmupSteps));
         RequireNonNegative(options.KLScale, nameof(options.KLScale));
         RequireNonNegative(options.FreeNats, nameof(options.FreeNats));
         RequireNonNegative(options.RewardScale, nameof(options.RewardScale));
@@ -291,9 +286,11 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// The clip a network's default optimizer applies to its own gradient. The action and value models are each a
     /// group of one network, so that clip is their group clip. The world model's networks get none: they are
     /// clipped jointly in <see cref="TrainWorldModel"/>, and clipping them again one by one would be a second,
-    /// per-network bound the authors' implementation does not have.
+    /// per-network bound the authors' implementation does not have. The bound is <c>Options.MaxGradientNorm</c>, by
+    /// default the paper's: "scale down gradient norms that exceed 100" (Appendix A).
     /// </summary>
-    private static double? OwnGradientClip(int networkIndex) => networkIndex >= ActorNetworkIndex ? MaxGradientNorm : null;
+    private double? OwnGradientClip(int networkIndex)
+        => networkIndex >= ActorNetworkIndex ? GradientClip(_options.MaxGradientNorm) : null;
 
     /// <summary>
     /// Builds one dense network: <paramref name="hiddenLayers"/> ELU layers of <paramref name="hiddenWidth"/> units, then
@@ -447,7 +444,7 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override T Train()
     {
-        if (_replay.Count < _options.BatchSize)
+        if (_replay.Count < _options.BatchSize || IsWarmingUp(_replay.Count, _options.WarmupSteps, _options.ReplayBufferSize))
         {
             return NumOps.Zero;
         }
@@ -603,7 +600,7 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
 
         _lastWorldModelTerms = new WorldModelTerms(reconstruction[0], rewardLoss[0], divergence[0], continueValue, total[0]);
         // The world model is one group under one global-norm clip (Appendix A), whatever optimizer each network has.
-        T loss = NeuralNetworkBase<T>.StepOnTape(tape, total, members, MaxGradientNorm);
+        T loss = NeuralNetworkBase<T>.StepOnTape(tape, total, members, _options.MaxGradientNorm);
 
         // Imagination starts from every posterior state, with gradients stopped (Section 3: "Imagined trajectories
         // start at the true model states s_t of observation sequences drawn from the agent's past experience").

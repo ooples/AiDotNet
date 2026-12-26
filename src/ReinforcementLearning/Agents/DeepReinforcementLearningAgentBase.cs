@@ -169,6 +169,23 @@ public abstract partial class DeepReinforcementLearningAgentBase<T> : Reinforcem
         return new AiDotNet.Optimizers.AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, options);
     }
 
+    /// <summary>The bound <c>MaxGradientNorm</c> sets: null (no clipping) for 0.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The option is negative or not finite.</exception>
+    private protected static double? GradientClip(double maxGradientNorm)
+    {
+        if (double.IsNaN(maxGradientNorm) || double.IsInfinity(maxGradientNorm) || maxGradientNorm < 0.0)
+            throw new ArgumentOutOfRangeException(nameof(maxGradientNorm), maxGradientNorm,
+                "MaxGradientNorm must be finite and non-negative (0 disables clipping).");
+        return maxGradientNorm > 0.0 ? maxGradientNorm : null;
+    }
+
+    /// <summary>
+    /// Whether the agent still has to collect <c>WarmupSteps</c> transitions before it learns. The wait is capped at the
+    /// buffer's capacity, which it could not exceed, and does not hold back a supervised one-shot update.
+    /// </summary>
+    private protected bool IsWarmingUp(long stored, int warmupSteps, int capacity)
+        => !SupervisedUpdateRequested && stored < Math.Min(warmupSteps, capacity);
+
     /// <summary>
     /// The weight-initialisation seed for the next network this agent builds, for its
     /// <see cref="NeuralNetworkArchitecture{T}.RandomSeed"/>: derived from the options' Seed and the network's position

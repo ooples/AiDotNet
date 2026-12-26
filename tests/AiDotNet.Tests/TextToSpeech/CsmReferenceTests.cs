@@ -291,7 +291,14 @@ public class CsmReferenceTests
         // Without a watermark model, generating may still fail after the key has been accepted.
         static bool AsksForKey(CSM<double> model)
         {
-            var failure = Record.Exception(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>()));
+            bool asks = AsksForKeyIn(() => model.Generate("Hello.", 0, Array.Empty<CsmSegment<double>>()));
+            Assert.Equal(asks, AsksForKeyIn(() => model.Synthesize("Hello.")));
+            return asks;
+        }
+
+        static bool AsksForKeyIn(Func<Tensor<double>> speak)
+        {
+            var failure = Record.Exception(() => { speak(); });
             if (failure is null) return false;
             var error = Assert.IsType<InvalidOperationException>(failure);
             if (error.Message.Contains("its own watermark key")) return true;

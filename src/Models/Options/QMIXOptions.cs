@@ -35,6 +35,8 @@ public class QMIXOptions<T> : ReinforcementLearningOptions<T>
         EpsilonStart = 1.0;
         EpsilonEnd = 0.05;
         MaxGradientNorm = 10.0;
+        // Learning starts once a batch of episodes is stored.
+        WarmupSteps = 0;
     }
 
     /// <summary>The number of agents.</summary>

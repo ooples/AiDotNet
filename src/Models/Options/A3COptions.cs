@@ -88,5 +88,8 @@ public class A3COptions<T> : ReinforcementLearningOptions<T>
         ValueLearningRate = numOps.FromDouble(0.0005);
         EntropyCoefficient = numOps.FromDouble(0.01);
         DiscountFactor = numOps.FromDouble(0.99);
+        // Mnih et al. 2016 clip by gradient norm but do not give the norm (Sec. 5.1), so this is the library's. It bounds
+        // each network's gradient.
+        MaxGradientNorm = 1.0;
     }
 }
