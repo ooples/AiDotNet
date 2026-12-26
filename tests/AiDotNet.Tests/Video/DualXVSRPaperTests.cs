@@ -24,11 +24,11 @@ public class DualXVSRPaperTests
         new(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
             inputFrames: frames, inputDepth: 3, inputHeight: Size, inputWidth: Size, outputSize: 3);
 
-    private static DualXVSR<double> Small(int reconstruction = 650000, double learningRate = 5e-5) =>
+    internal static DualXVSR<double> Small(int reconstruction = 650000, double learningRate = 5e-5, double perceptual = 0) =>
         new(Architecture<double>(), new DualXVSROptions
         {
             Seed = 1, NumFeatures = 8, EmbedDim = 16, NumHeads = 2, HeadDim = 8, EmbeddingTemporalDepth = 1, VerticalDepth = 1,
-            HorizontalDepth = 1, ReconstructionTemporalDepth = 1, NumFrames = 2, DiscriminatorChannels = 4, PerceptualWeight = 0,
+            HorizontalDepth = 1, ReconstructionTemporalDepth = 1, NumFrames = 2, DiscriminatorChannels = 4, PerceptualWeight = perceptual,
             ReconstructionIterations = reconstruction, LearningRate = learningRate,
         });
 

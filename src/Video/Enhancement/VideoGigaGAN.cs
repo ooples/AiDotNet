@@ -128,34 +128,23 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     /// <summary>The paper's losses, with the discriminator they need.</summary>
     internal VideoGigaGanLosses<T> Losses => _losses ??= new VideoGigaGanLosses<T>(FrameChannels);
 
-    private bool _reportedMissingLpips;
+    /// <inheritdoc/>
+    internal override bool HasPerceptualNetwork => _useNativeMode && _options.PerceptualWeight > 0 && FrameChannels == 3;
 
-    /// <summary>
-    /// Loads the network LPIPS compares with: torchvision's VGG16 ("features.N") and the linear weights of
-    /// richzhang/PerceptualSimilarity, lpips/weights/v0.1/vgg.pth ("linK.model.1.weight"). Training adds the paper's LPIPS
-    /// term from then on.
-    /// </summary>
-    internal void LoadLpips(AiDotNet.ModelLoading.TorchTensorSource weights)
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights)
     {
-        if (FrameChannels != 3) throw new NotSupportedException("LPIPS compares RGB frames.");
         var lpips = new LpipsVgg16<T>();
         lpips.Load(weights);
         _lpipsNetwork = new LpipsHolder<T>(lpips);
     }
 
-    // On an untrained network the term would pull the frames towards features that mean nothing, at half the weight of the
-    // Charbonnier loss, so it is left out until the released weights are loaded.
-    private LpipsVgg16<T>? Lpips(bool report)
+    private LpipsVgg16<T>? Lpips
     {
-        if (_options.PerceptualWeight <= 0) return null;
-        if (_lpipsNetwork is { } loaded) return loaded.Network;
-        if (report && !_reportedMissingLpips)
+        get
         {
-            _reportedMissingLpips = true;
-            System.Diagnostics.Trace.TraceWarning("[AiDotNet] VideoGigaGAN trains without the LPIPS term of its paper (weight "
-                + $"{_options.PerceptualWeight}): LPIPS needs the released VGG16 and linear weights, and none are loaded.");
+            LoadPerceptualNetworkFrom(_options.LpipsWeightsPath);
+            return UsesPerceptualTerm("LPIPS", _options.PerceptualWeight, "VideoGigaGANOptions.LpipsWeightsPath") ? _lpipsNetwork?.Network : null;
         }
-        return null;
     }
 
     /// <inheritdoc/>
@@ -188,7 +177,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
         losses.Prepare();
         _discriminatorOptimizer ??= PaperOptimizer();
         var target = PreprocessFrames(expectedOutput);
-        var lpips = Lpips(report: true);
+        var lpips = Lpips;
         T generatorLoss = NumOps.Zero;
         _lastFake = null;
         return
@@ -231,7 +220,7 @@ public partial class VideoGigaGAN<T> : VideoSuperResolutionBase<T>, ITrainingObj
     {
         using var noGrad = new NoGradScope<T>();
         if (!_useNativeMode) return LossFunction.ComputeTapeLoss(Predict(input), target)[0];
-        return Losses.Reconstruction(ForwardForTraining(input), PreprocessFrames(target), Lpips(report: false), _options.PerceptualWeight)[0];
+        return Losses.Reconstruction(ForwardForTraining(input), PreprocessFrames(target), Lpips, _options.PerceptualWeight)[0];
     }
 
     #endregion

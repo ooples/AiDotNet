@@ -1747,6 +1747,13 @@ internal static class OptionSensitivityFixtureSetup
     internal static void PrepareOptionTraining<T>(INeuralNetworkModel<T> network, string option)
     {
         bool customized = false;
+        if (option is "PerceptualWeight" or "LpipsWeight" or "DistsWeight"
+            && network is AiDotNet.Video.VideoNeuralNetworkBase<T> { HasPerceptualNetwork: true } perceptual)
+        {
+            // The weight acts on a term that joins the loss once its network's released weights are loaded.
+            perceptual.LoadPerceptualNetwork(AiDotNet.Tests.Video.PerceptualTestWeights.Create());
+            customized = true;
+        }
         if (network is AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech<T> como
             && option is "DistillationSteps" or "EmaDecay"
             && como.CurrentPhase == AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeechTrainingPhase.Teacher)

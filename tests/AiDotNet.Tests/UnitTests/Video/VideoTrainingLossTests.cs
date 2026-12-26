@@ -375,7 +375,7 @@ public class VideoTrainingLossTests
             model.Train(low, high);
         });
 
-        Assert.Single(warnings, m => m.Contains("VideoGigaGAN trains without the LPIPS term"));
+        Assert.Single(warnings, m => m.Contains("VideoGigaGAN") && m.Contains("trains without the LPIPS term"));
     }
 
     [Fact]
@@ -420,6 +420,72 @@ public class VideoTrainingLossTests
         var warnings = WarningsOf(() => model.TrainWithGradientAccumulation(clip, clip, 1));
 
         Assert.Single(warnings, m => m.Contains("STTN") && m.Contains("gradient accumulation cannot take"));
+    }
+
+    [Fact]
+    public void WeightPaths_AreReadAtTheFirstTrainingStep()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "aidotnet-video-weights-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var clip = Noise(27, 0, 255, 2, 3, Size, Size);
+            var large = Noise(28, 0, 255, 2, 3, 2 * Size, 2 * Size);
+            var gan = new VideoGigaGANOptions
+            {
+                ScaleFactor = 2, NumFeatures = 8, NumResBlocks = 1, NumStyleLayers = 1, FlowPyramidLevels = 1, LpipsWeightsPath = folder,
+            };
+            // Half of the two published files is an error that names both.
+            WriteSafetensors(Path.Combine(folder, "linear.safetensors"),
+                new[] { 64, 128, 256, 512, 512 }.Select((n, k) => ($"lin{k}.model.1.weight", new[] { 1, n, 1, 1 })));
+            using var upscaler = new VideoGigaGAN<double>(Arch(), gan);
+            var error = Assert.Throws<InvalidDataException>(() => upscaler.Train(clip, large));
+            Assert.Contains("vgg16-397923af.pth", error.Message);
+
+            int[] places = { 0, 2, 5, 7, 10, 12, 14, 17, 19, 21, 24, 26, 28 };
+            int[] widths = { 3, 64, 64, 128, 128, 256, 256, 256, 512, 512, 512, 512, 512, 512 };
+            WriteSafetensors(Path.Combine(folder, "classifier.safetensors"), places.SelectMany((place, i) => new[]
+            {
+                ($"features.{place}.weight", new[] { widths[i + 1], widths[i], 3, 3 }), ($"features.{place}.bias", new[] { widths[i + 1] }),
+            }));
+            Assert.DoesNotContain(WarningsOf(() => upscaler.Train(clip, large)), m => m.Contains("LPIPS"));
+
+            string spyNet = Path.Combine(folder, "spynet.safetensors");
+            var options = new E2FGVIOptions { NumFeatures = 8, FlowTeacherWeightsPath = spyNet };
+            using var inpainter = new E2FGVI<double>(Arch(), options);
+            Assert.Throws<FileNotFoundException>(() => inpainter.Train(clip, clip));
+
+            int[] flow = { 8, 32, 64, 32, 16, 2 };
+            WriteSafetensors(spyNet, Enumerable.Range(0, 30).SelectMany(i => new[]
+            {
+                ($"basic_module.{i / 5}.basic_module.{i % 5}.conv.weight", new[] { flow[i % 5 + 1], flow[i % 5], 7, 7 }),
+                ($"basic_module.{i / 5}.basic_module.{i % 5}.conv.bias", new[] { flow[i % 5 + 1] }),
+            }));
+            Assert.DoesNotContain(WarningsOf(() => inpainter.Train(clip, clip)), m => m.Contains("flow completion loss"));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // Tensors of 0.01, which is enough to read them by name and shape.
+    private static void WriteSafetensors(string path, IEnumerable<(string Name, int[] Shape)> tensors)
+    {
+        var entries = tensors.Select(t => (t.Name, t.Shape, Count: t.Shape.Aggregate(1, (a, b) => a * b))).ToArray();
+        long offset = 0;
+        var header = new List<string>();
+        foreach (var (name, shape, count) in entries)
+        {
+            header.Add($"\"{name}\":{{\"dtype\":\"F32\",\"shape\":[{string.Join(",", shape)}],\"data_offsets\":[{offset},{offset + 4L * count}]}}");
+            offset += 4L * count;
+        }
+        byte[] json = System.Text.Encoding.UTF8.GetBytes("{" + string.Join(",", header) + "}");
+        using var writer = new BinaryWriter(File.Create(path));
+        writer.Write((long)json.Length);
+        writer.Write(json);
+        foreach (var entry in entries)
+            for (int i = 0; i < entry.Count; i++) writer.Write(0.01f);
     }
 
     // One model of each group, saved by master at 5eca0c841ef after one training step, before any of them had a network that

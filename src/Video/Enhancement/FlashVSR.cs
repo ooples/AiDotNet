@@ -175,6 +175,11 @@ public partial class FlashVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
     #region Layers and network
 
     /// <inheritdoc />
+    internal override bool HasPerceptualNetwork => _lpips is not null;
+
+    private protected override void CopyPerceptualWeights(AiDotNet.ModelLoading.TorchTensorSource weights) => _lpips?.Load(weights, Layers);
+
+    /// <inheritdoc />
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;
@@ -433,7 +438,7 @@ public partial class FlashVSR<T> : VideoSuperResolutionBase<T>, ITrainingObjecti
     // LPIPS over the frames of [B, 3, F, H, W] videos in [-1, 1], weighted by λ; zero when the weight is.
     private Tensor<T>? Perceptual(Tensor<T> video, Tensor<T> target)
     {
-        if (_lpips is null) return null;
+        if (_lpips is null || !UsesPerceptualTerm("LPIPS", _options.LpipsWeight)) return null;
         int b = video.Shape[0], f = video.Shape[2], h = video.Shape[3], w = video.Shape[4];
         Tensor<T> Frames(Tensor<T> v) => Engine.Reshape(Engine.TensorPermute(v, new[] { 0, 2, 1, 3, 4 }), new[] { b * f, 3, h, w });
         return Engine.TensorMultiplyScalar(_lpips.Loss(Engine, Layers, Frames(video), Frames(target)), NumOps.FromDouble(_options.LpipsWeight));

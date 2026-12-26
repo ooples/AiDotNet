@@ -22,7 +22,7 @@ public class DOVEPaperTests
 {
     private const int Low = 4;
 
-    private static DOVE<double> Small(int adaptationIterations = 10000, double learningRate = 2e-5, double distsWeight = 0) =>
+    internal static DOVE<double> Small(int adaptationIterations = 10000, double learningRate = 2e-5, double distsWeight = 0) =>
         new(new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
                 inputFrames: 2, inputDepth: 3, inputHeight: Low, inputWidth: Low, outputSize: 3 * 4 * Low * Low),
             new DOVEOptions

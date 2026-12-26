@@ -439,13 +439,19 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
 
     private protected override Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss()
     {
+        if (_flowTeacher is null && _options.FlowTeacherWeightsPath is { Length: > 0 } path)
+        {
+            using var weights = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path);
+            LoadFlowTeacher(weights);
+        }
         if (_flowTeacher is { } teacher)
             return (frames, target, mask) => Engine.TensorMultiplyScalar(FlowCompletionLoss(teacher, frames, target, mask), NumOps.FromDouble(FlowWeight));
         if (!_reportedMissingFlowTeacher)
         {
             _reportedMissingFlowTeacher = true;
             System.Diagnostics.Trace.TraceWarning("[AiDotNet] E2FGVI trains without the flow completion loss of its paper: that loss "
-                + "compares with a pretrained SPyNet, and none is loaded. The flow network keeps its present weights.");
+                + "compares with a pretrained SPyNet, and none is loaded. The flow network keeps its present weights. "
+                + "Set E2FGVIOptions.FlowTeacherWeightsPath to add the loss.");
         }
         return null;
     }

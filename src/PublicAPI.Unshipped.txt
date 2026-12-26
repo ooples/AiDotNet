@@ -36387,3 +36387,8 @@ override AiDotNet.Video.VideoInpaintingBase<T>.DefineTrainingObjectives(AiDotNet
 override AiDotNet.Video.VideoInpaintingBase<T>.GetOrCreateBaseOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Video.VideoInpaintingBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Video.Inpainting.E2FGVI<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Video.VideoNeuralNetworkBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.get -> string?
+AiDotNet.Video.Options.E2FGVIOptions.FlowTeacherWeightsPath.set -> void
+AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.get -> string?
+AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.set -> void
