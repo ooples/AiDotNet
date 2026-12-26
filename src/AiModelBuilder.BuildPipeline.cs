@@ -7496,6 +7496,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 var epochReporter = model as ITrainingEpochReporter<T>;
                 Func<TrainingProgress<T>, bool>? previousEpochCallback = null;
                 bool bridgedEpochCallback = false;
+                bool epochReported = false;
                 if (epochReporter is not null && epochBridge is not null)
                 {
                     previousEpochCallback = epochReporter.TrainingEpochCallback;
@@ -7504,6 +7505,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     // A callback the caller put on the model keeps its say.
                     epochReporter.TrainingEpochCallback = progress =>
                     {
+                        System.Threading.Volatile.Write(ref epochReported, true);
                         bool wanted = previousEpochCallback is null || previousEpochCallback(progress);
                         bool keepGoing = epochBridge.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss);
                         if (!wanted) epochBridge.RecordModelStop(progress.Epoch);
@@ -7514,6 +7516,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 try
                 {
+                    // Once the model has reported an epoch, the bridge above ends its training at the next one, and the
+                    // model trained so far is returned. Its loops must not throw on the token before that. Until then,
+                    // and in a model that trains without epochs, there is no such model, so they do.
+                    using var beforeFirstEpoch = new CancellationTokenSource();
+                    using var cancelled = cancellationToken.Register(() =>
+                    {
+                        if (!System.Threading.Volatile.Read(ref epochReported)) beforeFirstEpoch.Cancel();
+                    });
+                    using var trainingScope = bridgedEpochCallback ? Helpers.BuildCancellation.Enter(beforeFirstEpoch.Token) : null;
                     TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
                 }
                 finally
