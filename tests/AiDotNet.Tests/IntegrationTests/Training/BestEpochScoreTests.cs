@@ -900,7 +900,7 @@ public sealed class BestEpochScoreTests
                 {
                     new DenseLayer<float>(16, activationFunction: new ReLUActivation<float>()),
                     new DenseLayer<float>(Classes, activationFunction: new IdentityActivation<float>()),
-                }),
+                }) { RandomSeed = 5 },
             lossFunction: loss);
         var (x, y) = Clusters(600, seed: 5);
         var calculator = new HighestScoreAccuracy();
@@ -935,6 +935,33 @@ public sealed class BestEpochScoreTests
         double expected = Enumerable.Range(0, x.Shape[0]).Average(r =>
             Math.Log(Enumerable.Range(0, Classes).Sum(c => Math.Exp(scores[r, c]))) - scores[r, (int)y[r]]);
         Assert.InRange(seen[returned - 1].Loss, 0.7 * expected, 1.5 * expected);
+    }
+
+    /// <summary>
+    /// Accuracy often stays the same for some epochs while the loss falls. One such epoch ended the training, whatever the
+    /// patience was.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(4)]
+    public async Task AFlatScore_StopsTrainingOnlyAfterThePatience(int patience)
+    {
+        var (x, y) = Clusters(120, seed: 5);
+        int epochs = 0;
+        var result = await new Builder()
+            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .ConfigureModel(Linear(Classes, NeuralNetworkTaskType.MultiClassClassification, new CrossEntropyWithLogitsLoss<float>()))
+            .ConfigureOptimizer(new Adam(null, new AdamOptions { MaxIterations = 20, EarlyStoppingPatience = patience }))
+            .ConfigureFitnessCalculator(new SameScore())
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.Equal(1 + patience, epochs);
+        Assert.Equal(1, result.ReturnedEpoch);
+    }
+
+    private sealed class SameScore() : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet) => 0.5f;
     }
 
     /// <summary>
