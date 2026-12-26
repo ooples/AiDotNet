@@ -3093,7 +3093,10 @@ internal static class OptionSensitivityFixtureSetup
         // Text needs one embedding row per symbol of the published table; compact fixtures have rows for numeric inputs.
         if (options is AiDotNet.TextToSpeech.TtsModelOptions speech && option is "TextCleaner" or "UsePronunciationDictionary"
             && Activator.CreateInstance(speech.GetType()) is AiDotNet.TextToSpeech.TtsModelOptions published)
+        {
             speech.VocabSize = published.VocabSize;
+            if (speech is AiDotNet.TextToSpeech.Classic.AcousticModelOptions acoustic) acoustic.TextSymbols = null; // The published table.
+        }
         if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
             pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
@@ -3362,6 +3365,7 @@ internal static class OptionSensitivityFixtureSetup
         // built into OuteTTS; its Llama release needs one.
         if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheus) SmallLlamaTokenizer.Load(orpheus);
         if (network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> llasa) SmallLlamaTokenizer.Load(llasa);
+        if (network is AiDotNet.TextToSpeech.CodecBased.CSM<T> csm) SmallLlamaTokenizer.Load(csm);
         if (network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> oute && oute.GetOptions() is AiDotNet.TextToSpeech.Latest.OuteTTSOptions
             { Backbone: not AiDotNet.TextToSpeech.Latest.OuteTTSBackbone.Qwen3_0_6B })
             SmallLlamaTokenizer.Load(oute);
