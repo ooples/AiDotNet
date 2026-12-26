@@ -289,17 +289,34 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
     /// - Compute the probability of outcomes in any range
     /// </para>
     /// </remarks>
-    public Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
+    public async Task<IParametricDistribution<T>[]> PredictDistributionsAsync(Matrix<T> input)
     {
-        if (_standardizedTargets)
+        if (_standardizedTargets && _options.DistributionType is not (NGBoostDistributionType.Normal
+            or NGBoostDistributionType.Laplace or NGBoostDistributionType.StudentT))
         {
             throw new InvalidOperationException(
                 "This NGBoostRegression was saved by an earlier AiDotNet version, whose distributions were those of the " +
-                "standardized targets, not of the targets. Its point predictions still work. Train the model again for " +
-                "distributions, quantiles and intervals.");
+                $"standardized targets. A {_options.DistributionType} distribution cannot be turned back into one of the targets. " +
+                "Its point predictions still work. Train the model again for distributions, quantiles and intervals.");
         }
 
-        return FittedDistributionsAsync(input);
+        var distributions = await FittedDistributionsAsync(input).ConfigureAwait(false);
+        return _standardizedTargets ? distributions.Select(InTargetUnits).ToArray() : distributions;
+    }
+
+    /// <summary>
+    /// The distribution of <c>mean + std z</c> for a distribution of the standardized target z. Only the location and
+    /// scale of a location-scale family change.
+    /// </summary>
+    private IParametricDistribution<T> InTargetUnits(IParametricDistribution<T> standardized)
+    {
+        var parameters = new Vector<T>(standardized.Parameters);
+        parameters[0] = NumOps.Add(NumOps.Multiply(parameters[0], _yStd), _yMean);
+
+        // The second parameter is a variance for the Normal distribution and a scale for the other two.
+        T factor = _options.DistributionType == NGBoostDistributionType.Normal ? NumOps.Multiply(_yStd, _yStd) : _yStd;
+        parameters[1] = NumOps.Multiply(parameters[1], factor);
+        return CreateDistributionWithParams(parameters);
     }
 
     private async Task<IParametricDistribution<T>[]> FittedDistributionsAsync(Matrix<T> input)

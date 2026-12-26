@@ -296,7 +296,7 @@ public class TreeRegressionReferenceTests
     // Their scores were wrong in 0.236.1, or the file lacks what the right ones need.
     private static readonly string[] RefusedReleasedModels =
     {
-        "DeepHit", "DeepSurv", "GradientBoostingClassifier/three classes", "QuantileRegressionForests",
+        "GradientBoostingClassifier/three classes", "QuantileRegressionForests",
     };
 
     /// <summary>Files written with the published 0.236.1 package predict as they did there, also after saving again.</summary>
@@ -347,7 +347,7 @@ public class TreeRegressionReferenceTests
         var saved = Reference.Value.Released[name];
         var x = ReleasedInputs();
         bool classifies = name.Contains("Classifier");
-        var y = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => classifies ? (x[i, 0] > x[i, 1] ? 1 : 0) : x[i, 0] - x[i, 1]).ToArray());
+        var y = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => classifies ? (x[i, 0] > x[i, 1] ? 1 : 0) : 20 + x[i, 0] - x[i, 1]).ToArray());
         var model = CreateReleased(name);
         model.Train(x, y);
         model.Deserialize(Unzip(saved.File));
@@ -447,23 +447,121 @@ public class TreeRegressionReferenceTests
         Assert.Equal(before, (await model.PredictQuantileAsync(x, 0.8)).ToArray());
     }
 
-    /// <summary>The release gave distributions of the standardized targets; only the point predictions were right.</summary>
+    /// <summary>
+    /// The release gave distributions of the standardized targets. The file holds the mean and standard deviation of the
+    /// targets, so the distributions are now those of the targets. The numbers were calculated from the trees in the file
+    /// with Python's statistics.NormalDist.
+    /// </summary>
     [Fact]
-    public async Task NGBoost_saved_by_0_236_1_refuses_distributions_until_trained_again()
+    public async Task NGBoost_saved_by_0_236_1_gives_distributions_in_the_units_of_the_targets()
+    {
+        var saved = Reference.Value.Released["NGBoostRegression"];
+        var x = ReleasedInputs();
+        var loaded = new NGBoostRegression<double>();
+        loaded.Deserialize(Unzip(saved.File));
+        var again = new NGBoostRegression<double>();
+        again.Deserialize(loaded.Serialize());
+        foreach (var model in new[] { loaded, again })
+        {
+            var distributions = await model.PredictDistributionsAsync(x);
+            AssertClose(saved.Expected, new Vector<double>(distributions.Select(distribution => distribution.Mean).ToArray()), 1e-9, "means");
+            Assert.Equal(11.936287915291674, distributions[0].StdDev, 9);
+            Assert.Equal(12.339099482541803, distributions[2].StdDev, 9);
+
+            // The library's normal quantile is an approximation with a relative error of about 1e-9.
+            var (lower, upper) = await model.PredictIntervalAsync(x);
+            Assert.Equal(16.313139317083024, lower[0], 5);
+            Assert.Equal(63.102528163227745, upper[0], 5);
+            Assert.Equal(14.915937605365478, lower[2], 5);
+            Assert.Equal(63.28431878024297, upper[2], 5);
+        }
+    }
+
+    /// <summary>
+    /// The survival networks of 0.236.1 keep their old rule only until they are trained again: then they equal a new model
+    /// with the same options, and a file without the marks of the old rules clears them too.
+    /// </summary>
+    [Theory]
+    [InlineData("DeepSurv")]
+    [InlineData("DeepHit")]
+    public void Survival_network_saved_by_0_236_1_follows_the_new_rule_once_trained_again(string name)
     {
         var x = ReleasedInputs();
-        var model = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3 });
-        model.Deserialize(Unzip(Reference.Value.Released["NGBoostRegression"].File));
+        var y = new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 20 + x[i, 0] - x[i, 1]).ToArray());
+        IFullModel<double, Matrix<double>, Vector<double>> fresh = name == "DeepSurv"
+            ? new DeepSurv<double>(new DeepSurvOptions<double>
+            {
+                HiddenLayerSize = 2, NumHiddenLayers = 1, Epochs = 2, Seed = 1, BatchSize = 32, DropoutRate = 0.1,
+                EarlyStoppingPatience = 10, L2Regularization = 0.001, LearningRate = 0.01, UseBatchNormalization = true,
+            })
+            : new DeepHit<double>(new DeepHitOptions<double>
+            {
+                HiddenLayerSize = 2, NumSharedLayers = 1, NumCauseLayers = 1, Epochs = 2, Seed = 1, BatchSize = 64,
+                DropoutRate = 0.1, EarlyStoppingPatience = 10, L2Regularization = 0.001, LearningRate = 0.001,
+                UseBatchNormalization = true,
+            });
+        fresh.Train(x, y);
+        double[] expected = fresh.Predict(x).ToArray();
+
+        byte[] released = Unzip(Reference.Value.Released[name].File);
+        var model = CreateReleased(name);
+        model.Deserialize(released);
+        model.Train(x, y);
+        Assert.Equal(expected, model.Predict(x).ToArray());
+
+        // The reader skips an entry whose name it does not know. The new names have the same length.
+        var bytes = System.Text.Encoding.GetEncoding("iso-8859-1");
+        string file = bytes.GetString(fresh.Serialize());
+        string[] marks = name == "DeepSurv" ? new[] { "_averagesSurvivalAtEvents" } : new[] { "_lacksEventFreeOutput", "_timesGivenAnEvent" };
+        foreach (string mark in marks)
+        {
+            Assert.Contains(name + "." + mark, file);
+            file = file.Replace(name + "." + mark, name + "." + new string('x', mark.Length));
+        }
+
+        // Two unknown entries of one name would be refused, but the two marks differ in length.
+        model.Deserialize(released);
+        model.Deserialize(bytes.GetBytes(file));
+        Assert.Equal(expected, model.Predict(x).ToArray());
+    }
+
+    /// <summary>The network of 0.236.1 had no output for "no event by the end", so its probabilities sum to one.</summary>
+    [Fact]
+    public void DeepHit_saved_by_0_236_1_keeps_its_probabilities()
+    {
+        var x = ReleasedInputs();
+        double[] Totals(DeepHit<double> model)
+        {
+            var pmf = model.PredictPMF(x);
+            return Enumerable.Range(0, x.Rows).Select(i => Enumerable.Range(0, pmf.Shape[2]).Sum(bin => pmf[i, 0, bin])).ToArray();
+        }
+
+        var model = new DeepHit<double>();
+        model.Deserialize(Unzip(Reference.Value.Released["DeepHit"].File));
+        Assert.All(Totals(model), total => Assert.Equal(1.0, total, 8));
+
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 20 + x[i, 0] - x[i, 1]).ToArray()));
+        Assert.All(Totals(model), total => Assert.InRange(total, 0.0, 0.9999));
+    }
+
+    /// <summary>A Poisson distribution of standardized targets, for one, says nothing about the targets.</summary>
+    [Fact]
+    public async Task NGBoost_saved_by_0_236_1_refuses_distributions_that_have_no_location_and_scale()
+    {
+        var x = ReleasedInputs();
+        var model = new NGBoostRegression<double>(new NGBoostRegressionOptions<double> { NumberOfIterations = 3, DistributionType = NGBoostDistributionType.Exponential });
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 20 + x[i, 0] - x[i, 1]).ToArray()));
+        SetField(model, "_standardizedTargets", true);
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => model.PredictDistributionsAsync(x));
         Assert.Contains("Train the model again", error.Message);
 
-        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => x[i, 0] - x[i, 1]).ToArray()));
+        model.Train(x, new Vector<double>(Enumerable.Range(0, x.Rows).Select(i => 20 + x[i, 0] - x[i, 1]).ToArray()));
         Assert.Equal(x.Rows, (await model.PredictDistributionsAsync(x)).Length);
     }
 
     /// <summary>
     /// A file without the entry that marks a fit of 0.236.1 holds no such fit. The instance used to keep the mark of the
-    /// file it had loaded before, and then refused distributions.
+    /// file it had loaded before, and then gave its distributions in the wrong units.
     /// </summary>
     [Fact]
     public async Task NGBoost_forgets_the_file_of_0_236_1_when_it_loads_one_without_that_entry()

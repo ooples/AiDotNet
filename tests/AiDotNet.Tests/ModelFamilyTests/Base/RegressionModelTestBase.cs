@@ -397,6 +397,9 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
     }
 
     protected virtual int TrainSamples => 100;
+
+    /// <summary>Rows for the check of every feature's sign, enough for the model to use its weakest feature.</summary>
+    protected virtual int CoefficientSignSamples => 200;
     protected virtual int TestSamples => 30;
     protected virtual int Features => 3;
 
@@ -818,7 +821,7 @@ public abstract class RegressionModelTestBase<T> : System.IDisposable
         var rng = ModelTestHelpers.CreateSeededRandom();
         using var model = CreateModel();
         int nFeatures = Math.Max(Features, 1);
-        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(200, nFeatures, rng, noise: 0.01);
+        var (trainX, trainY) = ModelTestHelpers.GenerateLinearData(CoefficientSignSamples, nFeatures, rng, noise: 0.01);
 
         model.Train(ToT(trainX), ToTarget(trainY));
 
