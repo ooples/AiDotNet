@@ -372,6 +372,95 @@ def clustering_data():
     return {"iris": iris, "wine": wine}
 
 
+def with_far_pair(x):
+    """The rows and two more far away: a cluster too small for the test of G-means."""
+    return np.vstack([x, np.full(x.shape[1], 100.0), np.full(x.shape[1], 101.0)])
+
+
+def g_means(x, critical=1.8692):
+    """Hamerly and Elkan (2003), algorithm 1 and section 2.1, at their significance level of 0.0001; k-means is scikit-learn's."""
+    from scipy.stats import norm
+    from sklearn.cluster import KMeans
+
+    def k_means(rows, centers):
+        fit = KMeans(len(centers), init=np.array(centers), n_init=1, max_iter=100, tol=1e-4).fit(rows)
+        return fit.cluster_centers_, fit.labels_
+
+    def statistic(values):
+        n, i = len(values), np.arange(1, len(values) + 1)
+        z = np.sort((values - values.mean()) / values.std(ddof=1))
+        a = -n - ((2 * i - 1) * (norm.logcdf(z) + norm.logcdf(-z[::-1]))).sum() / n
+        return a * (1 + 4 / n - 25 / n ** 2)
+
+    centers, labels = k_means(x, [x.mean(0)])
+    while True:
+        following = []
+        for c, center in enumerate(centers):
+            rows = x[labels == c]
+            if len(rows) >= 4:
+                variances, components = np.linalg.eigh(np.cov(rows.T, bias=True))
+                offset = components[:, -1] * np.sqrt(2 * variances[-1] / np.pi)
+                children, _ = k_means(rows, [center - offset, center + offset])
+                if statistic(rows @ (children[0] - children[1])) > critical:
+                    following += list(children)
+                    continue
+            following.append(center)
+        if len(following) == len(centers):
+            return centers, labels
+        centers, labels = k_means(x, following)
+
+
+def self_organizing_map(x, seed):
+    """SOM_PAK's sequential training of a 10 by 10 map with 1000 random rows, then k-means of the codebook with 10 groups."""
+    from sklearn.cluster import KMeans, kmeans_plusplus
+    rng = np.random.default_rng(seed)
+    grid = np.array([(c, r) for r in range(10) for c in range(10)], dtype=float)
+    apart = ((grid[:, None] - grid[None]) ** 2).sum(2)
+    low = x.min(0)
+    codebook = low + rng.random((100, x.shape[1])) * (x.max(0) - low)
+    for step in range(1000):
+        row, left = x[rng.integers(len(x))], 1 - step / 1000
+        winner = ((codebook - row) ** 2).sum(1).argmin()
+        codebook += (0.5 * left * np.exp(-apart[winner] / (2 * (1 + 4 * left) ** 2)))[:, None] * (row - codebook)
+    starts = [kmeans_plusplus(codebook, 10, random_state=100 * seed + i, n_local_trials=1)[0] for i in range(10)]
+    best = min((KMeans(10, init=s, n_init=1, tol=0).fit(codebook) for s in starts), key=lambda m: m.inertia_)
+    return best.labels_[((x[:, None] - codebook[None]) ** 2).sum(2).argmin(1)]
+
+
+def online_k_means(x, seed):
+    """Sculley (2010), algorithm 1 with batches of one row: one pass in the given order from k-means++ centers."""
+    from sklearn.cluster import kmeans_plusplus
+    centers = kmeans_plusplus(x, 3, random_state=seed, n_local_trials=1)[0].copy()
+    counts = np.zeros(3)
+    for row in x:
+        c = ((centers - row) ** 2).sum(1).argmin()
+        counts[c] += 1
+        centers[c] += (row - centers[c]) / counts[c]
+    return ((x[:, None] - centers[None]) ** 2).sum(2).argmin(1)
+
+
+def more_clusterings(x):
+    from sklearn.cluster import KMeans, kmeans_plusplus
+    yield "SelfOrganizingMap", "SOM_PAK's schedules written out with numpy", lambda s: inertia(x, self_organizing_map(x, s))
+    yield "OnlineKMeans", "Sculley (2010) written out with numpy", lambda s: inertia(x, online_k_means(x, s))
+    yield "COPKMeans", "Wagstaff et al. (2001) without constraints: sklearn KMeans(3, tol=0) from k-means++ centers", \
+        lambda s: float(KMeans(3, init=kmeans_plusplus(x, 3, random_state=s, n_local_trials=1)[0], n_init=1, tol=0, max_iter=100).fit(x).inertia_)
+    yield "SeededKMeans", "Basu et al. (2002) without seeds: sklearn KMeans(3, init='random', n_init=1, tol=0)", \
+        lambda s: float(KMeans(3, init="random", n_init=1, tol=0, max_iter=100, random_state=s).fit(x).inertia_)
+
+
+def more(result):
+    for name, data in clustering_data().items():
+        kept = result["clusterings"][name]
+        for key, reference, run in more_clusterings(data):
+            values = [run(s) for s in range(200)]
+            kept["objectives"][key] = {"reference": reference, "seeds": 200, "mean": float(np.mean(values)),
+                                       "sd": float(np.std(values, ddof=1)), "best": min(values)}
+            print(name, key, kept["objectives"][key], file=sys.stderr, flush=True)
+        kept["gMeans"] = {key: {"centers": centers.tolist(), "labels": labels.tolist()}
+                          for key, (centers, labels) in (("rows", g_means(data)), ("withFarPair", g_means(with_far_pair(data))))}
+
+
 def clusterings(x):
     import kmedoids
     import skfuzzy
@@ -460,6 +549,7 @@ def cluster(result):
         exact = {key: np.asarray(labels).tolist() for key, labels in exact_clusterings(data)}
         result["clusterings"][name] = {"columns": data.shape[1], "rows": rounded(data), "objectives": cases, "labels": exact,
                                        "groups": row_groups(data)}
+    more(result)
 
 
 def neural(result):
@@ -523,7 +613,7 @@ if __name__ == "__main__":
         with open(OUTPUT, encoding="utf-8") as existing:
             kept = json.load(existing)
         kept["truth"] = detector_data()[2].tolist()
-        parts = {"clusterings": cluster, "neural": neural, "series": series}
+        parts = {"clusterings": cluster, "more": more, "neural": neural, "series": series}
         if sys.argv[1] in parts:
             parts[sys.argv[1]](kept)
         else:
