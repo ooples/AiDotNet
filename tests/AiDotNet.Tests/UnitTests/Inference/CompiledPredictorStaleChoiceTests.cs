@@ -87,7 +87,7 @@ public class CompiledPredictorStaleChoiceTests
             var input = Row(seed);
             var expected = network.Predict(input).ToArray();
             var answer = predictor.Predict(new[] { input })[0].ToArray();
-            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+            for (int i = 0; i < expected.Length; i++) Assert.InRange(answer[i], expected[i] - 5e-5f, expected[i] + 5e-5f);
         }
 
         Assert.Null(predictor.Export(example: null));
@@ -115,7 +115,7 @@ public class CompiledPredictorStaleChoiceTests
             var input = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(row));
             var expected = network.Predict(input).ToArray();
             var answer = predictor.Predict(new[] { input })[0].ToArray();
-            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+            for (int i = 0; i < expected.Length; i++) Assert.InRange(answer[i], expected[i] - 5e-5f, expected[i] + 5e-5f);
         }
     }
 
@@ -161,7 +161,7 @@ public class CompiledPredictorStaleChoiceTests
 
         var (optimized, _) = new InferenceOptimizer<float>().OptimizeForInference(network);
         var answer = optimized.Predict(frames).ToArray();
-        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(answer[i], expected[i] - 5e-5f, expected[i] + 5e-5f);
     }
 
     // The small network of the model's own generated family test.

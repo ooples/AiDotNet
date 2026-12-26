@@ -226,6 +226,15 @@ public class SavedAnswersTests
         Assert.Null(Difference(new double[] { 1, 2 }, new double[] { 1, 2 }));
     }
 
+    [Fact]
+    public void Difference_MeasuresEachAnswerByItsOwnSize()
+    {
+        Assert.NotNull(Difference(new[] { 1e6, 1 }, new[] { 1e6, 2 }));
+        Assert.NotNull(Difference(new[] { 100, 0.01 }, new[] { 100, 0.0101 }));
+        Assert.Null(Difference(new[] { 1e6, 1 }, new[] { 1e6, 1.000001 }));
+        Assert.Null(Difference(new[] { 1.0, 0 }, new[] { 1.0, 1e-8 }));
+    }
+
     /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>
     internal static string? Difference(double[] expected, double[] actual)
     {
@@ -234,13 +243,15 @@ public class SavedAnswersTests
         // An infinite answer (a masked score) must be the same one; it says nothing about the size of the others.
         if (expected.Concat(actual).Any(double.IsNaN)) return "an answer is not a number";
         double scale = expected.Select(Math.Abs).Where(value => !double.IsInfinity(value)).DefaultIfEmpty(0).Max();
+        // One digit of a float at the largest answer: an answer near zero is the difference of values of that size.
+        double lastDigit = scale / (1 << 23);
         int count = 0, worst = 0;
         double largest = 0;
         for (int i = 0; i < expected.Length; i++)
         {
             if (expected[i].Equals(actual[i])) continue;
             double gap = Math.Abs(expected[i] - actual[i]);
-            if (gap <= 1e-5 * scale) continue;
+            if (gap <= 1e-5 * Math.Abs(expected[i]) + lastDigit) continue;
             count++;
             if (gap <= largest) continue;
             largest = gap;
