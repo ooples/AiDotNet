@@ -18,12 +18,14 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
 {
     private const int Channels = 3;
-    private const int Height = 32;
-    private const int Width = 32;
+    // At 32x32 the last stages see one value per channel of the single picture, where PyTorch's batch normalization
+    // refuses to train. At 64x64 they see four, and the PyTorch reference meets these limits.
+    private const int Height = 64;
+    private const int Width = 64;
     private const int NumClasses = 10;
 
     // MobileNetV2 supports both width and resolution multipliers. The test
-    // uses a CIFAR-sized resolution and alpha=0.35 so all inverted-residual
+    // uses a small resolution and alpha=0.35 so all inverted-residual
     // stages are still exercised without turning CI invariants into a
     // full ImageNet training run.
     protected override int[] InputShape => [Channels, Height, Width];
@@ -37,7 +39,7 @@ public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
 
     // The parameterless MobileNetV2Network() constructor defaults to 1000
     // ImageNet classes and 224x224 input — incompatible with this test's
-    // small 3x32x32 probe and 10-class OutputShape assertion. Use the
+    // small 3x64x64 probe and 10-class OutputShape assertion. Use the
     // architecture-aware overload so the network classifier head matches
     // the test's expected output dimension.
     protected override INeuralNetworkModel<float> CreateNetwork()
@@ -48,7 +50,9 @@ public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
                 NumClasses = NumClasses,
                 InputHeight = Height,
                 InputWidth = Width,
-                InputChannels = Channels
+                InputChannels = Channels,
+                // The invariants compare losses between steps, which dropout would blur.
+                DropoutRate = 0.0
             });
 
     // MobileNetV2 is a raw-logit classifier trained with CrossEntropyWithLogitsLoss

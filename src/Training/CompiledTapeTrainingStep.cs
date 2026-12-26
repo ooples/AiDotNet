@@ -2546,8 +2546,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 // to training mode before the trace lambda fires. This avoids
                 // burning the deterministic random counter on Dropout masks
                 // that are immediately discarded.
-                for (int li = 0; li < layers.Count; li++)
-                    layers[li].SetTrainingMode(false);
+                var heldInEvaluation = EnterInferenceMode(layers);
                 try
                 {
                     // Per-step random draws (CompiledStepRandom) are suppressed for the same reason.
@@ -2578,8 +2577,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
                 finally
                 {
-                    for (int li = 0; li < layers.Count; li++)
-                        layers[li].SetTrainingMode(true);
+                    RestoreTrainingMode(layers, heldInEvaluation);
                 }
             }
 
@@ -3861,14 +3859,29 @@ public static partial class CompiledTapeTrainingStep<T>
         return (true, createdIn, createdTgt);
     }
 
+    /// <summary>Puts the layers of a training step in inference mode for a sizing forward.</summary>
+    /// <returns>The layers that already were: a frozen backbone, whose batch norms must keep their statistics.</returns>
+    internal static HashSet<ITrainableLayer<T>> EnterInferenceMode(IReadOnlyList<ITrainableLayer<T>> layers)
+    {
+        // Read before the first change, which a composite layer passes on to its children.
+        var held = new HashSet<ITrainableLayer<T>>(layers.Where(layer => layer is LayerBase<T> { InTrainingMode: false }));
+        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(false);
+        return held;
+    }
+
+    /// <summary>Puts the layers back in training mode, except the ones <see cref="EnterInferenceMode"/> named.</summary>
+    internal static void RestoreTrainingMode(IReadOnlyList<ITrainableLayer<T>> layers, HashSet<ITrainableLayer<T>> heldInEvaluation)
+    {
+        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(!heldInEvaluation.Contains(layers[i]));
+    }
+
     private static void WarmupLayersInInferenceMode(
         IReadOnlyList<ITrainableLayer<T>> layers,
         Tensor<T> persistentInput,
         Tensor<T> persistentTarget,
         Func<Tensor<T>, Tensor<T>> forward)
     {
-        for (int li = 0; li < layers.Count; li++)
-            layers[li].SetTrainingMode(false);
+        var heldInEvaluation = EnterInferenceMode(layers);
         try
         {
             using var noDraws = CompiledStepRandom<T>.SuppressDraws();
@@ -3876,8 +3889,7 @@ public static partial class CompiledTapeTrainingStep<T>
         }
         finally
         {
-            for (int li = 0; li < layers.Count; li++)
-                layers[li].SetTrainingMode(true);
+            RestoreTrainingMode(layers, heldInEvaluation);
         }
     }
 
@@ -4150,7 +4162,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     {
         var layers = request.Layers;
         if (layers.Count == 0) return layers;
-        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(false);
+        var heldInEvaluation = CompiledTapeTrainingStep<T>.EnterInferenceMode(layers);
         try
         {
             using var noDraws = CompiledStepRandom<T>.SuppressDraws();
@@ -4165,7 +4177,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         }
         finally
         {
-            for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(true);
+            CompiledTapeTrainingStep<T>.RestoreTrainingMode(layers, heldInEvaluation);
         }
         return layers;
     }

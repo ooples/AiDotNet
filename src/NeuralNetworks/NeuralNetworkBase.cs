@@ -16753,20 +16753,28 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // every process: CLAP's first contrastive loss measured 1.15, 0.75 and 0.62 in three identical runs.
         EnsureLayerRandomSeedsWired();
         RequireArchitectureAgreesWithInput();
+        var restoreRate = FitPaperRateToBatch(input);
         // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
         // matches the loss actually optimized.
         _hasBeenTrained = true;
-        for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
+        try
         {
-            RunWithTrainingStepHooks(input, expectedOutput, () =>
+            for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
             {
-                if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
+                RunWithTrainingStepHooks(input, expectedOutput, () =>
                 {
-                    RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizerOverride: null));
-                    return;
-                }
-                TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: true);
-            });
+                    if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
+                    {
+                        RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizerOverride: null));
+                        return;
+                    }
+                    TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: true);
+                });
+            }
+        }
+        finally
+        {
+            restoreRate?.Invoke();
         }
     }
 
@@ -23229,6 +23237,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 optimizer.OnEpochEnd(metric);
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the learning rate of this network's paper recipe is fitted to the batch of each training step. The
+    /// papers tuned it at batches of hundreds or thousands of pictures; at 32 the same rate is 8 to 128 times as much per
+    /// picture, and a network can stay at guessing with it.
+    /// </summary>
+    private protected virtual bool FitsPaperRateToBatch => false;
+
+    // Whoever calls Train knows the batch; the optimizer was built before it was known. The first batch sets the rate, and a
+    // batch of another size gets its own for its step. Returns what puts the rate back.
+    private Action? FitPaperRateToBatch(Tensor<T> input)
+    {
+        // The ranks of a distributed run can have batches of different sizes, and must keep one rate.
+        if (!FitsPaperRateToBatch || _distributedCoordinator is not null || input.Length == 0) return null;
+        if (Unwrap(ActiveStepOptimizer ?? ResolveTrainingOptimizer()) is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer) return null;
+        int batchSize = input.Rank > 3 ? input.Shape[0] : 1;
+        optimizer.FitRecipeRateToBatch(batchSize);
+        return optimizer.UseRateForBatch(batchSize);
     }
 
     private static object? Unwrap(object? optimizer)

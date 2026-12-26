@@ -71,13 +71,16 @@ namespace AiDotNet.NeuralNetworks;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("EfficientNet: Rethinking Model Scaling for Convolutional Neural Networks", "https://arxiv.org/abs/1905.11946", Year = 2019, Authors = "Mingxing Tan, Quoc V. Le")]
 [PaperOptimizer(OptimizerKind.RmsProp, Rho = 0.9, Momentum = 0.9, Epsilon = 1e-3, LearningRate = 0.256, ReferenceBatchSize = 4096,
-                VelocityIncludesLearningRate = true,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.9873893,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
                 WeightDecay = 1e-5,
-                Source = "Tan and Le 2019, Sec. 5.2: RMSProp with decay 0.9 and momentum 0.9, weight decay 1e-5, and an initial learning rate of 0.256 decaying by 0.97 every 2.4 epochs. The batch size (4096) and the epsilon (1e-3) are the official TPU code's (tpu/models/official/efficientnet, after MnasNet), which scales the rate linearly with the batch and trains with TensorFlow's RMSProp, whose velocity carries the rate. The decay is applied per epoch at 0.97^(1/2.4), the same decay over every 2.4 epochs without the official staircase.")]
+                Source = "Tan and Le 2019, Sec. 5.2: RMSProp with decay 0.9 and momentum 0.9, weight decay 1e-5, and an initial learning rate of 0.256 decaying by 0.97 every 2.4 epochs. The batch size (4096) and the epsilon (1e-3) are the official TPU code's (tpu/models/official/efficientnet, after MnasNet), which scales the rate linearly with the batch and trains with TensorFlow's RMSProp, whose velocity carries the rate, without clipping gradients. The decay is applied per epoch at 0.97^(1/2.4), the same decay over every 2.4 epochs without the official staircase.")]
 public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => GetType() == typeof(EfficientNetNetwork<T>) && !HasBatchSizeDependentWeights();
@@ -137,21 +140,7 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(EfficientNetNetwork<T>));
 
-        _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-            ?? throw new InvalidOperationException("EfficientNet declares its paper recipe.");
-        // The official code trains with TensorFlow 1's tf.train.RMSPropOptimizer, whose mean-square accumulator starts
-        // at 1 and whose epsilon sits inside the root. Starting it at 0 divides the first steps by a near-zero root and
-        // moves every weight by about 3·lr, which the paper's rate does not survive.
-        if (optimizer is null && _optimizer.GetOptions() is RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> rmsProp)
-        {
-            rmsProp.InitialMeanSquare = 1.0;
-            rmsProp.EpsilonInsideRoot = true;
-        }
-        // Its weight decay is an L2 term in the loss (the official code adds it before computing the gradients), so a
-        // clip bounds the decay too: TensorFlow's order, not the PyTorch default.
-        if (optimizer is null && _optimizer.GetOptions() is GradientBasedOptimizerOptions<T, Tensor<T>, Tensor<T>> gradientOptions)
-            gradientOptions.RegularizationOrder = RegularizationOrder.RegularizeThenClip;
+        _optimizer = optimizer ?? TensorFlowRmsProp.CreateFor(this);
 
         InitializeLayers();
     }
