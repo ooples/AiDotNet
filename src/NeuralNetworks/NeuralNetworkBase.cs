@@ -25666,6 +25666,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 replacesUsedLayer = true;
                 read.RandomSeed = used.RandomSeed;
+                // Its weights don't exist yet: without a new sizing forward the next training step would leave them out.
+                _warmedCustomForwards.Clear();
             }
 
             // Prefer restoring into the constructor-created layer at the same canonical slot when
