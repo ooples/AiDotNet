@@ -98,7 +98,7 @@ public partial class BandSplitRNN<T> : AudioNeuralNetworkBase<T>, IMusicSourceSe
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this,
                 learningRateOverride: _options.LearningRate)
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                { InitialLearningRate = _options.LearningRate });
+            { InitialLearningRate = _options.LearningRate });
         base.SampleRate = _options.SampleRate;
         _separation = CreateSeparation();
         InitializeLayers();

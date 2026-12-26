@@ -127,14 +127,36 @@ public class Data2Vec2Options : ModelOptions
 
     internal Wav2Vec2Configuration ToConfiguration() => new()
     {
-        ConvDims = ConvChannels, ConvKernels = ConvKernels, ConvStrides = ConvStrides, LayerNormFeatureEncoder = true, HiddenSize = HiddenDim, Layers = NumLayers,
-        Heads = NumHeads, IntermediateSize = FeedForwardDim, PositionalConvLayers = 5, PositionalConvKernel = 19, DistanceBias = true, HiddenDropout = DropoutRate,
-        AttentionDropout = DropoutRate, ActivationDropout = 0, LayerDrop = LayerDropRate, MaskTimeProbability = 0,
+        ConvDims = ConvChannels,
+        ConvKernels = ConvKernels,
+        ConvStrides = ConvStrides,
+        LayerNormFeatureEncoder = true,
+        HiddenSize = HiddenDim,
+        Layers = NumLayers,
+        Heads = NumHeads,
+        IntermediateSize = FeedForwardDim,
+        PositionalConvLayers = 5,
+        PositionalConvKernel = 19,
+        DistanceBias = true,
+        HiddenDropout = DropoutRate,
+        AttentionDropout = DropoutRate,
+        ActivationDropout = 0,
+        LayerDrop = LayerDropRate,
+        MaskTimeProbability = 0,
     };
 
     internal Data2Vec2PretrainingConfiguration ToPretrainingConfiguration() => new()
     {
-        MaskProbability = MaskProbability, MaskSpan = MaskSpanLength, Copies = MaskedCopies, TopLayers = TopKLayers, Decay = EMADecay, FinalDecay = EMAEndDecay,
-        DecaySteps = EMADecaySteps, DecoderWidth = DecoderDim, DecoderLayers = NumDecoderLayers, DecoderKernel = DecoderKernelSize, DecoderDropout = DropoutRate,
+        MaskProbability = MaskProbability,
+        MaskSpan = MaskSpanLength,
+        Copies = MaskedCopies,
+        TopLayers = TopKLayers,
+        Decay = EMADecay,
+        FinalDecay = EMAEndDecay,
+        DecaySteps = EMADecaySteps,
+        DecoderWidth = DecoderDim,
+        DecoderLayers = NumDecoderLayers,
+        DecoderKernel = DecoderKernelSize,
+        DecoderDropout = DropoutRate,
     };
 }

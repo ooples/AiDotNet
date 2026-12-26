@@ -345,19 +345,19 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         var backbone = _options.ModelSize == OneFormerModelSize.DiNATLarge
             ? DiNATBackbone(_channels, _height, _width, _depths, _channelDims, _attentionHeads, _options.DropRate)
             : new Common.MultiScaleBackboneConfiguration
-        {
-            Kind = Common.MultiScaleBackboneKind.Swin,
-            InputChannels = _channels,
-            ImageHeight = _height,
-            ImageWidth = _width,
-            Depths = _depths,
-            Widths = _channelDims,
-            Heads = _attentionHeads,
-            WindowSize = _windowSize,
-            PatchSize = _patchSize,
-            MlpRatio = _mlpRatio,
-            DropPathRate = _options.DropRate,
-        };
+            {
+                Kind = Common.MultiScaleBackboneKind.Swin,
+                InputChannels = _channels,
+                ImageHeight = _height,
+                ImageWidth = _width,
+                Depths = _depths,
+                Widths = _channelDims,
+                Heads = _attentionHeads,
+                WindowSize = _windowSize,
+                PatchSize = _patchSize,
+                MlpRatio = _mlpRatio,
+                DropPathRate = _options.DropRate,
+            };
         return new Common.Mask2FormerNetworkConfiguration
         {
             Backbone = backbone,

@@ -1426,8 +1426,15 @@ internal class PickleParser
             throw new InvalidDataException("A pickled NumPy array has no readable type.");
         string dtype = arguments[0] switch
         {
-            "f2" => "float16", "f4" => "float32", "f8" => "float64", "i8" => "int64", "i4" => "int32", "i2" => "int16",
-            "i1" => "int8", "u1" => "uint8", "b1" => "bool",
+            "f2" => "float16",
+            "f4" => "float32",
+            "f8" => "float64",
+            "i8" => "int64",
+            "i4" => "int32",
+            "i2" => "int16",
+            "i1" => "int8",
+            "u1" => "uint8",
+            "b1" => "bool",
             var other => throw new NotSupportedException($"Unsupported NumPy type '{other}'."),
         };
         if (type.State is object?[] { Length: > 1 } layout && layout[1] is ">")

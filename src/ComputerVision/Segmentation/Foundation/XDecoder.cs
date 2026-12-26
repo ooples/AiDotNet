@@ -251,8 +251,12 @@ public partial class XDecoder<T> : Common.PanopticSegmentationBase<T>, ITraining
             ?? PaperConfiguration(_options.ModelSize, _numClasses, _options.NumQueries, _height, _width, _channels, _options.DropRate);
         if (_options.ArchitectureScale is { } scale) configuration = configuration.Scaled(scale);
         // A supplied text encoder fixes the text space's width; otherwise the configuration's (512, or its override's).
-        return configuration with { Classes = _numClasses, Queries = _options.NumQueries,
-                                    TextDim = _textEncoder?.TextEmbeddingDimension ?? configuration.TextDim };
+        return configuration with
+        {
+            Classes = _numClasses,
+            Queries = _options.NumQueries,
+            TextDim = _textEncoder?.TextEmbeddingDimension ?? configuration.TextDim
+        };
     }
 
     /// <inheritdoc />

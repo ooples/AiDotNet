@@ -247,13 +247,24 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     {
         Clip = new ClipVisionConfiguration
         {
-            ImageSize = o.ClipImageSize, PatchSize = o.ClipPatchSize, Hidden = o.ClipHidden, Layers = o.ClipLayers,
-            Heads = o.ClipHeads, Intermediate = o.ClipIntermediate,
+            ImageSize = o.ClipImageSize,
+            PatchSize = o.ClipPatchSize,
+            Hidden = o.ClipHidden,
+            Layers = o.ClipLayers,
+            Heads = o.ClipHeads,
+            Intermediate = o.ClipIntermediate,
         },
         Llm = new LlamaConfiguration
         {
-            VocabSize = o.LlmVocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers, Heads = o.LlmHeads, KeyValueHeads = o.LlmHeads,
-            Intermediate = o.LlmIntermediate, LoraRank = o.LoraRank, LoraAlpha = o.LoraAlpha, LoraDropout = o.LoraDropout,
+            VocabSize = o.LlmVocabSize,
+            Hidden = o.LlmHidden,
+            Layers = o.LlmLayers,
+            Heads = o.LlmHeads,
+            KeyValueHeads = o.LlmHeads,
+            Intermediate = o.LlmIntermediate,
+            LoraRank = o.LoraRank,
+            LoraAlpha = o.LoraAlpha,
+            LoraDropout = o.LoraDropout,
         },
         SegTokensPerScale = o.SegTokensPerScale,
         Scales = o.FeatureScales,

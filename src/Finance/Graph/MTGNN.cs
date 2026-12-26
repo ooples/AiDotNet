@@ -100,7 +100,7 @@ public partial class MTGNN<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputProjection;
     private DenseLayer<T>? _nodeEmbeddingLayer;

@@ -272,10 +272,17 @@ public partial class HuBERTSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<T
         // Extract waveform features and encode their context across the clip.
         var network = new Wav2Vec2Network<T>(engine, layers, new Wav2Vec2Configuration
         {
-            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(), HiddenSize = options.TransformerDim, Layers = options.NumTransformerLayers,
-            Heads = options.NumAttentionHeads, IntermediateSize = options.FeedForwardDim, FeatureProjectionDropout = options.DropoutRate,
-            HiddenDropout = options.DropoutRate, AttentionDropout = options.DropoutRate, ActivationDropout = options.DropoutRate,
-            LayerDrop = options.LayerDropRate, MaskTimeProbability = options.MaskTimeProbability,
+            ConvDims = Enumerable.Repeat(options.FeatureEncoderDim, 7).ToArray(),
+            HiddenSize = options.TransformerDim,
+            Layers = options.NumTransformerLayers,
+            Heads = options.NumAttentionHeads,
+            IntermediateSize = options.FeedForwardDim,
+            FeatureProjectionDropout = options.DropoutRate,
+            HiddenDropout = options.DropoutRate,
+            AttentionDropout = options.DropoutRate,
+            ActivationDropout = options.DropoutRate,
+            LayerDrop = options.LayerDropRate,
+            MaskTimeProbability = options.MaskTimeProbability,
         });
 
         // Combine encoder states and classify the pooled utterance.

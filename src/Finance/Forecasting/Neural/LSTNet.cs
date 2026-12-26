@@ -87,7 +87,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

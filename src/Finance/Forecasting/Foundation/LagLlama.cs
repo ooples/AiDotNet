@@ -113,7 +113,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>
@@ -1088,33 +1088,33 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
                         ? distributionParams.Data.Span[sigmaIdx]
                         : NumOps.FromDouble(1.0);
 
-                double adjustmentFactor;
+                    double adjustmentFactor;
 
-                if (isStudentT)
-                {
-                    // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
-                    int nuIdx = batchOffset + i * paramsPerStep + 2;
-                    double nu = nuIdx < distributionParams.Length
-                        ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
-                        : 3.0; // Default nu = 3 for heavy tails
+                    if (isStudentT)
+                    {
+                        // Extract nu (degrees of freedom) for this step (index 2 in each 3-param group)
+                        int nuIdx = batchOffset + i * paramsPerStep + 2;
+                        double nu = nuIdx < distributionParams.Length
+                            ? NumOps.ToDouble(distributionParams.Data.Span[nuIdx])
+                            : 3.0; // Default nu = 3 for heavy tails
 
-                    // The q-quantile of mu + sigma T_nu is mu + sigma t_nu^-1(q) (SciPy t.ppf), for every nu > 0. The
-                    // normal quantile times sqrt(nu / (nu - 2)), as this was, is the t's standard deviation in place
-                    // of its quantile: 1.96 instead of 12.71 at nu = 1, q = 0.975.
-                    adjustmentFactor = StatisticalSpecialFunctions.InverseStudentT(quantile, nu);
-                }
-                else if (isNormal)
-                {
-                    adjustmentFactor = StatisticalSpecialFunctions.InverseNormal(quantile);
-                }
-                else
-                {
-                    // Unsupported distribution - throw clear error
-                    throw new NotSupportedException(
-                        $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
-                        $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
-                        $"is expected at index 2 of each 3-param group in distributionParams.");
-                }
+                        // The q-quantile of mu + sigma T_nu is mu + sigma t_nu^-1(q) (SciPy t.ppf), for every nu > 0. The
+                        // normal quantile times sqrt(nu / (nu - 2)), as this was, is the t's standard deviation in place
+                        // of its quantile: 1.96 instead of 12.71 at nu = 1, q = 0.975.
+                        adjustmentFactor = StatisticalSpecialFunctions.InverseStudentT(quantile, nu);
+                    }
+                    else if (isNormal)
+                    {
+                        adjustmentFactor = StatisticalSpecialFunctions.InverseNormal(quantile);
+                    }
+                    else
+                    {
+                        // Unsupported distribution - throw clear error
+                        throw new NotSupportedException(
+                            $"SampleQuantiles does not support distribution type '{_distributionOutput}'. " +
+                            $"Supported types are: StudentT, Normal. For StudentT, nu (degrees of freedom) " +
+                            $"is expected at index 2 of each 3-param group in distributionParams.");
+                    }
 
                     // quantile_value = mu + adjustment * sigma
                     T adjustment = NumOps.Multiply(sigma, NumOps.FromDouble(adjustmentFactor));

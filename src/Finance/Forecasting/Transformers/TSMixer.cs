@@ -97,7 +97,7 @@ public partial class TSMixer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

@@ -3367,7 +3367,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             loss: lastLoss,
             metrics: null,
             elapsed: elapsed,
-            stepsPerSecond: null) { NoLossReason = noLossReason };
+            stepsPerSecond: null)
+        { NoLossReason = noLossReason };
         foreach (var callback in _trainingCallbacks)
         {
             callback.OnTrainEnd(progress);
@@ -3443,7 +3444,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 loss: epochLoss,
                 metrics: metrics,
                 elapsed: elapsed,
-                stepsPerSecond: stepsPerSecond) { NoLossReason = noLossReason };
+                stepsPerSecond: stepsPerSecond)
+            { NoLossReason = noLossReason };
 
             foreach (var callback in _trainingCallbacks)
             {
@@ -6061,15 +6063,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private static OptimizationResult<T, TInput, TOutput>.DatasetResult SurvivalDatasetResult(
         DataSetStats<T, TInput, TOutput> scores) => new()
-    {
-        X = scores.Features,
-        Y = scores.Actual,
-        Predictions = scores.Predicted,
-        ErrorStats = scores.ErrorStats,
-        PredictionStats = scores.PredictionStats,
-        ActualBasicStats = scores.ActualBasicStats,
-        SurvivalStats = scores.SurvivalStats
-    };
+        {
+            X = scores.Features,
+            Y = scores.Actual,
+            Predictions = scores.Predicted,
+            ErrorStats = scores.ErrorStats,
+            PredictionStats = scores.PredictionStats,
+            ActualBasicStats = scores.ActualBasicStats,
+            SurvivalStats = scores.SurvivalStats
+        };
 
     /// <summary>
     /// Adds the scores of one partition to the metrics of the run: the errors, or the survival scores the rows allow.

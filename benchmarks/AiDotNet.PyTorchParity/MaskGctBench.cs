@@ -33,8 +33,10 @@ internal sealed class MaskGctBench : IBenchmarkModel
         var engine = AiDotNetEngine.Current;
         var config = new MaskGctTransformerConfiguration
         {
-            Hidden = _options.DurationDim, Layers = _options.DurationLayers,
-            Heads = _options.DurationHeads, Activation = _options.Activation,
+            Hidden = _options.DurationDim,
+            Layers = _options.DurationLayers,
+            Heads = _options.DurationHeads,
+            Activation = _options.Activation,
         };
         _predictor = new MaskGctDurationPredictor<float>(engine, layers, config, _options.VocabSize, new Random(seed));
         double[] Weight(string name, int[] shape) => name.EndsWith(".bias", StringComparison.Ordinal)
@@ -49,8 +51,12 @@ internal sealed class MaskGctBench : IBenchmarkModel
         _parameters = TapeTrainingStep<float>.CollectParameters(layers, -1).ToArray();
         _optimizer = new AdamWOptimizer<float, Tensor<float>, Tensor<float>>(null, new AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>
         {
-            InitialLearningRate = _options.LearningRate, Beta1 = _options.Beta1, Beta2 = _options.Beta2,
-            Epsilon = _options.Epsilon, WeightDecay = _options.WeightDecay, EnableGradientClipping = false,
+            InitialLearningRate = _options.LearningRate,
+            Beta1 = _options.Beta1,
+            Beta2 = _options.Beta2,
+            Epsilon = _options.Epsilon,
+            WeightDecay = _options.WeightDecay,
+            EnableGradientClipping = false,
         });
     }
 

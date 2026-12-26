@@ -12,9 +12,25 @@ var proDiff = new ProDiff<double>(
     new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 4) { RandomSeed = 11 },
     new ProDiffOptions
     {
-        VocabSize = 8, MaxTextLength = 8, EncoderDim = 4, HiddenDim = 4, NumHeads = 2, NumEncoderLayers = 1, FftFilterSize = 4, PrenetLayers = 1,
-        DropoutRate = 0, VariancePredictorFilterSize = 4, VariancePredictorDropout = 0, NumPitchBins = 4, NumEnergyBins = 4,
-        DenoiserLayers = 1, DenoiserChannels = 4, MelChannels = 4, FftSize = 64, HopSize = 16, SampleRate = 8000,
+        VocabSize = 8,
+        MaxTextLength = 8,
+        EncoderDim = 4,
+        HiddenDim = 4,
+        NumHeads = 2,
+        NumEncoderLayers = 1,
+        FftFilterSize = 4,
+        PrenetLayers = 1,
+        DropoutRate = 0,
+        VariancePredictorFilterSize = 4,
+        VariancePredictorDropout = 0,
+        NumPitchBins = 4,
+        NumEnergyBins = 4,
+        DenoiserLayers = 1,
+        DenoiserChannels = 4,
+        MelChannels = 4,
+        FftSize = 64,
+        HopSize = 16,
+        SampleRate = 8000,
     });
 var mel = new Tensor<double>(new[] { 7, 4 });
 for (int i = 0; i < mel.Length; i++) mel[i] = Math.Sin(i * 0.7) - 3;

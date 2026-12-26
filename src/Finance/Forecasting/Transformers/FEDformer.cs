@@ -76,7 +76,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     // The paper's network (null when the architecture supplies its own layers).
