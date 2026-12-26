@@ -211,18 +211,35 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     {
         Clip = new ClipVisionConfiguration
         {
-            ImageSize = o.ClipImageSize, PatchSize = o.ClipPatchSize, Hidden = o.ClipHidden, Layers = o.ClipLayers,
-            Heads = o.ClipHeads, Intermediate = o.ClipIntermediate,
+            ImageSize = o.ClipImageSize,
+            PatchSize = o.ClipPatchSize,
+            Hidden = o.ClipHidden,
+            Layers = o.ClipLayers,
+            Heads = o.ClipHeads,
+            Intermediate = o.ClipIntermediate,
         },
         Llm = new LlamaConfiguration
         {
-            VocabSize = o.LlmVocabSize, Hidden = o.LlmHidden, Layers = o.LlmLayers, Heads = o.LlmHeads, KeyValueHeads = o.LlmHeads,
-            Intermediate = o.LlmIntermediate, RmsEpsilon = o.LlmRmsEpsilon, LoraRank = o.LoraRank, LoraAlpha = o.LoraAlpha, LoraDropout = o.LoraDropout,
+            VocabSize = o.LlmVocabSize,
+            Hidden = o.LlmHidden,
+            Layers = o.LlmLayers,
+            Heads = o.LlmHeads,
+            KeyValueHeads = o.LlmHeads,
+            Intermediate = o.LlmIntermediate,
+            RmsEpsilon = o.LlmRmsEpsilon,
+            LoraRank = o.LoraRank,
+            LoraAlpha = o.LoraAlpha,
+            LoraDropout = o.LoraDropout,
         },
         Sam = SamConfiguration.For(Enums.SAMModelSize.ViTHuge) with
         {
-            ImageSize = o.SamImageSize, EncoderDim = o.SamEncoderDim, EncoderDepth = o.SamEncoderDepth, EncoderHeads = o.SamEncoderHeads,
-            GlobalAttention = (int[])o.SamGlobalAttentionBlocks.Clone(), OutChannels = o.SamPromptDimension, DecoderMlp = o.SamDecoderMlpDimension,
+            ImageSize = o.SamImageSize,
+            EncoderDim = o.SamEncoderDim,
+            EncoderDepth = o.SamEncoderDepth,
+            EncoderHeads = o.SamEncoderHeads,
+            GlobalAttention = (int[])o.SamGlobalAttentionBlocks.Clone(),
+            OutChannels = o.SamPromptDimension,
+            DecoderMlp = o.SamDecoderMlpDimension,
         },
         ProjectorDepth = 1,
     };

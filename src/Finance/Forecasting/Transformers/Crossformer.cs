@@ -88,7 +88,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

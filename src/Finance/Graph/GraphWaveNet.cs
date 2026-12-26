@@ -98,7 +98,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputProjection;
     private List<LayerNormalizationLayer<T>>? _layerNorms;

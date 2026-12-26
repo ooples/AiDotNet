@@ -198,9 +198,15 @@ public partial class ODISE<T> : ODISESegmentation<T>
     {
         var options = new ODISESegmentationOptions
         {
-            NumClasses = o.NumClasses, Seed = o.Seed, DropRate = o.DropRate, MaxGradNorm = o.MaxGradNorm,
-            IgnoreIndex = o.IgnoreIndex, ClassNames = o.ClassNames?.ToArray(),
-            NumQueries = o.NumQueries, HiddenDimension = o.PixelEmbeddingDimension, DecoderLayers = o.NumDecoderLayers,
+            NumClasses = o.NumClasses,
+            Seed = o.Seed,
+            DropRate = o.DropRate,
+            MaxGradNorm = o.MaxGradNorm,
+            IgnoreIndex = o.IgnoreIndex,
+            ClassNames = o.ClassNames?.ToArray(),
+            NumQueries = o.NumQueries,
+            HiddenDimension = o.PixelEmbeddingDimension,
+            DecoderLayers = o.NumDecoderLayers,
             DecoderFeedForwardDimension = o.FeedForwardDimension,
         };
         options.CopyMaxGradNormOriginFrom(o);

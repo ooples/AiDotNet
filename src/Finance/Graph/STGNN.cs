@@ -103,7 +103,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Native Mode Fields
     private DenseLayer<T>? _inputEmbedding;
     private List<DenseLayer<T>>? _stConvBlocks;

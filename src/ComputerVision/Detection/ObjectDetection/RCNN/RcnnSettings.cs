@@ -64,13 +64,24 @@ internal sealed record RcnnSettings
         RcnnPreset.Torchvision => new RcnnSettings(),
         RcnnPreset.MMDetection => new RcnnSettings
         {
-            Preset = preset, TrainingProposals = 1000, ProposalBeta = 0, BoxBeta = 0, SamplingRatio = 0, AlignedPooling = true,
+            Preset = preset,
+            TrainingProposals = 1000,
+            ProposalBeta = 0,
+            BoxBeta = 0,
+            SamplingRatio = 0,
+            AlignedPooling = true,
             TrainBackboneNormWeights = true,
         },
         RcnnPreset.Detectron2 => new RcnnSettings
         {
-            Preset = preset, TrainingProposals = 1000, ProposalBeta = 0, BoxBeta = 0, SamplingRatio = 0, AlignedPooling = true,
-            DownsampleInFirstConvolution = true, BgrInput = true,
+            Preset = preset,
+            TrainingProposals = 1000,
+            ProposalBeta = 0,
+            BoxBeta = 0,
+            SamplingRatio = 0,
+            AlignedPooling = true,
+            DownsampleInFirstConvolution = true,
+            BgrInput = true,
         },
         _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, "Unknown R-CNN preset."),
     };

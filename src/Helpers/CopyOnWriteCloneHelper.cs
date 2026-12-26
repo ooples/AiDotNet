@@ -659,50 +659,50 @@ internal static class CopyOnWriteCloneHelper
         // which is what the src/dst pairing and the caller's parameter-coverage guard rely on.
         for (var t = type; t is not null && t != typeof(object); t = t.BaseType)
         {
-        foreach (var field in t.GetFields(
-            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
-        {
-            // Tensor fields are leaves (their owning layer already exposed them via
-            // GetTrainableParameters); skip primitives/strings/enums that can't hold a layer.
-            if (IsLeafType<T>(field.FieldType))
-                continue;
-
-            // Skip unmanaged pointer fields (void*, byte*, T*, ...). Reflecting a pointer field via
-            // FieldInfo.GetValue boxes it into a FRESH System.Reflection.Pointer object on EVERY call,
-            // and that wrapper's own `_ptr` field is itself a pointer — so following it spirals into
-            // unbounded recursion (a brand-new Pointer per level, never deduped by the visited set),
-            // stack-overflowing the host. A pointer can never reference an ITrainableLayer, so it is
-            // always a leaf. This was the single shared cycle behind #1669's NN/Generated shard host
-            // crashes: any model whose graph transitively reached a native pointer (e.g. the
-            // foundation-scale weight-streaming / mmap path) hit it.
-            if (field.FieldType.IsPointer)
-                continue;
-
-            var val = field.GetValue(obj);
-            if (val is null) continue;
-
-            // Defensive companion to the IsPointer field-skip above: a pointer can also surface through
-            // an object-/interface-typed field, where the declared FieldType is not IsPointer but the
-            // runtime value is a System.Reflection.Pointer. Treat it as a leaf too so the same
-            // wrap-per-call spiral cannot recur via that path.
-            if (val is System.Reflection.Pointer) continue;
-
-            if (val is IEnumerable enumerable && val is not string)
+            foreach (var field in t.GetFields(
+                BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.DeclaredOnly))
             {
-                // Only enumerate sequences whose ELEMENTS could be a layer. Tensor<T>, Vector<T>,
-                // Matrix<T> and T[]/int[]/List<double> are all IEnumerable over primitives: iterating
-                // them boxes every scalar into the visited set (millions of allocations for a real
-                // weight tensor). Critical now that the BaseType walk above reaches
-                // LayerBase<T>._registeredTensors (List<Tensor<T>>) and every weight buffer behind it.
-                if (!CanHoldLayers<T>(val.GetType())) continue;
-                foreach (var item in enumerable)
-                    CollectInto(item, layers, lazyWeights, visited, depth + 1);
+                // Tensor fields are leaves (their owning layer already exposed them via
+                // GetTrainableParameters); skip primitives/strings/enums that can't hold a layer.
+                if (IsLeafType<T>(field.FieldType))
+                    continue;
+
+                // Skip unmanaged pointer fields (void*, byte*, T*, ...). Reflecting a pointer field via
+                // FieldInfo.GetValue boxes it into a FRESH System.Reflection.Pointer object on EVERY call,
+                // and that wrapper's own `_ptr` field is itself a pointer — so following it spirals into
+                // unbounded recursion (a brand-new Pointer per level, never deduped by the visited set),
+                // stack-overflowing the host. A pointer can never reference an ITrainableLayer, so it is
+                // always a leaf. This was the single shared cycle behind #1669's NN/Generated shard host
+                // crashes: any model whose graph transitively reached a native pointer (e.g. the
+                // foundation-scale weight-streaming / mmap path) hit it.
+                if (field.FieldType.IsPointer)
+                    continue;
+
+                var val = field.GetValue(obj);
+                if (val is null) continue;
+
+                // Defensive companion to the IsPointer field-skip above: a pointer can also surface through
+                // an object-/interface-typed field, where the declared FieldType is not IsPointer but the
+                // runtime value is a System.Reflection.Pointer. Treat it as a leaf too so the same
+                // wrap-per-call spiral cannot recur via that path.
+                if (val is System.Reflection.Pointer) continue;
+
+                if (val is IEnumerable enumerable && val is not string)
+                {
+                    // Only enumerate sequences whose ELEMENTS could be a layer. Tensor<T>, Vector<T>,
+                    // Matrix<T> and T[]/int[]/List<double> are all IEnumerable over primitives: iterating
+                    // them boxes every scalar into the visited set (millions of allocations for a real
+                    // weight tensor). Critical now that the BaseType walk above reaches
+                    // LayerBase<T>._registeredTensors (List<Tensor<T>>) and every weight buffer behind it.
+                    if (!CanHoldLayers<T>(val.GetType())) continue;
+                    foreach (var item in enumerable)
+                        CollectInto(item, layers, lazyWeights, visited, depth + 1);
+                }
+                else
+                {
+                    CollectInto(val, layers, lazyWeights, visited, depth + 1);
+                }
             }
-            else
-            {
-                CollectInto(val, layers, lazyWeights, visited, depth + 1);
-            }
-        }
         }
     }
 

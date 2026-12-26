@@ -412,11 +412,11 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022) over each instance: every non-batch element of a row is
-        // normalized together. Delegates to the shared tape-tracked helper -- the previous hand-rolled
-        // loop accumulated the statistics with scalar NumOps arithmetic and wrote the output through
-        // result.Data.Span[...], which the tape cannot see, so the normalized input came back as a
-        // LEAF and nothing could differentiate through the normalization.
+    // RevIN forward (Kim et al. 2022) over each instance: every non-batch element of a row is
+    // normalized together. Delegates to the shared tape-tracked helper -- the previous hand-rolled
+    // loop accumulated the statistics with scalar NumOps arithmetic and wrote the output through
+    // result.Data.Span[...], which the tape cannot see, so the normalized input came back as a
+    // LEAF and nothing could differentiate through the normalization.
     {
         if (!_options.UseReversibleNormalization)
         {

@@ -100,7 +100,7 @@ public partial class RelationalGCN<T> : ForecastingModelBase<T>
     private readonly bool _useNativeMode;
     #endregion
 
-    
+
     #region Relational Graph Fields
     /// <summary>
     /// Caller-supplied adjacency matrices, or null when using the model's auto-generated default graph.

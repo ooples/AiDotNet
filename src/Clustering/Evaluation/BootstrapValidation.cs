@@ -207,7 +207,10 @@ public class BootstrapValidation<T>
         {
             var kmeans = new KMeans<T>(new KMeansOptions<T>
             {
-                NumClusters = numClusters, MaxIterations = 100, NumInitializations = 3, Seed = rand.Next()
+                NumClusters = numClusters,
+                MaxIterations = 100,
+                NumInitializations = 3,
+                Seed = rand.Next()
             });
             kmeans.Train(rows);
             return ClusteringTensorOps.ToIntArray(kmeans.Labels ?? throw new InvalidOperationException("k-means returned no labels."));

@@ -83,7 +83,7 @@ public partial class TimesNet<T> : ForecastingModelBase<T>
 
     #endregion
 
-    
+
     #region Native Mode Fields
 
     /// <summary>

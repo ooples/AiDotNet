@@ -74,7 +74,7 @@ public partial class AlphaFactorModel<T> : FinancialModelBase<T>, IFactorModel<T
 
     #endregion
 
-    
+
     #region Shared Fields
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;

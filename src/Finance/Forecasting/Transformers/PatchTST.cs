@@ -659,7 +659,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         metadata.AdditionalInfo["ModelDimension"] = _modelDimension;
         metadata.AdditionalInfo["ChannelIndependent"] = _channelIndependent;
         metadata.AdditionalInfo["ParameterCount"] = GetParameterCount();
-        
+
         return metadata;
     }
 

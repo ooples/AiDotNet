@@ -36,7 +36,10 @@ internal sealed class MedicalSam2Bench : IBenchmarkModel
         _optimizer = PilotWeights.Sgd(1e-4);
         var options = new MedicalSAM2Options
         {
-            ModelSize = MedicalSAM2ModelSize.Small, ImageSize = Side, DropPath = 0, Seed = seed,
+            ModelSize = MedicalSAM2ModelSize.Small,
+            ImageSize = Side,
+            DropPath = 0,
+            Seed = seed,
         };
         _model = new MedicalSAM2<float>(architecture, _optimizer, options: options);
         _random = new Random(seed + 1);

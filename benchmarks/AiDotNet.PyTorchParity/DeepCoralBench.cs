@@ -67,8 +67,14 @@ internal sealed class DeepCoralBench(int seed) : IBenchmarkModel
 
         _model = new Classifier(new DeepCoralClassifierOptions<float>
         {
-            HiddenUnits = Hidden, Seed = seed, Epochs = checked(options.Epochs * options.TrainBatches),
-            BatchSize = options.BatchSize, AdaptationWeight = 1.0, LearningRate = 0.01, Momentum = 0.9, WeightDecay = 0.0005
+            HiddenUnits = Hidden,
+            Seed = seed,
+            Epochs = checked(options.Epochs * options.TrainBatches),
+            BatchSize = options.BatchSize,
+            AdaptationWeight = 1.0,
+            LearningRate = 0.01,
+            Momentum = 0.9,
+            WeightDecay = 0.0005
         }, source, labels, target, Boundary);
 
         using var monitor = ResourceMonitor.Start();
