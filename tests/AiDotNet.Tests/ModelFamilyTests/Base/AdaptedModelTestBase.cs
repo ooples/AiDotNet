@@ -141,6 +141,21 @@ public abstract class AdaptedModelTestBase<TOutput>
         AssertSame(before, Values(adapted.Predict(query)), "the original after its copy's parameters changed");
     }
 
+    /// <summary>A wrapper without state of its own used to take the wrapped model's state off the file when loading it.</summary>
+    [ScaledFact(120000)]
+    public async Task LoadedModel_GivesTheSameAnswers()
+    {
+        await Task.Yield();
+        var learner = CreateLearner();
+        var adapted = Adapt(learner, 21, out var query);
+        var loaded = Adapt(learner, 22, out _);
+        var expected = Values(adapted.Predict(query));
+
+        loaded.Deserialize(adapted.Serialize());
+
+        AssertSame(expected, Values(loaded.Predict(query)), "the loaded model");
+    }
+
     [ScaledFact(120000)]
     public async Task ChangingTheAdaptedModel_LeavesTheMetaLearnerUnchanged()
     {

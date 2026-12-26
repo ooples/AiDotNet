@@ -339,10 +339,10 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
     /// <inheritdoc/>
     public virtual void Deserialize(byte[] data)
     {
-        // Strips and applies any declared-state trailer, so the body below reads the payload
-        // exactly as it did before this existed.
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         Guard.NotNull(data);
+        // AppendOwned adds a block only if this wrapper declares state. Without any, the block at the end is the wrapped
+        // model's own, and taking it off left that model without its fitted state.
+        if (DeclaredState.Count > 0) data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         BaseModel.Deserialize(data);
     }
 

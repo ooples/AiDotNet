@@ -166,8 +166,6 @@ class-embedding table.
 | `prodiff_reference.py` | `TextToSpeech/ReferenceData/prodiff_reference.json` | Rongjiehuang/ProDiff's noise schedules, `GaussianDiffusion` of teacher and student (training loss, distillation target, sampling) and mel losses, with its `DiffNet`, around a fixed stand-in for FastSpeech 2's output (pass a checkout with `--official`) |
 | `../../scripts/reference-fixtures/saved-speech-models-0.236.1/Program.cs` | `TextToSpeech/ReferenceData/speech_models_saved_by_0.236.1.json` | Run the generator in a console project referencing NuGet AiDotNet 0.236.1. It saves a small ProDiff with its mel spectrogram and a small Bark. The JSON `package` field records the release DLL’s assembly version, 0.204.0.0. |
 | `deep_rl_reference.py` | `ReinforcementLearning/ReferenceData/deep_rl_reference.json` | five updates each of DQN, Double DQN, Dueling DQN, Rainbow, DDPG, TD3, SAC, CQL and IQL, written from the papers in PyTorch |
-| `trading_agents_reference.py` | `UnitTests/Finance/ReferenceData/trading_agents_reference.json` | updates of FinancialDQNAgent (Mnih et al. 2015), FinancialA2CAgent (Stable-Baselines3's A2C) and MarketMakingAgent (DDPG), restated in PyTorch |
-| `risk_models_reference.py` | `UnitTests/Finance/ReferenceData/risk_models_reference.json` | NeuralVaR's network and value-at-risk loss after the code of Barrera et al. (2026); the arithmetic of NeuralCVaR and NeuralStressTest, restated in PyTorch |
 
 ```
 python -I tools/reference-data/pidnet_vmamba_reference.py          # verify; add --write to regenerate

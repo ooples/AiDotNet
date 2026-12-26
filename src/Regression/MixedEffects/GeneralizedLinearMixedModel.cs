@@ -307,6 +307,7 @@ public partial class GeneralizedLinearMixedModel<T> : RegressionBase<T>
     /// <returns>Linear predictor values.</returns>
     public Vector<T> PredictLinearPredictor(Matrix<T> input)
     {
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(input, _fixedEffects is not null, TrainingFeatureCount, missingFeaturesAllowed: true);
         if (_fixedEffects == null)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");

@@ -404,7 +404,13 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
         // Training goes on from the weights a fit or a file left, because AiModelResult.FineTune and Adapt call Train again
         // and again. The optimizer's moments start over at every call, as in scikit-learn's MLPRegressor with
         // warm_start=True, so a model, its copy and its loaded file learn the same from the same rows.
-        if (trainedBefore) _optimizer.Reset();
+        if (trainedBefore)
+        {
+            _optimizer.Reset();
+            // Files written before list settings were saved do not name the layer sizes; the weights they hold do.
+            if (_weights.Count > 0) _options.LayerSizes = [_weights[0].Columns, .. _weights.Select(weight => weight.Rows)];
+        }
+
         if (_options.LayerSizes[0] != numFeatures)
         {
             // Auto-adjust first layer to match input dimensions

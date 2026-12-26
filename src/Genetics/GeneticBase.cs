@@ -1664,7 +1664,8 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
         // Strips and applies any declared-state trailer, so the body below reads the payload
         // exactly as it did before this existed.
         ModelPersistenceGuard.EnforceBeforeDeserialize();
-        data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+        // As in AppendOwned: without declared state here, a block at the end belongs to a model inside the payload.
+        if (DeclaredState.Count > 0) data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
         using (MemoryStream ms = new MemoryStream(data))
         using (BinaryReader reader = new BinaryReader(ms))
         {

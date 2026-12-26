@@ -8,7 +8,7 @@ namespace AiDotNet.Helpers;
 /// </summary>
 internal static class RegressionTrainingRows
 {
-    public static void Validate<T>(Matrix<T> x, Vector<T> y, bool missingFeaturesAllowed = false)
+    public static void Validate<T>(Matrix<T> x, Vector<T> y, bool missingFeaturesAllowed = false, bool noFeaturesAllowed = false)
     {
         if (x is null) throw new ArgumentNullException(nameof(x));
         if (y is null) throw new ArgumentNullException(nameof(y));
@@ -17,7 +17,7 @@ internal static class RegressionTrainingRows
             throw new ArgumentException($"There are {y.Length} targets for {x.Rows} rows; give one per row.", nameof(y));
         }
 
-        if (x.Rows == 0 || x.Columns == 0)
+        if (x.Rows == 0 || (x.Columns == 0 && !noFeaturesAllowed))
         {
             throw new ArgumentException($"Training needs at least one row and one feature; got {x.Rows} rows and {x.Columns} features.", nameof(x));
         }
@@ -35,6 +35,7 @@ internal static class RegressionTrainingRows
     /// <param name="fitted">Whether the model has been trained or loaded.</param>
     /// <param name="featureCount">The number of columns in training; 0 when the model does not know it.</param>
     /// <param name="missingFeaturesAllowed">Whether the model has a place for missing features.</param>
+    /// <param name="noFeaturesAllowed">Whether rows without features leave the model something to fit.</param>
     public static void ValidateQuery<T>(Matrix<T> input, bool fitted, int featureCount, bool missingFeaturesAllowed = false)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
