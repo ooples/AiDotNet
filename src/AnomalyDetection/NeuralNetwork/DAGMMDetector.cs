@@ -380,11 +380,10 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         Tensor<T> Scale(Tensor<T> values, double factor) => engine.TensorMultiplyScalar(values, ops.FromDouble(factor));
         Tensor<T> Column(Tensor<T> values, int k)
             => engine.Reshape(engine.TensorSlice(values, new[] { 0, k }, new[] { rows, 1 }), new[] { rows });
-        double Sum(Tensor<T> values) => values.Contiguous().ToArray().Sum(value => ops.ToDouble(value));
+        double Sum(Tensor<T> values) => ops.ToDouble(engine.TensorSum(values));
 
         var (phi, mu, sigma) = EstimateMixture(zc, gamma);
         var identity = engine.TensorEye<T>(width);
-        var weights = phi.ToArray();
         var diffs = new Tensor<T>[components];
         var solved = new Tensor<T>[components];
         var inverses = new Tensor<T>[components];
@@ -406,11 +405,12 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
             solved[k] = engine.TensorMatMul(diffs[k], inverses[k]);
             double logDeterminant = 2 * Sum(engine.TensorLog(LinalgDispatch<T>.Diagonal(factor)));
             var distance = engine.ReduceSum(engine.TensorMultiply(solved[k], diffs[k]), axis1, false);
-            logs[k] = engine.Reshape(engine.TensorAddScalar(Scale(distance, -0.5), ops.FromDouble(
-                Math.Log(Math.Max(ops.ToDouble(weights[k]), 1e-300)) - 0.5 * logDeterminant)), new[] { rows, 1 });
+            logs[k] = engine.Reshape(engine.TensorAddScalar(Scale(distance, -0.5), ops.FromDouble(-0.5 * logDeterminant)), new[] { rows, 1 });
         }
 
-        var responsibilities = engine.TensorSoftmax(engine.Concat(logs, 1), 1);
+        var logWeights = engine.TensorLog(engine.TensorMax(phi, ops.FromDouble(1e-30)));
+        var responsibilities = engine.TensorSoftmax(
+            engine.TensorAdd(engine.Concat(logs, 1), AnomalyTensorOps.BroadcastRow(logWeights, rows)), 1);
         var byZc = Tensor<T>.CreateZeros(new[] { rows, width });
         var byGamma = new Tensor<T>[components];
         double scale = EnergyWeight / rows;
@@ -418,7 +418,8 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         {
             var r = Column(responsibilities, k);
             double total = Sum(r);
-            double size = Math.Max(ops.ToDouble(weights[k]) * rows, 1e-10);
+            var share = Column(gamma, k);
+            double size = Math.Max(Sum(share), 1e-10);
             var weighted = AnomalyTensorOps.MultiplyColumn(solved[k], r);
             var byMu = Scale(engine.ReduceSum(weighted, axis0, false), -scale);
             var bySigma = engine.TensorSubtract(Scale(inverses[k], 0.5 * scale * total),
@@ -437,7 +438,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
             var throughMixture = engine.TensorAdd(AnomalyTensorOps.BroadcastRow(byMu, rows), Scale(diffBySigma, 2));
             byZc = engine.TensorAdd(byZc, engine.TensorAdd(Scale(weighted, scale),
-                AnomalyTensorOps.MultiplyColumn(throughMixture, Scale(Column(gamma, k), 1 / size))));
+                AnomalyTensorOps.MultiplyColumn(throughMixture, Scale(share, 1 / size))));
         }
 
         return (byZc, engine.Concat(byGamma, 1));

@@ -334,16 +334,11 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
                 return;
             }
 
-            var low = minimums.ToArray();
-            var high = maximums.ToArray();
-            double cut = 0;
-            for (int j = 0; j < nFeatures; j++)
-            {
-                double from = _numOps.ToDouble(low[j]), share = _random.NextDouble();
-                cut += _numOps.ToDouble(_normal[j]) * (from * (1 - share) + _numOps.ToDouble(high[j]) * share);
-            }
-
-            _intercept = _numOps.FromDouble(cut);
+            var shares = AnomalyTensorOps.FromDoubles<T>(
+                Enumerable.Range(0, nFeatures).Select(_ => _random.NextDouble()).ToArray(), nFeatures);
+            var point = engine.TensorAdd(engine.TensorMultiply(minimums, engine.ScalarMinusTensor(_numOps.One, shares)),
+                engine.TensorMultiply(maximums, shares));
+            _intercept = engine.TensorSum(engine.TensorMultiply(_normal.AsTensor(), point));
 
             // Split data: projections below the intercept go left (order preserved)
             var goesLeft = engine.TensorLessThan(projections, _intercept);

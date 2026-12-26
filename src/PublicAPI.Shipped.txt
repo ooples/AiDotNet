@@ -2969,7 +2969,7 @@ AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average = 0 -> AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Maximum = 1 -> AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod
-AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 1, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.FeatureBaggingDetector(int nEstimators = 10, double maxFeatures = 0.5, AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod combination = AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.CombinationMethod.Average, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.MaxFeatures.get -> double
 AiDotNet.AnomalyDetection.Ensemble.FeatureBaggingDetector<T>.NEstimators.get -> int
 AiDotNet.AnomalyDetection.Ensemble.LSCPDetector<T>
@@ -3027,11 +3027,11 @@ AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.EncodingDim.get -
 AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.Epochs.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.LearningRate.get -> double
 AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>
-AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 2, int hiddenDim = 10, int numMixtures = 2, int epochs = 10000, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.DAGMMDetector(int latentDim = 4, int hiddenDim = 64, int numMixtures = 4, int epochs = 100, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.LatentDim.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.DAGMMDetector<T>.NumMixtures.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>
-AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 250, double learningRate = 0.0001, double contamination = 0.1, int randomSeed = 42) -> void
+AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int hiddenDim = 64, int outputDim = 32, int epochs = 100, double learningRate = 0.001, double contamination = 0.1, int randomSeed = 42) -> void
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.HiddenDim.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.OutputDim.get -> int
 AiDotNet.AnomalyDetection.NeuralNetwork.DevNetDetector<T>
