@@ -5,6 +5,8 @@
 //   steps   <settings.tsv> <out.tsv> <parallel> [Class,Class]   trains batch by batch by hand, with no run length given
 //   save-others <folder> [Class,Class]                          the same for trading agents, risk networks and two models
 //   load-others <folder> [Class,Class]                          without settings: their types are listed in Others.cs
+//   save-regressors <folder> [Class,Class]                      the same for the regression models of Regressors.cs, which
+//   load-regressors <folder> [Class,Class]                      also compares the options, a copy and training on
 // save and load go through the library's normal licence check.
 using System.Collections;
 using System.Diagnostics;
@@ -20,6 +22,7 @@ using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.TimeSeries;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+if (args[0] is "save-regressors" or "load-regressors") return Regressors.Run(args[0] == "save-regressors", args[1], args.Length > 2 ? args[2].Split(',') : null);
 if (args[0] is "save-others" or "load-others") return Others.Run(args[0] == "save-others", args[1], args.Length > 2 ? args[2].Split(',') : null);
 return args[0] is "recipes" or "steps" or "save" or "load" ? await Compare() : Single();
 
