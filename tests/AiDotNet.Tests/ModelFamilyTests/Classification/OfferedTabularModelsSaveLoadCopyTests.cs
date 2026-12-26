@@ -1,0 +1,238 @@
+using AiDotNet.Classification;
+using AiDotNet.Classification.Boosting;
+using AiDotNet.Classification.Calibration;
+using AiDotNet.Classification.DiscriminantAnalysis;
+using AiDotNet.Classification.Ensemble;
+using AiDotNet.Classification.ImbalancedEnsemble;
+using AiDotNet.Classification.Linear;
+using AiDotNet.Classification.Meta;
+using AiDotNet.Classification.NaiveBayes;
+using AiDotNet.Classification.Neighbors;
+using AiDotNet.Classification.Online;
+using AiDotNet.Classification.Ordinal;
+using AiDotNet.Classification.SemiSupervised;
+using AiDotNet.Classification.SVM;
+using AiDotNet.Classification.TimeSeries;
+using AiDotNet.Classification.Trees;
+using AiDotNet.Enums;
+using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Tabular;
+using AiDotNet.OnlineLearning;
+using AiDotNet.SurvivalAnalysis;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Classification;
+
+/// <summary>
+/// Every model for tables, trained at its defaults, gives exactly the same labels and probabilities after it is saved and
+/// loaded into a new instance, and as a copy.
+/// </summary>
+public class OfferedTabularModelsSaveLoadCopyTests
+{
+    private const int Rows = 90, Features = 12, Classes = 3;
+
+    private static readonly Dictionary<string, Func<IFullModel<double, Matrix<double>, Vector<double>>>> Models = new()
+    {
+        ["AdaBoostClassifier"] = () => new AdaBoostClassifier<double>(),
+        ["BaggingClassifier"] = () => new BaggingClassifier<double>(),
+        ["BalancedBaggingClassifier"] = () => new BalancedBaggingClassifier<double>(),
+        ["BalancedRandomForestClassifier"] = () => new BalancedRandomForestClassifier<double>(),
+        ["CalibratedClassifier"] = () => new CalibratedClassifier<double>(),
+        ["CategoricalNaiveBayes"] = () => new CategoricalNaiveBayes<double>(),
+        ["ClassifierChain"] = () => new ClassifierChain<double>(),
+        ["ComplementNaiveBayes"] = () => new ComplementNaiveBayes<double>(),
+        ["DARTClassifier"] = () => new DARTClassifier<double>(),
+        ["DecisionTreeClassifier"] = () => new DecisionTreeClassifier<double>(),
+        ["EasyEnsembleClassifier"] = () => new EasyEnsembleClassifier<double>(),
+        ["ExplainableBoostingClassifier"] = () => new ExplainableBoostingClassifier<double>(),
+        ["ExtraTreesClassifier"] = () => new ExtraTreesClassifier<double>(),
+        ["GaussianNaiveBayes"] = () => new GaussianNaiveBayes<double>(),
+        ["GradientBoostingClassifier"] = () => new GradientBoostingClassifier<double>(),
+        ["HistGradientBoostingClassifier"] = () => new HistGradientBoostingClassifier<double>(),
+        ["HoeffdingTreeClassifier"] = () => new HoeffdingTreeClassifier<double>(),
+        ["KNeighborsClassifier"] = () => new KNeighborsClassifier<double>(),
+        ["LabelPropagation"] = () => new LabelPropagation<double>(),
+        ["LabelSpreading"] = () => new LabelSpreading<double>(),
+        ["LinearDiscriminantAnalysis"] = () => new LinearDiscriminantAnalysis<double>(),
+        ["LinearSupportVectorClassifier"] = () => new LinearSupportVectorClassifier<double>(),
+        ["LogisticRegression"] = () => new LogisticRegression<double>(),
+        ["MiniRocketClassifier"] = () => new MiniRocketClassifier<double>(),
+        ["MultinomialNaiveBayes"] = () => new MultinomialNaiveBayes<double>(),
+        ["MultiOutputClassifier"] = () => new MultiOutputClassifier<double>(),
+        ["NGBoostClassifier"] = () => new NGBoostClassifier<double>(),
+        // The kernel machines only have probabilities when they are asked for.
+        ["NuSupportVectorClassifier"] = () => new NuSupportVectorClassifier<double>(new SVMOptions<double> { Probability = true }),
+        ["OneVsOneClassifier"] = () => new OneVsOneClassifier<double>(),
+        ["OneVsRestClassifier"] = () => new OneVsRestClassifier<double>(),
+        ["OnlineNaiveBayesClassifier"] = () => new OnlineNaiveBayesClassifier<double>(),
+        ["OnlinePassiveAggressiveClassifier"] = () => new OnlinePassiveAggressiveClassifier<double>(),
+        ["OnlinePassiveAggressiveRegressor"] = () => new OnlinePassiveAggressiveRegressor<double>(),
+        ["OnlineSGDClassifier"] = () => new OnlineSGDClassifier<double>(),
+        ["OrdinalLogisticRegression"] = () => new OrdinalLogisticRegression<double>(),
+        ["OrdinalRegression"] = () => new OrdinalRegression<double>(),
+        ["OrdinalRidgeRegression"] = () => new OrdinalRidgeRegression<double>(),
+        ["PassiveAggressiveClassifier"] = () => new PassiveAggressiveClassifier<double>(),
+        ["PerceptronClassifier"] = () => new PerceptronClassifier<double>(),
+        ["QuadraticDiscriminantAnalysis"] = () => new QuadraticDiscriminantAnalysis<double>(),
+        ["RandomForestClassifier"] = () => new RandomForestClassifier<double>(),
+        ["RidgeClassifier"] = () => new RidgeClassifier<double>(),
+        ["RocketClassifier"] = () => new RocketClassifier<double>(),
+        ["SelfTrainingClassifier"] = () => new SelfTrainingClassifier<double>(),
+        ["SGDClassifier"] = () => new SGDClassifier<double>(),
+        ["StackingClassifier"] = () => new StackingClassifier<double>(),
+        ["SupportVectorClassifier"] = () => new SupportVectorClassifier<double>(new SVMOptions<double> { Probability = true }),
+        ["TimeSeriesForestClassifier"] = () => new TimeSeriesForestClassifier<double>(),
+        ["VotingClassifier"] = () => new VotingClassifier<double>(),
+    };
+
+    // These two online learners tell two classes apart.
+    private static readonly HashSet<string> TwoClasses = new() { "OnlinePassiveAggressiveClassifier", "OnlineSGDClassifier" };
+
+    public static TheoryData<string> Names
+    {
+        get
+        {
+            var names = new TheoryData<string>();
+            foreach (string name in Models.Keys) names.Add(name);
+            return names;
+        }
+    }
+
+    [Theory(Timeout = 600_000)]
+    [MemberData(nameof(Names))]
+    public async Task SavedLoadedAndCopied_GivesTheSameAnswers(string name)
+    {
+        await Task.Yield();
+        int classes = TwoClasses.Contains(name) ? 2 : Classes;
+        // A Hoeffding tree splits only after many rows.
+        var (x, y) = Table(0, classes, name == "HoeffdingTreeClassifier" ? 3000 : Rows);
+        var (other, _) = Table(1, classes);
+        using var model = Models[name]();
+        model.Train(x, y);
+        double[] labels = model.Predict(other).ToArray();
+        double[]? chances = Chances(model, other);
+        Assert.True(labels.Distinct().Count() > 1, "One answer for every row would hide what a file loses.");
+
+        using var loaded = Models[name]();
+        loaded.Deserialize(model.Serialize());
+        using var copy = model.DeepCopy();
+        using var clone = model.Clone();
+        using var copyOfLoaded = loaded.DeepCopy();
+        foreach (var same in new[] { loaded, copy, clone, copyOfLoaded })
+        {
+            Assert.Equal(labels, same.Predict(other).ToArray());
+            Assert.Equal(chances, Chances(same, other));
+        }
+    }
+
+    [Theory(Timeout = 600_000)]
+    [InlineData("CoxProportionalHazards")]
+    [InlineData("WeibullAFT")]
+    [InlineData("LogNormalAFT")]
+    [InlineData("RandomSurvivalForest")]
+    public async Task SurvivalModel_SavedLoadedAndCopied_GivesTheSameAnswers(string name)
+    {
+        await Task.Yield();
+        SurvivalModelBase<double> Create() => name switch
+        {
+            "CoxProportionalHazards" => new CoxProportionalHazards<double>(),
+            "WeibullAFT" => new WeibullAFT<double>(),
+            "LogNormalAFT" => new LogNormalAFT<double>(),
+            "RandomSurvivalForest" => new RandomSurvivalForest<double>(),
+            _ => throw new ArgumentException($"No survival model '{name}'.", nameof(name)),
+        };
+
+        var random = new Random(4);
+        var x = new Matrix<double>(Rows, 3);
+        var times = new Vector<double>(Rows);
+        var events = new Vector<int>(Rows);
+        for (int i = 0; i < Rows; i++)
+        {
+            for (int f = 0; f < 3; f++) x[i, f] = random.NextDouble();
+            times[i] = Math.Exp(1 + x[i, 0] - 0.5 * x[i, 1]) * (0.2 + random.NextDouble());
+            events[i] = i % 4 == 0 ? 0 : 1;
+        }
+
+        var asked = new Vector<double>(new[] { 0.5, 1.5, 3.0, 5.0 });
+        double[][] Answers(SurvivalModelBase<double> model) => new[]
+        {
+            model.PredictSurvivalProbability(x, asked).ToArray(),
+            model.PredictHazardRatio(x).ToArray(),
+            model.GetBaselineSurvival(asked).ToArray(),
+            model.Predict(x).ToArray(),
+        };
+
+        var model = Create();
+        model.FitSurvival(x, times, events);
+        double[][] expected = Answers(model);
+        Assert.True(expected[1].Distinct().Count() > 1, "One answer for every row would hide what a file loses.");
+
+        var loaded = Create();
+        loaded.Deserialize(model.Serialize());
+        foreach (var same in new[] { loaded, (SurvivalModelBase<double>)model.DeepCopy(), (SurvivalModelBase<double>)loaded.DeepCopy() })
+        {
+            Assert.Equal(expected, Answers(same));
+        }
+    }
+
+    [Theory(Timeout = 600_000)]
+    [InlineData("GANDALFNetwork")]
+    [InlineData("TabMNetwork")]
+    public async Task Network_SavedLoadedAndCopied_GivesTheSameAnswers(string name)
+    {
+        await Task.Yield();
+        NeuralNetworkBase<double> Create()
+        {
+            var architecture = new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification, inputSize: Features, outputSize: Classes);
+            return name == "TabMNetwork" ? new TabMNetwork<double>(architecture) : new GANDALFNetwork<double>(architecture);
+        }
+
+        var (x, y) = Table(0, Classes);
+        var input = new Tensor<double>(new[] { Rows, Features });
+        var target = new Tensor<double>(new[] { Rows, Classes });
+        for (int i = 0; i < Rows; i++)
+        {
+            for (int f = 0; f < Features; f++) input[i, f] = x[i, f];
+            target[i, (int)y[i]] = 1;
+        }
+
+        using var model = Create();
+        for (int step = 0; step < 3; step++) model.Train(input, target);
+        double[] expected = model.Predict(input).ToArray();
+        Assert.True(expected.Distinct().Count() > Classes, "One answer for every row would hide what a file loses.");
+
+        using var loaded = Create();
+        loaded.Deserialize(model.Serialize());
+        using var copy = model.DeepCopy();
+        using var copyOfLoaded = loaded.DeepCopy();
+        foreach (var same in new[] { loaded, copy, copyOfLoaded }) Assert.Equal(expected, same.Predict(input).ToArray());
+    }
+
+    private static double[]? Chances(IFullModel<double, Matrix<double>, Vector<double>> model, Matrix<double> x)
+        => ClassifierProbabilities.Of<double>(model)?.PredictProbabilities(x).ToArray()
+            ?? (model as OrdinalClassifierBase<double>)?.PredictProbabilities(x).ToArray()
+            ?? (model as OnlineSGDClassifier<double>)?.PredictProbabilities(x).ToArray();
+
+    // Counts from 0 to 4, which every naive Bayes accepts too; the class decides which features are often high.
+    private static (Matrix<double> X, Vector<double> Y) Table(int seed, int classes, int rows = Rows)
+    {
+        var random = new Random(20 + seed);
+        var x = new Matrix<double>(rows, Features);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            int label = i % classes;
+            y[i] = label;
+            // Every value occurs in every column, so that new rows hold no unknown category.
+            for (int f = 0; f < Features; f++)
+                x[i, f] = i < 5 ? (i + f) % 5 : Math.Min(4, random.Next(4) + (f % classes == label ? random.Next(3) : 0));
+        }
+
+        return (x, y);
+    }
+}
