@@ -238,7 +238,8 @@ public partial class LLaVAOneVision<T> : VisionLanguageModelBase<T>, IInstructio
             Complexity = _options.NumVisionLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "LLaVA-OneVision";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.MLPProjection, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         m.AdditionalInfo["VideoEnabled"] = _options.EnableVideo.ToString();
         return m;

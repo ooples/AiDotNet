@@ -112,7 +112,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             UniversalDifferentialEquationsOptions? options = null)
             : base(architecture ?? throw new ArgumentNullException(nameof(architecture)),
-                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new UniversalDifferentialEquationsOptions()).MaxGradNorm)
         {
             _options = options ?? new UniversalDifferentialEquationsOptions();
             Options = _options;

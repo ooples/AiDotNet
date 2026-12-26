@@ -6,8 +6,10 @@ using System.Runtime.CompilerServices;
 using AiDotNet.AnomalyDetection.TimeSeries;
 using AiDotNet.Audio.Enhancement;
 using AiDotNet.Enums;
+using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Evaluation;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Forecasting.Transformers;
 using AiDotNet.Finance.Interfaces;
 using AiDotNet.Finance.Portfolio;
@@ -15,11 +17,15 @@ using AiDotNet.Finance.Risk;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Optimizers;
 using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.TimeSeries;
+using AiDotNet.TimeSeries.AnomalyDetection;
 using Moq;
 using Xunit;
 
@@ -1067,8 +1073,8 @@ public class SumOfSquaresDoubleCallSiteTests
 
         InvokeDeclared(typeof(TModel), model, methodName, takesDoubles ? (object)series : new Vector<Half>(ToHalf(series)));
 
-        AssertClose(Mean(series), (double)GetPrivate<Half>(model, "_normMean"), HalfTolerance);
-        AssertClose(Math.Sqrt(PopulationVariance(series)), (double)GetPrivate<Half>(model, "_normStd"), HalfTolerance);
+        AssertClose(Mean(series), GetPrivate<double>(model, "_normMean"), HalfTolerance);
+        AssertClose(Math.Sqrt(PopulationVariance(series)), GetPrivate<double>(model, "_normStd"), HalfTolerance);
     }
 
     [Fact]
@@ -1081,7 +1087,7 @@ public class SumOfSquaresDoubleCallSiteTests
 
     [Fact]
     public void TemporalFusionTransformer_NormStats_Half_HaveAFiniteStd()
-        => AssertNormalizationStatistics<AiDotNet.TimeSeries.TemporalFusionTransformer<Half>>("ComputeNormStats");
+        => AssertNormalizationStatistics<AiDotNet.TimeSeries.TemporalFusionTransformer<Half>>("ComputeNormStats", takesDoubles: true);
 
     // Two assets with a spread near 140: the scatter sums exceed Half.MaxValue, but the covariances fit.
     private static (Tensor<Half> Returns, double[] First, double[] Second) TwoWideAssets()
@@ -1409,3 +1415,345 @@ public class SumOfSquaresDoubleCallSiteTests
     }
 #endif
 }
+
+#if NET5_0_OR_GREATER
+/// <summary>
+/// Forecasters scale their series in double and round it to T afterwards. Half ends at 65,504 and has a step of 32 above
+/// 32,768, so a series that Half can hold still loses its changes, or overflows, when it is rounded after its trend was
+/// taken out but before its level was. Both models of a comparison get the same values: those Half can represent.
+/// </summary>
+public sealed class ForecasterHalfPrecisionTests
+{
+    private const int Lookback = 8;
+    private const int Horizon = 2;
+    private const int Length = 100;
+
+    public static TheoryData<string> Models => new()
+    {
+        "DeepANT", "Autoformer", "Informer", "TemporalFusionTransformer", "NBEATS", "DLinear", "NLinear", "TiDE", "TCN",
+    };
+
+    public static TheoryData<string> ModelsAndDeepAR
+    {
+        get
+        {
+            var models = Models;
+            models.Add("DeepAR");
+            return models;
+        }
+    }
+
+    private static TimeSeriesModelBase<T> Create<T>(string model, int learningEpochs = 1)
+    {
+        TimeSeriesRegressionOptions<T> options = model switch
+        {
+            "DeepANT" => new DeepANTOptions<T> { WindowSize = 2 * Lookback, Filters = 4, HiddenUnits = 4, DropoutRate = 0, Epochs = learningEpochs },
+            "Autoformer" => new AutoformerOptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, LabelLength = 4, EmbeddingDim = 8, FeedForwardDim = 8, NumEncoderLayers = 1,
+                NumAttentionHeads = 2, MovingAverageKernel = 3, DropoutRate = 0, Epochs = 1,
+            },
+            "Informer" => new InformerOptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, LabelLength = 4, EmbeddingDim = 8, FeedForwardDim = 8, NumEncoderLayers = 1,
+                NumAttentionHeads = 2, Attention = InformerAttention.Full, DropoutRate = 0, Epochs = 1,
+            },
+            "TemporalFusionTransformer" => new TemporalFusionTransformerOptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumAttentionHeads = 2, NumLayers = 1, DropoutRate = 0, Epochs = 1,
+            },
+            "DeepAR" => new DeepAROptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, NumLayers = 1, DropoutRate = 0, NumSamples = 20, Epochs = learningEpochs, LearningRate = 0.01,
+            },
+            "NBEATS" => new NBEATSModelOptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, NumStacks = 2, HiddenLayerSize = 8, Epochs = 1, BatchSize = 32,
+            },
+            "DLinear" => new DLinearOptions<T> { LookbackWindow = Lookback, MovingAverageKernel = 3, Epochs = 1 },
+            "NLinear" => new NLinearOptions<T> { LookbackWindow = Lookback, Epochs = 1 },
+            "TiDE" => new TiDEOptions<T>
+            {
+                LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 8, DecoderOutputDim = 4, TemporalDecoderHiddenSize = 4,
+                DropoutRate = 0, Epochs = 1,
+            },
+            "NHiTS" => new NHiTSOptions<T> { LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenLayerSize = 8, Epochs = 1 },
+            "TCN" => new TimeSeriesRegressionOptions<T>(),
+            _ => throw new ArgumentOutOfRangeException(nameof(model), model, "Unknown model."),
+        };
+        options.Seed = 3;
+        options.Trend = AutoRegressiveTrend.ConstantAndLinear;
+        return options switch
+        {
+            DeepANTOptions<T> o => new DeepANT<T>(o),
+            AutoformerOptions<T> o => new AutoformerModel<T>(o),
+            InformerOptions<T> o => new InformerModel<T>(o),
+            TemporalFusionTransformerOptions<T> o => new TemporalFusionTransformer<T>(o),
+            DeepAROptions<T> o => new DeepARModel<T>(o),
+            NBEATSModelOptions<T> o => new NBEATSModel<T>(o),
+            NHiTSOptions<T> o => new NHiTSModel<T>(o),
+            DLinearOptions<T> o => new DLinearModel<T>(o),
+            NLinearOptions<T> o => new NLinearModel<T>(o),
+            TiDEOptions<T> o => new TiDEModel<T>(o),
+            _ => View<T>(),
+        };
+    }
+
+    private static TimeSeriesModelBase<T> View<T>()
+    {
+        var network = new TCN<T>(
+            new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: Horizon),
+            new TCNOptions<T> { LookbackWindow = Lookback, ForecastHorizon = Horizon, NumChannels = 4, KernelSize = 2, NumLayers = 2, DropoutRate = 0, Seed = 3 },
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = 0.001, MaxIterations = 1, BatchSize = 16, UseAdaptiveLearningRate = false,
+            }));
+        return Assert.IsAssignableFrom<TimeSeriesModelBase<T>>(network.AsTimeSeriesModel());
+    }
+
+    private static Matrix<T> Times<T>(int count, Func<int, T> convert)
+    {
+        var times = new Matrix<T>(count, 1);
+        for (int i = 0; i < count; i++) times[i, 0] = convert(i);
+        return times;
+    }
+
+    /// <summary>Gives both models the same parameters, rounded to Half, so that only the arithmetic differs.</summary>
+    private static void ShareWeights(TimeSeriesModelBase<Half> half, TimeSeriesModelBase<double> exact)
+    {
+        Half[] weights = Array.ConvertAll(exact.GetParameters().ToArray(), value => (Half)value);
+        half.SetParameters(new Vector<Half>(weights));
+        exact.SetParameters(new Vector<double>(Array.ConvertAll(weights, value => (double)value)));
+    }
+
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void ARisingSeries_KeepsItsSmallChangesInHalf(string name)
+    {
+        // Half has a step of 2 to 8 where the series starts, and of 32 at the level it ends on, which is the level the
+        // detrended series has everywhere.
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(1000 + 600.0 * t + 12 * Math.Sin(t))).ToArray();
+        var exact = Create<double>(name);
+        exact.Train(Times<double>(Length, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+        ShareWeights(half, exact);
+
+        double[] expected = exact.Predict(Times<double>(Length, i => i)).ToArray();
+        Half[] actual = half.Predict(Times(Length, i => (Half)i)).ToArray();
+
+        int[] early = Enumerable.Range(1, Length - 1).Where(t => expected[t] < 16000).ToArray();
+        Assert.True(early.Length > 15, "The fixture has too few early values.");
+        double worst = early.Max(t => Math.Abs(expected[t] - (double)actual[t]));
+        Assert.True(worst <= 6, $"Half is {worst} away from double where its step is at most 8.");
+    }
+
+    [Theory]
+    [MemberData(nameof(ModelsAndDeepAR))]
+    public void ASeriesThatLeavesHalfWithoutItsTrend_StillTrains(string name)
+    {
+        // About 71,700 is left of the first value once the slope of about 693 is taken out.
+        Half[] series = Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray();
+        // DeepAR's network has to learn the level itself, as a multiple of the window's scale, and DeepANT's its place
+        // between the smallest and the largest value. After one epoch both miss the range in double as well.
+        const int epochs = 150;
+        var half = Create<Half>(name, epochs);
+        half.Train(Times(90, i => (Half)i), new Vector<Half>(series));
+        Assert.All(half.GetParameters().ToArray(), value => Assert.True(Half.IsFinite(value)));
+        // The series ends at 62,800.
+        Assert.All(half.Forecast(new Vector<Half>(series), 2).ToArray(), value => Assert.InRange((double)value, 55000, 65504));
+
+        var exact = Create<double>(name, epochs);
+        exact.Train(Times<double>(90, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        Assert.All(exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray(),
+            value => Assert.InRange(value, 55000, 65504));
+        ShareWeights(half, exact);
+
+        double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
+        Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
+        // Autoformer normalizes what is left of its embedding (0.86) once the moving average is taken out (0.04), and so
+        // enlarges its rounding. Measured in double alone: changing every embedding value by one rounding of Half (2^-11
+        // of it, either sign) moves the forecast by 15.8 in the median and 57.9 at most of 1,000 draws. With 16 for
+        // rounding the result, that is 74. TheStatistics_AreThoseOfDouble checks what this limit is too wide for.
+        AssertClose(name, expected, actual, name == "Autoformer" ? 74 : 20);
+    }
+
+    /// <summary>
+    /// Trained apart from the same seed, for the one epoch in which rounding has not yet steered the two trainings to
+    /// different weights: after many epochs even float ends hundreds away from double on this series.
+    /// </summary>
+    [Fact]
+    public void DeepAR_LearnsInHalfWhatItLearnsInDouble()
+    {
+        Half[] series = Enumerable.Range(0, 90).Select(t => (Half)(t == 0 ? 10000 : 500 + 700 * t)).ToArray();
+        var exactSeries = new Vector<double>(Array.ConvertAll(series, value => (double)value));
+        var half = Create<Half>("DeepAR");
+        half.Train(Times(90, i => (Half)i), new Vector<Half>(series));
+        var exact = Create<double>("DeepAR");
+        exact.Train(Times<double>(90, i => i), exactSeries);
+
+        AssertClose("DeepAR", exact.Forecast(exactSeries, 2).ToArray(), half.Forecast(new Vector<Half>(series), 2).ToArray());
+    }
+
+    [Theory]
+    [MemberData(nameof(ModelsAndDeepAR))]
+    public void ALevelNearTheEndOfHalf_IsForecastAsInDouble(string name)
+    {
+        // Steps of 32, the smallest Half has at this level.
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(60000 + 32 * (t % 7 - 3))).ToArray();
+        var exact = Create<double>(name);
+        exact.Train(Times<double>(Length, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+        ShareWeights(half, exact);
+
+        double[] expected = exact.Forecast(new Vector<double>(Array.ConvertAll(series, value => (double)value)), 2).ToArray();
+        Half[] actual = half.Forecast(new Vector<Half>(series), 2).ToArray();
+
+        AssertClose(name, expected, actual);
+    }
+
+    /// <summary>A forecast beyond what Half can hold is Half's largest value, not infinity.</summary>
+    [Theory]
+    [MemberData(nameof(Models))]
+    public void AForecastBeyondHalf_IsItsLargestValue(string name)
+    {
+        // 60,400 at the end, 600 more each step: the forecast leaves Half (65,504) after about nine steps.
+        const int steps = 20;
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(1000 + 600 * t)).ToArray();
+        var exact = Create<double>(name);
+        var exactSeries = new Vector<double>(Array.ConvertAll(series, value => (double)value));
+        exact.Train(Times<double>(Length, i => i), exactSeries);
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+        ShareWeights(half, exact);
+
+        double[] expected = exact.Forecast(exactSeries, steps).ToArray();
+        Assert.True(expected[steps - 1] > 66000, $"The fixture's last forecast is {expected[steps - 1]}, inside Half.");
+        AssertHeld(expected, half.Forecast(new Vector<Half>(series), steps).ToArray());
+        AssertHeld(
+            exact.Predict(Times<double>(Length + steps, i => i)).ToArray().Skip(Length).ToArray(),
+            half.Predict(Times(Length + steps, i => (Half)i)).ToArray().Skip(Length).ToArray());
+
+        void AssertHeld(double[] wanted, Half[] actual)
+        {
+            Assert.Equal(steps, wanted.Length);
+            Assert.Equal(steps, actual.Length);
+            for (int h = 0; h < steps; h++)
+            {
+                Assert.True(Half.IsFinite(actual[h]), $"Step {h} is {actual[h]}.");
+                if (wanted[h] > 66000) Assert.Equal(Half.MaxValue, actual[h]);
+            }
+        }
+    }
+
+    /// <summary>
+    /// What a Half model takes out of the series and puts back (level, scale and trend) is what the double model uses,
+    /// to double's own rounding. Chronos has nothing to compare: it stores no statistics.
+    /// </summary>
+    [Theory]
+    [InlineData("DeepANT", "_scaleMin", "_scaleRange")]
+    [InlineData("Autoformer", "_scaleMean", "_scaleStd")]
+    [InlineData("Informer", "_scaleMean", "_scaleStd")]
+    [InlineData("TemporalFusionTransformer", "_normMean", "_normStd")]
+    [InlineData("NBEATS", "_normMean", "_normStd")]
+    [InlineData("NHiTS", "_normMean", "_normStd")]
+    [InlineData("DLinear", "_xMean", "_xStd", "_yMean", "_yStd")]
+    [InlineData("NLinear", "_xMean", "_xStd", "_yMean", "_yStd")]
+    [InlineData("TiDE", "_windowMeans", "_windowStds", "_targetMean", "_targetStd")]
+    [InlineData("TCN", "_mean", "_deviation")]
+    [InlineData("DeepAR", "_ageMean", "_ageStd")]
+    public void TheStatistics_AreThoseOfDouble(string name, params string[] fields)
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        Half[] series = Enumerable.Range(0, Length).Select(t => (Half)(1000 + 600.0 * t + 12 * Math.Sin(t))).ToArray();
+        var exact = Create<double>(name);
+        exact.Train(Times<double>(Length, i => i), new Vector<double>(Array.ConvertAll(series, value => (double)value)));
+        var half = Create<Half>(name);
+        half.Train(Times(Length, i => (Half)i), new Vector<Half>(series));
+
+        foreach (string field in fields)
+        {
+            object expected = exact.GetType().GetField(field, hidden)!.GetValue(exact)!;
+            object actual = half.GetType().GetField(field, hidden)!.GetValue(half)!;
+            AssertSame(expected as double[] ?? new[] { (double)expected }, actual as double[] ?? new[] { (double)actual });
+        }
+
+        double[] Trend<T>(TimeSeriesModelBase<T> model)
+        {
+            var offset = typeof(TimeSeriesModelBase<T>).GetMethod("TrendOffsetAt", hidden)!;
+            return Enumerable.Range(0, Length + Horizon).Select(t => (double)offset.Invoke(model, new object[] { t })!).ToArray();
+        }
+
+        double[] trend = Trend(exact);
+        AssertSame(trend, Trend(half));
+        if (name != "DeepAR") return;
+
+        // DeepAR scales each window by its own level.
+        var window = new Tensor<double>(Enumerable.Range(0, Lookback).Select(t => (double)series[t] - trend[t]).ToArray(), new[] { 1, Lookback });
+        double[] Scales(object model)
+        {
+            object network = model.GetType().GetField("_network", hidden)!.GetValue(model)!;
+            return ((Tensor<double>)network.GetType().GetMethod("WindowScales", hidden)!.Invoke(network, new object[] { window })!).ToArray();
+        }
+
+        AssertSame(Scales(exact), Scales(half));
+    }
+
+    private static void AssertSame(double[] expected, double[] actual)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.InRange(actual[i], expected[i] - 1e-12 * Math.Abs(expected[i]), expected[i] + 1e-12 * Math.Abs(expected[i]));
+    }
+
+    [Fact]
+    public void CovariatesOfTheView_AreScaledInDouble()
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        var view = View<Half>();
+        // Half would round this mean to 60,032.
+        view.GetType().GetField("_covariateMeans", hidden)!.SetValue(view, new[] { 60017.0 });
+        view.GetType().GetField("_covariateDeviations", hidden)!.SetValue(view, new[] { 10.0 });
+        var covariates = new Matrix<Half>(2, 1);
+        covariates[0, 0] = (Half)60000;
+        covariates[1, 0] = (Half)60032;
+        var scaled = (Matrix<Half>)view.GetType().GetMethod("Standardized", hidden)!.Invoke(view, new object[] { covariates })!;
+        Assert.Equal((Half)(-1.7), scaled[0, 0]);
+        Assert.Equal((Half)1.5, scaled[1, 0]);
+    }
+
+    /// <summary>Files written while TiDE kept its statistics as tensors open with the same answers.</summary>
+    [Fact]
+    public void TiDE_ReadsStatisticsSavedAsTensors()
+    {
+        var series = new Vector<double>(Enumerable.Range(0, Length).Select(t => 50 + 5 * Math.Sin(t)).ToArray());
+        var model = Create<double>("TiDE");
+        model.Train(Times<double>(Length, i => i), series);
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        object state = typeof(TimeSeriesModelBase<double>).GetProperty("DeclaredState", hidden)!.GetValue(model)!;
+        var entries = ((System.Collections.IEnumerable)state.GetType().GetField("_entries", hidden)!.GetValue(state)!).Cast<object>()
+            .Where(entry => ((string)entry.GetType().GetField("Name")!.GetValue(entry)!)
+                is "TiDEModel._inputMeans" or "TiDEModel._inputStds" or "TiDEModel._windowMeans" or "TiDEModel._windowStds").ToArray();
+        Assert.Equal(4, entries.Length);
+        var readOnly = entries[0].GetType().GetField("ReadOnly")!;
+        foreach (object entry in entries) readOnly.SetValue(entry, !(bool)readOnly.GetValue(entry)!);
+        byte[] earlier = model.Serialize();
+
+        var restored = Create<double>("TiDE");
+        restored.Deserialize(earlier);
+        double[] forecast = model.Forecast(series, 3).ToArray();
+        Assert.Equal(3, forecast.Length);
+        Assert.Equal(forecast, restored.Forecast(series, 3).ToArray());
+    }
+
+    private static void AssertClose(string name, double[] expected, Half[] actual, double limit = 20)
+    {
+        // Half of Half's step of 32, and what the network's own arithmetic adds. DeepAR divides by the level instead of taking
+        // it out, so one rounding in its network (2^-11 of the value) is up to 32 here, and 200 is about six of them.
+        double tolerance = name == "DeepAR" ? 200 : limit;
+        Assert.Equal(Horizon, expected.Length);
+        Assert.Equal(Horizon, actual.Length);
+        for (int h = 0; h < Horizon; h++) Assert.InRange((double)actual[h], expected[h] - tolerance, expected[h] + tolerance);
+    }
+}
+#endif

@@ -92,6 +92,13 @@ internal static class OptionSensitivityFixtureSetup
         => ForecasterOptionFixture.ControlGroup(network, option) is { Length: > 0 } forecaster ? forecaster
             : UsesT5Tokenization(network, option) ? "t5-tokenization"
             : option == CustomLayerRole ? "custom-layer-role"
+            // Prepared, trained or observed in a way of their own, and so is their control.
+            : network is AiDotNet.NeuralNetworks.Pix2Pix<T> && option is "ResidualBlocks" or "ResidualPadding" or "ConstantRateEpochs"
+                or "DecayEpochs" or "ImageHeight" or "ImageWidth" ? "pix2pix-" + option
+            : network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T>
+                && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight" ? "multiscale-solve"
+            : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
+                && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
@@ -113,7 +120,6 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.TextToSpeech.TtsModelBase<T> && option is "TextCleaner" or "UsePronunciationDictionary" ? "tts-text-ids"
             : network is AiDotNet.TextToSpeech.Classic.FastSpeech<T> && option == "DurationScale" ? "fastspeech-duration-scale"
             : network is AiDotNet.PointCloud.Models.PointNetPlusPlus<T> && option == "DropoutRate" ? "pointnetpp-dropout"
-            : network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> && option == "ManualScaleWeights" ? "multiscale-solve"
             : network is AiDotNet.TextToSpeech.MultiModal.LlamaOmni<T> && option == "LearningRate" ? "llama-omni-text-stage"
             : network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> && option == "LearningRate" ? "concerto-pretraining"
             : network is AiDotNet.TextToSpeech.CodecBased.NaturalSpeech<T> && option == "AddBlank" ? "natural-phoneme-frontend"
@@ -295,6 +301,14 @@ internal static class OptionSensitivityFixtureSetup
         var task = ObserveTask(network, input, option, observe);
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
+
+        // The convolutions take any image size; these two set the size the model declares as its input.
+        if (network is AiDotNet.NeuralNetworks.Pix2Pix<T> pix2Pix && option is "ImageHeight" or "ImageWidth")
+        {
+            OptionSensitivityHarness.MarkCustomObservation();
+            task = OptionSensitivityHarness.Combine(task, OptionSensitivityHarness.Fingerprint(
+                new double[] { pix2Pix.Architecture.InputHeight, pix2Pix.Architecture.InputWidth }));
+        }
 
         // DiffSeg's merge options act on segments; the probe's per-pixel noise image has none to merge (see DiffSegOptionFixture).
         if (network is AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T> diffSeg)
@@ -1884,10 +1898,21 @@ internal static class OptionSensitivityFixtureSetup
     private static bool TryTrainOptionCore<T>(INeuralNetworkModel<T> network, Tensor<T> input, string option)
     {
         if (ForecasterOptionFixture.TryTrain(network, input, option)) return true;
-        if (network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> multiScale && option == "ManualScaleWeights")
+        if (network is AiDotNet.PhysicsInformed.PINNs.MultiScalePINN<T> multiScale
+            && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight")
         {
-            // The weights scale the equation's residuals, which only Solve trains on.
-            multiScale.Solve(epochs: 1, verbose: false);
+            // These belong to the equation's residual, which Solve trains on; Train fits given targets.
+            multiScale.Solve(epochs: 2, verbose: false);
+            return true;
+        }
+        if (network is AiDotNet.NeuralNetworks.Pix2Pix<T> pix2Pix && option is "ConstantRateEpochs" or "DecayEpochs")
+        {
+            var picture = NearbyTarget(input, 0.05);
+            for (int epoch = 0; epoch < 2; epoch++)
+            {
+                pix2Pix.Train(input, picture);
+                pix2Pix.EndTrainingEpoch(pix2Pix.GetLastLoss());
+            }
             return true;
         }
         if (network is AiDotNet.ComputerVision.Segmentation.PointCloud.Concerto<T> concerto && option == "LearningRate")
@@ -2264,6 +2289,9 @@ internal static class OptionSensitivityFixtureSetup
     internal static void Reconcile(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         TinyTextTable.Reconcile(options, option);
+        // One weight per scale of the equation; the fixture's has two.
+        if (options is AiDotNet.PhysicsInformed.Options.MultiScalePINNOptions multiScale && option == nameof(multiScale.ManualScaleWeights))
+            multiScale.ManualScaleWeights = new[] { 2.0, 5.0 };
         // Qwen2-VL's rotary sections add up to half the width of a head.
         if (options is AiDotNet.VisionLanguage.InstructionTuned.Qwen2VLOptions qwen && option is "DecoderDim" or "NumHeads"
             && qwen.NumHeads > 0)
@@ -2409,6 +2437,21 @@ internal static class OptionSensitivityFixtureSetup
     internal static void PrepareOptions(AiDotNet.Models.Options.ModelOptions options, string option)
     {
         ForecasterOptionFixture.PrepareOptions(options, option);
+        // The published architecture reads these; the fixture's compact one replaces it.
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions mixedQuery
+            && option is nameof(mixedQuery.NumQueries) or nameof(mixedQuery.NumLearnableQueries) or nameof(mixedQuery.ModelSize))
+            mixedQuery.ArchitectureOverride = null;
+        if (options is AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions translation)
+        {
+            // These two describe the ResNet generator, and the epoch counts act once an epoch has ended.
+            if (option is nameof(translation.ResidualBlocks) or nameof(translation.ResidualPadding))
+            {
+                translation.Generator = AiDotNet.Enums.ImageTranslationGeneratorType.ResNet;
+                translation.ResidualBlocks = 1;
+            }
+            if (option is nameof(translation.ConstantRateEpochs) or nameof(translation.DecayEpochs))
+                translation.ConstantRateEpochs = translation.DecayEpochs = 1;
+        }
         if (options is AiDotNet.Models.Options.TabularNetworkOptions table) PrepareTable(table, option);
         // ViLT's 2,500-step warmup would hide the training horizon from both measured updates.
         // Start both runs in the linear decay phase and keep the real 25,000-step control horizon.

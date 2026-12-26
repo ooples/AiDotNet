@@ -486,11 +486,13 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SetTrainingModes(false);
         }
 
+        // The paper's targets follow every update (Table 1: target update interval 1) unless the caller set an interval.
+        int targetInterval = TradingOptions.TargetUpdateFrequencyIsSet ? Math.Max(1, TradingOptions.TargetUpdateFrequency) : 1;
+        bool targetsFollow = (_updateCount + 1L) % targetInterval == 0;
         double tau = TradingOptions.Tau;
-        bool targetsFollow = (_updateCount + 1L) % Math.Max(1, _sacOptions.TargetUpdateFrequency) == 0;
         if (!targetsFollow)
         {
-            // The targets stay as they are until the next multiple of TargetUpdateFrequency.
+            // The targets stay as they are until the next multiple of the interval.
         }
         else if (v1)
         {
@@ -501,7 +503,8 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SoftUpdateTargetNetwork(_critic1, RequireTargetCritic1(), tau);
             SoftUpdateTargetNetwork(_critic2, RequireTargetCritic2(), tau);
         }
-        if (_updateCount < int.MaxValue) _updateCount++;
+        // Past the end of int the count goes back by whole intervals, so the targets keep their schedule.
+        _updateCount = _updateCount < int.MaxValue ? _updateCount + 1 : int.MaxValue - targetInterval + 1;
 
         T loss = NumOps.Add(NumOps.Divide(NumOps.Add(qLoss1, qLoss2), NumOps.FromDouble(2.0)), policyLoss);
         LossHistory.Add(loss);
