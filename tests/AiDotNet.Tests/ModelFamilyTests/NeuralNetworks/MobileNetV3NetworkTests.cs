@@ -1,8 +1,8 @@
-﻿using AiDotNet.Configuration;
-using AiDotNet.Enums;
+﻿using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -24,17 +24,16 @@ public class MobileNetV3NetworkTests : NeuralNetworkModelTestBase<float>
 
     protected override INeuralNetworkModel<float> CreateNetwork()
     {
-        var arch = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 32, inputWidth: 32, inputDepth: 3,
-            outputSize: 1000);
-        var config = new MobileNetV3Configuration(
-            MobileNetV3Variant.Large, 1000,
-            inputHeight: 32, inputWidth: 32);
+        var options = new MobileNetV3Options
+        {
+            Variant = MobileNetV3Variant.Large,
+            NumClasses = 1000,
+            InputHeight = 32,
+            InputWidth = 32
+        };
         // MSE loss matches test evaluation (CategoricalCrossEntropy derivative
         // assumes softmax-normalized probabilities, wrong for raw logits)
-        return new MobileNetV3Network<float>(arch, config,
+        return new MobileNetV3Network<float>(options,
             lossFunction: new MeanSquaredErrorLoss<float>());
     }
 }

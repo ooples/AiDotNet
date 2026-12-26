@@ -1,9 +1,9 @@
 using System;
 using System.Threading.Tasks;
-using AiDotNet.Configuration;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
@@ -42,17 +42,14 @@ public class MobileNetV2NetworkTests : NeuralNetworkModelTestBase<float>
     // the test's expected output dimension.
     protected override INeuralNetworkModel<float> CreateNetwork()
         => new MobileNetV2Network<float>(
-            new NeuralNetworkArchitecture<float>(
-                inputType: InputType.ThreeDimensional,
-                taskType: NeuralNetworkTaskType.MultiClassClassification,
-                inputHeight: Height, inputWidth: Width, inputDepth: Channels,
-                outputSize: 10),
-            new MobileNetV2Configuration(
-                MobileNetV2WidthMultiplier.Alpha035,
-                NumClasses,
-                inputHeight: Height,
-                inputWidth: Width,
-                inputChannels: Channels));
+            new MobileNetV2Options
+            {
+                WidthMultiplier = MobileNetV2WidthMultiplier.Alpha035,
+                NumClasses = NumClasses,
+                InputHeight = Height,
+                InputWidth = Width,
+                InputChannels = Channels
+            });
 
     // MobileNetV2 is a raw-logit classifier trained with CrossEntropyWithLogitsLoss
     // (PyTorch nn.CrossEntropyLoss semantics). The base scaffold's continuous
