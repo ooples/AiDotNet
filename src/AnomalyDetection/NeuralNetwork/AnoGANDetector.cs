@@ -187,6 +187,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
 
         int n = X.Rows;
         _inputDim = X.Columns;
@@ -604,6 +605,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X)
     {
         ValidateInput(X);
+        _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
 
         if (X.Columns != _inputDim)
         {
