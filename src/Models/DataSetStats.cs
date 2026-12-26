@@ -232,6 +232,10 @@ public class DataSetStats<T, TInput, TOutput>
     /// </remarks>
     public bool IsDataProvided { get; set; }
 
+    /// <summary>Whether <see cref="Predicted"/> holds the class labels a classifier chose, not measurements.</summary>
+    [JsonIgnore]
+    internal bool HoldsClassLabels { get; set; }
+
     /// <summary>
     /// Initializes a new instance of the DataSetStats class with default empty model data.
     /// </summary>
