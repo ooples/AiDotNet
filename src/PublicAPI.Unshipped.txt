@@ -36792,3 +36792,4 @@ override AiDotNet.Models.Options.TS2VecOptions<T>.Validate() -> void
 *REMOVED*override AiDotNet.Finance.Forecasting.Transformers.TimesNet<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! predictions, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! actuals) -> System.Collections.Generic.Dictionary<string!, T>!
 override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Regression.SymbolicRegression<T>.ValidateInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
