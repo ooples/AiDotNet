@@ -23848,12 +23848,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimesNet (Wu et al. 2023 ICLR): output is [B, T, M] with M =
             // TimesNetOptions.NumFeatures default 7. After
             // AdjustToPredictionHorizon trims the sequence dim from S to
-            // predictionHorizon=24, the final output is [1, 24, 7]. Pairs with
+            // predictionHorizon=96, the final output is [1, 96, 7]. Pairs with
             // GetForecastingPaperInputShape returning "1, 96, 7" so the
             // embedding's input feature count matches at construction (no
             // EnsureWeightShapeForInput re-init mid-test, which would break
             // determinism + Clone parity invariants).
-            "TimesNet" => "1, 24, 7",
+            "TimesNet" => "1, 96, 7",
 
             // NHiTSFinance: NHiTSOptions.ForecastHorizon = 24. Pairs with
             // GetForecastingPaperContextLength returning 48 for NHiTSFinance

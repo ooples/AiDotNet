@@ -82,7 +82,7 @@ public class PatchTSTOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the number of attention heads.
-    /// Default: 4.
+    /// Default: 16 (Nie et al. 2023, Appendix A.1.4, with a model dimension of 128).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -90,7 +90,7 @@ public class PatchTSTOptions<T> : ModelOptions
     /// the sequence simultaneously, capturing various types of temporal patterns.
     /// </para>
     /// </remarks>
-    public int NumHeads { get; set; } = 4;
+    public int NumHeads { get; set; } = 16;
 
     /// <summary>
     /// Gets or sets the model dimension (embedding size).
@@ -144,7 +144,7 @@ public class PatchTSTOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the dropout rate.
-    /// Default: 0.05.
+    /// Default: 0.2 (Nie et al. 2023, Appendix A.1.4: 0.2 in the encoders for all experiments).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -152,7 +152,7 @@ public class PatchTSTOptions<T> : ModelOptions
     /// helping prevent overfitting.
     /// </para>
     /// </remarks>
-    public double Dropout { get; set; } = 0.05;
+    public double Dropout { get; set; } = 0.2;
 
     /// <summary>
     /// Gets or sets the attention dropout rate.
@@ -188,16 +188,16 @@ public class PatchTSTOptions<T> : ModelOptions
     public bool UseInstanceNormalization { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets whether to use pre-norm (LayerNorm before attention/FFN) or post-norm.
-    /// Default: true (pre-norm, recommended).
+    /// Gets or sets whether to use pre-norm (batch normalization before attention and FFN) or post-norm.
+    /// Default: false, as in the official code (models/PatchTST.py, pre_norm=False).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Pre-norm applies layer normalization before the attention and feedforward layers,
+    /// Pre-norm applies the normalization before the attention and feedforward layers,
     /// which typically leads to more stable training.
     /// </para>
     /// </remarks>
-    public bool UsePreNorm { get; set; } = true;
+    public bool UsePreNorm { get; set; } = false;
 
     #endregion
 
@@ -221,15 +221,15 @@ public class PatchTSTOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the input sequence length.
-    /// Default: 96.
+    /// Default: 96 (run_longExp.py, --seq_len; the paper's PatchTST/42 and PatchTST/64 read 336 and 512 steps).
     /// </summary>
     public int SequenceLength { get; set; } = 96;
 
     /// <summary>
     /// Gets or sets the prediction horizon.
-    /// Default: 24.
+    /// Default: 96 (run_longExp.py, --pred_len).
     /// </summary>
-    public int PredictionHorizon { get; set; } = 24;
+    public int PredictionHorizon { get; set; } = 96;
 
     /// <summary>
     /// Gets or sets the number of input features.

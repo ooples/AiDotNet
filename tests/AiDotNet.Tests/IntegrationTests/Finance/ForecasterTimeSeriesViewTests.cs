@@ -548,6 +548,68 @@ public class ForecasterTimeSeriesViewTests
         Assert.Equal(model.Forecast(series, 5).ToArray(), loaded.Forecast(series, 5).ToArray());
     }
 
+    // The same settings on the network's own options act as they do when passed to the view.
+    [Fact]
+    public void SeriesSettingsOfTheNetworksOwnOptions_Apply()
+    {
+        var (times, series) = Data();
+        double[] Forecast(Action<TimeSeriesRegressionOptions<double>> set, bool onNetwork)
+        {
+            var own = Settings();
+            var passed = new TimeSeriesRegressionOptions<double>();
+            set(onNetwork ? own : passed);
+            var model = new TCN<double>(Architecture(), own, Optimizer(2)).AsTimeSeriesModel(onNetwork ? null : passed);
+            model.Train(times, series);
+            return model.Forecast(series, 5).ToArray();
+        }
+
+        double[] plain = Forecast(_ => { }, onNetwork: true);
+        foreach (var set in new Action<TimeSeriesRegressionOptions<double>>[]
+        {
+            o => o.Trend = AutoRegressiveTrend.None,
+            o => { o.Trend = AutoRegressiveTrend.ConstantAndLinear; o.SeasonalPeriod = 8; },
+            o => o.MaxPredictionAbsValue = 0.01,
+        })
+        {
+            double[] applied = Forecast(set, onNetwork: true);
+            Assert.Equal(Forecast(set, onNetwork: false), applied);
+            Assert.NotEqual(plain, applied);
+        }
+
+        foreach (var set in new Action<TimeSeriesRegressionOptions<double>>[]
+        {
+            o => o.LagOrder = 4,
+            o => o.IncludeTrend = false,
+            o => o.AutocorrelationCorrection = false,
+            o => o.ModelType = TimeSeriesModelType.SARIMA,
+            o => o.UseIntercept = false,
+        })
+            Assert.Throws<ArgumentException>(() => Forecast(set, onNetwork: true));
+    }
+
+    // Early stopping holds back the end of the series, which only happens when the setting arrives.
+    [Fact]
+    public void EarlyStoppingOfTheNetworksOwnOptions_StopsTheTraining()
+    {
+        var (times, series) = Data();
+        int Epochs(bool stops)
+        {
+            var own = Settings();
+            own.UseEarlyStopping = stops;
+            own.EarlyStoppingPatience = 1;
+            own.EarlyStoppingMinDelta = 1e6;
+            var view = Assert.IsAssignableFrom<TimeSeriesModelBase<double>>(
+                new TCN<double>(Architecture(), own, Optimizer(12)).AsTimeSeriesModel());
+            int epochs = 0;
+            view.TrainingEpochCallback = _ => { epochs++; return true; };
+            view.Train(times, series);
+            return epochs;
+        }
+
+        Assert.Equal(12, Epochs(stops: false));
+        Assert.InRange(Epochs(stops: true), 1, 11);
+    }
+
     [Fact]
     public void WhatTheViewCannotHonour_IsRefused()
     {

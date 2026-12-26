@@ -83,7 +83,11 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("A Multi-Horizon Quantile Recurrent Forecaster", "https://arxiv.org/abs/1711.11053", Year = 2017, Authors = "Ruofeng Wen, Kari Torkkola, Balakrishnan Narayanaswamy, Dhruv Madeka")]
-public partial class MQCNN<T> : ForecastingModelBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, WeightDecay = 1e-8, Provenance = RecipeProvenance.ReleasedCode,
+    Source = "The paper names no optimizer settings. MQCNNEstimator of GluonTS 0.14.4 trains with gluonts.mx.trainer.Trainer (trainer/_base.py), which "
+        + "runs MXNet's Adam at 1e-3 with weight decay 1e-8 added to the gradient and each gradient value "
+        + "clipped to 10, for 100 epochs of batches of 32.")]
+public partial class MQCNN<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Execution Mode
 
@@ -251,14 +255,15 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         MQCNNOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
         if (!File.Exists(onnxModelPath))
             throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
 
-        options ??= new MQCNNOptions<T>();
+        // A copy: changing the caller's options later must not change this model.
+        options = options is null ? new MQCNNOptions<T>() : new MQCNNOptions<T>(options);
         _options = options;
         Options = _options;
         ValidateOptions(options);
@@ -267,11 +272,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         OnnxModelPath = onnxModelPath;
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate
-            });
+        _optimizer = optimizer ?? CreateOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -307,9 +308,10 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         MQCNNOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 0.0)
     {
-        options ??= new MQCNNOptions<T>();
+        // A copy: changing the caller's options later must not change this model.
+        options = options is null ? new MQCNNOptions<T>() : new MQCNNOptions<T>(options);
         _options = options;
         Options = _options;
         ValidateOptions(options);
@@ -318,11 +320,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate
-            });
+        _optimizer = optimizer ?? CreateOptimizer();
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -339,6 +337,23 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         InitializeLayers();
     }
 
+    // GluonTS 0.14.4, mx/trainer/_base.py: Adam with weight decay 1e-8 added to the gradient, then each value clipped to 10.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer() =>
+        new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            Seed = _options.Seed,
+            UseAdaptiveBetas = false,
+            MaxIterations = _options.Epochs,
+            BatchSize = _options.BatchSize,
+            Regularization = new AiDotNet.Regularization.L2Regularization<T, Tensor<T>, Tensor<T>>(
+                new RegularizationOptions { Type = RegularizationType.L2, Strength = 1e-8 }),
+            EnableGradientClipping = true,
+            GradientClippingMethod = GradientClippingMethod.ByValue,
+            MaxGradientValue = 10.0,
+            RegularizationOrder = RegularizationOrder.RegularizeThenClip,
+        });
+
     #endregion
 
     #region Initialization
@@ -349,11 +364,9 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> This sets up the MQCNN architecture:
-    /// 1. Encoder input projection
-    /// 2. Encoder convolution layers (with dropout)
-    /// 3. Context compression layer
-    /// 4. Decoder layers (with dropout)
-    /// 5. Output layer for quantile predictions
+    /// 1. Dilated causal convolutions over the history (the encoder)
+    /// 2. Dense layers that turn the last encoder state into a code per forecast step (the decoder)
+    /// 3. The lowest quantile of each step, and the non-negative increments between the quantiles
     /// </para>
     /// </remarks>
     protected override void InitializeLayers()
@@ -362,7 +375,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
-            ExtractLayerReferences();
+            if (!IsReferenceNetwork) ExtractLayerReferences();
         }
         else if (_useNativeMode)
         {
@@ -370,8 +383,29 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _quantiles.Length, _encoderChannels, _decoderChannels,
                 _numEncoderLayers, _numDecoderLayers, _dropout, _kernelSize));
+            ResolveLayerShapes();
+        }
+    }
 
-            ExtractLayerReferences();
+    // The reference network starts with a convolution. Layer lists passed in the architecture, and the networks of files
+    // saved before this layout, are the chain input projection, encoder, context, decoder, output instead:
+    // ForwardCustomLayers runs those, so an older file answers as it did.
+    private bool IsReferenceNetwork => Layers.Count > 0 && Layers[0] is Conv1DLayer<T>;
+
+    // Layers after the decoder: the lowest quantile and, with more than one quantile, the increments.
+    private int HeadLayers => _quantiles.Length > 1 ? 2 : 1;
+
+    // Gives every dense layer its input width, so the parameters exist before the first forward pass.
+    private void ResolveLayerShapes()
+    {
+        int width = _encoderChannels + 1; // use_residual=True appends the last observed value.
+        int decoderEnd = Layers.Count - HeadLayers;
+        for (int i = 0; i < Layers.Count; i++)
+        {
+            if (Layers[i] is not DenseLayer<T> dense) continue;
+            bool head = i >= decoderEnd;
+            dense.ResolveFromShape(head ? new[] { 1, _forecastHorizon, _decoderChannels } : new[] { 1, width });
+            if (!head) width = _forecastHorizon * _decoderChannels;
         }
     }
 
@@ -388,6 +422,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     private void ExtractLayerReferences()
     {
         int idx = 0;
+        _aggregationLayer = null;
 
         // Encoder input projection
         if (idx < Layers.Count)
@@ -479,13 +514,27 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         {
             foreach (var q in options.Quantiles)
             {
-                if (q <= 0 || q >= 1)
+                if (!(q > 0 && q < 1))
                 {
                     errors.Add($"Quantile {q} must be between 0 and 1 (exclusive).");
                     break;
                 }
             }
         }
+        // The network adds non-negative increments from one quantile to the next, so the levels must rise.
+        if (options.Quantiles is { } levels && Enumerable.Range(1, Math.Max(0, levels.Length - 1)).Any(i => levels[i] <= levels[i - 1]))
+            errors.Add("Quantiles must be in increasing order without repeats.");
+
+        if (options.KernelSize < 1)
+            errors.Add("KernelSize must be at least 1.");
+        if (options.NumEncoderLayers > 16)
+            errors.Add("NumEncoderLayers must be at most 16, because each layer triples the dilation.");
+        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
+            errors.Add("LearningRate must be finite and positive.");
+        if (options.Epochs < 1)
+            errors.Add("Epochs must be at least 1.");
+        if (options.BatchSize < 1)
+            errors.Add("BatchSize must be at least 1.");
         if (options.EncoderChannels < 1)
             errors.Add("EncoderChannels must be at least 1.");
         if (options.DecoderChannels < 1)
@@ -494,8 +543,8 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
             errors.Add("NumEncoderLayers must be at least 1.");
         if (options.NumDecoderLayers < 1)
             errors.Add("NumDecoderLayers must be at least 1.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
-            errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
+            errors.Add("DropoutRate must be at least 0 and below 1.");
 
         if (errors.Count > 0)
             throw new ArgumentException($"Invalid options: {string.Join(", ", errors)}");
@@ -522,124 +571,97 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>The multi-quantile pinball loss of the forecast against the target (Wen et al. 2017).</remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
-        => new[]
-        {
-            new Training.TrainingObjective<T>(
-                new[] { input, target },
-                data => ComputeMultiQuantilePinballLossTape(ForwardForTraining(data[0]), data[1]))
+        => _useNativeMode
+            ? new[]
             {
-                Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
-            },
-        };
+                new Training.TrainingObjective<T>(
+                    new[] { input, target },
+                    data => TrainingLoss(data[0], data[1]))
+                {
+                    Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
+                    Optimizer = _optimizer,
+                },
+            }
+            : null;
+
+    /// <inheritdoc/>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    /// <inheritdoc/>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The network answers [batch, horizon * quantiles] while the target has one value per step, so the forecast is
+    /// scored with the training loss instead of value by value.
+    /// </remarks>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return QuantileTrainingLoss(InInferenceMode(() => ForecastNative(input)), target).GetFlat(0);
+    }
+
+    /// <inheritdoc/>
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => EvaluateOnTrainingForward(input, forecast => QuantileTrainingLoss(forecast, target));
+
+    /// <summary>The loss of one training step on a batch of windows.</summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target) => QuantileTrainingLoss(ForwardForTraining(input), target);
 
     /// <summary>
-    /// Tape-aware multi-quantile pinball loss. The model's flat output
-    /// layout [t1_q1, t1_q2, …, t2_q1, t2_q2, …] gets reshaped so each
-    /// quantile can be sliced out with a tape-tracked op; each slice
-    /// then feeds the standard pinball formula
-    /// <c>max(q*(target-pred), (q-1)*(target-pred))</c>. The per-
-    /// quantile losses are summed (equal-weight across the quantile
-    /// grid) and then mean-reduced over the horizon dimension.
+    /// The loss of GluonTS 0.14.4 (mx/block/quantile_output.py, IncrementalQuantileOutput and QuantileLoss):
+    /// 2 * max(q * (y - f), (q - 1) * (y - f)), weighted by crps_weights_pwl and averaged over the quantiles. The trainer
+    /// backpropagates the sum over the horizon and divides by the batch size.
     /// </summary>
-    private Tensor<T> ComputeMultiQuantilePinballLossTape(Tensor<T> predictions, Tensor<T> target)
+    /// <param name="predictions">The forecasts of every window, laid out [window, step, quantile].</param>
+    /// <param name="target">One value per window and step, or that value repeated for every quantile.</param>
+    private Tensor<T> QuantileTrainingLoss(Tensor<T> predictions, Tensor<T> target)
     {
-        int horizon = _forecastHorizon;
-        int numQ = _quantiles.Length;
-
-        // Reshape predictions to [horizon, numQ] so we can slice per
-        // quantile. The flat-vs-batched shapes are normalized to the
-        // simple rank-2 form the loss computation expects.
-        var predFlat = predictions;
-        if (predFlat.Rank != 2 || predFlat.Shape[0] != horizon || predFlat.Shape[1] != numQ)
-        {
-            int total = horizon * numQ;
-            if (predFlat.Length < total)
-                throw new InvalidOperationException(
-                    $"MQCNN output length {predFlat.Length} is smaller than horizon*quantiles " +
-                    $"({horizon}*{numQ}={total}); check _forecastHorizon / _quantiles.");
-            // The network's head is expected to emit exactly horizon*numQ
-            // elements (either rank-2 [horizon, numQ] or a rank-1 flat buffer
-            // of that length). A longer output means the head is returning a
-            // rank-3 [batch, seq, numQ] or similar and we have no
-            // deterministic rule for which window to train against — slicing
-            // the first elements would silently discard the forecast window
-            // and train against the past. Fail loudly so the head shape gets
-            // fixed upstream.
-            if (predFlat.Length > total)
-            {
-                throw new InvalidOperationException(
-                    $"MQCNN output length {predFlat.Length} exceeds horizon*quantiles "
-                    + $"({horizon}*{numQ}={total}); shape=[{string.Join(",", predFlat.Shape.ToArray())}]. "
-                    + "The output head must project to exactly horizon*numQuantiles elements — "
-                    + "a larger tensor is ambiguous (which window is the forecast?) and would "
-                    + "silently train against the wrong slice.");
-            }
-            predFlat = Engine.Reshape(predFlat, new[] { horizon, numQ });
-        }
-
-        // Align target to [horizon]. Accept three shapes:
-        //   (a) [horizon]                — one ground-truth value per step (canonical)
-        //   (b) [batch, horizon]         — single-batch wrapped scalar targets
-        //   (c) [horizon * numQ] / [batch, horizon*numQ] — quantile-replicated
-        //       targets (Wen et al. 2017's pinball loss compares each quantile
-        //       prediction to the same per-step ground truth; a caller that
-        //       pre-broadcasts the target to match the prediction shape is
-        //       semantically equivalent — reduce to [horizon] before pinball).
-        Tensor<T> targetVec;
-        int hxQ = horizon * numQ;
-        if (target.Rank == 1 && target.Length == horizon)
-        {
-            targetVec = target;
-        }
-        else if (target.Length == horizon)
-        {
-            targetVec = Engine.Reshape(target, new[] { horizon });
-        }
-        else if (target.Length == hxQ)
-        {
-            // Reshape to [horizon, numQ] and average across the quantile axis —
-            // every column is identical when the caller broadcasts a single
-            // ground-truth value across all quantiles, so the mean is the
-            // original scalar per timestep.
-            var reshaped = Engine.Reshape(target, new[] { horizon, numQ });
-            targetVec = Engine.ReduceMean(reshaped, axes: new[] { 1 }, keepDims: false);
-        }
-        else
-        {
+        int horizon = _forecastHorizon, levels = _quantiles.Length;
+        int perWindow = horizon * levels, windows = predictions.Length / perWindow;
+        if (windows < 1 || predictions.Length != windows * perWindow)
             throw new InvalidOperationException(
-                $"MQCNN target length {target.Length} (shape=[{string.Join(",", target.Shape.ToArray())}]) "
-                + $"does not match horizon {horizon} (or horizon*numQuantiles {hxQ}). The caller must "
-                + "pass exactly horizon elements (one ground-truth per step) — silently slicing would "
-                + "train against the wrong window.");
-        }
+                $"MQCNN produced [{string.Join(",", predictions.Shape.ToArray())}]; its last layer must give {horizon} steps x " +
+                $"{levels} quantiles = {perWindow} values per window.");
 
-        // Accumulate per-quantile pinball losses.
-        Tensor<T>? totalLoss = null;
-        for (int q = 0; q < numQ; q++)
+        int rows = windows * horizon;
+        Tensor<T> observed;
+        if (target.Length == rows)
+            observed = Engine.Reshape(target, new[] { rows, 1 });
+        else if (target.Length == rows * levels)
+            // A target already repeated for every quantile: the mean over its equal columns is the observed value.
+            observed = Engine.ReduceMean(Engine.Reshape(target, new[] { rows, levels }), new[] { 1 }, keepDims: true);
+        else
+            throw new ArgumentException(
+                $"MQCNN target [{string.Join(",", target.Shape.ToArray())}] has {target.Length} values; {windows} window(s) of " +
+                $"{horizon} steps need {rows}, one per step (or {rows * levels}, one per step and quantile).", nameof(target));
+
+        // Quantiles that are not built from increments get equal weights (QuantileOutput in the same file).
+        var weights = IsReferenceNetwork ? CrpsWeights(_quantiles) : Enumerable.Repeat(1.0 / levels, levels).ToArray();
+        var under = Coefficients(q => 2.0 * weights[q] * _quantiles[q] / levels);
+        var over = Coefficients(q => 2.0 * weights[q] * (_quantiles[q] - 1.0) / levels);
+        var error = Engine.TensorSubtract(
+            Engine.TensorBroadcastTo(observed, new[] { rows, levels }), Engine.Reshape(predictions, new[] { rows, levels }));
+        var pinball = Engine.TensorMax(Engine.TensorMultiply(error, under), Engine.TensorMultiply(error, over));
+        var total = Engine.ReduceSum(Engine.Reshape(pinball, new[] { 1, rows * levels }), new[] { 0, 1 }, keepDims: false);
+        return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(1.0 / windows));
+
+        Tensor<T> Coefficients(Func<int, double> value)
         {
-            // predQ shape: [horizon]. Slice the q-th column.
-            var predQ = Engine.TensorSliceAxis(predFlat, axis: 1, index: q);
-            if (predQ.Rank != 1)
-                predQ = Engine.Reshape(predQ, new[] { horizon });
-
-            var diff = Engine.TensorSubtract(targetVec, predQ);
-            T qVal = NumOps.FromDouble(_quantiles[q]);
-            T qMinusOne = NumOps.Subtract(qVal, NumOps.One);
-
-            var qDiff = Engine.TensorMultiplyScalar(diff, qVal);
-            var qm1Diff = Engine.TensorMultiplyScalar(diff, qMinusOne);
-            var pinballPerStep = Engine.TensorMax(qDiff, qm1Diff);
-
-            var quantileLoss = Engine.ReduceMean(pinballPerStep, new[] { 0 }, keepDims: false);
-            totalLoss = totalLoss is null ? quantileLoss : Engine.TensorAdd(totalLoss, quantileLoss);
+            var row = Enumerable.Range(0, levels).Select(value).ToArray();
+            return Engine.TensorBroadcastTo(
+                new Tensor<double>(new[] { 1, levels }, new Vector<double>(row)).Cast<T>(), new[] { rows, levels });
         }
+    }
 
-        if (totalLoss is null)
-            throw new InvalidOperationException("MQCNN pinball loss: no quantiles were configured.");
-
-        // Average across the quantile grid so the scalar magnitude is
-        // comparable to single-quantile baselines.
-        return Engine.TensorMultiplyScalar(totalLoss, NumOps.FromDouble(1.0 / numQ));
+    // quantile_output.py, crps_weights_pwl: the weights that make the weighted loss the CRPS of the piecewise linear quantiles.
+    private static double[] CrpsWeights(double[] levels)
+    {
+        int last = levels.Length - 1;
+        return last < 1
+            ? Enumerable.Repeat(1.0, levels.Length).ToArray()
+            : Enumerable.Range(0, levels.Length)
+                .Select(i => 0.5 * (levels[Math.Min(i + 1, last)] - levels[Math.Max(i - 1, 0)])).ToArray();
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -704,7 +726,32 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        return _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        var forecast = _useNativeMode ? ForecastNative(historicalData) : ForecastOnnx(historicalData);
+        return quantiles is null || quantiles.Length == 0 ? forecast : SelectQuantiles(forecast, quantiles);
+    }
+
+    /// <inheritdoc/>
+    internal override IReadOnlyList<double> ForecastQuantileLevels => _quantiles;
+
+    // The columns of the requested levels, still laid out [window, step * level].
+    private Tensor<T> SelectQuantiles(Tensor<T> forecast, double[] requested)
+    {
+        var columns = Array.ConvertAll(requested, level =>
+        {
+            int index = Array.FindIndex(_quantiles, trained => Math.Abs(trained - level) < 1e-9);
+            return index >= 0
+                ? index
+                : throw new ArgumentException(
+                    $"This MQCNN forecasts the quantiles {string.Join(", ", _quantiles)}, not {level}. Set MQCNNOptions.Quantiles before training.",
+                    nameof(requested));
+        });
+        if (columns.Length == _quantiles.Length && !columns.Where((column, i) => column != i).Any()) return forecast;
+        int rows = forecast.Length / _quantiles.Length;
+        var grid = Engine.Reshape(forecast.Contiguous(), new[] { rows, _quantiles.Length });
+        var picked = Engine.TensorIndexSelect(grid, new Tensor<int>(new[] { columns.Length }, new Vector<int>(columns)), 1).Contiguous();
+        var shape = forecast.Shape.ToArray();
+        shape[shape.Length - 1] = shape[shape.Length - 1] / _quantiles.Length * columns.Length;
+        return Engine.Reshape(picked, shape);
     }
 
     /// <inheritdoc/>
@@ -717,6 +764,8 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
+        if (steps < 1)
+            throw new ArgumentOutOfRangeException(nameof(steps), steps, "At least one step must be forecast.");
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
 
@@ -808,31 +857,86 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// <summary>
     /// Performs the forward pass through MQCNN.
     /// </summary>
-    /// <param name="input">Input tensor of shape [batch, lookback_window * features].</param>
-    /// <returns>Output tensor of shape [batch, forecast_horizon * num_quantiles].</returns>
+    /// <param name="input">A batch [batch, steps, features] or one window [steps, features]; feature 0 is the series itself.</param>
+    /// <returns>The forecasts [batch, horizon * quantiles], arranged [t1_q1, t1_q2, t1_q3, t2_q1, ...].</returns>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> The MQCNN forward pass:
-    ///
-    /// 1. <b>Encoder Input</b>: Project raw features to encoder dimension
-    ///
-    /// 2. <b>Encoder Layers</b>: Apply dilated convolutions for temporal patterns
-    ///
-    /// 3. <b>Context</b>: Compress encoder output to context representation
-    ///
-    /// 4. <b>Decoder Layers</b>: Process context for quantile prediction
-    ///
-    /// 5. <b>Output</b>: Generate [forecastHorizon * numQuantiles] predictions
-    ///
-    /// The output is arranged as: [t1_q1, t1_q2, t1_q3, t2_q1, t2_q2, t2_q3, ...]
-    /// where t=time step and q=quantile.
+    /// The network of MQCNNEstimator in GluonTS 0.14.4 without covariates known in the future and with num_forking = 1
+    /// (forecasts start at the end of the window): HierarchicalCausalConv1DEncoder (mx/block/encoder.py), ForkingMLPDecoder
+    /// (mx/block/decoder.py) and IncrementalDenseLayerProjection (mx/block/quantile_output.py).
+    /// </para>
+    /// <para>
+    /// <b>For Beginners:</b>
+    /// 1. <b>Encoder:</b> causal convolutions read the history; each layer looks three times as far back as the one before.
+    /// 2. <b>Decoder:</b> dense layers turn the final encoder state and the last observed value into a code per future step.
+    /// 3. <b>Quantiles:</b> each step gets its lowest quantile plus non-negative steps up to the next ones, so the
+    ///    quantiles never cross.
     /// </para>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input)
     {
         if (!_useNativeMode)
             return ForecastOnnx(input);
+        if (!IsReferenceNetwork)
+            return ForwardCustomLayers(input);
 
+        var window = ToWindow(input);
+        int batch = window.Shape[0], steps = window.Shape[1], levels = _quantiles.Length;
+        int decoderEnd = Layers.Count - HeadLayers, index = 0, dilation = 1;
+
+        var state = window;
+        for (; Layers[index] is Conv1DLayer<T> or DropoutLayer<T>; index++)
+        {
+            if (Layers[index] is Conv1DLayer<T>)
+            {
+                // The first kernel is 2 * KernelSize + 1 wide, so its reach is 2 * KernelSize.
+                state = CausalConv1D(Layers[index], state, (dilation == 1 ? 2 * _kernelSize : _kernelSize - 1) * dilation);
+                dilation *= 3;
+            }
+            else
+            {
+                state = Layers[index].Forward(state);
+            }
+        }
+
+        // The state at the last step, joined with the last observed value (encoder.py, use_residual).
+        var code = Engine.TensorConcatenate(
+            new[] { LastTimeStep(state), Engine.TensorNarrow(LastTimeStep(window), 1, 0, 1).Contiguous() }, axis: 1);
+        for (; index < decoderEnd; index++) code = Layers[index].Forward(code);
+        // decoder.py: ReLU between the decoder's layers, softplus after the last.
+        code = Engine.Reshape(Engine.Softplus(code), new[] { batch, _forecastHorizon, _decoderChannels });
+
+        var quantiles = Layers[decoderEnd].Forward(code);
+        if (levels > 1)
+        {
+            // Quantile j is the lowest one plus the first j increments: a product with an upper triangle of ones.
+            var increments = Engine.TensorConcatenate(new[] { quantiles, Layers[decoderEnd + 1].Forward(code) }, axis: 2);
+            var ones = Enumerable.Range(0, levels * levels).Select(i => i / levels <= i % levels ? 1.0 : 0.0).ToArray();
+            var accumulate = new Tensor<double>(new[] { levels, levels }, new Vector<double>(ones)).Cast<T>();
+            quantiles = Engine.TensorMatMul(Engine.Reshape(increments, new[] { batch * _forecastHorizon, levels }), accumulate);
+        }
+
+        return Engine.Reshape(quantiles, new[] { batch, _forecastHorizon * levels });
+    }
+
+    // Reads [batch, steps, features], [steps, features], [batch, steps] of a single series, or one flat window.
+    private Tensor<T> ToWindow(Tensor<T> input)
+    {
+        if (input.Rank == 3 && input.Shape[2] == _numFeatures) return input;
+        if (input.Rank == 2 && input.Shape[1] == _numFeatures) return Engine.Reshape(input, new[] { 1, input.Shape[0], _numFeatures });
+        if (input.Rank == 2 && _numFeatures == 1) return Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 });
+        if (input.Rank == 1 && input.Length % _numFeatures == 0)
+            return Engine.Reshape(input, new[] { 1, input.Length / _numFeatures, _numFeatures });
+        throw new ArgumentException(
+            $"MQCNN expects a window [steps, {_numFeatures}] or a batch [batch, steps, {_numFeatures}] but got " +
+            $"[{string.Join(", ", input.Shape.ToArray())}].", nameof(input));
+    }
+
+    // The chain input projection, encoder, context, decoder, output for layers passed in the architecture.
+    private Tensor<T> ForwardCustomLayers(Tensor<T> input)
+    {
+        // Loading a file replaces the layers.
+        if (!ReferenceEquals(_encoderInputProjection, Layers[0])) ExtractLayerReferences();
         var current = input;
 
         // Encoder input projection
@@ -929,7 +1033,7 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     private (Tensor<T> Error, int Count) QuantileErrors(Tensor<T> predictions, Tensor<T> actuals)
     {
         int levels = _quantiles.Length;
-        int steps = Math.Min(_forecastHorizon, actuals.Length);
+        int steps = actuals.Length;
         int count = levels == 0 || steps <= 0 ? 0 : Math.Min(steps * levels, predictions.Length);
         if (count == 0)
             return (new Tensor<T>(new[] { 0 }), 0);
@@ -986,43 +1090,6 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Calculates the gradient of quantile loss for backpropagation.
-    /// </summary>
-    /// <param name="predictions">Predicted values.</param>
-    /// <param name="actuals">Actual values.</param>
-    /// <returns>Gradient tensor for backpropagation.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The gradient of quantile loss is:
-    /// - If actual >= predicted: gradient = -q (we should have predicted higher)
-    /// - If actual &lt; predicted: gradient = 1-q (we should have predicted lower)
-    ///
-    /// This asymmetric gradient is what makes the model learn different quantiles.
-    /// </para>
-    /// </remarks>
-    private Tensor<T> CalculateQuantileLossGradient(Tensor<T> predictions, Tensor<T> actuals)
-    {
-        int totalElements = _forecastHorizon * _quantiles.Length;
-        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        var (error, count) = QuantileErrors(predictions, actuals);
-        if (count == 0)
-            return new Tensor<T>(predictions._shape);
-
-        // -q / N where actual - predicted >= 0 (under-prediction), (1 - q) / N otherwise (NaN included).
-        var notNegative = Engine.TensorAdd(
-            Engine.TensorGreaterThan(error, NumOps.Zero), Engine.TensorEquals(error, NumOps.Zero));
-        var total = NumOps.FromDouble(totalElements);
-        var grad = Engine.TensorWhere(
-            notNegative,
-            Engine.TensorDivideScalar(QuantileRow(QuantileCoefficient.NegativeLevel, count), total),
-            Engine.TensorDivideScalar(QuantileRow(QuantileCoefficient.OneMinusLevel, count), total));
-        var flat = count == predictions.Length
-            ? grad
-            : Engine.TensorConcatenate(new[] { grad, new Tensor<T>(new[] { predictions.Length - count }) }, 0);
-        return Engine.Reshape(flat, predictions._shape);
-    }
-
-    /// <summary>
     /// Extracts predictions for a specific quantile level.
     /// </summary>
     /// <param name="predictions">Full prediction tensor with all quantiles.</param>
@@ -1050,8 +1117,9 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         }
 
         // Extract predictions for this quantile
-        var result = new Tensor<T>(new[] { _forecastHorizon });
-        for (int t = 0; t < _forecastHorizon; t++)
+        int rows = predictions.Length / _quantiles.Length;
+        var result = new Tensor<T>(new[] { rows });
+        for (int t = 0; t < rows; t++)
         {
             int predIdx = t * _quantiles.Length + qIdx;
             if (predIdx < predictions.Length)
@@ -1083,11 +1151,9 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
         var lowerPred = ExtractQuantilePrediction(predictions, lowerQuantile);
         var upperPred = ExtractQuantilePrediction(predictions, upperQuantile);
 
-        int total = Math.Max(0, Math.Min(_forecastHorizon, actuals.Length));
+        int total = Math.Min(lowerPred.Length, actuals.Length);
         if (total == 0)
             return NumOps.Zero;
-        if (lowerPred.Length < total || upperPred.Length < total)
-            throw new IndexOutOfRangeException("Index was outside the bounds of the array.");
 
         // Share of steps whose actual lies in [lower, upper] (a NaN anywhere counts as not covered).
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
@@ -1180,27 +1246,24 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
     {
-        int totalElements = _lookbackWindow * _numFeatures;
-        var newInput = new Tensor<T>(input._shape);
-
-        // Shift old values left
-        int shift = stepsUsed * _numFeatures;
-        for (int i = 0; i < totalElements - shift; i++)
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var window = ToWindow(input);
+        int batch = window.Shape[0], steps = window.Shape[1];
+        int predicted = Math.Min(stepsUsed, predictions.Length / batch), used = Math.Min(predicted, steps);
+        // The newest `used` forecasts enter the window; the other features keep their last known values.
+        var added = Engine.TensorNarrow(
+            Engine.Reshape(predictions, new[] { batch, predictions.Length / batch, 1 }), 1, predicted - used, used);
+        if (_numFeatures > 1)
         {
-            newInput.Data.Span[i] = input.Data.Span[i + shift];
+            var lastKnown = Engine.TensorNarrow(Engine.TensorNarrow(window, 1, steps - 1, 1), 2, 1, _numFeatures - 1);
+            added = Engine.TensorConcatenate(
+                new[] { added, Engine.TensorBroadcastTo(lastKnown, new[] { batch, used, _numFeatures - 1 }) }, axis: 2);
         }
 
-        // Add predictions at the end
-        for (int i = 0; i < stepsUsed && i < predictions.Length; i++)
-        {
-            int targetIdx = totalElements - shift + i * _numFeatures;
-            if (targetIdx < totalElements)
-            {
-                newInput.Data.Span[targetIdx] = predictions[i];
-            }
-        }
-
-        return newInput;
+        var shifted = used == steps
+            ? added
+            : Engine.TensorConcatenate(new[] { Engine.TensorNarrow(window, 1, used, steps - used), added }, axis: 1);
+        return Engine.Reshape(shifted.Contiguous(), input.Shape.ToArray());
     }
 
     /// <summary>
@@ -1214,29 +1277,14 @@ public partial class MQCNN<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
-        int totalOutputSize = totalSteps * _quantiles.Length;
-        var result = new Tensor<T>(new[] { totalOutputSize });
-
-        int resultIdx = 0;
-        int stepsAdded = 0;
-
-        foreach (var pred in predictions)
-        {
-            int stepsToAdd = Math.Min(_forecastHorizon, totalSteps - stepsAdded);
-            int elementsToAdd = stepsToAdd * _quantiles.Length;
-
-            for (int i = 0; i < elementsToAdd && resultIdx < totalOutputSize; i++)
-            {
-                if (i < pred.Length)
-                    result.Data.Span[resultIdx++] = pred[i];
-            }
-
-            stepsAdded += stepsToAdd;
-            if (stepsAdded >= totalSteps)
-                break;
-        }
-
-        return result;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        int perWindow = _forecastHorizon * _quantiles.Length, batch = predictions[0].Length / perWindow;
+        var rows = predictions.Select(p => Engine.Reshape(p.Contiguous(), new[] { batch, perWindow })).ToArray();
+        var joined = rows.Length == 1 ? rows[0] : Engine.TensorConcatenate(rows, axis: 1);
+        int wanted = totalSteps * _quantiles.Length;
+        var forecast = Engine.TensorNarrow(joined, 1, 0, wanted).Contiguous();
+        // One window keeps the flat layout this method has always returned.
+        return batch == 1 ? Engine.Reshape(forecast, new[] { wanted }) : forecast;
     }
 
     #endregion

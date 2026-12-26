@@ -324,6 +324,8 @@ public partial class TCN<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultTCNLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _numChannels, _kernelSize, _numLayers, _dropout, _useResidualConnections));
+            // The parameters exist before the first forward pass.
+            ((DenseLayer<T>)Layers[Layers.Count - 1]).ResolveFromShape(new[] { 1, _numChannels });
         }
         if (Layers.Count >= 2)
         {
@@ -359,7 +361,10 @@ public partial class TCN<T> : ForecastingModelBase<T>
         var settings = optimizer.GetOptions();
         settings.MaxIterations = _options.Epochs;
         if (settings is AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> adam)
+        {
             adam.BatchSize = _options.BatchSize;
+            adam.UseAdaptiveBetas = false;
+        }
         return optimizer;
     }
 
@@ -389,7 +394,9 @@ public partial class TCN<T> : ForecastingModelBase<T>
             errors.Add("Epochs must be at least 1.");
         if (options.BatchSize < 1)
             errors.Add("BatchSize must be at least 1.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
+        if (options.NumLayers > 30)
+            errors.Add("NumLayers must be at most 30, because each block doubles the dilation.");
+        if (double.IsNaN(options.DropoutRate) || options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
         if (errors.Count > 0)
@@ -599,14 +606,53 @@ public partial class TCN<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> Forward(Tensor<T> input) => Forward(input, null);
 
+    // Networks of files saved before the blocks were weight-normalized, and layers given in the architecture, project the
+    // input first.
+    private bool IsReferenceNetwork => Layers.Count > 0 && Layers[0] is WeightNormConv1DLayer<T>;
+
+    // TCN/tcn.py, TemporalBlock.forward, for every block, then the linear layer of adding_problem/model.py on the last step.
+    private Tensor<T> ForwardReference(Tensor<T> current, Dictionary<string, Tensor<T>>? activations)
+    {
+        int next = 0, output = Layers.Count - 1;
+        for (int block = 0; next < output; block++)
+        {
+            var residual = current;
+            int leftPadding = (_kernelSize - 1) * (1 << block);
+            for (int step = 0; step < 2; step++)
+            {
+                current = Engine.ReLU(CausalConv1D(Layers[next++], current, leftPadding));
+                if (Layers[next] is DropoutLayer<T>) current = Layers[next++].Forward(current);
+            }
+
+            // Only the residual's 1x1 convolution is a plain Conv1DLayer.
+            if (Layers[next] is Conv1DLayer<T> downsample)
+            {
+                residual = CausalConv1D(downsample, residual, 0);
+                next++;
+            }
+
+            if (_useResidualConnections) current = Engine.ReLU(Engine.TensorAdd(current, residual));
+            activations?.Add($"TemporalBlock_{block}", current.Clone());
+        }
+
+        return Layers[output].Forward(LastTimeStep(current));
+    }
+
     private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
     {
         // [batch, steps, features]: the convolutions run along the steps axis.
         Tensor<T> current = AsSequence(input);
+        if (IsReferenceNetwork)
+        {
+            var values = ForwardReference(current, activations);
+            if (IsUnbatchedSeries(input)) values = Engine.Reshape(values, new[] { values.Length });
+            activations?.Add("Forecast", values.Clone());
+            return values;
+        }
 
         // Use the canonical layers directly. A saved model can have a different number of
         // blocks or dropout layers than the temporary architecture used to load it.
-        current = (_inputProjection ?? Layers[0]).Forward(current);
+        current = Layers[0].Forward(current);
         activations?.Add("InputProjection", current.Clone());
 
         // Bai et al. (2018), Fig. 1b. Each block has two causal convolutions,
@@ -635,7 +681,7 @@ public partial class TCN<T> : ForecastingModelBase<T>
             activations?.Add($"TemporalBlock_{blockIndex}", current.Clone());
         }
 
-        current = (_outputProjection ?? Layers[output]).Forward(current);
+        current = Layers[output].Forward(current);
 
         // The head maps every step to the horizon; the forecast is the last step's, whose causal receptive field
         // 1 + 2(k - 1)(2^n - 1) covers the window.
@@ -773,34 +819,37 @@ public partial class TCN<T> : ForecastingModelBase<T>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsUsed)
     {
         int batchSize = input.Shape[0];
-        int inputLen = input.Length / batchSize;
+        int seqLen = input.Shape.Length > 1 ? input.Shape[1] : input.Length / batchSize;
+        int features = input.Shape.Length > 2 ? input.Shape[2] : 1;
 
         var shifted = new Tensor<T>(input._shape);
+        var source = input.Data.Span;
+        var target = shifted.Data.Span;
+        var forecast = predictions.Data.Span;
+
+        // A forecast row is H values (univariate) or H x m values (one per series per step).
+        int rowLength = predictions.Length / batchSize;
+        int perStep = Math.Max(1, rowLength / Math.Max(1, _forecastHorizon));
+        int keep = Math.Max(0, seqLen - stepsUsed);
 
         for (int b = 0; b < batchSize; b++)
         {
             // Shift old values left
-            for (int t = 0; t < inputLen - stepsUsed; t++)
+            int rowStart = b * seqLen * features;
+            if (keep > 0)
+                source.Slice(rowStart + stepsUsed * features, keep * features).CopyTo(target.Slice(rowStart, keep * features));
+
+            // Append the forecast: each series takes its own value, or a univariate forecast fills every feature.
+            for (int t = 0; t < Math.Min(stepsUsed, seqLen); t++)
             {
-                int srcIdx = b * inputLen + t + stepsUsed;
-                int dstIdx = b * inputLen + t;
-
-                if (srcIdx < input.Length && dstIdx < shifted.Length)
-                {
-                    shifted.Data.Span[dstIdx] = input.Data.Span[srcIdx];
-                }
-            }
-
-            // Add predictions at the end
-            for (int t = 0; t < stepsUsed; t++)
-            {
-                int srcIdx = b * _forecastHorizon + t;
-                int dstIdx = b * inputLen + (inputLen - stepsUsed + t);
-
-                if (srcIdx < predictions.Length && dstIdx < shifted.Length)
-                {
-                    shifted.Data.Span[dstIdx] = predictions.Data.Span[srcIdx];
-                }
+                int dst = rowStart + (seqLen - stepsUsed + t) * features;
+                int src = b * rowLength + t * perStep;
+                if (dst < 0 || src >= predictions.Length)
+                    continue;
+                if (perStep == features)
+                    forecast.Slice(src, features).CopyTo(target.Slice(dst, features));
+                else
+                    target.Slice(dst, features).Fill(forecast[src]);
             }
         }
 

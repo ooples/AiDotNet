@@ -62,7 +62,8 @@ public class TimesNetOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the model dimension (embedding size).
-    /// Default: 64.
+    /// Default: 32: Wu et al. 2023, Table 7, for long-term forecasting: min(max(2^ceil(log2 C), 32), 512) for C series,
+    /// which is 32 for up to 32 of them.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -70,11 +71,11 @@ public class TimesNetOptions<T> : ModelOptions
     /// Larger dimensions can capture more complex patterns but require more memory.
     /// </para>
     /// </remarks>
-    public int ModelDimension { get; set; } = 64;
+    public int ModelDimension { get; set; } = 32;
 
     /// <summary>
     /// Gets or sets the feedforward network dimension.
-    /// Default: 128 (2x model dimension).
+    /// Default: 32, as in the authors' forecasting scripts (Time-Series-Library, --d_ff 32).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -82,20 +83,20 @@ public class TimesNetOptions<T> : ModelOptions
     /// Typically 2-4 times the model dimension.
     /// </para>
     /// </remarks>
-    public int FeedForwardDimension { get; set; } = 128;
+    public int FeedForwardDimension { get; set; } = 32;
 
     /// <summary>
-    /// Gets or sets the 2D convolution kernel size.
-    /// Default: 3.
+    /// Gets or sets the size of the largest 2D convolution kernel; odd.
+    /// Default: 11, the largest of the reference's 6 kernels (Time-Series-Library run.py, --num_kernels 6).
     /// </summary>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The kernel size determines how much of the 2D
-    /// representation is looked at simultaneously. A 3x3 kernel captures
-    /// local patterns in both time and period dimensions.
+    /// representation is looked at simultaneously. The kernels 1, 3, 5, ... up to this size run side by side and
+    /// their results are averaged, which captures patterns of several widths.
     /// </para>
     /// </remarks>
-    public int ConvKernelSize { get; set; } = 3;
+    public int ConvKernelSize { get; set; } = 11;
 
     #endregion
 
@@ -156,9 +157,9 @@ public class TimesNetOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets the prediction horizon.
-    /// Default: 24.
+    /// Default: 96 (run.py, --pred_len).
     /// </summary>
-    public int PredictionHorizon { get; set; } = 24;
+    public int PredictionHorizon { get; set; } = 96;
 
     /// <summary>
     /// Gets or sets the number of input features.

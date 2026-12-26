@@ -497,9 +497,9 @@ public class SumOfSquaresDoubleCallSiteTests
     [Fact]
     public void FinancialModelBase_Evaluate_Half_ReportsAFiniteMseWhereTheSumPassesHalfMaxValue()
     {
-        // TimesNet.Evaluate is the plain FinancialModelBase error path: MeanSquaredAndAbsoluteError, then RMSE.
+        // TFT.Evaluate is the plain FinancialModelBase error path: MeanSquaredAndAbsoluteError, then RMSE.
         var (predictions, actuals, mse, mae) = LargeErrors(Count);
-        var model = UninitializedHalfNetwork<TimesNet<Half>>();
+        var model = UninitializedHalfNetwork<AiDotNet.Finance.Forecasting.Transformers.TFT<Half>>();
 
         var metrics = model.Evaluate(predictions, actuals);
 
@@ -1255,7 +1255,7 @@ public class SumOfSquaresDoubleCallSiteTests
         var means = Assert.IsType<Half[]>(arguments[1]);
         var stds = Assert.IsType<Half[]>(arguments[2]);
         AssertClose(Mean(series), (double)Assert.Single(means), HalfTolerance);
-        AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(stds), HalfTolerance);
+        AssertClose(Math.Sqrt(PopulationVariance(series) * Count / (Count - 1.0)), (double)Assert.Single(stds), HalfTolerance);
     }
 
     // FEDformer takes its RevIN statistics per feature from a flat input.
