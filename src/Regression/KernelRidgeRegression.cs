@@ -94,6 +94,10 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     /// and intercept), so the count contradicted the vector and anything pairing the two by
     /// length saw parameters the model claimed not to have.
     /// </remarks>
+    // The gamma the last fit took from its table in place of the default of 1. It is kept in the options, which Predict
+    // reads, so the next fit puts the default back first. A gamma the caller set in between stays.
+    private double _scaledGamma;
+
     public override bool SupportsParameterInitialization => false;
 
     /// <summary>
@@ -183,6 +187,10 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
         _yMean = NumOps.Divide(engine.Sum(y), NumOps.FromDouble(n));
         var yCentered = engine.Subtract(y, engine.Fill(n, _yMean));
 
+        // Every fit takes gamma from its own table, not from the table before.
+        if (_scaledGamma > 0 && Options.Gamma == _scaledGamma) Options.Gamma = 1.0;
+        _scaledGamma = 0;
+
         // Auto-tune Gamma if using the default value and RBF/Laplacian kernel.
         // The default Gamma=1.0 is too large for features with range >> 1, causing
         // the kernel matrix to collapse to near-identity. Use 1/(n_features * Var(X))
@@ -200,7 +208,8 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
             if (NumOps.GreaterThan(totalVariance, NumOps.FromDouble(1e-10)))
             {
                 // Gamma is a double-valued option, so the scalar result is converted once here.
-                Options.Gamma = 1.0 / NumOps.ToDouble(totalVariance);
+                _scaledGamma = 1.0 / NumOps.ToDouble(totalVariance);
+                Options.Gamma = _scaledGamma;
             }
         }
 
@@ -316,6 +325,6 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override IFullModel<T, Matrix<T>, Vector<T>> CreateInstance()
     {
-        return new KernelRidgeRegression<T>((KernelRidgeRegressionOptions)Options, Regularization);
+        return new KernelRidgeRegression<T>((KernelRidgeRegressionOptions)Options, Regularization) { _scaledGamma = _scaledGamma };
     }
 }

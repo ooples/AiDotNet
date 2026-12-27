@@ -102,6 +102,11 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     private double _trendSlope;
     private double[] _seasonalEffects = Array.Empty<double>();
 
+    // The mean of the training series in a file of release 0.237.1 or older, zero otherwise. Those fitted
+    // y[t] - mean = Σ φ_i (y[t-i] - mean), which is the present equation with the intercept mean · (1 - Σ φ_i).
+    [AiDotNet.Attributes.FittedParameter(InputSized = true)]
+    private T _seriesMean;
+
     // The time index the training rows were labelled with (the first column of X), so Predict can tell which
     // time a row asks for.
     private bool _timeIndexKnown;
@@ -146,6 +151,30 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         _arCoefficients = Vector<T>.Empty();
         _trainedSeries = Vector<T>.Empty();
         _intercept = NumOps.Zero;
+        _seriesMean = NumOps.Zero;
+    }
+
+    /// <summary>Clears what a file of release 0.237.1 or older does not hold, so that nothing of an earlier fit stays.</summary>
+    private protected override void ClearStateBeforeRestore()
+    {
+        _intercept = NumOps.Zero;
+        _seriesMean = NumOps.Zero;
+        _trendSlope = 0.0;
+        _seasonalEffects = Array.Empty<double>();
+        _timeIndexKnown = false;
+    }
+
+    /// <summary>Turns the series mean of a file of release 0.237.1 or older into the intercept; nothing is ever missing.</summary>
+    private protected override string? MissingFittedState()
+    {
+        double mean = NumOps.ToDouble(_seriesMean);
+        if (mean != 0.0)
+        {
+            _intercept = NumOps.FromDouble(mean * (1.0 - ArimaEstimation.ToDoubles(_arCoefficients).Sum()));
+            _seriesMean = NumOps.Zero;
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -695,9 +724,9 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// <summary>
     /// Conditional least squares of y[t] on the deterministic terms and y[t-1..t-p] for t = p..n-1, as
     /// statsmodels AutoReg fits. A rank-deficient design (a constant series) takes the minimum-norm solution, as
-    /// statsmodels' pinv does. A non-stationary fit (a root of the AR polynomial on or inside the unit circle) is
-    /// shrunk to an absolute coefficient sum of 0.95 to keep the forecast recursion stable (#991), and the
-    /// deterministic terms are refitted for the shrunken coefficients. Too few rows
+    /// statsmodels' pinv does. The coefficients are kept as fitted when they are not stationary, as AutoReg
+    /// (statsmodels.tsa.ar_model.AutoReg.fit) and R's ar.ols keep them: a growing series such as real GDP has a
+    /// coefficient just above 1, and shrinking it to 0.95 sent the forecast back towards values long past. Too few rows
     /// for the regression fall back to fitting the terms first and the autoregression on what they leave.
     /// </summary>
     private (((double Level, double Slope, double[] Seasonal) Terms, double[] Phi) Fit, double Bic) JointFit(
@@ -725,23 +754,6 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         double[] phi = beta.Skip(termCount).ToArray();
         var terms = Terms(beta, level, trend, period);
 
-        double absSum = phi.Sum(value => Math.Abs(value));
-        bool nonFinite = double.IsNaN(absSum) || double.IsInfinity(absSum);
-        if (nonFinite || !IsStationary(phi))
-        {
-            double scale = nonFinite ? 0.0 : 0.95 / absSum;
-            for (int i = 0; i < p; i++) phi[i] *= scale;
-            var filtered = times.Select(t =>
-            {
-                double value = series[t];
-                for (int i = 1; i <= p; i++) value -= phi[i - 1] * series[t - i];
-                return value;
-            }).ToArray();
-            terms = termCount == 0
-                ? (0.0, 0.0, new double[period])
-                : Terms(ArimaEstimation.LeastSquares(columns.Take(termCount).ToArray(), filtered), level, trend, period);
-        }
-
         double sumSquares = 0.0;
         foreach (int t in times)
         {
@@ -753,24 +765,6 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         // A perfect fit has no residual variance to compare; the floor leaves the choice to the parameter count.
         double variance = Math.Max(sumSquares / rows, 1e-300);
         return ((terms, phi), rows * Math.Log(variance) + (termCount + p) * Math.Log(rows));
-    }
-
-    // Stationary when every reflection coefficient of the step-down (reverse Levinson-Durbin) recursion lies
-    // strictly inside (-1, 1), i.e. every root of 1 - Σ φ_i z^i lies outside the unit circle.
-    private static bool IsStationary(double[] phi)
-    {
-        var a = (double[])phi.Clone();
-        for (int k = a.Length; k >= 1; k--)
-        {
-            double kappa = a[k - 1];
-            if (!(Math.Abs(kappa) < 1.0)) return false;
-            double denominator = 1.0 - kappa * kappa;
-            var next = new double[k - 1];
-            for (int j = 0; j < k - 1; j++) next[j] = (a[j] + kappa * a[k - 2 - j]) / denominator;
-            a = next;
-        }
-
-        return true;
     }
 
     // Least squares by QR, or the minimum-norm solution by SVD when the design is rank deficient.

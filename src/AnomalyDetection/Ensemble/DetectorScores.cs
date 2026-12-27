@@ -81,6 +81,49 @@ internal static class DetectorScores
         return Engine.TensorWhere(Engine.TensorGreaterThan(beyond, numOps.Zero), raised, combined);
     }
 
+    /// <summary>
+    /// The scores [rows, detectors] of the training rows, standardized by the mean and population standard deviation of each
+    /// detector as in PyOD's <c>standardizer</c>, with what <see cref="Standardize{T}"/> needs for other rows.
+    /// </summary>
+    internal static Tensor<T> FitStandardization<T>(Tensor<T> training, out Vector<T> limits, out Vector<T> mean, out Vector<T> scale)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        limits = Limits(training);
+        var bounded = Bound(training, limits, out _);
+        var (std, average) = Engine.TensorStdMean(bounded, new[] { 0 }, 0, false);
+        mean = average.ToVector();
+        scale = Engine.TensorWhere(Engine.TensorEquals(std, numOps.Zero),
+            Tensor<T>.CreateOnes(new[] { training.Shape[1] }), std).ToVector();
+        return Divide(bounded, mean, scale);
+    }
+
+    /// <summary>
+    /// Scores [rows, detectors] on the scale of the training rows. <paramref name="beyond"/> marks the rows for
+    /// <see cref="Raise{T}"/>.
+    /// </summary>
+    internal static Tensor<T> Standardize<T>(Tensor<T> scores, Vector<T> limits, Vector<T> mean, Vector<T> scale, out Tensor<T> beyond)
+        => Divide(Bound(scores, limits, out beyond), mean, scale);
+
+    private static Tensor<T> Divide<T>(Tensor<T> scores, Vector<T> mean, Vector<T> scale)
+        => AnomalyTensorOps.DivideRow(AnomalyTensorOps.SubtractRow(scores, mean.AsTensor()), scale.AsTensor());
+
+    /// <summary>The mean over the detectors of scores [rows, detectors] (PyOD's <c>average</c>).</summary>
+    internal static Tensor<T> Mean<T>(Tensor<T> scores)
+        => Engine.TensorDivideScalar(Engine.ReduceSum(scores, new[] { 1 }, false),
+            MathHelper.GetNumericOperations<T>().FromDouble(scores.Shape[1]));
+
+    /// <summary>The scores of every detector for the same rows, as [rows, detectors].</summary>
+    internal static Tensor<T> Stack<T>(IEnumerable<Vector<T>> scores)
+        => Engine.TensorStack(scores.Select(s => s.AsTensor()).ToArray(), 1);
+
+    /// <summary>
+    /// The scores of the rows a detector was fitted on (PyOD's <c>decision_scores_</c>). A neighbour-based detector leaves each
+    /// row out of its own neighbourhood here, which scoring the rows again as new data does not.
+    /// </summary>
+    internal static Vector<T> OfTraining<T>(IAnomalyDetector<T> detector)
+        => ((AnomalyDetectorBase<T>)detector).TrainingScores
+            ?? throw new InvalidOperationException("The base detector has not been fitted.");
+
     private static Tensor<T> TooLarge<T>(Tensor<T> scores)
         => Engine.TensorGreaterThan(scores, MathHelper.GetNumericOperations<T>().FromDouble(LargestCombinable<T>()));
 
