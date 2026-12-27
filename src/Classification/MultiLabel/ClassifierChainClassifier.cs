@@ -227,6 +227,7 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
         // Train classifiers in chain order
         for (int chainPosition = 0; chainPosition < NumLabels; chainPosition++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int labelIndex = _chainOrder[chainPosition];
 
             // Create augmented features: original features + previous label values
@@ -276,7 +277,8 @@ public partial class ClassifierChainClassifier<T> : MultiLabelClassifierBase<T>
                 }
             }
 
-            return _specifiedOrder;
+            // A copy: the caller, and a copy of this model, hold the same array as _specifiedOrder
+            return (int[])_specifiedOrder.Clone();
         }
 
         var order = new int[NumLabels];

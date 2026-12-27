@@ -181,6 +181,8 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
 
         for (int labelIndex = 0; labelIndex < NumLabels; labelIndex++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+
             // Create a binary classifier for this label
             var classifier = _classifierFactory();
 
@@ -263,11 +265,7 @@ public class BinaryRelevance<T> : MultiLabelClassifierBase<T>
     /// </remarks>
     public override IFullModel<T, Matrix<T>, Matrix<T>> WithParameters(Vector<T> parameters)
     {
-        var newClassifier = new BinaryRelevance<T>(_classifierFactory, Options, Regularization);
-        newClassifier.NumLabels = NumLabels;
-        newClassifier.NumFeatures = NumFeatures;
-        newClassifier.SetParameters(parameters);
-        return newClassifier;
+        return base.WithParameters(parameters);
     }
 
     /// <summary>

@@ -104,9 +104,10 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     }
 
     /// <inheritdoc />
-    /// <remarks>The single multi-class classifier this transformation trains over the powerset of label combinations. Registration remains null-tolerant before training creates the classifier.</remarks>
+    /// <remarks>The single multi-class classifier this transformation trains over the powerset of label combinations. Before training there is none and the model has no parameters, so that an untrained model can be copied and saved.</remarks>
     protected override void RegisterComponents()
     {
+        if (_classifier is null) return;
         RegisterParameterComponent(_classifier);
     }
     #region Fields
