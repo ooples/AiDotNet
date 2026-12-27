@@ -95,6 +95,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     [Buffer]
     private Vector<T> _alpha;
 
+    /// <summary>The Cholesky factor of Ky, see <see cref="PosteriorFactor"/>; null until a prediction needs it.</summary>
+    [Scratch]
+    private Matrix<T>? _posteriorFactor;
+
     /// <summary>
     /// The type of matrix decomposition to use for solving linear systems.
     /// </summary>
@@ -199,8 +203,10 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
             new[] { 0 },
             keepDims: false).ToVector();
 
-        // Clamp Lambda to be non-negative (numerical errors can make it slightly negative)
-        var noise = _numOps.FromDouble(1e-4);
+        // Λ = diag(Kff − Qff) + σ²I with the model's own σ² (FITC, Quiñonero-Candela & Rasmussen 2005, eq. 24). A fixed
+        // 1e-4 stood here, so the noise a caller declared widened the variance but never reached the fit. The floor only
+        // keeps a noise-free model invertible. Lambda is clamped because rounding can make it slightly negative.
+        var noise = _numOps.FromDouble(Math.Max(_noiseVariance, 1e-6));
         var Lambda = engine.TensorMax(Tensor<T>.FromVector(Kff_diag.Subtract(Qff_diag)), _numOps.Zero);
         var D = engine.TensorReciprocal(engine.TensorAddScalar(Lambda, noise)).ToVector();
 
@@ -280,6 +286,43 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         _V = V;
         _D = D;
         _alpha = alpha;
+        _posteriorFactor = null;
+    }
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _posteriorFactor = null;
+    }
+
+    /// <summary>
+    /// The Cholesky factor of Ky = Kuu + Kuf Λ⁻¹ Kfu, built once from what the fit stored; saved files hold the same
+    /// parts, so a model saved without this factor gets it too.
+    /// </summary>
+    private Matrix<T> PosteriorFactor()
+    {
+        if (_posteriorFactor is { } known) return known;
+
+        var engine = Engine;
+        var Kuf = engine.TensorMatMul(Tensor<T>.FromMatrix(_Kuu), Tensor<T>.FromMatrix(_V)); // V = Kuu⁻¹ Kuf
+        var weights = engine.Reshape(Tensor<T>.FromVector(_D), new[] { 1, _D.Length });
+        var product = engine.TensorMatMul(engine.TensorMultiply(Kuf, weights), engine.TensorTranspose(Kuf));
+        var symmetric = engine.TensorMultiplyScalar(
+            engine.TensorAdd(product, engine.TensorTranspose(product)), _numOps.FromDouble(0.5));
+        var Ky = engine.TensorAdd(symmetric, Tensor<T>.FromMatrix(_Kuu)).ToMatrix();
+
+        // The jitter of the mean's solve, relative to the mean diagonal; more only when that is not enough.
+        T meanDiagonal = _numOps.Divide(engine.TensorTrace(Tensor<T>.FromMatrix(Ky)), _numOps.FromDouble(Ky.Rows));
+        GaussianProcessEngineOps.AddToDiagonalInPlace(Ky, _numOps.Multiply(meanDiagonal, _numOps.FromDouble(1e-6)));
+        if (!GaussianProcessEngineOps.TryCholeskyLower(Ky, out var factor))
+        {
+            GaussianProcessEngineOps.AddToDiagonalInPlace(Ky, _numOps.Multiply(meanDiagonal, _numOps.FromDouble(1e-2)));
+            factor = new CholeskyDecomposition<T>(Ky).L;
+        }
+
+        _posteriorFactor = factor;
+        return factor;
     }
 
     /// <summary>
@@ -362,9 +405,11 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var f_mean = Kus.DotProduct(_alpha);
 
         // Solve Kuu * v = Kus to get v = Kuu^{-1} * Kus
-        // Then variance = Kss - Kus^T * Kuu^{-1} * Kus = Kss - Kus^T * v
+        // Then variance = Kss - Kus^T * Kuu^{-1} * Kus + Kus^T * Ky^{-1} * Kus (eq. 24b). The last term is what the
+        // inducing values themselves remain uncertain about; without it the model was too sure of itself.
         var v = MatrixSolutionHelper.SolveLinearSystem(_Kuu, Kus, _decompositionType);
         var f_var = _numOps.Subtract(Kss, Kus.DotProduct(v));
+        f_var = _numOps.Add(f_var, Kus.DotProduct(GaussianProcessEngineOps.SolveCholesky(PosteriorFactor(), Kus)));
 
         // Add observation noise variance
         if (_noiseVariance > 0)
