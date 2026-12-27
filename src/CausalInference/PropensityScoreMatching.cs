@@ -749,7 +749,57 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
         }
 
+        SerializeCachedMatchingData(data);
+
         return data;
+    }
+
+    private void SerializeCachedMatchingData(Dictionary<string, object> data)
+    {
+        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
+        {
+            return;
+        }
+
+        int rows = _cachedFeatures.Rows;
+        int cols = _cachedFeatures.Columns;
+        data["CachedRows"] = rows;
+        data["CachedCols"] = cols;
+        data["CachedFeatures"] = Tensor<T>.FromMatrix(_cachedFeatures).ToArray();
+        data["CachedTreatment"] = _cachedTreatment.ToArray();
+        data["CachedOutcome"] = _cachedOutcome.ToArray();
+    }
+
+    private void LoadCachedMatchingData(Newtonsoft.Json.Linq.JObject modelDataObj)
+    {
+        _cachedFeatures = null;
+        _cachedTreatment = null;
+        _cachedOutcome = null;
+
+        var rowsToken = modelDataObj["CachedRows"];
+        var colsToken = modelDataObj["CachedCols"];
+        var featuresToken = modelDataObj["CachedFeatures"];
+        var treatmentToken = modelDataObj["CachedTreatment"];
+        var outcomeToken = modelDataObj["CachedOutcome"];
+        if (rowsToken is null || colsToken is null || featuresToken is null || treatmentToken is null || outcomeToken is null)
+        {
+            return;
+        }
+
+        int rows = rowsToken.ToObject<int>();
+        int cols = colsToken.ToObject<int>();
+        var flat = featuresToken.ToObject<T[]>();
+        var treatment = treatmentToken.ToObject<int[]>();
+        var outcome = outcomeToken.ToObject<T[]>();
+        if (rows <= 0 || cols <= 0 || flat is null || flat.Length != rows * cols ||
+            treatment is null || treatment.Length != rows || outcome is null || outcome.Length != rows)
+        {
+            return;
+        }
+
+        _cachedFeatures = new Tensor<T>(flat, new[] { rows, cols }).ToMatrix();
+        _cachedTreatment = new Vector<int>(treatment);
+        _cachedOutcome = new Vector<T>(outcome);
     }
 
     /// <summary>
@@ -792,6 +842,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 NumFeatures = coeffs.Length - 1; // -1 for intercept
             }
         }
+
+        LoadCachedMatchingData(modelDataObj);
     }
 
     #endregion

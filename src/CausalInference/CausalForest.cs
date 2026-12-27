@@ -160,6 +160,10 @@ public partial class CausalForest<T> : CausalModelBase<T>
     [Scratch]
     private Matrix<T>? _cachedFeatures;
 
+    private Vector<T>? _outcomeWeights;
+    private T _outcomeBias;
+    private bool _hasOutcomeNuisance;
+
     /// <summary>
     /// Gets the model type.
     /// </summary>
@@ -211,6 +215,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         _honest = honest;
         _honestFraction = honestFraction;
         _sampleFraction = sampleFraction;
+        _outcomeBias = NumOps.Zero;
         // Sample previews must draw the same sequence as a fit with this seed.
         // FitForest restarts the stream and records the seed used by the actual fit.
         _random = AiDotNet.Helpers.FitSeed.Start(seed, out _);
@@ -264,11 +269,28 @@ public partial class CausalForest<T> : CausalModelBase<T>
         // Fit propensity model for overlap adjustment
         _propensityCoefficients = FitLogisticRegression(x, treatment);
 
+        // Fit marginal outcome nuisance m(X) = E[Y | X] for Robinson / GRF local centering (Athey, Tibshirani & Wager 2019).
+        FitOutcomeNuisance(x, outcome);
+
+        var propensities = EstimatePropensityScoresCore(x).AsTensor().Cast<double>().ToArray();
+        var marginalOutcomes = _outcomeWeights is not null
+            ? PredictLinear(x, _outcomeWeights, _outcomeBias)
+            : Constant(n, NumOps.Zero);
+        var centeredOutcome = Engine.Subtract(outcome, marginalOutcomes).AsTensor().Cast<double>().ToArray();
+        var treatmentArray = treatment.ToArray();
+
+        var centeredTreatment = new double[n];
+        for (int i = 0; i < n; i++)
+        {
+            double e = Math.Max(0.01, Math.Min(0.99, propensities[i]));
+            centeredTreatment[i] = treatmentArray[i] - e;
+        }
+
         // Initialize trees
         _trees = new List<CausalTree>();
 
         int featuresPerSplit = _maxFeatures ?? (int)Math.Sqrt(NumFeatures);
-        var data = new TreeData(x, treatment, outcome);
+        var data = new TreeData(x, treatment, outcome, centeredTreatment, centeredOutcome);
 
         // Every tree estimates a treated-minus-control contrast from each partition of its subsample, so each
         // partition needs room for both groups; a smaller one made every tree predict exactly zero.
@@ -473,21 +495,27 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// from the training data control group.
     /// </para>
     /// </remarks>
+    private void FitOutcomeNuisance(Matrix<T> x, Vector<T> outcome)
+    {
+        (_outcomeWeights, _outcomeBias) = FitRidgeRegression(x, outcome, lambda: 0.01);
+        _hasOutcomeNuisance = true;
+    }
+
     public override Vector<T> PredictControl(Matrix<T> features)
     {
         EnsureFitted();
 
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
+        if (!_hasOutcomeNuisance || _outcomeWeights is null)
         {
             throw new InvalidOperationException("Model must be fitted with outcome data for control predictions.");
         }
 
-        // Kernel-weighted outcomes of the control individuals with similar propensity scores (0 where none weigh in)
-        var control = Engine.TensorEquals(_cachedTreatment.AsTensor(), 0).Cast<T>();
-        var (mean, _) = PropensityKernelMean(
-            EstimatePropensityScores(features).AsTensor(), EstimatePropensityScores(_cachedFeatures).AsTensor(),
-            control, _cachedOutcome);
-        return mean.ToVector();
+        // Exact GRF identity: E[Y | X] = mu_0(X) + e(X) * tau(X) => mu_0(X) = m(X) - e(X) * tau(X).
+        var marginalOutcome = PredictLinear(features, _outcomeWeights, _outcomeBias);
+        var propensity = EstimatePropensityScores(features);
+        var cate = EstimateTreatmentEffect(features);
+        var expectedEffect = Engine.Multiply(propensity, cate);
+        return Engine.Subtract(marginalOutcome, expectedEffect);
     }
 
     /// <summary>
@@ -498,13 +526,20 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     private sealed class TreeData
     {
-        public TreeData(Matrix<T> features, Vector<int> treatment, Vector<T> outcome)
+        public TreeData(
+            Matrix<T> features,
+            Vector<int> treatment,
+            Vector<T> outcome,
+            double[] centeredTreatment,
+            double[] centeredOutcome)
         {
             Rows = features.Rows;
             Columns = features.Columns;
             Features = Tensor<T>.FromMatrix(features).Cast<double>().ToArray();
             Treatment = treatment.ToArray();
             Outcome = outcome.AsTensor().Cast<double>().ToArray();
+            CenteredTreatment = centeredTreatment;
+            CenteredOutcome = centeredOutcome;
         }
 
         public int Rows { get; }
@@ -519,6 +554,12 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
         /// <summary>[n] outcomes.</summary>
         public double[] Outcome { get; }
+
+        /// <summary>[n] locally centered treatment residuals W - e(X).</summary>
+        public double[] CenteredTreatment { get; }
+
+        /// <summary>[n] locally centered outcome residuals Y - m(X).</summary>
+        public double[] CenteredOutcome { get; }
 
         public double Value(int row, int feature) => Features[(row * Columns) + feature];
 
@@ -651,22 +692,30 @@ public partial class CausalForest<T> : CausalModelBase<T>
         if (m < 2 || f == 0)
             return (-1, NumOps.Zero, false);
 
-        // Node outcomes scaled by their peak (the gain only has to be compared, and nothing squared overflows)
+        // Node locally-centered residuals scaled by peak outcome residual (nothing squared overflows).
         double peak = 0.0;
-        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.Outcome[row]));
+        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.CenteredOutcome[row]));
         if (!(peak > 0.0)) peak = 1.0;
-        var y = new double[m];
+        var yRes = new double[m];
+        var wRes = new double[m];
         var treated = new int[m];
         int totalTreated = 0;
+        double totalWY = 0.0, totalWW = 0.0;
         for (int i = 0; i < m; i++)
         {
-            y[i] = data.Outcome[indices[i]] / peak;
-            treated[i] = data.Treatment[indices[i]] == 1 ? 1 : 0;
+            int rowIdx = indices[i];
+            double yi = data.CenteredOutcome[rowIdx] / peak;
+            double wi = data.CenteredTreatment[rowIdx];
+            yRes[i] = yi;
+            wRes[i] = wi;
+            treated[i] = data.Treatment[rowIdx] == 1 ? 1 : 0;
             totalTreated += treated[i];
+            totalWY += wi * yi;
+            totalWW += wi * wi;
         }
 
-        // Parent node treatment effect
-        double parentEffect = DifferenceInMeans(y, treated);
+        // Parent node Robinson / GRF orthogonalized treatment effect
+        double parentEffect = totalWW > 1e-12 ? totalWY / totalWW : 0.0;
 
         int k = m - 1;
         double invM = 1.0 / m;
@@ -695,40 +744,32 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
             // Left child after position i holds sorted rows 0..i
             int leftTreatedCount = 0;
-            double cumTreatedY = 0.0, cumY = 0.0;
-            double totalTreatedY = 0.0, totalY = 0.0;
-            for (int i = 0; i < m; i++)
-            {
-                double yi = y[order[i]];
-                totalTreatedY += treated[order[i]] * yi;
-                totalY += yi;
-            }
+            double cumWY = 0.0, cumWW = 0.0;
 
             for (int position = 0; position < k; position++)
             {
                 int row = order[position];
                 leftTreatedCount += treated[row];
-                cumTreatedY += treated[row] * y[row];
-                cumY += y[row];
+                double wi = wRes[row];
+                cumWY += wi * yRes[row];
+                cumWW += wi * wi;
 
                 int leftCount = position + 1;
                 int rightCount = m - leftCount;
                 int leftControlCount = leftCount - leftTreatedCount;
                 int rightTreatedCount = totalTreated - leftTreatedCount;
                 int rightControlCount = rightCount - rightTreatedCount;
+                double rightWW = totalWW - cumWW;
                 if (sorted[position] == sorted[position + 1]
                     || leftCount < _minSamplesLeaf || rightCount < _minSamplesLeaf
-                    || leftTreatedCount < 1 || leftControlCount < 1 || rightTreatedCount < 1 || rightControlCount < 1)
+                    || leftTreatedCount < 1 || leftControlCount < 1 || rightTreatedCount < 1 || rightControlCount < 1
+                    || cumWW <= 1e-12 || rightWW <= 1e-12)
                 {
                     continue;
                 }
 
-                double leftTreatedY = cumTreatedY;
-                double leftControlY = cumY - leftTreatedY;
-                double rightTreatedY = totalTreatedY - leftTreatedY;
-                double rightControlY = (totalY - leftTreatedY) - (leftControlY + rightTreatedY);
-                double leftEffect = (leftTreatedY / leftTreatedCount) - (leftControlY / leftControlCount);
-                double rightEffect = (rightTreatedY / rightTreatedCount) - (rightControlY / rightControlCount);
+                double leftEffect = cumWY / cumWW;
+                double rightEffect = (totalWY - cumWY) / rightWW;
                 double leftDeviation = leftEffect - parentEffect;
                 double rightDeviation = rightEffect - parentEffect;
                 double gain = (leftCount * invM * (leftDeviation * leftDeviation))
@@ -764,48 +805,27 @@ public partial class CausalForest<T> : CausalModelBase<T>
         return a < b ? -1 : (a > b ? 1 : 0);
     }
 
-    /// <summary>Treated mean minus control mean of <paramref name="y"/>; 0 when either group is empty.</summary>
-    private static double DifferenceInMeans(double[] y, int[] treated)
-    {
-        double treatedSum = 0.0, controlSum = 0.0;
-        int treatedCount = 0, controlCount = 0;
-        for (int i = 0; i < y.Length; i++)
-        {
-            if (treated[i] == 1)
-            {
-                treatedSum += y[i];
-                treatedCount++;
-            }
-            else
-            {
-                controlSum += y[i];
-                controlCount++;
-            }
-        }
-
-        return treatedCount > 0 && controlCount > 0
-            ? (treatedSum / treatedCount) - (controlSum / controlCount)
-            : 0.0;
-    }
-
     /// <summary>
-    /// Estimates the treatment effect in a leaf node: the treated mean minus the control mean of its outcomes, each
-    /// taken over the outcomes scaled by their peak magnitude (so a narrow T's sums cannot overflow) and scaled back.
+    /// Estimates the treatment effect in a leaf node using Robinson / GRF local centering:
+    /// <c>tau(L) = sum(w_tilde * y_tilde) / sum(w_tilde^2)</c>, scaled by peak outcome residual so a narrow T cannot overflow.
     /// </summary>
     private T EstimateLeafEffect(TreeData data, int[] indices)
     {
         double peak = 0.0;
-        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.Outcome[row]));
+        foreach (int row in indices) peak = Math.Max(peak, Math.Abs(data.CenteredOutcome[row]));
         if (!(peak > 0.0)) peak = 1.0;
-        var y = new double[indices.Length];
-        var treated = new int[indices.Length];
+
+        double sumWY = 0.0, sumWW = 0.0;
         for (int i = 0; i < indices.Length; i++)
         {
-            y[i] = data.Outcome[indices[i]] / peak;
-            treated[i] = data.Treatment[indices[i]] == 1 ? 1 : 0;
+            int row = indices[i];
+            double wi = data.CenteredTreatment[row];
+            double yi = data.CenteredOutcome[row] / peak;
+            sumWY += wi * yi;
+            sumWW += wi * wi;
         }
 
-        return NumOps.FromDouble(peak * DifferenceInMeans(y, treated));
+        return sumWW > 1e-12 ? NumOps.FromDouble(peak * (sumWY / sumWW)) : NumOps.Zero;
     }
 
     /// <summary>
@@ -1112,7 +1132,59 @@ public partial class CausalForest<T> : CausalModelBase<T>
         data["HonestFraction"] = _honestFraction;
         data["SampleFraction"] = _sampleFraction;
         data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        if (_propensityCoefficients is not null)
+        {
+            data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
+        }
+
+        data["HasOutcomeNuisance"] = _hasOutcomeNuisance;
+        if (_hasOutcomeNuisance && _outcomeWeights is not null)
+        {
+            data["OutcomeWeights"] = _outcomeWeights.ToArray();
+            data["OutcomeBias"] = NumOps.ToDouble(_outcomeBias);
+        }
+
+        if (_trees is not null)
+        {
+            var serializedTrees = new List<Dictionary<string, object>>(_trees.Count);
+            foreach (var tree in _trees)
+            {
+                serializedTrees.Add(SerializeTree(tree));
+            }
+            data["Trees"] = serializedTrees;
+        }
+
         return data;
+    }
+
+    private Dictionary<string, object> SerializeTree(CausalTree node)
+    {
+        var dict = new Dictionary<string, object>
+        {
+            { "L", node.IsLeaf },
+            { "F", node.FeatureIndex },
+            { "T", NumOps.ToDouble(node.Threshold) },
+            { "E", NumOps.ToDouble(node.TreatmentEffect) },
+            { "N", node.NumSamples }
+        };
+        if (node.Left is not null) dict["A"] = SerializeTree(node.Left);
+        if (node.Right is not null) dict["B"] = SerializeTree(node.Right);
+        return dict;
+    }
+
+    private CausalTree DeserializeTree(Newtonsoft.Json.Linq.JObject obj)
+    {
+        var node = new CausalTree
+        {
+            IsLeaf = obj["L"]?.ToObject<bool>() ?? true,
+            FeatureIndex = obj["F"]?.ToObject<int>() ?? 0,
+            Threshold = NumOps.FromDouble(obj["T"]?.ToObject<double>() ?? 0.0),
+            TreatmentEffect = NumOps.FromDouble(obj["E"]?.ToObject<double>() ?? 0.0),
+            NumSamples = obj["N"]?.ToObject<int>() ?? 0
+        };
+        if (obj["A"] is Newtonsoft.Json.Linq.JObject leftObj) node.Left = DeserializeTree(leftObj);
+        if (obj["B"] is Newtonsoft.Json.Linq.JObject rightObj) node.Right = DeserializeTree(rightObj);
+        return node;
     }
 
     /// <inheritdoc />
@@ -1135,6 +1207,42 @@ public partial class CausalForest<T> : CausalModelBase<T>
         if (modelDataObj["RandomSeed"] is { } seed)
         {
             RestoreRandomSeed(seed.Type == Newtonsoft.Json.Linq.JTokenType.Integer ? seed.ToObject<int>() : null);
+        }
+
+        if (modelDataObj["PropensityCoefficients"] is { } coeffsToken)
+        {
+            var coeffs = coeffsToken.ToObject<T[]>();
+            if (coeffs is not null && coeffs.Length > 0)
+            {
+                _propensityCoefficients = new Vector<T>(coeffs);
+                NumFeatures = coeffs.Length - 1;
+            }
+        }
+
+        _hasOutcomeNuisance = modelDataObj["HasOutcomeNuisance"]?.ToObject<bool>() ?? false;
+        _outcomeWeights = null;
+        _outcomeBias = NumOps.Zero;
+        if (_hasOutcomeNuisance && modelDataObj["OutcomeWeights"]?.ToObject<T[]>() is { } outcomeWeights)
+        {
+            _outcomeWeights = new Vector<T>(outcomeWeights);
+            _outcomeBias = NumOps.FromDouble(modelDataObj["OutcomeBias"]?.ToObject<double>() ?? 0.0);
+        }
+        else
+        {
+            _hasOutcomeNuisance = false;
+        }
+
+        if (modelDataObj["Trees"] is Newtonsoft.Json.Linq.JArray treesArray)
+        {
+            var trees = new List<CausalTree>(treesArray.Count);
+            foreach (var item in treesArray)
+            {
+                if (item is Newtonsoft.Json.Linq.JObject treeObj)
+                {
+                    trees.Add(DeserializeTree(treeObj));
+                }
+            }
+            _trees = trees;
         }
     }
 
