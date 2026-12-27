@@ -364,18 +364,21 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             var rowOrder = MixedOrder(data.Rows, _random);
             for (int start = 0; start < rowOrder.Length; start += batchSize)
             {
+                // One step on the mean loss of the batch. A step per row, with its gradient clipped, follows the direction of
+                // each row and not its size: that leads to a median, and between equally frequent categories every
+                // probability is one. A column drawn first then had shares far from those in the data.
                 int end = Math.Min(start + batchSize, rowOrder.Length);
+                var full = new List<Vector<T>>(end - start);
+                var masked = new List<Vector<T>>(end - start);
                 for (int oi = start; oi < end; oi++)
                 {
-                    int r = rowOrder[oi];
-                    var fullRow = GetRow(transformedData, r);
-                    var maskedRow = ApplyColumnMask(fullRow, _random.Next(1, mostMasked + 1));
-
-                    var inputTensor = VectorToTensor(maskedRow);
-                    var targetTensor = VectorToTensor(fullRow);
-                    Train(inputTensor, targetTensor);
-                    RecordFitLoss(GetLastLoss());
+                    var row = GetRow(transformedData, rowOrder[oi]);
+                    full.Add(row);
+                    masked.Add(ApplyColumnMask(row, _random.Next(1, mostMasked + 1)));
                 }
+
+                Train(SyntheticTensorOps<T>.StackRows(masked, _dataWidth), SyntheticTensorOps<T>.StackRows(full, _dataWidth));
+                RecordFitLoss(GetLastLoss(), end - start);
             }
             EndFitEpoch();
         }
@@ -581,7 +584,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
 
         if (input.Rank <= 1)
         {
-            return RunRow(input.Length == _dataWidth ? input : Engine.Reshape(input, new[] { _dataWidth }));
+            return Engine.Reshape(RunRows(Engine.Reshape(input, new[] { 1, _dataWidth })), new[] { _dataWidth });
         }
 
         // [batch, width] in, [batch, width] out: every row runs the column-token transformer on its own.
@@ -592,47 +595,42 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             return SyntheticTensorOps<T>.RestoreRows(new Tensor<T>(new[] { 0, _dataWidth }), input);
         }
 
-        var outputs = new Tensor<T>[count];
-        for (int r = 0; r < count; r++)
-        {
-            outputs[r] = Engine.Reshape(RunRow(Engine.TensorSliceAxis(rows, axis: 0, index: r)), new[] { 1, _dataWidth });
-        }
-
-        var stacked = count == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, axis: 0);
-        return SyntheticTensorOps<T>.RestoreRows(stacked, input);
+        return SyntheticTensorOps<T>.RestoreRows(RunRows(rows), input);
     }
 
-    /// <summary>The column-token transformer over one [dataWidth] row, returning the reconstructed [dataWidth] row.</summary>
-    private Tensor<T> RunRow(Tensor<T> flat)
+    /// <summary>
+    /// The column-token transformer over [count, dataWidth] rows, returning the reconstructed rows. A row attends to its own
+    /// columns only.
+    /// </summary>
+    private Tensor<T> RunRows(Tensor<T> rows)
     {
         int embDim = _options.EmbeddingDimension;
+        int count = rows.Shape[0];
 
-        // 1) Embed each column into the shared embedding space and stack the
-        //    per-column embeddings into a [numColumns, embDim] token sequence.
+        // 1) Embed each column into the shared embedding space: one token per column of every row, [count * numColumns, embDim].
         var embRows = new List<Tensor<T>>(_numColumns);
         int offset = 0;
         for (int c = 0; c < _numColumns; c++)
         {
             int width = _colWidths[c];
-            var colSlice = Engine.TensorSlice(flat, new[] { offset }, new[] { width }); // [width]
+            var column = Engine.TensorSlice(rows, new[] { 0, offset }, new[] { count, width }); // [count, width]
             offset += width;
-            var col2D = Engine.Reshape(colSlice, new[] { 1, width }); // [1, width]
-            var emb = _colEmbeddings[c].Forward(col2D);               // [1, embDim]
-            embRows.Add(Engine.Reshape(emb, new[] { 1, embDim }));
+            embRows.Add(Engine.Reshape(_colEmbeddings[c].Forward(column), new[] { count, 1, embDim }));
         }
-        var seq = Engine.TensorConcatenate(embRows.ToArray(), axis: 0); // [numColumns, embDim]
+        var seq = Engine.Reshape(
+            Engine.TensorConcatenate(embRows.ToArray(), axis: 1), new[] { count * _numColumns, embDim });
 
         // 2) Transformer blocks.
         for (int layer = 0; layer < _options.NumLayers; layer++)
         {
             // Multi-head self-attention across columns.
-            var attn = MultiHeadAttention(seq, layer, embDim);        // [numColumns, embDim]
+            var attn = MultiHeadAttention(seq, count, layer, embDim); // [count * numColumns, embDim]
             seq = Engine.TensorAdd(seq, attn);                        // residual
             seq = _attnNorms[layer].Forward(seq);                     // LayerNorm
 
             // Position-wise feed-forward.
-            var ff = _ffn1[layer].Forward(seq);                       // [numColumns, ffnDim]
-            ff = _ffn2[layer].Forward(ff);                            // [numColumns, embDim]
+            var ff = _ffn1[layer].Forward(seq);                       // [count * numColumns, ffnDim]
+            ff = _ffn2[layer].Forward(ff);                            // [count * numColumns, embDim]
             if (layer < _ffnDropouts.Count)
             {
                 _ffnDropouts[layer].SetTrainingMode(IsTrainingMode);
@@ -643,67 +641,45 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         }
 
         // 3) Decode each column back to its value space and concatenate.
+        var tokens = Engine.Reshape(seq, new[] { count, _numColumns, embDim });
         var decoded = new List<Tensor<T>>(_numColumns);
         for (int c = 0; c < _numColumns; c++)
         {
             int width = _colWidths[c];
-            var row = Engine.TensorSliceAxis(seq, axis: 0, index: c); // [embDim]
-            var row2D = Engine.Reshape(row, new[] { 1, embDim });     // [1, embDim]
-            var dec = _colDecoders[c].Forward(row2D);                 // [1, width]
-            decoded.Add(Engine.Reshape(dec, new[] { width }));        // [width]
+            var token = Engine.Reshape(Engine.TensorSliceAxis(tokens, axis: 1, index: c), new[] { count, embDim });
+            decoded.Add(Engine.Reshape(_colDecoders[c].Forward(token), new[] { count, width }));
         }
-        var output = Engine.TensorConcatenate(decoded.ToArray(), axis: 0); // [dataWidth]
-        return output;
+        return Engine.TensorConcatenate(decoded.ToArray(), axis: 1); // [count, dataWidth]
     }
 
     /// <summary>
-    /// Multi-head scaled-dot-product self-attention over the column-token
-    /// sequence, computed entirely with tape-connected <see cref="Engine"/> ops.
+    /// Multi-head scaled-dot-product self-attention over the columns of each row, computed entirely with tape-connected
+    /// <see cref="Engine"/> ops. <paramref name="seq"/> holds [rows * numColumns, embDim] tokens, as does the result.
     /// </summary>
-    private Tensor<T> MultiHeadAttention(Tensor<T> seq, int layer, int embDim)
+    private Tensor<T> MultiHeadAttention(Tensor<T> seq, int rows, int layer, int embDim)
     {
         // Heads must evenly divide the embedding dim for the per-head reshape;
         // fall back to single-head full-dim attention otherwise.
-        int numHeads = _options.NumHeads > 0 && embDim % _options.NumHeads == 0
+        int heads = _options.NumHeads > 0 && embDim % _options.NumHeads == 0
             ? _options.NumHeads
             : 1;
-        int headDim = embDim / numHeads;
-        T scale = NumOps.FromDouble(1.0 / Math.Sqrt(headDim));
+        int headDim = embDim / heads;
 
-        var q = _queryLayers[layer].Forward(seq);  // [numColumns, embDim]
-        var k = _keyLayers[layer].Forward(seq);
-        var v = _valueLayers[layer].Forward(seq);
+        // [rows * numColumns, embDim] -> [rows * heads, numColumns, headDim]
+        Tensor<T> SplitHeads(Tensor<T> t) => Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(t, new[] { rows, _numColumns, heads, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { rows * heads, _numColumns, headDim });
 
-        if (numHeads == 1)
-        {
-            return SingleHeadAttention(q, k, v, scale);
-        }
+        var query = SplitHeads(_queryLayers[layer].Forward(seq));
+        var key = SplitHeads(_keyLayers[layer].Forward(seq));
+        var value = SplitHeads(_valueLayers[layer].Forward(seq));
 
-        // Reshape to [numColumns, numHeads, headDim] and attend per head.
-        var q3 = Engine.Reshape(q, new[] { _numColumns, numHeads, headDim });
-        var k3 = Engine.Reshape(k, new[] { _numColumns, numHeads, headDim });
-        var v3 = Engine.Reshape(v, new[] { _numColumns, numHeads, headDim });
-
-        var headOutputs = new List<Tensor<T>>(numHeads);
-        for (int h = 0; h < numHeads; h++)
-        {
-            var qh = Engine.TensorSliceAxis(q3, axis: 1, index: h);   // [numColumns, headDim]
-            var kh = Engine.TensorSliceAxis(k3, axis: 1, index: h);
-            var vh = Engine.TensorSliceAxis(v3, axis: 1, index: h);
-            headOutputs.Add(SingleHeadAttention(qh, kh, vh, scale));  // [numColumns, headDim]
-        }
-
-        return Engine.TensorConcatenate(headOutputs.ToArray(), axis: 1); // [numColumns, embDim]
-    }
-
-    /// <summary>softmax(Q·Kᵀ · scale)·V for a single head — all tape-connected.</summary>
-    private Tensor<T> SingleHeadAttention(Tensor<T> q, Tensor<T> k, Tensor<T> v, T scale)
-    {
-        var kt = Engine.TensorTranspose(k);                  // [dim, numColumns]
-        var scores = Engine.TensorMatMul(q, kt);             // [numColumns, numColumns]
-        scores = Engine.TensorMultiplyScalar(scores, scale);
-        var probs = Engine.TensorSoftmax(scores, axis: 1);   // row-wise softmax
-        return Engine.TensorMatMul(probs, v);                // [numColumns, dim]
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.BatchMatMul(query, Engine.TensorPermute(key, new[] { 0, 2, 1 })), NumOps.FromDouble(1.0 / Math.Sqrt(headDim)));
+        var attended = Engine.BatchMatMul(Engine.TensorSoftmax(scores, 2), value);
+        return Engine.Reshape(
+            Engine.TensorPermute(Engine.Reshape(attended, new[] { rows, heads, _numColumns, headDim }), new[] { 0, 2, 1, 3 }),
+            new[] { rows * _numColumns, embDim });
     }
 
     #endregion

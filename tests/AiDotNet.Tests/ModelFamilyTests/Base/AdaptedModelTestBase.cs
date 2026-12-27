@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Interfaces;
@@ -30,6 +31,8 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// <typeparam name="TOutput">The meta-learner's output type.</typeparam>
 public abstract class AdaptedModelTestBase<TOutput>
 {
+    private enum SaveRoute { Bytes, File, Stream }
+
     /// <summary>The adapted model type the fixture's meta-learner must return.</summary>
     protected abstract Type ExpectedType { get; }
 
@@ -154,6 +157,80 @@ public abstract class AdaptedModelTestBase<TOutput>
         loaded.Deserialize(adapted.Serialize());
 
         AssertSame(expected, Values(loaded.Predict(query)), "the loaded model");
+    }
+
+    /// <summary>
+    /// The saved model has parameters no other model of the learner has, and the loading model has already answered,
+    /// so neither a shared head nor a cached context can stand in for state the file lacks.
+    /// </summary>
+    [ScaledFact(120000)]
+    public Task LoadedModel_TakesOverChangedParameters() => TakesOverChangedParameters(SaveRoute.Bytes);
+
+    /// <summary>The same through a file, which used to hold the wrapped model alone.</summary>
+    [ScaledFact(120000)]
+    public Task ModelLoadedFromAFile_TakesOverChangedParameters() => TakesOverChangedParameters(SaveRoute.File);
+
+    /// <summary>The same through a checkpoint stream, which used to hold the wrapped model alone.</summary>
+    [ScaledFact(120000)]
+    public Task ModelLoadedFromAStream_TakesOverChangedParameters() => TakesOverChangedParameters(SaveRoute.Stream);
+
+    private async Task TakesOverChangedParameters(SaveRoute route)
+    {
+        await Task.Yield();
+        var learner = CreateLearner();
+        var adapted = Adapt(learner, 23, out var query);
+        var loaded = Adapt(learner, 24, out _);
+        adapted.SetParameters(Perturbed(adapted.GetParameters()));
+        var parameters = adapted.GetParameters().ToArray();
+        var expected = Values(adapted.Predict(query));
+        Assert.True(Distance(expected, Values(loaded.Predict(query))) > 1e-9,
+            "the two models already agree, so loading one into the other would show nothing");
+
+        switch (route)
+        {
+            case SaveRoute.Bytes:
+                loaded.Deserialize(adapted.Serialize());
+                break;
+            case SaveRoute.File:
+                string path = Path.GetTempFileName();
+                try
+                {
+                    adapted.SaveModel(path);
+                    loaded.LoadModel(path);
+                }
+                finally
+                {
+                    File.Delete(path);
+                }
+                break;
+            case SaveRoute.Stream:
+                using (var stream = new MemoryStream())
+                {
+                    adapted.SaveState(stream);
+                    stream.Position = 0;
+                    loaded.LoadState(stream);
+                }
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(route));
+        }
+
+        AssertSame(parameters, loaded.GetParameters().ToArray(), "the loaded model's parameters");
+        AssertSame(expected, Values(loaded.Predict(query)), "the loaded model");
+    }
+
+    /// <summary>Files written before the adaptation was saved hold the wrapped model alone.</summary>
+    [ScaledFact(120000)]
+    public async Task FileWithoutTheAdaptation_IsRefused()
+    {
+        await Task.Yield();
+        var learner = CreateLearner();
+        var adapted = Adapt(learner, 25, out var query);
+        var before = Values(adapted.Predict(query));
+
+        Assert.Throws<InvalidDataException>(() => adapted.Deserialize(learner.GetMetaModel().Serialize()));
+
+        AssertSame(before, Values(adapted.Predict(query)), "the model after the refused load");
     }
 
     [ScaledFact(120000)]
