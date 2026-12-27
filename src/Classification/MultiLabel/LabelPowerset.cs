@@ -405,6 +405,40 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
     #region Prediction
 
     /// <summary>
+    /// Predicts binary label indicators by decoding the predicted label-combination class.
+    /// </summary>
+    /// <param name="features">The input feature matrix.</param>
+    /// <returns>A binary label matrix where each row is the label combination of the predicted class.</returns>
+    public override Matrix<T> Predict(Matrix<T> features)
+    {
+        ThrowIfDisposed();
+        if (_classifier is null || _classToLabels is null)
+        {
+            throw new InvalidOperationException("Model must be trained before making predictions.");
+        }
+
+        if (features.Rows == 0 || NumLabels == 0)
+        {
+            return new Matrix<T>(features.Rows, NumLabels);
+        }
+
+        return DecodePredictedClasses(_classifier, features);
+    }
+
+    private Matrix<T> DecodePredictedClasses(IClassifier<T> classifier, Matrix<T> input)
+    {
+        var engine = Engine;
+        var predictions = classifier.Predict(input);
+        var classValues = engine.TensorArange<T>(0, _numCombinations + 1);
+        var rows = engine.TensorSubtractScalar(
+            engine.TensorSearchSorted(classValues, predictions.AsTensor(), true), 1);
+        var invalid = engine.TensorLessThan(rows, 0);
+        var safeRows = engine.TensorWhere(invalid,
+            engine.TensorAddScalar(engine.TensorMultiplyScalar(rows, 0), _numCombinations), rows);
+        return engine.TensorGather(ClassLabelIndicators(_numCombinations), safeRows, 0).ToMatrix();
+    }
+
+    /// <summary>
     /// Predicts probabilities for each label for each sample.
     /// </summary>
     /// <param name="input">The input feature matrix.</param>
@@ -458,14 +492,7 @@ public partial class LabelPowerset<T> : MultiLabelClassifierBase<T>
         }
 
         // Fall back to hard predictions: the labels of the predicted class (unknown classes give no labels)
-        var predictions = _classifier.Predict(input);
-        var classValues = engine.TensorArange<T>(0, _numCombinations + 1);
-        var rows = engine.TensorSubtractScalar(
-            engine.TensorSearchSorted(classValues, predictions.AsTensor(), true), 1);
-        var invalid = engine.TensorLessThan(rows, 0);
-        var safeRows = engine.TensorWhere(invalid,
-            engine.TensorAddScalar(engine.TensorMultiplyScalar(rows, 0), _numCombinations), rows);
-        return engine.TensorGather(ClassLabelIndicators(_numCombinations), safeRows, 0).ToMatrix();
+        return DecodePredictedClasses(_classifier, input);
     }
 
     #endregion
