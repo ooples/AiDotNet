@@ -782,6 +782,15 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     private void RecordBatchLoss(double summedLoss, int rows) => RecordFitLoss(NumOps.FromDouble(summedLoss / rows), rows);
 
+    /// <summary>x_t = sqrt(alpha_bar_t) x_0 + sqrt(1 - alpha_bar_t) noise, computed in double and then rounded once.</summary>
+    private Vector<T> AddNoise(Vector<T> clean, Vector<T> noise, int t)
+    {
+        double kept = NumOps.ToDouble((_alphasCumprod ?? throw new InvalidOperationException("Noise schedule not computed."))[t]);
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(VectorToTensor(clean).Cast<double>(), Math.Sqrt(kept)),
+            Engine.TensorMultiplyScalar(VectorToTensor(noise).Cast<double>(), Math.Sqrt(1.0 - kept))).Cast<T>().ToVector();
+    }
+
     /// <summary>Trains on the given rows and returns the sum of their losses, on the fused plan as on the eager step.</summary>
     private double TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
     {
@@ -803,12 +812,9 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             int t = _random.Next(_numTimesteps);
             var x0 = GetRow(data, row);
             var noise = CreateStandardNormalVector(_dataWidth);
-            double sqrtAbar = Math.Sqrt(NumOps.ToDouble(_alphasCumprod[t]));
-            double sqrtOneMinusAbar = Math.Sqrt(1.0 - NumOps.ToDouble(_alphasCumprod[t]));
 
-            var xt = new Vector<T>(_dataWidth);
-            for (int j = 0; j < _dataWidth; j++)
-                xt[j] = NumOps.FromDouble(sqrtAbar * NumOps.ToDouble(x0[j]) + sqrtOneMinusAbar * NumOps.ToDouble(noise[j]));
+            var xt = AddNoise(x0, noise, t);
+
 
             // Preferred fused path: MultiSlotFusedStep with (denoiserInput, targetNoise)
             // as persistent slots. The denoiser layer set replays per row with fresh slots.

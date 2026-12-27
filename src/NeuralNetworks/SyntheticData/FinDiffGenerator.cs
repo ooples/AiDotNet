@@ -379,13 +379,11 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// </summary>
     private void KeepPositive(Matrix<T> rows)
     {
+        if (rows.Rows == 0) return;
         for (int column = 0; column < _columns.Count; column++)
         {
             if (!_columns[column].IsNumerical || _columns[column].Min < 0) continue;
-            for (int row = 0; row < rows.Rows; row++)
-            {
-                if (NumOps.LessThan(rows[row, column], NumOps.Zero)) rows[row, column] = NumOps.Zero;
-            }
+            rows.SetColumn(column, Engine.TensorClampMin(VectorToTensor(rows.GetColumn(column)), NumOps.Zero).ToVector());
         }
     }
 
