@@ -340,11 +340,22 @@ namespace AiDotNet.NeuralNetworks
 
         /// <inheritdoc />
         /// <remarks>
-        /// The four tables are paper components, not a layer chain, so a forward over a token sequence is the
-        /// inference vector <c>W[i] + W̃[i]</c> (<see cref="Forward"/>). Training does not regress this forward on a
-        /// target: <see cref="DefineTrainingObjectives"/> fits Eq. 8 over the corpus's co-occurrence counts.
+        /// Computes Pennington et al. (2014) Eq. 8 pair scores <c>w_iᵀ w̃_j + b_i + b̃_j</c> for each nonzero
+        /// co-occurrence pair <c>(i, j)</c> in <paramref name="input"/> (shape <c>[N, 1]</c>, ordered by ascending
+        /// <c>(i, j)</c>). Falls back to <see cref="Forward"/> when <paramref name="input"/> has fewer than two tokens
+        /// (no context pairs exist).
         /// </remarks>
-        public override Tensor<T> ForwardForTraining(Tensor<T> input) => Forward(input);
+        public override Tensor<T> ForwardForTraining(Tensor<T> input)
+        {
+            if (input.Shape.Length == 0 || input.Shape[^1] < 2)
+            {
+                return Forward(input);
+            }
+
+            var data = BuildCooccurrenceData(input);
+            var scores = ComputePairScores(data[0], data[1]);
+            return Engine.Reshape(scores, new[] { scores.Length, 1 });
+        }
 
         /// <summary>
         /// The GloVe training step: the weighted least-squares regression of Pennington et al. 2014, Eq. 8, over the
@@ -514,15 +525,21 @@ namespace AiDotNet.NeuralNetworks
             };
         }
 
+        /// <summary>Eq. 8 pair score: <c>w_iᵀ w̃_j + b_i + b̃_j</c> for aligned word and context token index tensors.</summary>
+        private Tensor<T> ComputePairScores(Tensor<T> words, Tensor<T> contexts)
+        {
+            var w = Layers[0].Forward(words);                                                            // [N, d]  w_i
+            var wTilde = Layers[1].Forward(contexts);                                                    // [N, d]  w̃_j
+            var b = Engine.ReduceSum(Layers[2].Forward(words), new[] { 1 }, keepDims: false);            // [N]     b_i
+            var bTilde = Engine.ReduceSum(Layers[3].Forward(contexts), new[] { 1 }, keepDims: false);    // [N]     b̃_j
+            var dot = Engine.ReduceSum(Engine.TensorMultiply(w, wTilde), new[] { 1 }, keepDims: false);
+            return Engine.TensorAdd(Engine.TensorAdd(dot, b), bTilde);
+        }
+
         /// <summary>Eq. 8: <c>Σ f(X_ij) (w_iᵀ w̃_j + b_i + b̃_j − log X_ij)²</c> over <see cref="BuildCooccurrenceData"/>'s entries.</summary>
         private Tensor<T> ObjectiveLoss(IReadOnlyList<Tensor<T>> data)
         {
-            var w = Layers[0].Forward(data[0]);                       // [N, d]  w_i
-            var wTilde = Layers[1].Forward(data[1]);                  // [N, d]  w̃_j
-            var b = Engine.ReduceSum(Layers[2].Forward(data[0]), new[] { 1 }, keepDims: false);      // [N]  b_i
-            var bTilde = Engine.ReduceSum(Layers[3].Forward(data[1]), new[] { 1 }, keepDims: false); // [N]  b̃_j
-            var dot = Engine.ReduceSum(Engine.TensorMultiply(w, wTilde), new[] { 1 }, keepDims: false);
-            var residual = Engine.TensorSubtract(Engine.TensorAdd(Engine.TensorAdd(dot, b), bTilde), data[2]);
+            var residual = Engine.TensorSubtract(ComputePairScores(data[0], data[1]), data[2]);
             var weighted = Engine.TensorMultiply(data[3], Engine.TensorMultiply(residual, residual));
             return Engine.ReduceSum(weighted, new[] { 0 }, keepDims: false);
         }
