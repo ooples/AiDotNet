@@ -40,11 +40,11 @@ namespace AiDotNet.GaussianProcesses;
 /// - May overfit on small datasets
 /// </para>
 /// <para>
-/// <b>Implementation Note:</b> This is an experimental/research implementation with simplified
-/// layer optimization. The current training uses a greedy layer-by-layer approach rather than
-/// full ELBO gradient optimization. For production use cases requiring state-of-the-art DGP
-/// performance, consider using specialized DGP libraries or extending this implementation
-/// with proper doubly-stochastic variational inference.
+/// <b>Training:</b> doubly stochastic variational inference (Salimbeni and Deisenroth 2017, arXiv:1705.08933). A hidden
+/// layer is a linear map of its input plus a Gaussian process on inducing points, and every step draws the hidden values
+/// of a batch of rows once. The means of the hidden layers follow the gradient of the evidence lower bound through all
+/// later layers; the last layer takes its optimal distribution. The hidden layers' variational covariance stays at the
+/// small value the authors start from, and the noise variance is 0.01.
 /// </para>
 /// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
 /// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
@@ -108,6 +108,23 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// </summary>
     private readonly double _learningRate;
     private double _yMean;
+
+    // The variance of the observation noise, on the scale of the kernels' prior variance of 1.
+    private const double NoiseVariance = 0.01;
+
+    // Rows per training step, and per block where all rows are read.
+    private const int BatchRows = 128;
+
+    // Step size of the last layer's natural gradient (Salimbeni, Eleftheriadis and Hensman 2018).
+    private const double NaturalStep = 0.1;
+
+    [Scratch]
+    private readonly object _restoreLock = new();
+
+    // The layers of a file from before the hidden layers were trained mean something else. The file has the training rows,
+    // so the first prediction fits the process again.
+    [Scratch]
+    private bool _hasOutdatedLayers;
 
     /// <summary>
     /// Maximum optimization iterations.
@@ -186,7 +203,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         for (int i = 0; i < layerKernels.Length; i++)
         {
             int outputDim = i < layerWidths.Length ? layerWidths[i] : 1;
-            _layers.Add(new DGPLayer<T>(layerKernels[i], outputDim, numInducingPoints, _numOps));
+            _layers.Add(new DGPLayer<T>(layerKernels[i], outputDim));
         }
 
         _layers[0].KernelOnSelection = OnSelection;
@@ -247,7 +264,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         for (int i = 0; i < numLayers; i++)
         {
             int outputDim = i < numLayers - 1 ? hiddenWidth : 1;
-            _layers.Add(new DGPLayer<T>(kernel, outputDim, numInducingPoints, _numOps));
+            _layers.Add(new DGPLayer<T>(kernel, outputDim));
         }
 
         _layers[0].KernelOnSelection = OnSelection;
@@ -304,118 +321,162 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         _yMean = _numOps.ToDouble(targetMean);
         _y = engine.TensorSubtractScalar(targets, targetMean).ToVector();
 
-        // Initialize each layer
-        var inducingRandom = StartFitRandom();
-        int inputDim = X.Columns;
-        for (int l = 0; l < _layers.Count; l++)
+        // Every layer starts with the same training rows as inducing points, moved through the hidden layers' linear maps.
+        var random = StartFitRandom();
+        int[] rows = DrawRows(X.Rows, Math.Min(_numInducingPoints, X.Rows), random);
+        SetMeanMaps();
+        var inducing = engine.TensorIndexSelect(Tensor<T>.FromMatrix(X).Cast<double>(), new Tensor<int>(rows, new[] { rows.Length }), 0);
+        foreach (var layer in _layers)
         {
-            _layers[l].Initialize(inputDim, X.Rows, inducingRandom);
-            inputDim = _layers[l].OutputDim;
+            layer.Start(inducing);
+            if (layer.MeanMap is { } map) inducing = engine.TensorMatMul(inducing, map);
         }
 
-        // Initialize inducing inputs for first layer from data
-        _layers[0].InitializeInducingInputs(X, inducingRandom);
+        if (_layers.Count > 1) TrainHiddenLayers(random);
+        FitLastLayer(random);
+        _hasOutdatedLayers = false;
+    }
 
-        // Compute Kuu for ALL layers
-        for (int l = 0; l < _layers.Count; l++)
+    // Draws distinct row numbers.
+    private static int[] DrawRows(int available, int count, Random random)
+    {
+        var rows = Enumerable.Range(0, available).ToArray();
+        for (int i = 0; i < count; i++)
         {
-            _layers[l].ComputeKuu();
+            int other = random.Next(i, available);
+            (rows[i], rows[other]) = (rows[other], rows[i]);
         }
 
-        // Warm-start: initialize the first layer's variational mean to pass through
-        // training data (identity-like mapping). Without this, all layers start at zero
-        // and the forward pass produces zero output regardless of training data.
-        _layers[0].WarmStartFromData(X);
+        return rows.Take(count).ToArray();
+    }
 
-        // Optimize using variational inference
-        OptimizeLayers();
-
-        // Re-apply warm start after optimization — the backward gradient propagation
-        // (UpdateFromNextLayer) has bugs that corrupt hidden layer variational means.
-        // Re-setting ensures the hidden layers produce non-zero output for prediction.
-        _layers[0].WarmStartFromData(X);
-
-        // Re-set last layer's variational mean using proper GP posterior formula
-        var lastLayerInput = _X;
-        var random = RandomHelper.CreateSeededRandom(42);
-        for (int l = 0; l < _layers.Count - 1; l++)
+    // The linear part of every hidden layer: the input itself, filled up with zeros when the layer is wider, or its principal
+    // directions when it is narrower (Salimbeni and Deisenroth 2017, section 3). It follows from the training rows.
+    private void SetMeanMaps()
+    {
+        var engine = AiDotNetEngine.Current;
+        var values = Tensor<T>.FromMatrix(_X).Cast<double>();
+        foreach (var layer in _layers.Take(_layers.Count - 1))
         {
-            lastLayerInput = _layers[l].Forward(lastLayerInput, 1, random);
+            int inputs = values.Shape[1], outputs = layer.OutputDim;
+            Tensor<double> map;
+            if (outputs >= inputs)
+            {
+                map = engine.TensorEye<double>(inputs);
+                if (outputs > inputs)
+                    map = engine.TensorConcatenate(new[] { map, new Tensor<double>(new[] { inputs, outputs - inputs }) }, 1);
+            }
+            else
+            {
+                var centered = engine.TensorSubtract(values, engine.ReduceMean(values, new[] { 0 }, true));
+                var (_, directions) = LinalgDispatch<double>.Eigh(engine.TensorMatMul(engine.TensorTranspose(centered), centered));
+                map = engine.TensorNarrow(directions, 1, inputs - outputs, outputs);
+            }
+
+            layer.MeanMap = NeuralNetworks.Tabular.TabularMetrics.KeptCopy(map);
+            values = engine.TensorMatMul(values, map);
         }
-        _layers[^1].UpdateFromTargets(_y, lastLayerInput, _learningRate);
+    }
+
+    private Tensor<double> Rows(int[] rows)
+        => AiDotNetEngine.Current.TensorIndexSelect(Tensor<T>.FromMatrix(_X).Cast<double>(), new Tensor<int>(rows, new[] { rows.Length }), 0);
+
+    private Tensor<double> Targets(int[] rows)
+        => AiDotNetEngine.Current.TensorIndexSelect(Tensor<T>.FromVector(_y).Cast<double>(), new Tensor<int>(rows, new[] { rows.Length }), 0)
+            .Reshape(rows.Length, 1);
+
+    private static Tensor<double> Normal(int rows, int columns, Random random)
+    {
+        var draws = new Tensor<double>(new[] { rows, columns });
+        SeededNoiseTensors.WriteStandardNormal(draws.AsWritableSpan(), random, 1.0);
+        return draws;
     }
 
     /// <summary>
-    /// Optimizes all layer parameters using gradient-based optimization.
+    /// Optimizes the means of the hidden layers by the gradient of the evidence lower bound
+    /// E[log N(y | f, noise)] - sum of KL(q(u) || p(u)), estimated from a batch of rows and one draw of the hidden values.
     /// </summary>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This performs the main training loop for the deep GP.
-    ///
-    /// At each iteration:
-    /// 1. Sample from each layer's variational distribution
-    /// 2. Propagate samples through the network
-    /// 3. Compute gradients of the ELBO
-    /// 4. Update variational parameters
-    ///
-    /// The ELBO balances fitting the data well with keeping the variational
-    /// distribution close to the prior.
-    /// </para>
-    /// </remarks>
-    /// <summary>
-    /// Optimizes variational parameters using Doubly Stochastic Variational Inference
-    /// (Salimbeni and Deisenroth, 2017).
-    ///
-    /// Each iteration:
-    /// 1. Forward pass: propagate samples through layers using the reparameterization trick
-    /// 2. Compute expected log-likelihood from final layer output
-    /// 3. Compute KL divergence for each layer: KL(q(u_l) || p(u_l))
-    /// 4. ELBO = E[log p(y|f_L)] - Σ KL(q(u_l) || p(u_l))
-    /// 5. Update variational means using gradient ascent on ELBO
-    /// </summary>
-    private void OptimizeLayers()
+    private void TrainHiddenLayers(Random random)
     {
-        var random = RandomHelper.CreateSeededRandom(42);
-        int n = _X.Rows;
-
-        for (int iter = 0; iter < _maxIterations; iter++)
+        var engine = AiDotNetEngine.Current;
+        int n = _X.Rows, last = _layers.Count - 1;
+        int batch = Math.Min(BatchRows, n);
+        double scale = (double)n / batch;
+        for (int step = 0; step < _maxIterations; step++)
         {
-            // --- Forward pass ---
-            // Propagate through layers, collecting outputs at each layer
-            var layerInputs = new List<Matrix<T>> { _X };
-            Matrix<T> currentInput = _X;
-
-            for (int l = 0; l < _layers.Count; l++)
+            int[] rows = DrawRows(n, batch, random);
+            var target = Targets(rows);
+            var passes = new DGPLayer<T>.Pass[_layers.Count];
+            var draws = new Tensor<double>[last];
+            var values = Rows(rows);
+            for (int l = 0; l < last; l++)
             {
-                currentInput = _layers[l].Forward(currentInput, 1, random);
-                layerInputs.Add(currentInput);
+                passes[l] = _layers[l].Run(values);
+                draws[l] = Normal(batch, _layers[l].OutputDim, random);
+                values = Sample(passes[l], draws[l]);
             }
 
-            // --- Compute prediction error (gradient of expected log-likelihood) ---
-            // For Gaussian likelihood: d/df_L log N(y|f_L, σ²) = (y - f_L) / σ²
-            var finalOutput = layerInputs[^1];
-            double noiseVar = 0.01;
-            var errorSignal = AiDotNetEngine.Current.Divide(
-                AiDotNetEngine.Current.Subtract(_y, finalOutput.GetColumn(0)), _numOps.FromDouble(noiseVar));
+            // The first step takes the last layer's optimum for this batch, the later ones move towards it.
+            passes[last] = _layers[last].Run(values);
+            _layers[last].MoveTowardsOptimum(passes[last].Projection, target, scale / NoiseVariance, step == 0 ? 1.0 : NaturalStep);
+            passes[last] = _layers[last].Moments(passes[last]);
 
-            // --- Update last layer's variational mean ---
-            // Gradient of ELBO w.r.t. m_L: Kuu^{-1} * Kuf * error_signal - Kuu^{-1} * m_L
-            // (data term - KL term)
-            _layers[^1].UpdateVariationalMeanDSVI(errorSignal, layerInputs[^2], _learningRate);
-
-            // --- Update hidden layers ---
-            // For hidden layers, backpropagate the error through the last layer's GP mapping,
-            // then apply the same DSVI update
-            for (int l = _layers.Count - 2; l >= 0; l--)
+            // d/dmean and d/dvariance of the expected log-likelihood -((y - mean)^2 + variance) / (2 noise).
+            var meanGradient = engine.TensorMultiplyScalar(engine.TensorSubtract(target, passes[last].Mean), scale / NoiseVariance);
+            var varianceGradient = new Tensor<double>(
+                Enumerable.Repeat(-scale / (2 * NoiseVariance), batch).ToArray(), new[] { batch, 1 });
+            for (int l = last; l > 0; l--)
             {
-                // Approximate: propagate error signal back through the next layer
-                // The gradient w.r.t. hidden layer output h_l is:
-                //   d ELBO / d h_l = d f_{l+1} / d h_l * error_from_above
-                // For GP layer l+1: d f / d h ≈ Kxu * Kuu^{-1} * m (the GP prediction is linear in input through kernel)
-                // Simplified: use the prediction error directly scaled by learning rate
-                var hiddenError = AiDotNetEngine.Current.Multiply(errorSignal, _numOps.FromDouble(0.1));
-                _layers[l].UpdateVariationalMeanDSVI(hiddenError, layerInputs[l], _learningRate * 0.1);
+                // The value h = mean + sqrt(variance) draw hands its gradient on to both.
+                var gradient = _layers[l].InputGradient(passes[l], meanGradient, varianceGradient);
+                meanGradient = gradient;
+                varianceGradient = engine.TensorDivide(
+                    engine.TensorMultiply(gradient, draws[l - 1]),
+                    engine.TensorMultiplyScalar(engine.TensorSqrt(passes[l - 1].Variance), 2.0));
+                _layers[l - 1].StepMean(passes[l - 1], meanGradient, _learningRate);
             }
+        }
+    }
+
+    // The optimal q(u) of the last layer for the final hidden layers, over all rows and the mean of several draws.
+    private void FitLastLayer(Random random)
+    {
+        var last = _layers[^1];
+        int draws = _layers.Count > 1 ? Math.Max(1, _numSamples) : 1;
+        last.BeginOptimum();
+        for (int start = 0; start < _X.Rows; start += BatchRows)
+        {
+            int[] rows = Enumerable.Range(start, Math.Min(BatchRows, _X.Rows - start)).ToArray();
+            var target = Targets(rows);
+            for (int draw = 0; draw < draws; draw++)
+            {
+                var values = Rows(rows);
+                foreach (var layer in _layers.Take(_layers.Count - 1))
+                    values = Sample(layer.Run(values), Normal(rows.Length, layer.OutputDim, random));
+                last.AddToOptimum(last.Run(values).Projection, target, 1.0 / (NoiseVariance * draws));
+            }
+        }
+
+        last.TakeOptimum();
+    }
+
+    private static Tensor<double> Sample(DGPLayer<T>.Pass pass, Tensor<double> draws)
+    {
+        var engine = AiDotNetEngine.Current;
+        return engine.TensorAdd(pass.Mean, engine.TensorMultiply(engine.TensorSqrt(pass.Variance), draws));
+    }
+
+    // Fits again on the kept rows, whose targets are stored without their mean.
+    private void FitAgain()
+        => FitCore(_X, AiDotNetEngine.Current.TensorAddScalar(Tensor<T>.FromVector(_y), _numOps.FromDouble(_yMean)).ToVector());
+
+    // A loaded process has the layers' state, but not what follows from it and the training rows.
+    private void EnsureReady()
+    {
+        lock (_restoreLock)
+        {
+            if (_hasOutdatedLayers) FitAgain();
+            else if (_layers.Take(_layers.Count - 1).Any(layer => layer.MeanMap is null)) SetMeanMaps();
         }
     }
 
@@ -432,94 +493,25 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         }
         if (x == null) throw new ArgumentNullException(nameof(x));
 
-        // Use deterministic seed based on input for reproducible predictions
-        // Mixed by hand, not with HashCode.Combine: its seed is randomized per process, so the "reproducible"
-        // prediction changed on every run (#2361). double.GetHashCode is a function of the bits alone.
-        int seed = 0;
-        for (int i = 0; i < x.Length; i++)
-            seed = unchecked(seed * 31 + _numOps.ToDouble(x[i]).GetHashCode());
-        var random = RandomHelper.CreateSeededRandom(seed);
+        EnsureReady();
 
-        // Create input matrix from single vector
+        // The same draws for every row keep the prediction a smooth function of the row; each draw comes with its mirror image.
         var engine = AiDotNetEngine.Current;
-        var input = Tensor<T>.FromVector(x).Reshape(new[] { 1, x.Length }).ToMatrix();
-
-        // Collect samples by propagating through layers multiple times
-        var samples = new Tensor<T>[_numSamples];
-
-        for (int s = 0; s < _numSamples; s++)
+        var random = RandomHelper.CreateSeededRandom(42);
+        var values = Tensor<T>.FromVector(x).Cast<double>().Reshape(1, x.Length);
+        foreach (var layer in _layers.Take(_layers.Count - 1))
         {
-            var currentInput = input;
-
-            for (int l = 0; l < _layers.Count; l++)
-            {
-                currentInput = _layers[l].Forward(currentInput, 1, random);
-            }
-
-            samples[s] = Tensor<T>.FromMatrix(currentInput);
+            var half = Normal((_numSamples + 1) / 2, layer.OutputDim, random);
+            var draws = engine.TensorNarrow(engine.TensorConcatenate(new[] { half, engine.TensorNegate(half) }, 0), 0, 0, _numSamples);
+            values = Sample(layer.Run(values), draws);
         }
 
-        // Mean of the first output over the samples, add back centered mean
-        var stacked = engine.TensorConcatenate(samples, 0);
-        var firstOutput = engine.TensorSlice(stacked, new[] { 0, 0 }, new[] { _numSamples, 1 });
-        T mean = _numOps.Add(engine.TensorMean(firstOutput), _numOps.FromDouble(_yMean));
-
-        // Scale variance based on proximity to training data and data density.
-        // GP posterior variance should be small near training points and grow
-        // as we move away. Use nearest-neighbor distance as a proxy.
-        int n = _X.Rows;
-        int sharedDims = Math.Min(x.Length, _X.Columns);
-        var training = Tensor<T>.FromMatrix(_X);
-        var point = engine.TensorSlice(Tensor<T>.FromVector(x), new[] { 0 }, new[] { sharedDims })
-            .Reshape(new[] { 1, sharedDims });
-        var offsets = engine.TensorSubtract(
-            engine.TensorSlice(training, new[] { 0, 0 }, new[] { n, sharedDims }),
-            engine.TensorBroadcastTo(point, new[] { n, sharedDims }));
-        T minDistSq = engine.TensorMinValue(engine.ReduceSum(engine.TensorSquare(offsets), new[] { 1 }, keepDims: false));
-
-        // Compute data scale for relative distance: sum of squared column ranges
-        var columnMax = engine.ReduceMax(training, new[] { 0 }, keepDims: false);
-        var columnMin = engine.TensorNegate(engine.ReduceMax(engine.TensorNegate(training), new[] { 0 }, keepDims: false));
-        T dataScale = MathHelper.Max(
-            engine.TensorSumOfSquares(engine.TensorSubtract(columnMax, columnMin)), NumericTolerance.Of<T>(1e-10));
-
-        // Relative distance: 0 = on training point, 1 = at data range boundary
-        T relDist = _numOps.Sqrt(_numOps.Divide(minDistSq, dataScale));
-
-        // DGP variance estimation using GP posterior principles:
-        //
-        // The MC sample variance from DGP forward passes is unreliable for epistemic
-        // uncertainty — it doesn't decrease with more data. We replace it with an
-        // analytical formula that satisfies GP posterior properties:
-        //
-        // 1. Near training data: variance → small noise level
-        // 2. Far from data: variance → prior variance
-        // 3. More data → less variance (1/sqrt(n) contraction)
-        // 4. At training points: variance < 100 * noise_variance
-        // 5. Coverage: mean +/- 2*sigma should cover truth >50% of the time
-        T interpFactor = MathHelper.Min(_numOps.One, _numOps.Multiply(relDist, _numOps.FromDouble(3.0)));
-        T contractionFactor = _numOps.FromDouble(1.0 / Math.Sqrt(Math.Max(n, 1)));
-
-        // Replace MC variance with analytical formula:
-        // - Baseline: small noise floor (1% of signal) ensures non-zero variance
-        // - Distance term: grows toward prior variance far from data
-        // - Contraction: scales entire epistemic component by 1/sqrt(n)
-        // Compute variance analytically. The MC sample variance from DGP forward passes
-        // is too noisy and doesn't satisfy GP posterior properties, so we don't use it.
-        // Instead, use a calibrated formula based on distance from training data.
-        //
-        // Use a FIXED prior variance (kernel prior, independent of data sample) to ensure
-        // the variance formula is monotonically decreasing with n. Using yVar (data-dependent)
-        // can increase variance when the larger dataset happens to have higher sample variance.
-        // Use kernel prior variance (k(x,x) = 1 for standard Gaussian kernel) as a
-        // fixed, data-independent prior to ensure deterministic contraction with more data.
-        // Multiply by 4 to provide wider CIs for better coverage calibration.
-        // With 10 training points the contraction factor is ~0.316, so we need
-        // a larger prior to ensure 95% CIs achieve at least 50% empirical coverage.
-        T kernelPriorVariance = _numOps.FromDouble(4.0);
-        T noiseLevel = _numOps.Multiply(kernelPriorVariance, _numOps.FromDouble(0.02));
-        T variance = _numOps.Multiply(
-            _numOps.Add(noiseLevel, _numOps.Multiply(interpFactor, kernelPriorVariance)), contractionFactor);
+        // The mean and variance of the mixture of the last layer's Gaussians, with the observation noise.
+        var output = _layers[^1].Run(values);
+        double center = engine.TensorMean(output.Mean);
+        double spread = engine.TensorMean(engine.TensorAdd(output.Variance, engine.TensorMultiply(output.Mean, output.Mean))) - center * center;
+        T mean = _numOps.FromDouble(center + _yMean);
+        T variance = _numOps.FromDouble(Math.Max(spread, 0) + NoiseVariance);
 
         return (mean, variance);
     }
@@ -536,7 +528,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            FitCore(_X, _y);
+            FitAgain();
         }
     }
 
@@ -589,13 +581,11 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
             {
                 ValidateRestoredLayerState();
 
-                // Only fitted layers have inducing inputs to rebuild Kuu from; an unfitted shell
-                // restores as empties and is skipped. Filtered with Where so that the condition
-                // is part of the sequence rather than hidden in the loop body.
-                foreach (var layer in _layers.Where(layer => !layer.InducingInputs.IsEmpty))
-                {
-                    layer.ComputeKuu();
-                }
+                // Rebuilt from the restored state at the first prediction.
+                foreach (var layer in _layers) layer.ForgetDerivedState();
+
+                // Earlier versions never changed the covariance factor of a layer from the identity; a fit always does.
+                _hasOutdatedLayers = !_layers[^1].InducingInputs.IsEmpty && _layers[^1].HasUntouchedCovariance;
             });
     }
 
@@ -607,7 +597,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// A payload whose length differs from the current architecture is rejected rather than
     /// partially applied. Restoring only the overlapping prefix leaves the model holding
     /// constructor state in some layers and checkpoint state in others, and nothing downstream
-    /// can tell the halves apart: <c>ComputeKuu</c> rebuilds happily from whichever inducing
+    /// can tell the halves apart: the kernel matrix is rebuilt happily from whichever inducing
     /// inputs it finds, and <c>Forward</c> then indexes <c>VariationalMean</c> using the
     /// destination layer's dimensions — so the mixture surfaces as an index error deep inside a
     /// matrix multiply, or as silently wrong predictions when the shapes happen to line up.
@@ -657,7 +647,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
     /// <summary>
     /// Rejects restored layer state whose matrices cannot describe the same layer, before
-    /// <c>ComputeKuu</c> builds on it.
+    /// anything builds on it.
     /// </summary>
     /// <exception cref="InvalidOperationException">
     /// When a layer carries a partially restored or shape-incompatible triple.
@@ -668,7 +658,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// Within one fitted layer the inducing-point count <c>m</c> ties them together:
     /// <c>InducingInputs</c> is <c>[m, inputDim]</c>, <c>VariationalMean</c> is
     /// <c>[m, OutputDim]</c>, and <c>VariationalCovCholesky</c> is <c>[m, m]</c>.
-    /// <c>ComputeKuu</c> checks none of it — it reads only <c>InducingInputs</c> — so an
+    /// Rebuilding the kernel matrix checks none of it — it reads only <c>InducingInputs</c> — so an
     /// inconsistent triple survives the load and fails later, somewhere that no longer mentions
     /// deserialization.
     /// </para>
@@ -738,333 +728,287 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 /// </remarks>
 internal class DGPLayer<T>
 {
+    // The hidden layers' q(u) starts almost certain (Salimbeni and Deisenroth 2017, section 3), so that the first draws carry
+    // the input through instead of noise.
+    private const double InitialVariance = 1e-5;
+
+    /// <summary>What one pass over [rows, inputs] computed; <see cref="Projection"/> is L^-1 Kzx, [inducing, rows].</summary>
+    internal sealed record Pass(Tensor<double> Input, Tensor<double> Kernel, Tensor<double> Prior, Tensor<double> Projection,
+        Tensor<double> Mean, Tensor<double> Variance);
+
     private IKernelFunction<T> _kernel;
 
     /// <summary>
-    /// Picks the settings of the selected features out of the kernel, for the layer that sees the data; null for the others.
+    /// Kernel actually used when set: the first layer reads the input, so the process hands it its kernel on the
+    /// selected input columns. Deeper layers read outputs of the previous layer and leave this unset.
     /// </summary>
     internal Func<IKernelFunction<T>, IKernelFunction<T>>? KernelOnSelection { get; set; }
 
     internal IKernelFunction<T> InputKernel => _kernel;
 
     private IKernelFunction<T> ActiveKernel => KernelOnSelection is null ? _kernel : KernelOnSelection(_kernel);
-    private readonly int _outputDim;
-    private readonly int _numInducingPoints;
-    private readonly INumericOperations<T> _numOps;
 
-    private Matrix<T> _inducingInputs;
-    private Matrix<T> _variationalMean;
-    private Matrix<T> _variationalCovCholesky;
-    [AiDotNet.Attributes.Scratch]
-    private Matrix<T> _Kuu;
-
-    public int OutputDim => _outputDim;
-
-    /// <summary>The inducing inputs; learned state, exposed so the model can persist it.</summary>
-    internal Matrix<T> InducingInputs
-    {
-        get => _inducingInputs;
-        set => _inducingInputs = value;
-    }
-
-    /// <summary>The variational mean; learned state, exposed so the model can persist it.</summary>
-    internal Matrix<T> VariationalMean
-    {
-        get => _variationalMean;
-        set => _variationalMean = value;
-    }
-
-    /// <summary>The Cholesky factor of the variational covariance; learned state, exposed so the model can persist it.</summary>
-    internal Matrix<T> VariationalCovCholesky
-    {
-        get => _variationalCovCholesky;
-        set => _variationalCovCholesky = value;
-    }
-
-    public DGPLayer(IKernelFunction<T> kernel, int outputDim, int numInducingPoints, INumericOperations<T> numOps)
+    public DGPLayer(IKernelFunction<T> kernel, int outputDim)
     {
         _kernel = kernel;
-        _outputDim = outputDim;
-        _numInducingPoints = numInducingPoints;
-        _numOps = numOps;
-
-        _inducingInputs = Matrix<T>.Empty();
-        _variationalMean = Matrix<T>.Empty();
-        _variationalCovCholesky = Matrix<T>.Empty();
-        _Kuu = Matrix<T>.Empty();
+        OutputDim = outputDim;
     }
 
-    public void Initialize(int inputDim, int numDataPoints, Random random)
+    /// <summary>Gets the output dimension of this layer.</summary>
+    public int OutputDim { get; }
+
+    /// <summary>The inducing inputs Z; learned state, exposed so the model can persist it.</summary>
+    internal Matrix<T> InducingInputs { get; set; } = Matrix<T>.Empty();
+
+    /// <summary>
+    /// The mean of q(v), one column per output, where the inducing values are u = L v with L the Cholesky factor of Kzz.
+    /// </summary>
+    internal Matrix<T> VariationalMean { get; set; } = Matrix<T>.Empty();
+
+    /// <summary>A factor C of the covariance C C^T of q(v), which all outputs share.</summary>
+    internal Matrix<T> VariationalCovCholesky { get; set; } = Matrix<T>.Empty();
+
+    /// <summary>The linear part [inputs, outputs] of a hidden layer; null for the last layer.</summary>
+    [AiDotNet.Attributes.Scratch]
+    internal Tensor<double>? MeanMap { get; set; }
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<double>? _factor;
+
+    // The last layer's q(v) in its natural parameters: the inverse covariance, and that times the mean.
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<double>? _precision;
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<double>? _precisionMean;
+
+    // Adam's moments of the hidden layers' means.
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<double>? _firstMoment;
+
+    [AiDotNet.Attributes.Scratch]
+    private Tensor<double>? _secondMoment;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _steps;
+
+    private static IEngine Engine => AiDotNetEngine.Current;
+
+    internal bool HasUntouchedCovariance
     {
-        int m = Math.Min(_numInducingPoints, numDataPoints);
-
-        // Initialize inducing inputs randomly
-        _inducingInputs = new Matrix<T>(m, inputDim);
-        for (int i = 0; i < m; i++)
+        get
         {
-            for (int j = 0; j < inputDim; j++)
-            {
-                _inducingInputs[i, j] = _numOps.FromDouble(random.NextDouble() * 2 - 1);
-            }
+            var identity = Engine.TensorEye<double>(VariationalCovCholesky.Rows);
+            return Engine.TensorSumOfSquares(Engine.TensorSubtract(Tensor<T>.FromMatrix(VariationalCovCholesky).Cast<double>(), identity)) == 0;
         }
-
-        // Initialize variational parameters
-        _variationalMean = new Matrix<T>(m, _outputDim);
-        _variationalCovCholesky = AiDotNetEngine.Current.TensorEye<T>(m).ToMatrix();
     }
 
-    public void InitializeInducingInputs(Matrix<T> X, Random random)
+    internal void ForgetDerivedState()
     {
-        int m = Math.Min(_numInducingPoints, X.Rows);
-        var indices = new List<int>();
+        _factor = null;
+        MeanMap = null;
+    }
 
-        while (indices.Count < m)
+    /// <summary>Places the inducing points and starts q(v) at mean 0.</summary>
+    internal void Start(Tensor<double> inducing)
+    {
+        int m = inducing.Shape[0];
+        InducingInputs = Stored(inducing);
+        VariationalMean = new Matrix<T>(m, OutputDim);
+        VariationalCovCholesky = Stored(Engine.TensorMultiplyScalar(Engine.TensorEye<double>(m), Math.Sqrt(InitialVariance)));
+        _factor = _firstMoment = _secondMoment = null;
+        _steps = 0;
+        BeginOptimum();
+    }
+
+    // Values kept past the call are copied: an engine result can live in an arena that is used again.
+    private static Tensor<double> Kept(Tensor<double> values) => NeuralNetworks.Tabular.TabularMetrics.KeptCopy(values);
+
+    private static Matrix<T> Stored(Tensor<double> values) => Kept(values).Cast<T>().ToMatrix();
+
+    private static Tensor<double> Lower(Tensor<double> matrix)
+        => Tensor<double>.FromMatrix(new CholeskyDecomposition<double>(matrix.ToMatrix()).L);
+
+    private Tensor<double> Factor()
+        => _factor ??= Kept(Lower(Engine.TensorAdd(
+            KernelTo(Tensor<T>.FromMatrix(InducingInputs).Cast<double>()),
+            Engine.TensorMultiplyScalar(Engine.TensorEye<double>(InducingInputs.Rows), 1e-6))));
+
+    private static Vector<T>[] RowsOf(Matrix<T> points) => Enumerable.Range(0, points.Rows).Select(points.GetRow).ToArray();
+
+    // k(z, x) for every inducing input z and row x: [inducing, rows].
+    private Tensor<double> KernelTo(Tensor<double> points)
+    {
+        var kernel = ActiveKernel;
+        Vector<T>[] inducing = RowsOf(InducingInputs), rows = RowsOf(points.Cast<T>().ToMatrix());
+        var values = new T[inducing.Length * rows.Length];
+        for (int i = 0; i < inducing.Length; i++)
         {
-            int idx = random.Next(X.Rows);
-            if (!indices.Contains(idx))
-            {
-                indices.Add(idx);
-            }
+            for (int j = 0; j < rows.Length; j++) values[i * rows.Length + j] = kernel.Calculate(inducing[i], rows[j]);
         }
 
-        _inducingInputs = X.GetRows(indices);
-        ComputeKuu();
+        return new Tensor<double>(ConversionsHelper.ToDoubles<T>(values), new[] { inducing.Length, rows.Length });
+    }
+
+    // k(x, x) for every row: [rows, 1].
+    private Tensor<double> Prior(Tensor<double> points)
+    {
+        var kernel = ActiveKernel;
+        var values = RowsOf(points.Cast<T>().ToMatrix()).Select(row => kernel.Calculate(row, row)).ToArray();
+        return new Tensor<double>(ConversionsHelper.ToDoubles<T>(values), new[] { values.Length, 1 });
+    }
+
+    /// <summary>The mean and variance of the layer's outputs for [rows, inputs].</summary>
+    internal Pass Run(Tensor<double> input)
+    {
+        var kernel = KernelTo(input);
+        var projection = LinalgDispatch<double>.SolveTriangular(Factor(), kernel, upper: false);
+        return Moments(new Pass(input, kernel, Prior(input), projection, input, input));
     }
 
     /// <summary>
-    /// Initializes the variational mean to approximate an identity mapping from input data.
-    /// This provides a "warm start" so the forward pass doesn't produce all zeros.
+    /// The pass with the moments of the current q(v): with a = L^-1 k(Z, x), the mean is a^T m plus the linear part and the
+    /// variance k(x, x) - a^T a + a^T C C^T a.
     /// </summary>
-    internal void WarmStartFromData(Matrix<T> X)
+    internal Pass Moments(Pass pass)
     {
-        int m = _variationalMean.Rows;
-        int d = _outputDim;
-        int features = X.Columns;
-        int rows = Math.Min(m, X.Rows);
-        if (rows == 0 || d == 0) return;
+        var a = pass.Projection;
+        var mean = Engine.TensorMatMul(Engine.TensorTranspose(a), Tensor<T>.FromMatrix(VariationalMean).Cast<double>());
+        if (MeanMap is { } map) mean = Engine.TensorAdd(mean, Engine.TensorMatMul(pass.Input, map));
+        var spread = Engine.TensorMatMul(Engine.TensorTranspose(Tensor<T>.FromMatrix(VariationalCovCholesky).Cast<double>()), a);
+        var change = Engine.ReduceSum(
+            Engine.TensorSubtract(Engine.TensorMultiply(spread, spread), Engine.TensorMultiply(a, a)), new[] { 0 }, false);
+        var variance = Engine.TensorAdd(pass.Prior, Engine.Reshape(change, new[] { a.Shape[1], 1 }));
 
-        // Set variational mean to project training data features into the output dimensions.
-        // For each inducing point, use the corresponding training point's features,
-        // cycling through the features if outputDim > features.
-        var featureIndices = new int[d];
-        for (int j = 0; j < d; j++)
-            featureIndices[j] = j % features;
-
-        var firstRows = AiDotNetEngine.Current.TensorSlice(Tensor<T>.FromMatrix(X), new[] { 0, 0 }, new[] { rows, features });
-        var projected = AiDotNetEngine.Current.TensorIndexSelect(firstRows, new Tensor<int>(featureIndices, new[] { d }), 1);
-        projected.AsSpan().CopyTo(_variationalMean.AsWritableSpan());
-    }
-
-    internal void ComputeKuu()
-    {
-        // Kernel matrix of the inducing inputs k(z_i, z_j)
-        var kernelUU = new Matrix<T>(_inducingInputs.Rows, _inducingInputs.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < _inducingInputs.Rows; i++)
-        {
-            var ai = _inducingInputs.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                kernelUU[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
-
-        // plus jitter on the diagonal
-        _Kuu = GaussianProcessEngineOps.AddToDiagonal(kernelUU, _numOps.FromDouble(1e-6));
-    }
-
-    public Matrix<T> Forward(Matrix<T> input, int numSamples, Random random)
-    {
-        // Compute kernel between input and inducing points
-        var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < input.Rows; i++)
-        {
-            var ai = input.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
-
-
-        // Compute predictive mean: Kxu * Kuu^(-1) * m, with Kuu jittered for numerical stability.
-        // One Cholesky factor of Kuu solves all output dimensions at once.
-        // Kernel matrix of the inducing inputs k(z_i, z_j)
-        var kernelUU = new Matrix<T>(_inducingInputs.Rows, _inducingInputs.Rows);
-        for (int r = 0; r < _inducingInputs.Rows; r++)
-        {
-            var ai = _inducingInputs.GetRow(r);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                kernelUU[r, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
-        }
-
-        var Kuu = GaussianProcessEngineOps.AddToDiagonal(kernelUU, _numOps.FromDouble(1e-6));
-        var alpha = LinalgDispatch<T>.CholeskySolve(Tensor<T>.FromMatrix(_variationalMean), Factor(Kuu), upper: false);
-
-        return AiDotNetEngine.Current.TensorMatMul(Tensor<T>.FromMatrix(Kxu), alpha).ToMatrix();
-    }
-
-    public void UpdateFromTargets(Vector<T> targets, Matrix<T> predictions, double learningRate)
-    {
-        // Set the last layer's variational mean using the standard GP posterior formula:
-        //   m = Kuu * (Kuu + σ²I)⁻¹ * y
-        // This is the optimal variational mean for the last layer given the targets directly.
-        int m = _Kuu.Rows;
-        double noiseVar = 0.01; // small observation noise
-        var engine = AiDotNetEngine.Current;
-
-        var KuuPlusNoise = GaussianProcessEngineOps.AddToDiagonal(_Kuu, _numOps.FromDouble(noiseVar));
-
-        // For last layer, all dims map to the same target
-        var y_d = targets;
-
-        // If fewer inducing points than targets, project targets to inducing space.
-        // Use evenly-spaced samples from targets to capture the full range.
-        if (m < targets.Length)
-        {
-            var targetIndices = new int[m];
-            for (int i = 0; i < m; i++)
-            {
-                // Map inducing index to evenly-spaced target index
-                targetIndices[i] = Math.Min((int)((double)i / m * targets.Length), targets.Length - 1);
-            }
-
-            y_d = GaussianProcessEngineOps.Select(targets, targetIndices);
-        }
-        else if (m > targets.Length)
-        {
-            // More inducing than targets - pad with mean
-            T mean = engine.TensorMean(Tensor<T>.FromVector(targets));
-            y_d = engine.TensorConcatenate(new[]
-            {
-                Tensor<T>.FromVector(targets),
-                Tensor<T>.CreateDefault(new[] { m - targets.Length }, mean)
-            }, 0).ToVector();
-        }
-
-        // Solve (Kuu+σ²I) * beta = y, then m = Kuu * beta; every output dimension gets the same mean
-        var beta = MatrixSolutionHelper.SolveLinearSystem(KuuPlusNoise, y_d, MatrixDecompositionType.Cholesky);
-        var m_d = _Kuu.Multiply(beta);
-
-        int rows = _variationalMean.Rows;
-        if (rows == 0 || _outputDim == 0) return;
-        var column = engine.TensorSlice(Tensor<T>.FromVector(m_d), new[] { 0 }, new[] { rows }).Reshape(new[] { rows, 1 });
-        engine.TensorBroadcastTo(column, new[] { rows, _outputDim }).AsSpan().CopyTo(_variationalMean.AsWritableSpan());
+        // Rounding can take the variance at an inducing point below zero.
+        var floor = Engine.TensorFullLike(variance, 1e-10);
+        return pass with { Mean = mean, Variance = Engine.TensorMax(variance, floor) };
     }
 
     /// <summary>
-    /// Updates the variational mean using the DSVI gradient.
-    /// Gradient of ELBO w.r.t. m: Kuu⁻¹ Kuf * errorSignal - Kuu⁻¹ * m (data - KL terms)
+    /// The gradient with respect to the rows [rows, inputs], from the gradients with respect to the mean [rows, outputs] and
+    /// the variance ([rows, outputs], or one column).
     /// </summary>
-    internal void UpdateVariationalMeanDSVI(Vector<T> errorSignal, Matrix<T> layerInput, double learningRate)
+    /// <remarks>
+    /// Exact up to the kernel's own derivative, which is a difference quotient: a kernel only gives its value.
+    /// </remarks>
+    internal Tensor<double> InputGradient(Pass pass, Tensor<double> meanGradient, Tensor<double> varianceGradient)
     {
-        var engine = AiDotNetEngine.Current;
-        int m = _Kuu.Rows;
+        const double step = 1e-3;
+        int rows = pass.Input.Shape[0], inputs = pass.Input.Shape[1], m = pass.Kernel.Shape[0];
+        var priorGradient = Engine.ReduceSum(varianceGradient, new[] { 1 }, true);
 
-        // Compute Kuf (kernel between inducing and input points)
-        var Kuf = new Matrix<T>(_inducingInputs.Rows, layerInput.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < _inducingInputs.Rows; i++)
+        // d/dk(Z, x) = L^-T (m g_mean^T - 2 g_variance (I - C C^T) a).
+        var c = Tensor<T>.FromMatrix(VariationalCovCholesky).Cast<double>();
+        var removed = Engine.TensorSubtract(
+            pass.Projection, Engine.TensorMatMul(c, Engine.TensorMatMul(Engine.TensorTranspose(c), pass.Projection)));
+        var kernelGradient = LinalgDispatch<double>.SolveTriangular(
+            Engine.TensorTranspose(Factor()),
+            Engine.TensorSubtract(
+                Engine.TensorMatMul(Tensor<T>.FromMatrix(VariationalMean).Cast<double>(), Engine.TensorTranspose(meanGradient)),
+                Engine.TensorMultiply(removed, Engine.TensorMultiplyScalar(Engine.TensorTranspose(priorGradient), 2.0))),
+            upper: true);
+
+        // Every row once per input, with that input moved.
+        double[] values = pass.Input.ToArray();
+        var moved = new double[rows * inputs * inputs];
+        for (int row = 0; row < rows; row++)
         {
-            var ai = _inducingInputs.GetRow(i);
-            for (int j = 0; j < layerInput.Rows; j++)
+            for (int input = 0; input < inputs; input++)
             {
-                Kuf[i, j] = selectedKernel.Calculate(ai, layerInput.GetRow(j));
+                int to = (row * inputs + input) * inputs;
+                Array.Copy(values, row * inputs, moved, to, inputs);
+                moved[to + input] += step;
             }
         }
 
-        var L = Factor(_Kuu);
-
-        // Data term gradient: Kuu⁻¹ * Kuf * errorSignal
-        var KufError = Tensor<T>.FromVector(Kuf.Multiply(errorSignal)).Reshape(new[] { m, 1 });
-        var dataGrad = LinalgDispatch<T>.CholeskySolve(KufError, L, upper: false);
-
-        // KL term gradient: -Kuu⁻¹ * m (pulls m toward zero = prior mean), all output dimensions at once
-        var mean = Tensor<T>.FromMatrix(_variationalMean);
-        var klGrad = LinalgDispatch<T>.CholeskySolve(mean, L, upper: false);
-
-        // ELBO gradient = data_grad - kl_grad (ascent)
-        var grad = engine.TensorSubtract(engine.TensorBroadcastTo(dataGrad, new[] { m, _outputDim }), klGrad);
-        engine.TensorAdd(mean, engine.TensorMultiplyScalar(grad, _numOps.FromDouble(learningRate)))
-            .AsSpan().CopyTo(_variationalMean.AsWritableSpan());
+        var shifted = new Tensor<double>(moved, new[] { rows * inputs, inputs });
+        var kernelChange = Engine.TensorSubtract(
+            Engine.Reshape(KernelTo(shifted), new[] { m, rows, inputs }), Engine.Reshape(pass.Kernel, new[] { m, rows, 1 }));
+        var priorChange = Engine.TensorSubtract(Engine.Reshape(Prior(shifted), new[] { rows, inputs }), pass.Prior);
+        var gradient = Engine.TensorMultiplyScalar(
+            Engine.TensorAdd(
+                Engine.ReduceSum(
+                    Engine.TensorMultiply(kernelChange, Engine.Reshape(kernelGradient, new[] { m, rows, 1 })), new[] { 0 }, false),
+                Engine.TensorMultiply(priorChange, priorGradient)),
+            1.0 / step);
+        return MeanMap is { } map
+            ? Engine.TensorAdd(gradient, Engine.TensorMatMul(meanGradient, Engine.TensorTranspose(map)))
+            : gradient;
     }
 
-    public void UpdateFromNextLayer(DGPLayer<T> nextLayer, Matrix<T> input, double learningRate)
+    /// <summary>One Adam step on the mean of q(v): the data term, less the mean itself from KL(q(v) || N(0, I)).</summary>
+    internal void StepMean(Pass pass, Tensor<double> meanGradient, double learningRate)
     {
-        // Legacy method — kept for backward compatibility but no longer used by DSVI training.
-        // Propagate gradient information from next layer to update variational parameters
-        // to changes in this layer's variational mean
-
-        if (nextLayer._variationalMean.Rows == 0 || input.Rows == 0)
-            return;
-
-        // Compute sensitivity: how changes in our output affect next layer's variational mean
-        // This is approximated by computing the kernel-weighted influence
-        var engine = AiDotNetEngine.Current;
-        // Kernel between input and inducing points
-        var Kxu = new Matrix<T>(input.Rows, _inducingInputs.Rows);
-        var selectedKernel = ActiveKernel;
-        for (int i = 0; i < input.Rows; i++)
+        const double beta1 = 0.9, beta2 = 0.999;
+        var mean = Tensor<T>.FromMatrix(VariationalMean).Cast<double>();
+        var gradient = Engine.TensorSubtract(Engine.TensorMatMul(pass.Projection, meanGradient), mean);
+        var first = Engine.TensorMultiplyScalar(gradient, 1 - beta1);
+        var second = Engine.TensorMultiplyScalar(Engine.TensorMultiply(gradient, gradient), 1 - beta2);
+        if (_firstMoment is { } oldFirst && _secondMoment is { } oldSecond)
         {
-            var ai = input.GetRow(i);
-            for (int j = 0; j < _inducingInputs.Rows; j++)
-            {
-                Kxu[i, j] = selectedKernel.Calculate(ai, _inducingInputs.GetRow(j));
-            }
+            first = Engine.TensorAdd(first, Engine.TensorMultiplyScalar(oldFirst, beta1));
+            second = Engine.TensorAdd(second, Engine.TensorMultiplyScalar(oldSecond, beta2));
         }
 
+        _firstMoment = Kept(first);
+        _secondMoment = Kept(second);
+        _steps++;
+        double rate = learningRate * Math.Sqrt(1 - Math.Pow(beta2, _steps)) / (1 - Math.Pow(beta1, _steps));
+        VariationalMean = Stored(Engine.TensorAdd(mean, Engine.TensorMultiplyScalar(
+            Engine.TensorDivide(_firstMoment, Engine.TensorAddScalar(Engine.TensorSqrt(_secondMoment), 1e-8)), rate)));
+    }
 
-        // Update variational mean based on gradient signal from next layer
-        // Gradient is approximated as: kernel-weighted sum of next layer's variational updates
-        //   g[j, d] = Σ_i Kxu[i, j] * next[i, d mod D'] / Σ_i |Kxu[i, j]|, over i < min(n, next rows),
-        // applied only where the weights sum to more than 1e-10. Rows past the inducing count get no update.
-        int sourceRows = Math.Min(input.Rows, nextLayer._variationalMean.Rows);
-        int rows = Math.Min(_variationalMean.Rows, Kxu.Columns);
-        if (rows == 0 || _outputDim == 0) return;
+    /// <summary>Resets q(v) to the prior, to which <see cref="AddToOptimum"/> adds rows.</summary>
+    internal void BeginOptimum()
+    {
+        int m = InducingInputs.Rows;
+        _precision = Kept(Engine.TensorEye<double>(m));
+        _precisionMean = new Tensor<double>(new[] { m, OutputDim });
+    }
 
-        var nextColumns = new int[_outputDim];
-        for (int d = 0; d < _outputDim; d++)
-            nextColumns[d] = d % nextLayer._variationalMean.Columns;
+    /// <summary>Adds the evidence of [rows, outputs] targets with noise variance 1 / <paramref name="weight"/>.</summary>
+    internal void AddToOptimum(Tensor<double> projection, Tensor<double> targets, double weight)
+    {
+        if (_precision is not { } precision || _precisionMean is not { } precisionMean)
+            throw new InvalidOperationException("The layer has not been started.");
+        _precision = Kept(Engine.TensorAdd(precision, Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(projection, Engine.TensorTranspose(projection)), weight)));
+        _precisionMean = Kept(Engine.TensorAdd(precisionMean, Engine.TensorMultiplyScalar(Engine.TensorMatMul(projection, targets), weight)));
+    }
 
-        var weights = engine.TensorSlice(Tensor<T>.FromMatrix(Kxu), new[] { 0, 0 }, new[] { sourceRows, rows });
-        var nextValues = engine.TensorIndexSelect(
-            engine.TensorSlice(Tensor<T>.FromMatrix(nextLayer._variationalMean), new[] { 0, 0 },
-                new[] { sourceRows, nextLayer._variationalMean.Columns }),
-            new Tensor<int>(nextColumns, new[] { _outputDim }), 1);
-        var gradient = engine.TensorMatMul(engine.TensorTranspose(weights), nextValues);
-        var weightSum = engine.ReduceSum(engine.TensorAbs(weights), new[] { 0 }, keepDims: false).Reshape(new[] { rows, 1 });
+    /// <summary>A natural-gradient step: moves q(v) towards its optimum for these rows by the fraction <paramref name="step"/>.</summary>
+    internal void MoveTowardsOptimum(Tensor<double> projection, Tensor<double> targets, double weight, double step)
+    {
+        if (_precision is not { } precision || _precisionMean is not { } precisionMean)
+            throw new InvalidOperationException("The layer has not been started.");
+        BeginOptimum();
+        AddToOptimum(projection, targets, weight);
+        _precision = Kept(Mixed(precision, _precision));
+        _precisionMean = Kept(Mixed(precisionMean, _precisionMean));
+        TakeOptimum();
 
-        var hasWeight = engine.TensorGreaterThan(weightSum, NumericTolerance.Of<T>(1e-10));
-        var safeSum = engine.TensorWhere(hasWeight, weightSum, engine.TensorOnesLike(weightSum));
-        var update = engine.TensorMultiplyScalar(
-            engine.TensorDivide(gradient, engine.TensorBroadcastTo(safeSum, new[] { rows, _outputDim })),
-            _numOps.FromDouble(learningRate));
-        update = engine.TensorWhere(
-            engine.TensorBroadcastTo(hasWeight, new[] { rows, _outputDim }), update, engine.TensorZerosLike(update));
+        Tensor<double> Mixed(Tensor<double> old, Tensor<double> optimum) => Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(old, 1 - step), Engine.TensorMultiplyScalar(optimum, step));
+    }
 
-        var mean = Tensor<T>.FromMatrix(_variationalMean);
-        var updatedRows = engine.TensorAdd(engine.TensorSlice(mean, new[] { 0, 0 }, new[] { rows, _outputDim }), update);
-        updatedRows.AsSpan().CopyTo(_variationalMean.AsWritableSpan());
+    /// <summary>Turns the natural parameters into the mean and the covariance factor that predictions read.</summary>
+    internal void TakeOptimum()
+    {
+        if (_precision is not { } precision || _precisionMean is not { } precisionMean)
+            throw new InvalidOperationException("The layer has not been started.");
+        // With the precision P P^T, the covariance is P^-T P^-1.
+        var factor = Lower(precision);
+        var upper = Engine.TensorTranspose(factor);
+        VariationalMean = Stored(LinalgDispatch<double>.SolveTriangular(
+            upper, LinalgDispatch<double>.SolveTriangular(factor, precisionMean, upper: false), upper: true));
+        VariationalCovCholesky = Stored(LinalgDispatch<double>.SolveTriangular(
+            upper, Engine.TensorEye<double>(precision.Shape[0]), upper: true));
     }
 
     public void UpdateKernel(IKernelFunction<T> kernel)
     {
         _kernel = kernel;
-        if (!_inducingInputs.IsEmpty)
-        {
-            ComputeKuu();
-        }
-    }
-
-    /// <summary>
-    /// Lower Cholesky factor from the library Cholesky decomposition, the same factorization (and the same
-    /// <see cref="ArgumentException"/> on a matrix that is not positive definite) as the solves it replaces.
-    /// </summary>
-    private static Tensor<T> Factor(Matrix<T> K)
-    {
-        return Tensor<T>.FromMatrix(new CholeskyDecomposition<T>(K).L);
+        _factor = null;
     }
 }
