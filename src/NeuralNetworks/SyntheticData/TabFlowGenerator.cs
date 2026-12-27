@@ -484,16 +484,32 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #region Training
 
+    /// <summary>One flow-matching step on the mean loss of the given rows, each with its own time and noise.</summary>
+    /// <remarks>
+    /// The loss of Lipman et al. (2023) is an expectation over rows, times and noise. A step per row follows its one draw, so
+    /// the learned shares and means then depend on which rows came last.
+    /// </remarks>
     private void TrainBatch(Matrix<T> transformedData, int startRow, int endRow)
     {
+        if (endRow <= startRow) return;
+
+        int rows = endRow - startRow;
+        var inputs = new List<Tensor<T>>(rows);
+        var velocities = new List<Vector<T>>(rows);
         for (int row = startRow; row < endRow; row++)
         {
-            TrainOnRow(transformedData.GetRow(row));
+            var (input, velocity) = PathPoint(transformedData.GetRow(row));
+            inputs.Add(input);
+            velocities.Add(velocity);
         }
+
+        Train(SyntheticTensorOps<T>.StackRows(inputs, SyntheticTensorOps<T>.FeatureCount(inputs[0])),
+            SyntheticTensorOps<T>.StackRows(velocities, _dataWidth));
+        RecordFitLoss(GetLastLoss(), rows);
     }
 
-    /// <summary>One flow-matching step on data point <paramref name="x1"/>.</summary>
-    private void TrainOnRow(Vector<T> x1)
+    /// <summary>A random point on the path from noise to <paramref name="x1"/>, as network input, and the velocity there.</summary>
+    private (Tensor<T> Input, Vector<T> Velocity) PathPoint(Vector<T> x1)
     {
         // Sample random time t ~ U(0, 1)
         double t = _random.NextDouble();
@@ -512,15 +528,11 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             Engine.Multiply(pathNoise, NumOps.FromDouble(_options.Sigma)));
 
         // Target velocity: v* = x1 - x0 (optimal transport direction)
-        var targetVelocity = Tensor<T>.FromVector(Engine.Subtract(x1, x0));
+        var targetVelocity = Engine.Subtract(x1, x0);
 
         // Create time embedding and build input tensor
         var timeEmbed = CreateTimeEmbedding(t);
-        var input = Engine.TensorConcatenate(new[] { VectorToTensor(xt), VectorToTensor(timeEmbed) }, 0);
-
-        // Use Train() method (GANDALF pattern: forward → loss → backward → update)
-        Train(input, targetVelocity);
-        RecordFitLoss(GetLastLoss());
+        return (Engine.TensorConcatenate(new[] { VectorToTensor(xt), VectorToTensor(timeEmbed) }, 0), targetVelocity);
     }
 
     #endregion

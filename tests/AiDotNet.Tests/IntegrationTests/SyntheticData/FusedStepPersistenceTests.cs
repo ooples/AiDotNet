@@ -21,7 +21,7 @@ namespace AiDotNet.Tests.IntegrationTests.SyntheticData;
 [Collection("DirectGpuSerial")]
 public class FusedStepPersistenceTests
 {
-    private const int Rows = 100, BatchSize = 25, Epochs = 2;
+    private const int Rows = 100, BatchSize = 25, Epochs = 2, StepsPerEpoch = Rows / BatchSize;
 
     [SkippableFact]
     public void TabDDPM_fused_plan_keeps_its_optimizer_step_across_batches_and_epochs()
@@ -68,12 +68,12 @@ public class FusedStepPersistenceTests
             Assert.NotNull(step);
             var multiSlot = (AiDotNet.Training.MultiSlotFusedStep<float>)step;
 
-            // One fused step per row per epoch, none declined to the eager tape.
+            // One fused step per batch, none declined to the eager tape.
             Assert.Equal(0, multiSlot.DeclinedStepCount);
-            Assert.Equal(Rows * Epochs, multiSlot.FusedStepCount);
+            Assert.Equal(StepsPerEpoch * Epochs, multiSlot.FusedStepCount);
 
-            // The plan's own optimizer step: one per row per epoch. A plan rebuilt per batch restarted it (and the Adam
-            // moments) at every batch, leaving at most one batch's worth. The multi-slot step trains through the
+            // The plan's own optimizer step: one per batch. A plan rebuilt per batch restarted it (and the Adam
+            // moments) at every batch, leaving at most one. The multi-slot step trains through the
             // shared fused session, whose configured plan is the compiled step's.
             var plan = (typeof(AiDotNet.Training.CompiledTapeTrainingStep<float>)
                 .GetProperty("_configuredPlan", BindingFlags.NonPublic | BindingFlags.Static) ?? throw new InvalidOperationException("typeof(AiDotNet.Training.CompiledTapeTrainingStep<float>) .GetProperty(\"_conf... is null where it is required.")).GetValue(null);
@@ -83,14 +83,14 @@ public class FusedStepPersistenceTests
             int optimizerStep = (int)((plan.GetType().GetProperty("OptimizerStep") ?? throw new InvalidOperationException(
                 "the configured plan has no OptimizerStep property")).GetValue(plan) ?? throw new InvalidOperationException(
                 "the configured plan's OptimizerStep is null"));
-            Assert.True(optimizerStep > BatchSize,
+            Assert.True(optimizerStep > StepsPerEpoch,
                 $"fused optimizer step counter is {optimizerStep} after {Epochs} epochs of {Rows} rows in batches of " +
                 $"{BatchSize}: the plan's optimizer state was restarted between batches.");
             int skipped = (int)((plan.GetType().GetProperty("NonFiniteStepsSkipped") ?? throw new InvalidOperationException("plan.GetType().GetProperty(\"NonFiniteStepsSkipped\") is null where it is required.")).GetValue(plan) ?? throw new InvalidOperationException("(plan.GetType().GetProperty(\"NonFiniteStepsSkipped\") ?? throw new InvalidOper... is null where it is required."));
             var graphExec = (IntPtr)((plan.GetType().GetField("_stepGraphExec", BindingFlags.NonPublic | BindingFlags.Instance) ?? throw new InvalidOperationException("plan.GetType().GetField(\"_stepGraphExec\", BindingFlags.NonPublic | BindingFla... is null where it is required.")).GetValue(plan) ?? throw new InvalidOperationException("(plan.GetType().GetField(\"_stepGraphExec\", BindingFlags.NonPublic | BindingFl... is null where it is required."));
             Console.WriteLine($"TabDDPM fused step: optimizer steps {optimizerStep}, whole-step CUDA graph engaged: {graphExec != IntPtr.Zero}");
             Assert.True(skipped == 0, $"{skipped} fused step(s) were discarded for non-finite gradients");
-            Assert.Equal(Rows * Epochs, optimizerStep);
+            Assert.Equal(StepsPerEpoch * Epochs, optimizerStep);
         }
         finally
         {
