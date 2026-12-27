@@ -416,87 +416,70 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #region Training
 
+    /// <summary>One optimizer step on the mean loss of the given rows, each with its own timestep and noise.</summary>
+    /// <remarks>
+    /// The denoising objective (Ho et al. 2020) is an expectation over rows, steps and noise. A step per row follows its one
+    /// draw, so the learned shares and means then depend on which rows came last.
+    /// </remarks>
     private void TrainBatch(Matrix<T> data, int startRow, int endRow)
     {
-        // Cache MultiSlotFusedStep across rows so the compiled plan is built
-        // once and replayed via slot-data refresh for subsequent rows. See
-        // ooples/AiDotNet#1846.
-        AiDotNet.Training.MultiSlotFusedStep<T>? multiSlotStep = null;
-        // The fused step resolves lazily created weights itself, so it is tried from the first row: an eager first
-        // row would leave its optimizer moments behind when the plan takes over.
-        bool fusedEligible = NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _);
+        if (endRow <= startRow) return;
 
+        int rows = endRow - startRow;
+        var inputs = new List<Tensor<T>>(rows);
+        var noises = new List<Vector<T>>(rows);
         for (int row = startRow; row < endRow; row++)
         {
             int t = _random.Next(_options.NumTimesteps);
-            var x0 = GetRow(data, row);
             var noise = CreateStandardNormalVector(_dataWidth);
-
-            double sqrtAlphaBar = Math.Sqrt(_alphasCumprod[t]);
-            double sqrtOneMinusAlphaBar = Math.Sqrt(1.0 - _alphasCumprod[t]);
-
-            // Build noisy input: xt = sqrt(alpha_bar) * x0 + sqrt(1-alpha_bar) * noise
-            var xt = new Vector<T>(_dataWidth);
-            for (int j = 0; j < _dataWidth; j++)
-            {
-                xt[j] = NumOps.FromDouble(
-                    sqrtAlphaBar * NumOps.ToDouble(x0[j]) +
-                    sqrtOneMinusAlphaBar * NumOps.ToDouble(noise[j]));
-            }
-
-            // Build target noise tensor
-            var targetNoise = new Tensor<T>([_dataWidth]);
-            for (int j = 0; j < _dataWidth; j++)
-            {
-                targetNoise[j] = noise[j];
-            }
-
-            // Create timestep embedding and build input tensor
-            var timeEmbed = CreateTimestepEmbedding(t);
-            int totalLen = xt.Length + timeEmbed.Length;
-            var input = new Tensor<T>([totalLen]);
-            for (int j = 0; j < xt.Length; j++) input[j] = xt[j];
-            for (int j = 0; j < timeEmbed.Length; j++) input[xt.Length + j] = timeEmbed[j];
-
-            // Preferred fused path: MultiSlotFusedStep with (packedInput, targetNoise)
-            // as persistent slots. Layers stay unchanged; the compiled plan replays
-            // the Layers forward per row with fresh slot data.
-            if (fusedEligible)
-            {
-                multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
-                var slots = new[] { input, targetNoise };
-                Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s)
-                {
-                    var current = s[0];
-                    foreach (var layer in Layers) current = layer.Forward(current);
-                    return current;
-                }
-                Tensor<T> ComputeLossFromSlots(Tensor<T> pred, IReadOnlyList<Tensor<T>> s)
-                {
-                    var diff = Engine.TensorSubtract(pred, s[1]);
-                    var sq = Engine.TensorMultiply(diff, diff);
-                    var axes = Enumerable.Range(0, sq.Shape.Length).ToArray();
-                    return Engine.ReduceMean(sq, axes, keepDims: false);
-                }
-                if (multiSlotStep.TryStep(
-                        parameterProvider: CollectModelTrainableTensors,
-                        zeroGradAction: null,
-                        freshSlotData: slots,
-                        forward: ForwardFromSlots,
-                        computeLoss: ComputeLossFromSlots,
-                        optimizer: _optimizer,
-                        out T fusedLoss))
-                {
-                    RecordFitLoss(fusedLoss);
-                    continue;
-                }
-            }
-
-            // Eager fallback: GANDALF pattern (forward -> loss -> backward -> update).
-            Train(input, targetNoise);
-            RecordFitLoss(GetLastLoss());
+            inputs.Add(Engine.TensorConcatenate(
+                new[] { AddNoise(GetRow(data, row), noise, t), VectorToTensor(CreateTimestepEmbedding(t)) }, 0));
+            noises.Add(noise);
         }
+
+        var slots = new[]
+        {
+            SyntheticTensorOps<T>.StackRows(inputs, SyntheticTensorOps<T>.FeatureCount(inputs[0])),
+            SyntheticTensorOps<T>.StackRows(noises, _dataWidth),
+        };
+
+        // The fused step resolves lazily created weights itself, so it is tried from the first batch: an eager first
+        // step would leave its optimizer moments behind when the plan takes over.
+        if (NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _))
+        {
+            var fusedStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
+            Tensor<T> Denoise(IReadOnlyList<Tensor<T>> s)
+            {
+                var current = s[0];
+                foreach (var layer in Layers) current = layer.Forward(current);
+                return current;
+            }
+            Tensor<T> MeanSquaredError(Tensor<T> estimate, IReadOnlyList<Tensor<T>> s)
+                => Engine.ReduceMean(Engine.TensorSquare(Engine.TensorSubtract(estimate, s[1])), new[] { 0, 1 }, keepDims: false);
+            if (fusedStep.TryStep(
+                    parameterProvider: CollectModelTrainableTensors,
+                    zeroGradAction: null,
+                    freshSlotData: slots,
+                    forward: Denoise,
+                    computeLoss: MeanSquaredError,
+                    optimizer: _optimizer,
+                    out T fusedLoss))
+            {
+                RecordFitLoss(fusedLoss, rows);
+                return;
+            }
+        }
+
+        // Eager fallback: forward -> loss -> backward -> update.
+        Train(slots[0], slots[1]);
+        RecordFitLoss(GetLastLoss(), rows);
     }
+
+    /// <summary>x_t = sqrt(alpha_bar_t) x_0 + sqrt(1 - alpha_bar_t) noise, computed in double and then rounded once.</summary>
+    private Tensor<T> AddNoise(Vector<T> clean, Vector<T> noise, int t)
+        => Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(VectorToTensor(clean).Cast<double>(), Math.Sqrt(_alphasCumprod[t])),
+            Engine.TensorMultiplyScalar(VectorToTensor(noise).Cast<double>(), Math.Sqrt(1.0 - _alphasCumprod[t]))).Cast<T>();
 
     #endregion
 
