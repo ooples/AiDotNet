@@ -37,7 +37,7 @@ public class TemporalConvolutionForecasterTests
     [InlineData(94)]
     public void TCN_ForecastDependsOnEarlierSteps(int bumpedStep)
     {
-        // Receptive field 1 + 2(k - 1)(2^n - 1) = 1021 for k = 3, n = 8, so every step of the 96-step window reaches the
+        // Receptive field 1 + 2(k - 1)(2^n - 1) = 3061 for k = 7, n = 8, so every step of the 96-step window reaches the
         // last step. Before the fix the blocks were per-step dense layers and these changes were exactly 0.
         var model = new TCN<double>(Univariate(24), new TCNOptions<double> { Seed = 42 });
 
