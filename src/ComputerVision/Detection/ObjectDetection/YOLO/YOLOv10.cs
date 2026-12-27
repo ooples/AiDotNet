@@ -89,6 +89,9 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
     }
 
+    /// <summary>The reference trainer's default batch (default.yaml: <c>batch: 16</c>).</summary>
+    private protected override int SampleBatchSize => 16;
+
     /// <summary>Trains both heads with YOLOv10's consistent dual assignments.</summary>
     /// <remarks>
     /// <para>

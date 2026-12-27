@@ -391,9 +391,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         if (input.Rank != 4 || input.Shape[0] <= 0 || input.Shape[1] != 3 || input.Shape[2] <= 0 || input.Shape[3] <= 0)
             throw new ArgumentException("Faster R-CNN training requires a three-channel NCHW image batch.", nameof(input));
         targets.ValidateForModel(input.Shape[0], Options.NumClasses, int.MaxValue);
-        var random = _trainingRandom ??= Options.Seed is int seed
+        var random = EvaluationRandom ?? (_trainingRandom ??= Options.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
         TrainWithTargets(input, targets, image => image, (image, batch) => DetectionLoss(image, batch, random));
     }
 

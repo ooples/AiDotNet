@@ -145,6 +145,9 @@ public partial class DETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
         return RCNN.TorchvisionRcnnCheckpoint.FrozenTensors(((ResNet<T>)EnsureBackbone).Trunk, trainable, normsFixed: _publishedBackbone);
     }
 
+    /// <summary>The authors' default batch on one device (main.py: <c>--batch_size 2</c>).</summary>
+    private protected override int SampleBatchSize => 2;
+
     /// <summary>Trains with the set loss of Carion et al. on the output of every decoder layer.</summary>
     /// <remarks>
     /// Each layer's queries are matched to the objects on their own and take the no-object cross-entropy, L1 and GIoU losses;
