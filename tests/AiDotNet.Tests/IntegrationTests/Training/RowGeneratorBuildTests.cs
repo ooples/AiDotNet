@@ -125,8 +125,160 @@ public class RowGeneratorBuildTests
                 Seed = 1, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 8, FeedForwardDimension = 8, NumBins = 5,
                 BatchSize = 30, Epochs = 2, Columns = Columns(),
             }),
+            "TabDDPM" => new TabDDPMGenerator<double>(shape, new TabDDPMOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, NumTimesteps = 10, NumCategoricalDiffusionSteps = 10,
+                TimestepEmbeddingDimension = 8, BatchSize = 30, Epochs = 2, Columns = Columns(),
+            }),
+            "FinDiff" => new FinDiffGenerator<double>(shape, new FinDiffOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, NumTimesteps = 10, TimestepEmbeddingDimension = 8, BatchSize = 30,
+                VGMModes = 2, Epochs = 2, Columns = Columns(),
+            }),
+            "AutoDiffTab" => new AutoDiffTabGenerator<double>(shape, new AutoDiffTabOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, SearchTrials = 1, TrialEpochs = 1, TimestepEmbeddingDimension = 8,
+                BatchSize = 30, VGMModes = 2, Epochs = 2, Columns = Columns(),
+            }),
+            "TabFlow" => new TabFlowGenerator<double>(shape, new TabFlowOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, NumSteps = 5, TimeEmbeddingDimension = 8, BatchSize = 30, VGMModes = 2,
+                Epochs = 2, Columns = Columns(),
+            }),
+            "GOGGLE" => new GOGGLEGenerator<double>(shape, new GOGGLEOptions<double>
+            {
+                Seed = 1, HiddenDimension = 8, Epochs = 2, Columns = Columns(),
+            }),
+            "REaLTabFormer" => new REaLTabFormerGenerator<double>(shape, new REaLTabFormerOptions<double>
+            {
+                Seed = 1, NumLayers = 1, NumHeads = 2, EmbeddingDimension = 8, FeedForwardDimension = 8, NumBins = 5,
+                BatchSize = 30, Epochs = 2, Columns = Columns(),
+            }),
             _ => throw new ArgumentOutOfRangeException(nameof(kind)),
         };
+    }
+
+    /// <summary>The loss of the autoencoder reaches the callbacks and the result, one mean per epoch, and falls.</summary>
+    [Fact(Timeout = 240000)]
+    public async Task ATvaeBuild_ReportsTheMeanLossOfEveryEpoch()
+    {
+        const int epochs = 80;
+        var table = Table();
+        var seen = new List<TrainingProgress<double>>();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(progress => { seen.Add(progress); return true; })
+            .ConfigureModel(Generator(epochs, Columns()))
+            .ConfigureDataLoader(DataLoaders.FromTensors(table, table)).BuildAsync();
+
+        var losses = TrainLosses(result.GetTrainingMetricsHistory());
+        Assert.Equal(epochs, losses.Count);
+        Assert.Equal(losses, seen.Select(progress => progress.Loss));
+        Assert.All(seen, progress => Assert.Null(progress.NoLossReason));
+        Assert.All(losses, loss => Assert.False(double.IsNaN(loss) || double.IsInfinity(loss)));
+        Assert.True(losses.Skip(epochs - 10).Average() < losses.Take(10).Average(), string.Join(", ", losses));
+    }
+
+    /// <summary>Nobody has to watch the training for the result to hold its losses.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task WithoutACallback_TheResultHoldsTheLosses()
+    {
+        var table = Table();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(Generator(3, Columns()))
+            .ConfigureDataLoader(DataLoaders.FromTensors(table, table)).BuildAsync();
+
+        Assert.Equal(3, TrainLosses(result.GetTrainingMetricsHistory()).Count);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task AStoppedFit_HoldsTheLossesOfTheEpochsItRan()
+    {
+        var table = Table();
+        int epochs = 0;
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(_ => ++epochs < 2)
+            .ConfigureModel(Generator(50, Columns()))
+            .ConfigureDataLoader(DataLoaders.FromTensors(table, table)).BuildAsync();
+
+        Assert.Equal(2, TrainLosses(result.GetTrainingMetricsHistory()).Count);
+    }
+
+    /// <summary>Generators that train on one objective report it.</summary>
+    [Theory(Timeout = 240000)]
+    [InlineData("TabDDPM")]
+    [InlineData("FinDiff")]
+    [InlineData("AutoDiffTab")]
+    [InlineData("TabFlow")]
+    [InlineData("GOGGLE")]
+    [InlineData("REaLTabFormer")]
+    [InlineData("TabTransformerGen")]
+    [InlineData("TabLLMGen")]
+    public async Task AGeneratorWithOneObjective_ReportsItsLoss(string kind)
+    {
+        var table = Table();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel((IFullModel<double, Tensor<double>, Tensor<double>>)Small(kind))
+            .ConfigureDataLoader(DataLoaders.FromTensors(table, table)).BuildAsync();
+
+        var losses = TrainLosses(result.GetTrainingMetricsHistory());
+        Assert.Equal(2, losses.Count);
+        // Every one of these objectives is above zero, so a zero would be a loss that was never read.
+        Assert.All(losses, loss => Assert.True(loss > 0 && !double.IsInfinity(loss), $"loss {loss}"));
+    }
+
+    /// <summary>Competing networks and phases with different objectives have no single loss, and none is made up.</summary>
+    [Theory(Timeout = 240000)]
+    [InlineData("TabSyn")]
+    [InlineData("TimeGAN")]
+    [InlineData("MedGAN")]
+    [InlineData("MisGAN")]
+    [InlineData("OCTGAN")]
+    public async Task AGeneratorWithoutOneLoss_SaysSo(string kind)
+    {
+        var table = Table();
+        var seen = new List<TrainingProgress<double>>();
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureTrainingCallback(progress => { seen.Add(progress); return true; })
+            .ConfigureModel((IFullModel<double, Tensor<double>, Tensor<double>>)Small(kind))
+            .ConfigureDataLoader(DataLoaders.FromTensors(table, table)).BuildAsync();
+
+        Assert.NotEmpty(seen);
+        Assert.All(seen, progress => Assert.False(string.IsNullOrEmpty(progress.NoLossReason)));
+        Assert.All(seen, progress => Assert.False(progress.Metrics.ContainsKey("loss")));
+        Assert.False(result.GetTrainingMetricsHistory()?.ContainsKey("train_loss") ?? false);
+    }
+
+    /// <summary>Reporting the losses draws no random number and changes no weight.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task WatchingTheLosses_ChangesNoRow()
+    {
+        await Task.Yield();
+        var table = Table().ToMatrix();
+        double[] Make(bool watched)
+        {
+            var generator = new TVAEGenerator<double>(
+                new NeuralNetworkArchitecture<double>(
+                    InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2) { RandomSeed = 5 },
+                new TVAEOptions<double>
+                {
+                    Seed = 5, EncoderDimensions = new[] { 8 }, DecoderDimensions = new[] { 8 }, LatentDimension = 4,
+                    BatchSize = 25, VGMModes = 2, Epochs = 4,
+                });
+            int reported = 0;
+            if (watched) generator.FitWithProgress(() => generator.Fit(table, Columns()), _ => { reported++; return true; });
+            else generator.Fit(table, Columns());
+            Assert.Equal(watched ? 4 : 0, reported);
+            var rows = generator.Generate(20);
+            return Enumerable.Range(0, rows.Rows).SelectMany(i => new[] { rows[i, 0], rows[i, 1] }).ToArray();
+        }
+
+        Assert.Equal(Make(watched: false), Make(watched: true));
+    }
+
+    private static List<double> TrainLosses(Dictionary<string, List<double>>? history)
+    {
+        Assert.NotNull(history);
+        return history is not null && history.TryGetValue("train_loss", out var losses) ? losses : new List<double>();
     }
 
     /// <summary>

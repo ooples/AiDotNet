@@ -481,14 +481,16 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                         forward: ForwardFromSlots,
                         computeLoss: ComputeLossFromSlots,
                         optimizer: _optimizer,
-                        out T _))
+                        out T fusedLoss))
                 {
+                    RecordFitLoss(fusedLoss);
                     continue;
                 }
             }
 
             // Eager fallback: GANDALF pattern (forward -> loss -> backward -> update).
             Train(input, targetNoise);
+            RecordFitLoss(GetLastLoss());
         }
     }
 
