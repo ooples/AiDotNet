@@ -84,8 +84,7 @@ namespace AiDotNet.PointCloud.Models;
 [ResearchPaper("PointNet++: Deep Hierarchical Feature Learning on Point Sets in a Metric Space", "https://doi.org/10.48550/arXiv.1706.02413", Year = 2017, Authors = "Charles R. Qi, Li Yi, Hao Su, Leonidas J. Guibas")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
-[TensorLayout(TensorAxis.Classes, Direction = TensorLayoutDirection.Output)]
-[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Classes,
+[TensorLayout(TensorAxis.Batch, TensorAxis.Classes,
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPointCloudClassification<T>, IPointCloudSegmentation<T>
 {
@@ -106,8 +105,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     private double _dropoutRate;
     private T _learningRate;
 
-    private readonly List<SetAbstractionLayer<T>> _setAbstractionLayers;
-    private readonly List<ILayer<T>> _classificationHeadLayers;
     [Scratch]
     private Vector<T>? _globalFeatures;
 
@@ -206,8 +203,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             _multiScaleNeighborSamples = null;
         }
 
-        _setAbstractionLayers = [];
-        _classificationHeadLayers = [];
         InitializeLayers();
     }
 
@@ -295,8 +290,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     protected override void InitializeLayers()
     {
         ClearLayers();
-        _setAbstractionLayers.Clear();
-        _classificationHeadLayers.Clear();
 
         if (Architecture?.Layers != null && Architecture.Layers.Count > 0)
         {
@@ -337,7 +330,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
                     neighborSamples: _neighborSamples[i]);
             }
 
-            _setAbstractionLayers.Add(saLayer);
             AddLayerToCollection(saLayer);
             // The next level takes [centroid xyz | features] and groups on the xyz.
             inputChannels = saLayer.OutputChannels;
@@ -357,7 +349,6 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
                 _numClasses,
                 activationFunction: new SoftmaxActivation<T>());
             AddLayerToCollection(outputLayer);
-            _classificationHeadLayers.Add(outputLayer);
             return;
         }
 
@@ -365,16 +356,16 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         {
             var dense = new DenseLayer<T>(
                 hidden,
-                activationFunction: new ReLUActivation<T>());
+                activationFunction: new IdentityActivation<T>());
             AddLayerToCollection(dense);
-            _classificationHeadLayers.Add(dense);
+            AddLayerToCollection(PointNormalization.Create<T>(hidden));
+            AddLayerToCollection(new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()));
             classifierInput = hidden;
 
             if (_useDropout && _dropoutRate > 0.0)
             {
                 var dropout = new DropoutLayer<T>(_dropoutRate);
                 AddLayerToCollection(dropout);
-                _classificationHeadLayers.Add(dropout);
             }
         }
 
@@ -382,16 +373,36 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             _numClasses,
             activationFunction: new SoftmaxActivation<T>());
         AddLayerToCollection(output);
-        _classificationHeadLayers.Add(output);
+    }
+
+    /// <summary>
+    /// The set-abstraction levels, read from the layers themselves: a network that was opened from a file has other layers
+    /// than the ones its constructor made.
+    /// </summary>
+    private List<SetAbstractionLayer<T>> SetAbstractionLevels() => Layers.OfType<SetAbstractionLayer<T>>().ToList();
+
+    /// <summary>Refuses anything but one cloud <c>[points, features]</c> or a batch of them <c>[clouds, points, features]</c>.</summary>
+    private void ThrowIfNoClouds(Tensor<T> input, string name)
+    {
+        if (input.Rank is not (2 or 3) || input.Shape[input.Rank - 1] != _inputFeatureDim)
+        {
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [clouds, N, {_inputFeatureDim}].", name);
+        }
+    }
+
+    /// <summary>The methods that answer about one cloud take one cloud.</summary>
+    private static void ThrowIfSeveralClouds(Tensor<T> input)
+    {
+        if (input.Rank == 3 && input.Shape[0] != 1)
+        {
+            throw new ArgumentException("This method takes one point cloud. Use Predict for a batch.", nameof(input));
+        }
     }
 
     /// <inheritdoc />
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputFeatureDim)
-        {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
-        }
+        ThrowIfNoClouds(input, nameof(input));
 
         Tensor<T> x = input;
 
@@ -491,18 +502,22 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
            && Layers[index] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T> { LeadingChannelsDropped: > 0 };
 
     /// <summary>
-    /// Removes the leading xyz channels of a set-abstraction output <c>[M, 3 + C]</c>, leaving the features.
+    /// Removes the leading xyz channels of a set-abstraction output <c>[M, 3 + C]</c> or <c>[clouds, M, 3 + C]</c>, leaving the features.
     /// </summary>
     private Tensor<T> DropCoordinates(Tensor<T> levelOutput)
     {
         int coordinates = SetAbstractionLayer<T>.CoordinateChannels;
-        return Engine.TensorSlice(levelOutput, [0, coordinates],
-            [levelOutput.Shape[0], levelOutput.Shape[1] - coordinates]);
+        return levelOutput.Rank == 3
+            ? Engine.TensorSlice(levelOutput, [0, 0, coordinates],
+                [levelOutput.Shape[0], levelOutput.Shape[1], levelOutput.Shape[2] - coordinates])
+            : Engine.TensorSlice(levelOutput, [0, coordinates],
+                [levelOutput.Shape[0], levelOutput.Shape[1] - coordinates]);
     }
 
     /// <inheritdoc />
     public Vector<T> ExtractGlobalFeatures(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         bool originalMode = IsTrainingMode;
         SetTrainingMode(false);
 
@@ -526,26 +541,25 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     /// <inheritdoc />
     public Tensor<T> ExtractPointFeatures(Tensor<T> pointCloud)
     {
-        if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
-        {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
-        }
+        ThrowIfNoClouds(pointCloud, nameof(pointCloud));
 
         // Extract hierarchical features from intermediate layers
         Tensor<T> x = pointCloud;
 
-        foreach (var layer in _setAbstractionLayers)
+        var levels = SetAbstractionLevels();
+        foreach (var layer in levels)
         {
             x = layer.Forward(x);
         }
 
         // The deepest level's features, without the centroid coordinates that travel with them.
-        return _setAbstractionLayers.Count > 0 ? DropCoordinates(x) : x;
+        return levels.Count > 0 ? DropCoordinates(x) : x;
     }
 
     /// <inheritdoc />
     public Vector<T> ClassifyPointCloud(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         var output = Predict(pointCloud);
         return new Vector<T>(output.Data.ToArray());
     }
@@ -571,7 +585,8 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         {
             throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
         }
-        if (_setAbstractionLayers.Count == 0)
+        var setAbstractionLevels = SetAbstractionLevels();
+        if (setAbstractionLevels.Count == 0)
         {
             throw new InvalidOperationException("Segmentation needs the built-in set-abstraction hierarchy.");
         }
@@ -588,7 +603,7 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
         try
         {
             // Level l's xyz (as a tensor for the weights, as doubles for the neighbour search).
-            int levels = _setAbstractionLayers.Count;
+            int levels = setAbstractionLevels.Count;
             var levelXyz = new Tensor<T>[levels + 1];
             var levelCoordinates = new double[levels + 1][];
             levelXyz[0] = Engine.TensorSlice(pointCloud, [0, 0], [pointCloud.Shape[0], SetAbstractionLayer<T>.CoordinateChannels]);
@@ -596,7 +611,7 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             Tensor<T> output = pointCloud;
             for (int l = 0; l < levels; l++)
             {
-                var layer = _setAbstractionLayers[l];
+                var layer = setAbstractionLevels[l];
                 output = layer.Forward(output);
                 if (l == 0)
                 {
@@ -617,7 +632,8 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
             }
 
             Tensor<T> x = features;
-            foreach (var layer in _classificationHeadLayers)
+            // The head is everything behind the levels and the pooling.
+            foreach (var layer in Layers.SkipWhile(l => l is SetAbstractionLayer<T> or AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>))
             {
                 x = layer.Forward(x);
             }
@@ -1108,15 +1124,15 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
 /// - Input: Many points, basic features (XYZ)
 /// - Output: Fewer points, rich features (learned patterns)
 /// </remarks>
-// Rank 2 ONLY, quoted from this layer's own guard: ForwardTraced opens with
-// `if (input.Shape.Length != 2 || input.Shape[1] != _inputChannels) throw`, naming the shape
-// [N, _inputChannels]. The leading axis is Other because it counts POINTS of an unordered set - the
-// same call PointConvolutionLayer and MeshPoolLayer make for their point and edge axes.
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
-    Note = "Leading axis is the point count; a point cloud is unordered, so it takes no sequence role.")]
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
+// One cloud as [points, channels], or a batch of clouds of the same size with one more axis in front. The point axis is
+// Other because it counts POINTS of an unordered set - the same call PointConvolutionLayer and MeshPoolLayer make for
+// their point and edge axes. Every cloud is sampled and grouped on its own.
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true, Note = "The point axis counts the points of an unordered cloud, so it takes no sequence role.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output,
+    BatchOptional = true)]
 [AutoParameters]
-public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
+public partial class SetAbstractionLayer<T> : LayerBase<T>, ILayerSerializationExtras<T>, IShapeContract
 {
     /// <inheritdoc />
     /// <remarks>
@@ -1142,17 +1158,17 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || _outputChannels <= 0) return null;
+        if (inputRank is not (2 or 3) || _outputChannels <= 0) return null;
 
-        return new[]
-        {
-            new OutputAxisContract(
-                TensorAxis.Other,
-                AxisRelation.Unknown(
-                    $"Centroid count is min({_numPoints}, numPoints) - farthest-point sampling saturates "
-                    + "at the point count, and no relation in the vocabulary saturates.")),
-            new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels))
-        };
+        var points = new OutputAxisContract(
+            TensorAxis.Other,
+            AxisRelation.Unknown(
+                $"Centroid count is min({_numPoints}, numPoints) - farthest-point sampling saturates "
+                + "at the point count, and no relation in the vocabulary saturates."));
+        var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels));
+        return inputRank == 2
+            ? new[] { points, channels }
+            : new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), points, channels };
     }
 
     private sealed class ScaleBranch
@@ -1178,7 +1194,10 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             int inChannels = inputChannels;
             foreach (var outChannels in _mlpDimensions)
             {
-                MlpLayers.Add(new PointConvolutionLayer<T>(inChannels, outChannels, new ReLUActivation<T>()));
+                // Every layer is normalized before its rectifier, as in the paper.
+                MlpLayers.Add(new PointConvolutionLayer<T>(inChannels, outChannels, new IdentityActivation<T>()));
+                MlpLayers.Add(PointNormalization.Create<T>(outChannels));
+                MlpLayers.Add(new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()));
                 inChannels = outChannels;
             }
         }
@@ -1381,18 +1400,53 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         // Branches separated by ';', the widths within a branch by ','.
         metadata["SA_Mlp"] = string.Join(";",
             _branches.Select(b => string.Join(",", b.MlpDimensions.Select(d => d.ToString(ci)))));
+        metadata[NormalizedKey] = bool.TrueString;
         return metadata;
     }
+
+    /// <summary>Written with every level since its layers are normalized. A level saved without it holds other layers.</summary>
+    internal const string NormalizedKey = "SA_BatchNormalization";
+
+    // The running statistics of the batch normalizations are not trainable, so the parameter vector does not carry them.
+    // Without them a saved or copied level would answer differently from the trained one.
+    /// <inheritdoc/>
+    int ILayerSerializationExtras<T>.ExtraParameterCount => Statistics().Sum(s => s.ExtraParameterCount);
+
+    /// <inheritdoc/>
+    Vector<T> ILayerSerializationExtras<T>.GetExtraParameters() =>
+        new(Statistics().SelectMany(s => s.GetExtraParameters().ToArray()).ToArray());
+
+    /// <inheritdoc/>
+    void ILayerSerializationExtras<T>.SetExtraParameters(Vector<T> extraParameters)
+    {
+        int expected = Statistics().Sum(s => s.ExtraParameterCount);
+        if (extraParameters.Length != expected)
+        {
+            throw new ArgumentException($"A set-abstraction level of this size has {expected} running statistics, but {extraParameters.Length} were given.", nameof(extraParameters));
+        }
+
+        int offset = 0;
+        foreach (var layer in Statistics())
+        {
+            int count = layer.ExtraParameterCount;
+            layer.SetExtraParameters(extraParameters.SubVector(offset, count));
+            offset += count;
+        }
+    }
+
+    private IEnumerable<ILayerSerializationExtras<T>> Statistics() => _branchLayers.OfType<BatchNormalizationLayer<T>>();
 
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputChannels)
+        if (input.Rank is not (2 or 3) || input.Shape[input.Rank - 1] != _inputChannels)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputChannels}].", nameof(input));
+            throw new ArgumentException($"Input must have shape [N, {_inputChannels}] or [clouds, N, {_inputChannels}].", nameof(input));
         }
 
-        int numPoints = input.Shape[0];
+        bool isBatch = input.Rank == 3;
+        int clouds = isBatch ? input.Shape[0] : 1;
+        int numPoints = input.Shape[input.Rank - 2];
         if (numPoints == 0)
         {
             // Nothing was sampled: drop the previous call's coordinates so no caller can read them as this call's.
@@ -1400,7 +1454,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             _centroidCoordinates = null;
             _centroidIndices = null;
             _lastCentroidPositions = null;
-            return new Tensor<T>([], [0, _outputChannels]);
+            return new Tensor<T>([], isBatch ? new[] { clouds, 0, _outputChannels } : new[] { 0, _outputChannels });
         }
 
         // Channels 0-2 are xyz at EVERY level: the raw cloud's coordinates for the first layer, and the
@@ -1409,10 +1463,20 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         // its pooled ReLU features and the next layer read the first three as positions, so from the
         // second level on farthest-point sampling, the ball query radius and the "relative
         // coordinates" all operated on learned activations.
-        int numCentroids = Math.Min(_numPoints, numPoints);
+
+        // From here on the points of all clouds are one list. Only sampling and grouping keep the clouds apart.
+        if (isBatch) input = Engine.Reshape(input, [clouds * numPoints, _inputChannels]);
+        int perCloud = Math.Min(_numPoints, numPoints);
+        int numCentroids = clouds * perCloud;
         var positions = ExtractPositions(input);
         _inputCoordinates = positions;
-        _centroidIndices = FarthestPointSampling(positions, numCentroids);
+        _centroidIndices = new int[numCentroids];
+        for (int cloud = 0; cloud < clouds; cloud++)
+        {
+            var sampled = FarthestPointSampling(PositionsOf(positions, cloud, numPoints), perCloud);
+            for (int c = 0; c < perCloud; c++) _centroidIndices[cloud * perCloud + c] = cloud * numPoints + sampled[c];
+        }
+
         _centroidCoordinates = GatherCoordinates(positions, _centroidIndices);
         _lastCentroidPositions = BuildCentroidPositions(input, _centroidIndices);
 
@@ -1425,13 +1489,22 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         };
         foreach (var branch in _branches)
         {
-            outputs.Add(ProcessBranch(branch, input, positions, _centroidIndices));
+            outputs.Add(ProcessBranch(branch, input, positions, _centroidIndices, clouds));
         }
 
         // Concatenate through the engine so every scale remains connected to its MLP parameters on
         // the autodiff tape. Scalar copies into a fresh tensor preserve forward values but make every
         // earlier branch look constant to reverse-mode autodiff.
-        return Engine.Concat(outputs.ToArray(), 1);
+        var levelOutput = Engine.Concat(outputs.ToArray(), 1);
+        return isBatch ? Engine.Reshape(levelOutput, [clouds, perCloud, _outputChannels]) : levelOutput;
+    }
+
+    /// <summary>The coordinates of one cloud out of the list of all points.</summary>
+    private static double[] PositionsOf(double[] positions, int cloud, int numPoints)
+    {
+        var own = new double[numPoints * 3];
+        Array.Copy(positions, cloud * own.Length, own, 0, own.Length);
+        return own;
     }
 
     /// <summary>Number of leading coordinate channels (xyz) in this layer's input and output rows.</summary>
@@ -1565,16 +1638,36 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         ScaleBranch branch,
         Tensor<T> input,
         double[] positions,
-        int[] centroidIndices)
+        int[] centroidIndices,
+        int clouds)
     {
         int numCentroids = centroidIndices.Length;
-        int maxNeighbors = Math.Min(branch.NeighborSamples, input.Shape[0]);
+        int numPoints = input.Shape[0] / clouds;
+        int maxNeighbors = Math.Min(branch.NeighborSamples, numPoints);
         if (maxNeighbors <= 0)
         {
             maxNeighbors = 1;
         }
 
-        BuildNeighborIndices(positions, centroidIndices, branch.Radius, maxNeighbors, out int[,] neighborIndices, out int[] neighborCounts);
+        var neighborIndices = new int[numCentroids, maxNeighbors];
+        var neighborCounts = new int[numCentroids];
+        int perCloud = numCentroids / clouds;
+        for (int cloud = 0; cloud < clouds; cloud++)
+        {
+            int firstPoint = cloud * numPoints;
+            int firstCentroid = cloud * perCloud;
+            var ownCentroids = new int[perCloud];
+            for (int c = 0; c < perCloud; c++) ownCentroids[c] = centroidIndices[firstCentroid + c] - firstPoint;
+
+            BuildNeighborIndices(PositionsOf(positions, cloud, numPoints), ownCentroids, branch.Radius, maxNeighbors,
+                out int[,] ownNeighbors, out int[] ownCounts);
+            for (int c = 0; c < perCloud; c++)
+            {
+                neighborCounts[firstCentroid + c] = ownCounts[c];
+                for (int k = 0; k < maxNeighbors; k++) neighborIndices[firstCentroid + c, k] = firstPoint + ownNeighbors[c, k];
+            }
+        }
+
         branch.NeighborIndices = neighborIndices;
         branch.NeighborCounts = neighborCounts;
 
@@ -1635,8 +1728,6 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
         int rows = numCentroids * maxNeighbors;
         var flattenedNeighborIndices = new int[rows];
         var flattenedCentroidIndices = new int[rows];
-        var maskValues = new T[rows * _inputChannels];
-        var one = NumOps.One;
 
         for (int c = 0; c < numCentroids; c++)
         {
@@ -1646,14 +1737,10 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             for (int k = 0; k < maxNeighbors; k++)
             {
                 int row = c * maxNeighbors + k;
-                bool isValid = k < count;
-                flattenedNeighborIndices[row] = isValid ? neighborIndices[c, k] : centroidIdx;
+                // A ball with fewer points repeats its first one, like the paper's code. The pooling only looks at the
+                // points before the repetitions, but the batch normalization would count rows of zeros as points.
+                flattenedNeighborIndices[row] = neighborIndices[c, k < count ? k : 0];
                 flattenedCentroidIndices[row] = centroidIdx;
-
-                if (isValid)
-                {
-                    maskValues.AsSpan(row * _inputChannels, _inputChannels).Fill(one);
-                }
             }
         }
 
@@ -1676,10 +1763,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
             grouped = Engine.Concat([relativeCoordinates, neighborFeatures], 1);
         }
 
-        // Invalid padded neighbors were zero in the original implementation. Keep that exact
-        // forward behavior while leaving all valid gathered values on the tape.
-        var validMask = new Tensor<T>(maskValues, new[] { rows, _inputChannels });
-        return Engine.TensorMultiply(grouped, validMask);
+        return grouped;
     }
 
     private static void BuildNeighborIndices(

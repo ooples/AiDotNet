@@ -297,6 +297,12 @@ public static class DeserializationHelper
             throw new NotSupportedException(
                 "This T-Net was saved before PointNet had the batch normalization of its paper. Train and save the model again.");
         }
+        if (genericDefForValidation == typeof(AiDotNet.PointCloud.Models.SetAbstractionLayer<>)
+            && additionalParams?.ContainsKey(AiDotNet.PointCloud.Models.SetAbstractionLayer<T>.NormalizedKey) != true)
+        {
+            throw new NotSupportedException(
+                "This PointNet++ was saved before it had the batch normalization of its paper. Train and save the model again.");
+        }
 
         // Rebuild from saved constructor state when the layer declares it via [LayerState]. This
         // calls the layer's real constructor with the values it was originally given, so nothing is
