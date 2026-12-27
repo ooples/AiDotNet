@@ -182,12 +182,188 @@ public sealed class DetrSemanticTrainingModelTests
         Assert.False(model.TrainingMode);
     }
 
+    // One filled square per picture, class 0 red and class 1 green, on a dark background; none when size is 0.
+    private static (Tensor<float> Image, IReadOnlyList<DetectionTrainingTarget<float>> Objects) Picture(int classId, int left, int top, int size)
+    {
+        var image = new Tensor<float>(new[] { 3, 64, 64 });
+        for (int y = top; y < top + size; y++)
+            for (int x = left; x < left + size; x++)
+                image[classId, y, x] = 255;
+        return (image, size == 0
+            ? Array.Empty<DetectionTrainingTarget<float>>()
+            : new[] { DetectionTrainingTarget<float>.FromPixelXywh(classId, left, top, size, size, 64, 64) });
+    }
+
+    private static List<(Tensor<float> Image, IReadOnlyList<DetectionTrainingTarget<float>> Objects)> Pictures(int count, int seed, bool someEmpty)
+    {
+        var random = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed);
+        return Enumerable.Range(0, count).Select(i =>
+        {
+            int size = someEmpty && i % 8 == 7 ? 0 : 20 + random.Next(13);
+            return Picture(i % 2, random.Next(65 - size), random.Next(65 - size), size);
+        }).ToList();
+    }
+
+    private static AiDotNet.Augmentation.Image.BoundingBox<float> Truth(DetectionTrainingTarget<float> target) => new(
+        (target.CenterX - (target.Width / 2)) * 64, (target.CenterY - (target.Height / 2)) * 64,
+        (target.CenterX + (target.Width / 2)) * 64, (target.CenterY + (target.Height / 2)) * 64);
+
+    private static ObjectDetectorBase<float> CreateDetector(Type definition)
+    {
+        var options = definition == typeof(DETR<>)
+            ? ObjectDetectionPositiveFixture<float>.CreateDetrOptions()
+            : ObjectDetectionPositiveFixture<float>.CreateOptions();
+        var constructor = definition.MakeGenericType(typeof(float)).GetConstructors()
+            .Single(candidate => candidate.GetParameters()[0].ParameterType == typeof(ObjectDetectionOptions<float>));
+        var arguments = constructor.GetParameters().Select((parameter, i) => i == 0 ? options : parameter.DefaultValue).ToArray();
+        return Assert.IsAssignableFrom<ObjectDetectorBase<float>>(constructor.Invoke(arguments));
+    }
+
+    /// <summary>
+    /// Members reach the detectors through <c>Build(samples)</c> only: the loss falls, the boxes on pictures the model never saw
+    /// overlap the truth better than always answering the average training box, and a reopened model finds the same boxes.
+    /// </summary>
+    [Fact(Timeout = 900000)]
+    public async Task BuildSamples_YoloFindsObjectsInUnseenPictures_AndReopensTheSame()
+    {
+        await Task.Yield();
+        var training = Pictures(56, seed: 3, someEmpty: true);
+        var unseen = Pictures(8, seed: 4, someEmpty: false);
+        using var model = new YOLOv8<float>(ObjectDetectionPositiveFixture<float>.CreateOptions());
+
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 60, EarlyStoppingPatience = 0 })
+            .Build(training);
+
+        var history = result.GetTrainingMetricsHistory();
+        Assert.NotNull(history);
+        var losses = history["train_loss"];
+        Assert.Equal(60, losses.Count);
+        Assert.Equal(60, history["validation_loss"].Count);
+        Assert.True(losses[59] < losses[0] * 0.5, $"The loss did not halve: {losses[0]} -> {losses[59]}.");
+
+        var objects = training.SelectMany(picture => picture.Objects).ToList();
+        var average = Truth(new DetectionTrainingTarget<float>(0, objects.Average(o => o.CenterX), objects.Average(o => o.CenterY),
+            objects.Average(o => o.Width), objects.Average(o => o.Height)));
+        using var reopened = new YOLOv8<float>(ObjectDetectionPositiveFixture<float>.CreateOptions());
+        reopened.Deserialize(model.Serialize());
+        double found = 0, guessed = 0;
+        foreach (var (image, truths) in unseen)
+        {
+            var truth = Truth(Assert.Single(truths));
+            var picture = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.Reshape(image, new[] { 1, 3, 64, 64 });
+            var detections = model.Detect(picture, 0.001, 0.45).Detections;
+            var best = detections.OrderByDescending(detection => detection.Confidence).FirstOrDefault();
+            found += best is null ? 0 : best.Box.IoU(truth);
+            guessed += average.IoU(truth);
+
+            var again = reopened.Detect(picture, 0.001, 0.45).Detections;
+            Assert.Equal(detections.Select(d => (d.ClassId, d.Confidence, d.Box.ToXYXY())), again.Select(d => (d.ClassId, d.Confidence, d.Box.ToXYXY())));
+        }
+
+        Assert.True(found > guessed, $"Mean overlap {found / unseen.Count:F3} against {guessed / unseen.Count:F3} for the average box.");
+    }
+
+    /// <summary>
+    /// Every detector trains through the same path with a picture without objects among the samples, and measuring its objective
+    /// changes neither the model nor the next measurement.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData(typeof(YOLOv8<>))]
+    [InlineData(typeof(YOLOv9<>))]
+    [InlineData(typeof(YOLOv10<>))]
+    [InlineData(typeof(YOLOv11<>))]
+    [InlineData(typeof(DETR<>))]
+    [InlineData(typeof(DINO<>))]
+    [InlineData(typeof(RTDETR<>))]
+    [InlineData(typeof(FasterRCNN<>))]
+    [InlineData(typeof(CascadeRCNN<>))]
+    public async Task BuildSamples_TrainsEveryDetector_AndEvaluatingLeavesItAlone(Type definition)
+    {
+        await Task.Yield();
+        using var model = CreateDetector(definition);
+        var samples = new List<(Tensor<float> Image, IReadOnlyList<DetectionTrainingTarget<float>> Objects)>
+        {
+            Picture(0, 6, 8, 24), Picture(1, 30, 28, 30), Picture(0, 0, 0, 0),
+        };
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 1, ValidationFraction = 0 })
+            .Build(samples);
+
+        double loss = Assert.Single(result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>());
+        Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}");
+
+        var objective = Assert.IsAssignableFrom<ISampleObjectiveModel<float,
+            (Tensor<float> Image, IReadOnlyList<DetectionTrainingTarget<float>> Objects)>>(model);
+        float lastLoss = model.GetLastLoss();
+        float first = objective.EvaluateTrainingObjective(samples[0]);
+        Assert.Equal(first, objective.EvaluateTrainingObjective(samples[0]));
+        Assert.Equal(lastLoss, model.GetLastLoss());
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task BuildSamples_StopsBeforeTheNextStep()
+    {
+        await Task.Yield();
+        using var model = new ObservedDetr();
+        using var stop = new CancellationTokenSource();
+        int forwards = 0;
+        model.OnTrainingForward = () =>
+        {
+            // The first step runs a warm-up forward and a training forward; the third is the second of an epoch's four steps.
+            if (++forwards == 3) stop.Cancel();
+        };
+        var samples = Enumerable.Range(0, 8).Select(_ => (Image: new Tensor<double>(new[] { 3, 64, 64 }),
+            Objects: (IReadOnlyList<DetectionTrainingTarget<double>>)Array.Empty<DetectionTrainingTarget<double>>())).ToList();
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 5, ValidationFraction = 0 })
+            .BuildAsync(samples, stop.Token);
+
+        Assert.Equal(3, forwards);
+        Assert.Contains("cancelled during epoch 1", result.StopReason);
+        Assert.Same(model, result.Model);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task BuildSamples_TheSeedDecidesTheRun()
+    {
+        await Task.Yield();
+        double[] Losses(int seed)
+        {
+            using var model = CreateDetector(typeof(DETR<>));
+            return new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+                .ConfigureModel(model)
+                .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 2, ValidationFraction = 0, Seed = seed })
+                .Build(Pictures(6, seed: 5, someEmpty: false)).GetTrainingMetricsHistory()?["train_loss"].ToArray() ?? Array.Empty<double>();
+        }
+
+        var first = Losses(1);
+        Assert.Equal(2, first.Length);
+        Assert.Equal(first, Losses(1));
+        Assert.NotEqual(first, Losses(2));
+    }
+
+    [Fact]
+    public void BuildSamples_MapsObjectsOntoThePaddedInput()
+    {
+        // 48 x 64 keeps its size and gets 16 rows below it, so heights shrink to 48/64 and widths stay.
+        var transform = DetectionImageTransform.Create(ImageResizeMode.ShortestEdge, 48, 64, 64, 64);
+        var target = Assert.Single(DetectionImageTransform.PadTargets(transform,
+            new[] { new DetectionTrainingTarget<double>(1, 0.5, 0.5, 0.25, 0.5) }));
+        Assert.Equal((1, 0.5, 0.375, 0.25, 0.375), (target.ClassId, target.CenterX, target.CenterY, target.Width, target.Height));
+    }
+
     private static DetectionTrainingBatch<double> EmptyBatch() => new(new[] { Array.Empty<DetectionTrainingTarget<double>>() });
 
     private sealed class ObservedDetr : DETR<double>
     {
         internal ObservedDetr() : base(ObjectDetectionPositiveFixture<double>.CreateDetrOptions()) { }
         internal List<bool> ForwardModes { get; } = new();
+        internal Action? OnTrainingForward { get; set; }
         internal bool TrainingMode => IsTrainingMode;
         protected override List<Tensor<double>> Forward(Tensor<double> input)
         {
@@ -197,6 +373,7 @@ public sealed class DetrSemanticTrainingModelTests
         internal override List<Tensor<double>> ForwardTrainingLayers(Tensor<double> input)
         {
             ForwardModes.Add(IsTrainingMode);
+            OnTrainingForward?.Invoke();
             return base.ForwardTrainingLayers(input);
         }
     }

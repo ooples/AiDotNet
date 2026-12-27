@@ -109,6 +109,9 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     private YOLOv9Backbone<T> EnsureYoloV9Backbone => EnsureBackbone as YOLOv9Backbone<T>
         ?? throw new InvalidOperationException("YOLOv9 requires its own YOLOv9Backbone.");
 
+    /// <summary>The reference trainer's default batch (train_dual.py: <c>--batch-size 16</c>).</summary>
+    private protected override int SampleBatchSize => 16;
+
     /// <summary>Trains both heads with task-aligned assignment, BCE classification, CIoU and distribution focal loss.</summary>
     /// <remarks>
     /// The loss is the main head's plus 0.25 x the auxiliary head's, as in the reference dual loss

@@ -239,14 +239,49 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         if (loss is null) throw new ArgumentNullException(nameof(loss));
         NoteResolvedInput(input);
         bool wasTraining = IsTrainingMode;
-        SetTrainingMode(true);
+        bool evaluates = EvaluationRandom is not null;
+        SetTrainingMode(!evaluates);
         try
         {
-            RecordTrainingLoss(TensorModelTrainer<T>.StepWithTargets(
+            RecordTrainingLoss(evaluates
+                ? PictureSampleObjective<T>.Evaluate(input, targets, forward, loss)
+                : TensorModelTrainer<T>.StepWithTargets(
                 this, input, targets, NumOps.FromDouble(TrainingLearningRate), forward, loss, TrainingOptimizer));
         }
         finally
         {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <summary>
+    /// The random draws of a loss that is evaluated without updating the model, or null while the model trains. When it is
+    /// set, <see cref="TrainWithTargets{TPrediction, TTarget}"/> only measures the loss, in inference mode.
+    /// </summary>
+    [AiDotNet.Attributes.Scratch]
+    private protected Random? EvaluationRandom { get; private set; }
+
+    /// <summary>How many pictures <c>AiModelBuilder.Build(samples)</c> gives one training step.</summary>
+    private protected virtual int SampleBatchSize => 1;
+
+    /// <summary>
+    /// Trains on, or only evaluates, a batch of pictures with the model's own typed step and returns the mean loss per
+    /// picture. The training mode is left as it was; an evaluation also leaves <see cref="GetLastLoss"/> as it was.
+    /// </summary>
+    private protected T RunPictureSamples<TTarget>(IReadOnlyList<(Tensor<T> Image, TTarget Target)> pictures, bool update,
+        Action<Tensor<T>, IReadOnlyList<TTarget>> step)
+    {
+        bool wasTraining = IsTrainingMode;
+        T previousLoss = _lastTrainingLoss;
+        EvaluationRandom = update ? null : PictureSampleObjective<T>.CreateEvaluationRandom();
+        try
+        {
+            return PictureSampleObjective<T>.Mean(pictures, step, GetLastLoss);
+        }
+        finally
+        {
+            EvaluationRandom = null;
+            if (!update) RecordTrainingLoss(previousLoss);
             SetTrainingMode(wasTraining);
         }
     }
