@@ -334,7 +334,7 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             _options.NumTimesteps, _options.BetaStart, _options.BetaEnd,
             _options.BetaSchedule, _random);
 
-        _multinomialDiffusion = CreateCategoricalDiffusion();
+        CreateCategoricalDiffusion();
 
         // Step 4: Build layers with actual dimensions
         BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
@@ -387,7 +387,7 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 _options.NumTimesteps, _options.BetaStart, _options.BetaEnd,
                 _options.BetaSchedule, _random);
 
-            _multinomialDiffusion = CreateCategoricalDiffusion();
+            CreateCategoricalDiffusion();
 
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
 
@@ -740,13 +740,16 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     /// step adds more: the reference code scales its betas by 1000 / steps for the same reason. With unscaled betas the last
     /// step still showed the category, and making rows starts without one.
     /// </summary>
-    private MultinomialDiffusion<T> CreateCategoricalDiffusion()
-    {
-        const double mostBeta = 0.999;
-        double scale = (double)_options.NumTimesteps / _options.NumCategoricalDiffusionSteps;
-        return new MultinomialDiffusion<T>(_options.NumCategoricalDiffusionSteps,
-            Math.Min(mostBeta, _options.BetaStart * scale), Math.Min(mostBeta, _options.BetaEnd * scale), _random);
-    }
+    /// <remarks>
+    /// The field gets the new object right here, made from members alone: loading a saved generator repeats that expression
+    /// (<c>ModelStateGenerator.FittedInfrastructureRepairs</c>). Returned by a method it would stay null after loading.
+    /// </remarks>
+    private void CreateCategoricalDiffusion()
+        => _multinomialDiffusion = new MultinomialDiffusion<T>(
+            _options.NumCategoricalDiffusionSteps, CategoricalBeta(_options.BetaStart), CategoricalBeta(_options.BetaEnd), _random);
+
+    private double CategoricalBeta(double beta)
+        => Math.Min(0.999, beta * _options.NumTimesteps / _options.NumCategoricalDiffusionSteps);
 
     /// <summary>
     /// Draws a noisy category for each column, as one-hot blocks. Generate feeds the network drawn categories, so training
