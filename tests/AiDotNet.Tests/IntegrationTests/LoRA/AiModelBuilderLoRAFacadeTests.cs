@@ -137,7 +137,7 @@ public class AiModelBuilderLoRAFacadeTests
         Assert.Equal(y.Length, pred.Length);
         for (int i = 0; i < pred.Length; i++)
         {
-            Assert.True(float.IsFinite(pred[i]));
+            Assert.False(float.IsNaN(pred[i]) || float.IsInfinity(pred[i]));
         }
     }
 
