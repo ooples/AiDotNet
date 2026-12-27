@@ -1456,10 +1456,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// Models built on <c>LayerHelper.CreateDefaultConformerLayers</c>, whose convolution subsampling fixes the
     /// mel width at construction: their fixtures feed [B, frames, NumMels] and vary the frame axis. The other ASR
     /// models are paper networks with their own frontends and fixtures (only SpeakerDiarizedASR still uses the
-    /// factory); listing them pointed the varied axis past a rank-1 fixture. Conformer's network fixes its mel width too.
+    /// factory); listing them pointed the varied axis past a rank-1 fixture.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> ConvSubsamplingAsrClassNames =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "Conformer", "SpeakerDiarizedASR" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "SpeakerDiarizedASR" };
 
     private static readonly System.Collections.Generic.HashSet<string> Fp32TestClassNames =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -18031,7 +18031,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 51865 };");
             }
             else if (model.ClassName is "Moonshine" or "MoonshineBase" or "ConvTransformer"
-                || (model.ClassName == "FireRedASR" && model.FullyQualifiedName.StartsWith("AiDotNet.SpeechRecognition.LLMIntegrated.", System.StringComparison.Ordinal)))
+                || (model.ClassName == "FireRedASR" && model.FullyQualifiedName.StartsWith("global::AiDotNet.SpeechRecognition.LLMIntegrated.", System.StringComparison.Ordinal)))
             {
                 // Moonshine reads waveforms (0.2 s) and returns the decoder's logits for the first token.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
@@ -18241,7 +18241,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 or "ESPnetASR" or "SpeechBrain" or "OWSM" or "AssemblyAIUniversal2" or "CTCSegmentation" or "RevAI" or "EmformerRNNT" or "StreamingZipformer"
                 or "AzureSpeechSTT" or "AWSTranscribe" or "DeepgramNova2" or "SpeechmaticsASR" or "SarvamASR"
                      || (model.ClassName == "RNNTransducer" && model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal))
-                     || (model.ClassName == "Conformer" && model.FullyQualifiedName.StartsWith("AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
+                     || (model.ClassName == "Conformer" && model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
             {
                 // Conformer reads waveforms: 0.2 s at 16 kHz is 21 log-mel frames, 4 encoder frames over its 16 tokens.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
@@ -18468,10 +18468,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
             // The Conformer factory's convolution subsampling projects channels x mel bins with fixed weights, so
             // the mel axis cannot vary either: these models take time-major [B, frames, mels] and vary the frames.
-            // FullyQualifiedName is rendered in FullyQualifiedFormat, so it carries the global:: prefix.
-            if (ConvSubsamplingAsrClassNames.Contains(model.ClassName)
-                && (model.ClassName != "Conformer"
-                    || model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
+            if (ConvSubsamplingAsrClassNames.Contains(model.ClassName))
             {
                 sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
