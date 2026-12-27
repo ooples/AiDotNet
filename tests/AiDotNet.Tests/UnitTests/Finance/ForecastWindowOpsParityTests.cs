@@ -266,10 +266,11 @@ public class ForecastWindowOpsParityTests
         string name, int steps, int forecastSteps, bool normalize, int horizon = 4, bool flat = false)
     {
         const int length = 16, features = 2;
+        // FEDformer's own network always forecasts the horizon; custom layers need not.
+        bool custom = name == "FEDformer" && (flat || forecastSteps != horizon);
         var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
-            inputHeight: length, inputWidth: features, outputSize: forecastSteps == horizon ? horizon * features : forecastSteps,
-            // FEDformer's own network always forecasts the horizon; custom layers need not.
-            layers: name == "FEDformer" && (flat || forecastSteps != horizon)
+            inputHeight: length, inputWidth: features, outputSize: custom ? forecastSteps * features : forecastSteps == horizon ? horizon * features : forecastSteps,
+            layers: custom
                 ? new List<ILayer<double>>
                 {
                     new FlattenLayer<double>(), new DenseLayer<double>(8), new DenseLayer<double>(forecastSteps * features),
