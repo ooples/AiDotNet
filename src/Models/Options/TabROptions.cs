@@ -190,16 +190,16 @@ public class TabROptions<T> : RiskModelOptions<T>
     public bool LiteNumericEmbedding { get; set; } = true;
 
     /// <summary>
-    /// Gets or sets the number of hidden layers of <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/>'s
-    /// retrieval-free layer stack.
+    /// Gets or sets the number of hidden layers <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/> puts before
+    /// the linear map of its encoder.
     /// </summary>
-    /// <value>The number of layers, defaulting to 4.</value>
+    /// <value>0 by default: the encoder of the paper's TabR-S configuration is the linear map alone.</value>
     /// <remarks>
-    /// Only the layer-stack network reads this. The retrieval models built on
-    /// <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> follow the reference architecture and take their depth
-    /// from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>.
+    /// Only that network reads this. The models built on <see cref="AiDotNet.NeuralNetworks.Tabular.TabRBase{T}"/> take
+    /// their depth from <see cref="EncoderNumBlocks"/> and <see cref="PredictorNumBlocks"/>, which the network reads too.
+    /// Must not be negative.
     /// </remarks>
-    public int NumLayers { get; set; } = 4;
+    public int NumLayers { get; set; }
 
     /// <summary>
     /// Gets or sets the dropout rate after every hidden activation: the reference implementation's <c>dropout0</c>.
