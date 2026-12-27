@@ -167,6 +167,35 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             _options.NumAssets,
             _options.CorrelationWindow,
             _options.DropoutRate));
+        ResolveTokenStack();
+
+        // Initialize the final linear scoring head with a positive bias so untrained scores start in the
+        // active positive region (avoiding all-zero ReLU outputs on small universes), while Sharpe + L1
+        // training drives losing firms below zero for exact-zero sparse allocations.
+        if (Layers.Count > 0 && Layers[Layers.Count - 1] is AiDotNet.NeuralNetworks.Layers.DenseLayer<T> head)
+        {
+            var biases = head.GetBiases();
+            if (biases.Length > 0)
+            {
+                biases[0] = NumOps.FromDouble(1.0);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sizes the default stack from the <c>[assets, window]</c> token shape so lazy layers are
+    /// materialized before the first forward pass and included in parameter snapshots and serialization.
+    /// </summary>
+    private void ResolveTokenStack()
+    {
+        int[] shape = { _options.NumAssets, _options.CorrelationWindow };
+        foreach (var layer in Layers.OfType<AiDotNet.NeuralNetworks.Layers.LayerBase<T>>())
+        {
+            layer.ResolveFromShape(shape);
+            var output = layer.GetOutputShape();
+            if (output.Length > 0 && output[output.Length - 1] > 0)
+                shape = new[] { shape[0], output[output.Length - 1] };
+        }
     }
 
     /// <summary>
@@ -220,7 +249,22 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     /// the same <c>[assets, features]</c> tokens.
     /// </remarks>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
-        => ScoreAssetTokens(input, AssetTokens);
+        => Engine.TensorReLU(ScoreAssetTokens(NormalizeInputShape(input), AssetTokens));
+
+    // Unflattens [batch, CorrelationWindow * NumAssets] tabular batches into [batch, CorrelationWindow, NumAssets]
+    // while leaving standard [steps, assets] panels and [batch, steps, assets] batches untouched.
+    private Tensor<T> NormalizeInputShape(Tensor<T> input)
+    {
+        Guard.NotNull(input);
+        if (input.Rank == 2
+            && _options.CorrelationWindow > 1
+            && input.Shape[1] == _options.CorrelationWindow * _options.NumAssets)
+        {
+            return Engine.Reshape(input.Contiguous(), new[] { input.Shape[0], _options.CorrelationWindow, _options.NumAssets });
+        }
+
+        return input;
+    }
 
     /// <summary>
     /// The per-asset node features the network reads, <c>[assets, window]</c>, for a <c>[window, assets]</c> return
@@ -253,16 +297,45 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"Expected a return panel over the {_options.NumAssets} assets of the universe (NumAssets); got {assets}.",
                 nameof(window));
 
+        int steps = window.Shape[0];
         var engine = AiDotNetEngine.Current;
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         var wide = window.Cast<double>();
+        if (steps > _options.CorrelationWindow)
+        {
+            wide = engine.TensorNarrow(wide, 0, steps - _options.CorrelationWindow, _options.CorrelationWindow).Contiguous();
+            steps = _options.CorrelationWindow;
+        }
+
         double meanSquare = wide.Length > 0 ? engine.TensorSum(engine.TensorMultiply(wide, wide)) / wide.Length : 0.0;
         double scale = meanSquare > 1e-24 && !double.IsInfinity(meanSquare) ? Math.Sqrt(meanSquare) : 1.0;
-        var own = engine.TensorTranspose(engine.TensorDivideScalar(wide, scale)).Contiguous();          // [assets, window]
+        var own = engine.TensorTranspose(engine.TensorDivideScalar(wide, scale)).Contiguous();          // [assets, steps]
 
-        var adjacency = assets >= 3
-            ? BuildAdjacency(window).Cast<double>()
-            : engine.TensorEye<double>(assets);
+        // Align node feature width to CorrelationWindow by left-padding shorter windows with zeros so
+        // the most recent returns occupy the trailing columns and the GAT projection never hits a reshape mismatch.
+        if (steps < _options.CorrelationWindow)
+        {
+            var pad = new Tensor<double>(new[] { assets, _options.CorrelationWindow - steps });
+            own = engine.TensorConcatenate(new[] { pad, own }, 1).Contiguous();
+        }
+
+        Tensor<double> adjacency;
+        if (assets >= 3 && steps > _options.VolatilityLookback)
+        {
+            adjacency = BuildAdjacency(wide.Cast<T>()).Cast<double>();
+        }
+        else if (assets >= 3 && steps >= 3)
+        {
+            var shortBuilder = new AssetGraphBuilder<T>(Math.Max(2, steps - 1));
+            var panel = wide.Cast<T>();
+            var volatility = shortBuilder.VolatilitySeries(panel);
+            var dependencies = shortBuilder.DistanceCorrelationMatrix(volatility);
+            adjacency = shortBuilder.AdjacencyMask(shortBuilder.FilterTmfg(dependencies, panel), assets).Cast<double>();
+        }
+        else
+        {
+            adjacency = engine.TensorEye<double>(assets);
+        }
 
         // The graph layers aggregate over this window's graph with learned attention; a stack without one gets the
         // neighbourhood mean as extra features instead, so the graph still reaches it.
@@ -322,61 +395,156 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(input);
         Guard.NotNull(target);
-        // Every step needs one [lookback, assets] window: the layer stack reads the window's asset tokens and its own
-        // graph, which only AssetTokens builds. The standard step would feed a batch [batch, lookback, assets] to the
-        // graph-attention layer as raw node features (a shape error unless CorrelationWindow == NumAssets, and then a
-        // stale graph from the last window), so a batch is rejected instead. Per-asset score targets for a single
-        // window keep the supervised contract below.
-        if (input.Rank != 2)
-            throw new ArgumentException(
-                $"GraphAttentionPortfolio trains on one [lookback, assets] return window per step; got rank {input.Rank}.",
-                nameof(input));
-        int assets = input.Shape[1];
-        bool holdingPeriod = target.Rank == 2 && target.Shape[1] == assets;
+        var normalized = NormalizeInputShape(input);
         double l1 = _options.L1Regularization;
-        // Per-asset score targets keep the supervised loss, and the L1 penalty on the scores applies to that step as
-        // well: it is a penalty on the scoring network, not part of the Sharpe term. Without it L1Regularization only
-        // acted on windows trained against their holding-period returns.
-        bool supervised = !holdingPeriod && target.Length == assets && l1 > 0.0;
-        if (!holdingPeriod && !supervised)
+        var graphLayers = Layers.OfType<IGraphConvolutionLayer<T>>().ToList();
+
+        if (normalized.Rank == 2)
+        {
+            int assets = normalized.Shape[1];
+            bool holdingPeriod = target.Rank == 2 && target.Shape[1] == assets;
+            bool supervised = !holdingPeriod && target.Length == assets;
+            if (!holdingPeriod && !supervised)
+                return null;
+            if (holdingPeriod && target.Shape[0] < 2)
+                throw new ArgumentException(
+                    "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
+                    nameof(target));
+
+            var (tokens, adjacency) = PrepareWindowStep(normalized, graphLayers);
+            var data = adjacency is null ? new[] { tokens, target } : new[] { tokens, target, adjacency };
+            return new[]
+            {
+                new AiDotNet.Training.TrainingObjective<T>(data, views =>
+                {
+                    Tensor<T>? stepAdjacency = views.Count > 2 ? views[2] : null;
+                    if (stepAdjacency is not null)
+                    {
+                        using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(stepAdjacency);
+                        foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(stepAdjacency);
+                        return supervised
+                            ? SupervisedTrainingLoss(views[0], views[1], assets, l1)
+                            : SharpeTrainingLoss(views[0], views[1], assets, l1);
+                    }
+
+                    return supervised
+                        ? SupervisedTrainingLoss(views[0], views[1], assets, l1)
+                        : SharpeTrainingLoss(views[0], views[1], assets, l1);
+                })
+                {
+                    Parameters = () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                    AfterStep = () =>
+                    {
+                        if (adjacency is not null)
+                            foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(adjacency);
+                    },
+                },
+            };
+        }
+
+        if (normalized.Rank != 3)
+            throw new ArgumentException(
+                $"GraphAttentionPortfolio expects a [lookback, assets] window or [batch, lookback, assets] batch; got rank {normalized.Rank}.",
+                nameof(input));
+
+        int batch = normalized.Shape[0];
+        int batchSteps = normalized.Shape[1];
+        int batchAssets = normalized.Shape[2];
+        bool batchHolding = target.Rank == 3 && target.Shape[0] == batch && target.Shape[2] == batchAssets;
+        bool batchSupervised = !batchHolding
+            && ((target.Rank == 2 && target.Shape[0] == batch && target.Shape[1] == batchAssets)
+                || (target.Rank == 3 && target.Shape[0] == batch && target.Shape[1] == 1 && target.Shape[2] == batchAssets));
+        if (!batchHolding && !batchSupervised)
             return null;
-        if (holdingPeriod && target.Shape[0] < 2)
+        if (batchHolding && target.Shape[1] < 2)
             throw new ArgumentException(
                 "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
                 nameof(target));
 
-        // AssetTokens builds the window's TMFG graph and sets it on the graph layers. The graph is passed with the
-        // step's data, so a compiled plan traced on one window trains the next window on that window's own graph.
-        var tokens = AssetTokens(input);
-        var graphLayers = Layers.OfType<IGraphConvolutionLayer<T>>().ToList();
-        var adjacency = graphLayers.Count > 0 && graphLayers[0] is AiDotNet.NeuralNetworks.Layers.GraphAttentionLayer<T> gat
-            ? gat.GetAdjacencyMatrix()
-            : null;
-        if (graphLayers.Count > 0 && adjacency is null)
-            adjacency = (assets >= 3 ? BuildAdjacency(input).Cast<double>() : Engine.TensorEye<double>(assets)).Cast<T>();
+        var batchData = new List<Tensor<T>>(batch * (graphLayers.Count > 0 ? 2 : 1) + 1);
+        Tensor<T>? lastAdjacency = null;
+        for (int b = 0; b < batch; b++)
+        {
+            var window = Engine.Reshape(
+                Engine.TensorNarrow(normalized, 0, b, 1).Contiguous(),
+                new[] { batchSteps, batchAssets });
+            var (tokens, adjacency) = PrepareWindowStep(window, graphLayers);
+            batchData.Add(tokens);
+            if (graphLayers.Count > 0 && adjacency is not null)
+            {
+                batchData.Add(adjacency);
+                lastAdjacency = adjacency;
+            }
+        }
+        batchData.Add(target);
+        bool hasAdjacency = graphLayers.Count > 0;
+        int stride = hasAdjacency ? 2 : 1;
 
-        var data = adjacency is null ? new[] { tokens, target } : new[] { tokens, target, adjacency };
         return new[]
         {
-            new AiDotNet.Training.TrainingObjective<T>(data, views =>
+            new AiDotNet.Training.TrainingObjective<T>(batchData.ToArray(), views =>
             {
-                Tensor<T>? stepAdjacency = views.Count > 2 ? views[2] : null;
-                using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(stepAdjacency!);
-                if (stepAdjacency is not null)
-                    foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(stepAdjacency);
-                return supervised
-                    ? SupervisedTrainingLoss(views[0], views[1], assets, l1)
-                    : SharpeTrainingLoss(views[0], views[1], assets, l1);
+                var batchTarget = views[views.Count - 1];
+                Tensor<T>? totalLoss = null;
+                for (int b = 0; b < batch; b++)
+                {
+                    var tokens = views[b * stride];
+                    Tensor<T>? stepAdjacency = hasAdjacency ? views[(b * stride) + 1] : null;
+                    var targetSlice = batchHolding
+                        ? Engine.Reshape(Engine.TensorNarrow(batchTarget, 0, b, 1).Contiguous(),
+                            new[] { batchTarget.Shape[1], batchAssets })
+                        : Engine.Reshape(Engine.TensorNarrow(batchTarget, 0, b, 1).Contiguous(),
+                            new[] { batchAssets });
+
+                    Tensor<T> windowLoss;
+                    if (stepAdjacency is not null)
+                    {
+                        using var stepGraph = AiDotNet.NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(stepAdjacency);
+                        foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(stepAdjacency);
+                        windowLoss = batchSupervised
+                            ? SupervisedTrainingLoss(tokens, targetSlice, batchAssets, l1)
+                            : SharpeTrainingLoss(tokens, targetSlice, batchAssets, l1);
+                    }
+                    else
+                    {
+                        windowLoss = batchSupervised
+                            ? SupervisedTrainingLoss(tokens, targetSlice, batchAssets, l1)
+                            : SharpeTrainingLoss(tokens, targetSlice, batchAssets, l1);
+                    }
+
+                    totalLoss = totalLoss is null ? windowLoss : Engine.TensorAdd(totalLoss, windowLoss);
+                }
+
+                return batch > 1 && totalLoss is not null
+                    ? Engine.TensorMultiplyScalar(totalLoss, NumOps.FromDouble(1.0 / batch))
+                    : totalLoss ?? new Tensor<T>(Array.Empty<int>());
             })
             {
                 Parameters = () => AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
                 AfterStep = () =>
                 {
-                    if (adjacency is not null)
-                        foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(adjacency);
+                    if (lastAdjacency is not null)
+                        foreach (var graphLayer in graphLayers) graphLayer.SetAdjacencyMatrix(lastAdjacency);
                 },
             },
         };
+    }
+
+    private (Tensor<T> Tokens, Tensor<T>? Adjacency) PrepareWindowStep(
+        Tensor<T> window, List<IGraphConvolutionLayer<T>> graphLayers)
+    {
+        var tokens = AssetTokens(window);
+        Tensor<T>? adjacency = graphLayers.Count > 0
+            && graphLayers[0] is AiDotNet.NeuralNetworks.Layers.GraphAttentionLayer<T> gat
+            ? gat.GetAdjacencyMatrix()
+            : null;
+        if (graphLayers.Count > 0 && adjacency is null)
+        {
+            int assets = window.Shape[1];
+            adjacency = Engine.TensorEye<double>(assets).Cast<T>();
+        }
+
+        return (tokens, adjacency);
     }
 
     // The configured loss of the scores against per-asset targets, plus l1 * sum_u s_u.
@@ -390,6 +558,8 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"[{string.Join(", ", current.Shape.ToArray())}].");
 
         var dataLoss = LossFunction.ComputeTapeLoss(Engine.Reshape(current, scoreTargets.Shape.ToArray()), scoreTargets);
+        if (l1 <= 0.0)
+            return Engine.Reshape(dataLoss, Array.Empty<int>());
         var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets }));
         var penalty = Engine.TensorMultiplyScalar(Engine.ReduceSum(scores, new[] { 0 }, true), NumOps.FromDouble(l1));
         return Engine.ReduceSum(Engine.TensorAdd(Engine.Reshape(dataLoss, new[] { 1 }), penalty), new[] { 0 }, false);
@@ -405,8 +575,14 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"The layer stack must map {assets} asset tokens to one score per asset; got " +
                 $"[{string.Join(", ", current.Shape.ToArray())}].");
 
-        // A custom head may emit negative scores; the allocation clamps them to zero, and so does the loss.
-        var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets, 1 }));                   // [assets, 1]
+        // Smooth softplus surrogate (1/beta)*softplus(beta*z) closely tracks ReLU(z) for positive scores
+        // while keeping strictly positive gradient sigmoid(beta*z) > 0 everywhere so small asset universes
+        // never hit dead-ReLU collapse; losing firms are driven to z < 0 where inference ReLU emits exact 0.
+        const double sharpness = 4.0;
+        var raw = Engine.Reshape(current, new[] { assets, 1 });                                        // [assets, 1]
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.Softplus(Engine.TensorMultiplyScalar(raw, NumOps.FromDouble(sharpness))),
+            NumOps.FromDouble(1.0 / sharpness));                                                       // [assets, 1]
         // w_u = (s_u + eps / A) / (sum_v s_v + eps): s_u / sum_v s_v once any score is positive, and the equal
         // weighting SharpeRatioPortfolioObjective.Allocate falls back to when every score is zero. Normalising by
         // sum_v s_v + eps alone gave the all-zero allocation a zero portfolio return with zero volatility, whose
