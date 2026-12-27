@@ -47,6 +47,82 @@ public class SelfSupervisedTrainingContractTests
         Assert.Equal(later.CurrentLearningRate ?? double.NaN, method.TrainingOptimizerLearningRate, 12);
     }
 
+    /// <summary>
+    /// LARS and LAMB step at the rate the trainer set for this step, not at the one they were created with (the first
+    /// warmup rate of a self-supervised run).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Layerwise_optimizers_step_at_the_scheduled_rate(bool lamb)
+    {
+        double[] Move(double rate)
+        {
+            AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer = lamb
+                ? new AiDotNet.Optimizers.LAMBOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AiDotNet.Models.Options.LAMBOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                    { InitialLearningRate = 0.01, EnableGradientClipping = false })
+                : Lars(excludeBias: true);
+            optimizer.SetScheduledLearningRate(rate);
+            var weight = Batch(1, 2, 3);
+            var before = weight.ToArray();
+            Step(optimizer, weight, Batch(2, 2, 3));
+            return weight.ToArray().Zip(before, (after, start) => after - start).ToArray();
+        }
+
+        var slow = Move(0.1);
+        var fast = Move(0.3);
+
+        for (int i = 0; i < slow.Length; i++)
+        {
+            Assert.NotEqual(0.0, slow[i]);
+            Assert.Equal(3 * slow[i], fast[i], 10);
+        }
+    }
+
+    /// <summary>
+    /// With ExcludeBiasFromLARS a bias moves by -rate * gradient: no trust ratio and no weight decay (BYOL,
+    /// arXiv:2006.07733, Sec. 3.3). A weight matrix is always adapted.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LARS_adapts_biases_only_when_they_are_not_excluded(bool exclude)
+    {
+        const double rate = 0.01, trust = 0.001, decay = 0.1;
+        foreach (var shape in new[] { new[] { 4 }, new[] { 2, 2 } })
+        {
+            var parameter = Batch(3, shape);
+            var gradient = Batch(4, shape);
+            var before = parameter.ToArray();
+            var g = gradient.ToArray();
+            double Norm(double[] values) => Math.Sqrt(values.Sum(v => v * v));
+
+            Step(Lars(exclude), parameter, gradient);
+
+            bool adapted = shape.Length > 1 || !exclude;
+            double ratio = adapted ? trust * Norm(before) / (Norm(g) + decay * Norm(before)) : 1.0;
+            for (int i = 0; i < before.Length; i++)
+            {
+                double expected = before[i] - rate * ratio * (g[i] + (adapted ? decay * before[i] : 0.0));
+                Assert.Equal(expected, parameter.ToArray()[i], 9);
+            }
+        }
+    }
+
+    private static AiDotNet.Optimizers.LARSOptimizer<double, Tensor<double>, Tensor<double>> Lars(bool excludeBias) => new(null,
+        new AiDotNet.Models.Options.LARSOptimizerOptions<double, Tensor<double>, Tensor<double>>
+        {
+            InitialLearningRate = 0.01, TrustCoefficient = 0.001, WeightDecay = 0.1, ExcludeBiasFromLARS = excludeBias,
+            EnableGradientClipping = false,
+        });
+
+    private static void Step(
+        AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> optimizer,
+        Tensor<double> parameter, Tensor<double> gradient) =>
+        optimizer.Step(new AiDotNet.Tensors.Engines.Autodiff.TapeStepContext<double>(new[] { parameter },
+            new System.Collections.Generic.Dictionary<Tensor<double>, Tensor<double>> { [parameter] = gradient }, 0.0));
+
     [Fact]
     public void SGD_applies_the_configured_weight_decay()
     {

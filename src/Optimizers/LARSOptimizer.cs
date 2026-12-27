@@ -218,12 +218,15 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     /// </summary>
     private double GetWarmupLearningRate()
     {
-        if (_t < _warmupSteps && _warmupSteps > 0)
+        // The current rate, not InitialLearningRate: an attached schedule or a trainer that sets each step's rate
+        // (SetScheduledLearningRate) owns it. An attached schedule brings its own warmup.
+        double rate = GetCurrentLearningRate();
+        if (LearningRateScheduler is null && _t < _warmupSteps && _warmupSteps > 0)
         {
             // Linear warmup
-            return _options.InitialLearningRate * (double)_t / _warmupSteps;
+            return rate * (double)_t / _warmupSteps;
         }
-        return _options.InitialLearningRate;
+        return rate;
     }
 
     /// <summary>
@@ -307,12 +310,18 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             if (param.Length == 0)
                 continue;
 
-            double parameterDecay = WeightDecayOf(param, _options.WeightDecay);
+            // ExcludeBiasFromLARS: biases and normalization scales/shifts are the rank <= 1 parameters. They step at the
+            // base rate, without the trust ratio and without weight decay (BYOL, arXiv:2006.07733, Sec. 3.3; Barlow
+            // Twins' LARS, exclude_bias_and_norm). A segment of a sharded parameter is flat, so its parameter's rank
+            // decides; joined parameters are one vector of a model whose biases are not known.
+            bool excluded = _options.ExcludeBiasFromLARS && !StepsJoinedParameters
+                && (shardNorms?.ParameterRank(param) ?? param.Rank) <= 1;
+            double parameterDecay = excluded ? 0.0 : WeightDecayOf(param, _options.WeightDecay);
             T weightDecay = NumOps.FromDouble(parameterDecay);
 
             // True sparse fast path: ‖p‖₂ via full-param read; ‖g‖₂² over touched values
             // (= dense ‖g‖₂² since untouched g = 0); scatter velocity + param updates.
-            if (!_options.UseNesterov && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
+            if (!excluded && !_options.UseNesterov && SparseEmbeddingOptimizerHelpers.HasUnprocessedSparseEmbeddingGrad(context, param))
             {
                 var velSp = _tapeVelocity.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
                 if (SparseEmbeddingOptimizerHelpers.TryApplyLarsSparse(
@@ -356,7 +365,7 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var paramSmall = Engine.TensorLessThan(paramNorm, epsilon);
             var gradSmall = Engine.TensorLessThan(gradNorm, epsilon);
             var trustRatio = Engine.TensorWhere(paramSmall, ones, Engine.TensorWhere(gradSmall, ones, larsScale));
-            var localLr = Engine.TensorMultiplyScalar(IsExemptJoinedLayer(layerIndex) ? ones : trustRatio, baseLr);
+            var localLr = Engine.TensorMultiplyScalar(excluded || IsExemptJoinedLayer(layerIndex) ? ones : trustRatio, baseLr);
 
             // grad_with_decay = grad + weightDecay * param
             var gradWithDecay = Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, weightDecay));

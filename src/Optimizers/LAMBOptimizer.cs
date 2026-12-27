@@ -256,9 +256,11 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
         if (_t < _warmupSteps && _warmupSteps > 0)
         {
             // Linear warmup
-            return _options.InitialLearningRate * (double)_t / _warmupSteps;
+            return GetCurrentLearningRate() * (double)_t / _warmupSteps;
         }
-        return _options.InitialLearningRate;
+
+        // The current rate is InitialLearningRate until a trainer sets another (SetScheduledLearningRate).
+        return GetCurrentLearningRate();
     }
 
     /// <summary>

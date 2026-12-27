@@ -117,7 +117,7 @@ public class LARSOptimizerOptions<T, TInput, TOutput> : GradientBasedOptimizerOp
     /// <para>
     /// In the original LARS paper and most implementations, bias terms and normalization layer
     /// parameters (BatchNorm, LayerNorm) are excluded from the layer-wise scaling and only use
-    /// the base learning rate with momentum.
+    /// the base learning rate with momentum. They take no weight decay either (BYOL, arXiv:2006.07733, Sec. 3.3).
     /// </para>
     /// <para><b>For Beginners:</b> Some parameters like biases work better with regular learning
     /// rates rather than LARS scaling. Keeping this true (default) follows best practices.</para>
