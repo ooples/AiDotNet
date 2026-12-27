@@ -37073,6 +37073,7 @@ override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.ForwardForTraining(AiDot
 override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.NeuralNetworks.HopeNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.HopeNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?

@@ -276,13 +276,6 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         if (_metaState != null && !IsMetaStateZero(_metaState))
         {
             current = ApplySelfModification(current, _metaState);
-
-            // Only mutate memory during training — inference must be deterministic
-            if (IsTrainingMode)
-            {
-                var inputVec = MeanRow(current);
-                _associativeMemory.Associate(inputVec, inputVec);
-            }
         }
 
         var hidden = RunHiddenLayers(current, carryContext: true);
@@ -302,13 +295,19 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
     /// Training runs the computation <c>Predict</c> runs. The base walk over the layers left out the context flow, so the
     /// network that was trained was not the network that answered.
     /// </remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunFromEmptyContext(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        // The meta-state changes after every step, so the factors are data of the step: a compiled step refills them.
+        var factors = AiDotNet.Training.CompiledStepRandom<T>.DrawData<T>(
+            new[] { input.Shape[input.Rank - 1] }, FillSelfModification);
+        return RunOutputLayers(
+            RunHiddenLayers(Engine.TensorMultiply(input, factors), carryContext: false), input._shape);
+    }
 
     /// <summary>The network's answer without any state of an earlier call: the same input gives the same output.</summary>
     private Tensor<T> RunFromEmptyContext(Tensor<T> input)
     {
-        var current = _metaState != null && !IsMetaStateZero(_metaState) ? ApplySelfModification(input, _metaState) : input;
-        return RunOutputLayers(RunHiddenLayers(current, carryContext: false), input._shape);
+        return RunOutputLayers(RunHiddenLayers(SelfModified(input), carryContext: false), input._shape);
     }
 
     /// <summary>
@@ -411,15 +410,24 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
 
         // Modulate every row's first features with the meta-state (self-modification): x * (1 + m * rate)
         var factors = new Tensor<T>(new[] { width });
-        factors.Fill(_numOps.One);
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-        {
-            Engine.TensorAddScalar(
-                Engine.TensorMultiplyScalar(Tensor<T>.FromVector(metaState.GetSubVector(0, length)), _selfModificationRate),
-                _numOps.One).CopyTo(factors.AsWritableSpan().Slice(0, length));
-        }
-
+        FillSelfModification(factors);
         return Engine.TensorMultiply(input, factors);
+    }
+
+    // The input unchanged while the meta-state is zero, as in an untrained network.
+    private Tensor<T> SelfModified(Tensor<T> input)
+        => _metaState != null && !IsMetaStateZero(_metaState) ? ApplySelfModification(input, _metaState) : input;
+
+    // 1 + m * rate for the features the meta-state covers and 1 for the rest.
+    private void FillSelfModification(Tensor<T> factors)
+    {
+        factors.Fill(_numOps.One);
+        int length = Math.Min(factors.Length, _metaState?.Length ?? 0);
+        if (_metaState is null || length == 0) return;
+        using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(Tensor<T>.FromVector(_metaState.GetSubVector(0, length)), _selfModificationRate),
+            _numOps.One).CopyTo(factors.AsWritableSpan().Slice(0, length));
     }
 
     /// <summary>
@@ -432,7 +440,10 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
 
         var currentVec = MeanRow(currentState);
 
-        // Retrieve associated memory (self-referential)
+        // Store the state, then retrieve what the memory associates with it (self-referential). The memory used to be
+        // filled only once the meta-state was non-zero, and the meta-state left zero only through the memory, so neither
+        // ever started. A state close to a stored one is blended into it, which keeps the memory small.
+        _associativeMemory.Update(currentVec, currentVec, _numOps.FromDouble(0.1));
         var recalled = _associativeMemory.Retrieve(currentVec);
 
         // Update meta-state with slow exponential moving average
@@ -575,7 +586,10 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 layer.SetTrainingMode(false);
             }
 
-            return Accelerate(input, () => RunFromEmptyContext(input));
+            // A compiled plan would keep the meta-state of the moment it was made.
+            return _metaState is null || IsMetaStateZero(_metaState)
+                ? Accelerate(input, () => RunFromEmptyContext(input))
+                : RunFromEmptyContext(input);
         }
         finally
         {
@@ -598,17 +612,58 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
 #pragma warning restore CS0169
 
     /// <inheritdoc/>
-    /// <remarks>Every 100 adaptation steps, the continuum memory is consolidated.</remarks>
+    protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+    {
+        base.OnTrainingStepStarting(input, target);
+        _stepInput = input;
+    }
+
+    // The input of the training step in progress.
+    [Scratch]
+    private Tensor<T>? _stepInput;
+
+    /// <summary>
+    /// The self-modification of one training step: the state the network now reaches on the step's input updates the
+    /// associative memory and the meta-state, which modulates the input of the next steps and of predictions.
+    /// </summary>
+    private void AdaptMetaState(Tensor<T> input)
+    {
+        // The optimizer may have moved the weights without advancing their versions.
+        AiDotNet.NeuralNetworks.Layers.DerivedTensorCacheGeneration.NoteModelMutated(this);
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            using var noGradient = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            UpdateMetaStateSelfReferential(RunHiddenLayers(SelfModified(input), carryContext: false));
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Every completed step adapts the meta-state, and every 100 of them consolidate the continuum memory.
+    /// </remarks>
     protected override void OnTrainingStepEnded(bool succeeded)
     {
-        _adaptationStep++;
-        if (_adaptationStep > 0 && _adaptationStep % 100 == 0)
-            ConsolidateMemory();
+        var input = _stepInput;
+        _stepInput = null;
+        if (succeeded)
+        {
+            if (input is not null) AdaptMetaState(input);
+            _adaptationStep++;
+            if (_adaptationStep % 100 == 0)
+                ConsolidateMemory();
+        }
+
         base.OnTrainingStepEnded(succeeded);
     }
 
     /// <inheritdoc />
-    // Memory is consolidated every 100 steps.
+    // Every step adapts the meta-state, and every 100 steps consolidate the memory.
     private protected override bool StepHooksChangeTraining => true;
 
     /// <summary>

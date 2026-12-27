@@ -64,6 +64,27 @@ public class HopeNetworkBatchTests
     }
 
     [Fact]
+    public void TrainingAdaptsTheMetaStateAndTheAnswerUsesIt()
+    {
+        var network = NewNetwork();
+        Assert.All((network.GetMetaState() ?? throw new InvalidOperationException("no meta-state")).ToArray(), m => Assert.Equal(0.0, m));
+        network.Train(Batch(), Labels());
+        double[] first = (network.GetMetaState() ?? throw new InvalidOperationException("no meta-state")).ToArray();
+        Assert.Contains(first, m => m != 0);
+        network.Train(Batch(), Labels());
+        double[] second = (network.GetMetaState() ?? throw new InvalidOperationException("no meta-state")).ToArray();
+        Assert.NotEqual(first, second);
+        Assert.Equal(2, network.AdaptationStep);
+
+        // The meta-state modulates the input, in training as in an answer, and a prediction does not change it.
+        double[] answer = network.Predict(Batch()).ToArray();
+        NetworkFaultChecks.AssertClose(answer, network.ForwardForTraining(Batch()).ToArray(), 1e-12, "training forward");
+        Assert.Equal(second, (network.GetMetaState() ?? throw new InvalidOperationException("no meta-state")).ToArray());
+        network.SetSelfModificationRate(0);
+        Assert.NotEqual(answer, network.Predict(Batch()).ToArray());
+    }
+
+    [Fact]
     public void AnAddedOutputLayerReplacesTheOneOfTheArchitecture()
     {
         var network = NewNetwork();
