@@ -120,6 +120,12 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>Every solve goes over all stored samples, because the improved policy changes the next action of old samples too.
+    /// Solving after every step made a run's cost grow with the square of its steps.</remarks>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => AiDotNet.ReinforcementLearning.Training.LearningSchedule.EveryEpisode;
+
+    /// <inheritdoc />
     /// <remarks>
     /// One LSTD-Q policy-evaluation step (Lagoudakis &amp; Parr 2003, Figure 5) over every stored sample: the policy
     /// evaluated is the one greedy in the current weights, and the next-state value is
