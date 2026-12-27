@@ -279,6 +279,11 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         {
             // Gradient-based optimization for non-Gaussian likelihoods
             OptimizeNonGaussianLikelihood();
+
+            // The Gaussian system does not exist here. Left null it kept the parameter layout FitDeferred, so a fitted
+            // model could neither be saved nor have its parameters read; empty says that it holds no values.
+            _KPlusNoise = Matrix<T>.Empty();
+            _alpha = Vector<T>.Empty();
         }
     }
 
