@@ -219,4 +219,72 @@ public class TextDetectionTargetTests
 
         AssertReopensTheSame(result, image);
     }
+
+    [Fact(Timeout = 600000)]
+    public async Task TrainBatch_TakesPagesOfDifferentSizesInOneStep()
+    {
+        await Task.Yield();
+        using var model = new PagesPerStep(new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano });
+        var trainable = (AiDotNet.Interfaces.ISampleBatchObjectiveModel<double, (Tensor<double> Image, IReadOnlyList<TextPolygonTarget> Texts)>)model;
+
+        var loss = trainable.TrainBatch(new (Tensor<double> Image, IReadOnlyList<TextPolygonTarget> Texts)[]
+        {
+            Page(64, 64), Page(48, 96), Page(80, 40),
+        });
+
+        Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}");
+        Assert.NotEmpty(model.Pages);
+        Assert.All(model.Pages, pages => Assert.Equal(3, pages));
+
+        // The same text covers the same part of every page.
+        static (Tensor<double> Image, IReadOnlyList<TextPolygonTarget> Texts) Page(int height, int width) => (new Tensor<double>(new[] { 3, height, width }),
+            One(TextPolygonTarget.FromBox(width * 0.25, height * 0.25, width * 0.75, height * 0.75)));
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task TrainBatch_TakesLinesOfDifferentWidthsInOneStep()
+    {
+        await Task.Yield();
+        using var model = new LinesPerStep(new OCROptions<double>());
+        var trainable = (AiDotNet.Interfaces.ISampleBatchObjectiveModel<double, (Tensor<double> Image, string Text)>)model;
+
+        var loss = trainable.TrainBatch(new[] { Line("TILE", 32, 100), Line("TILE", 32, 132), Line("TILE", 40, 180) });
+
+        Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}");
+        // A crop of one line only sizes the layers.
+        Assert.Contains(3, model.Lines);
+
+        static (Tensor<double> Image, string Text) Line(string text, int height, int width)
+        {
+            var image = new Tensor<double>(new[] { 1, 3, height, width });
+            SyntheticTextImages.Draw(image, 0, text, 4, 5, 3, 255);
+            return (image, text);
+        }
+    }
+
+    private sealed class PagesPerStep : DBNet<double>
+    {
+        public PagesPerStep(TextDetectionOptions<double> options) : base(options) { }
+
+        public List<int> Pages { get; } = new();
+
+        protected override Tensor<double> TextDetectionLoss(List<Tensor<double>> outputs, TextDetectionTrainingBatch targets, int imageWidth, int imageHeight)
+        {
+            Pages.Add(targets.ImageCount);
+            return base.TextDetectionLoss(outputs, targets, imageWidth, imageHeight);
+        }
+    }
+
+    private sealed class LinesPerStep : CRNN<double>
+    {
+        public LinesPerStep(OCROptions<double> options) : base(options) { }
+
+        public List<int> Lines { get; } = new();
+
+        protected override Tensor<double> PreprocessCrop(Tensor<double> crop)
+        {
+            Lines.Add(crop.Shape[0]);
+            return base.PreprocessCrop(crop);
+        }
+    }
 }

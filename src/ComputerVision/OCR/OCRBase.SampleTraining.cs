@@ -26,8 +26,14 @@ public abstract partial class OCRBase<T> :
     T ISampleBatchObjectiveModel<T, (Tensor<T> Image, string Text)>.EvaluateBatch(
         IReadOnlyList<(Tensor<T> Image, string Text)> samples) => RunSamples(samples, update: false);
 
+    // Lines keep their aspect ratio, so at the network's height each has a width of its own. They are padded to the widest
+    // one, as PreprocessCrop pads a narrow line, so that a batch is one step and not one for every width.
     private T RunSamples(IReadOnlyList<(Tensor<T> Image, string Text)> samples, bool update)
-        => RunPictureSamples(samples.Select(sample => (PictureSampleObjective<T>.SinglePicture(sample.Image, Name),
-                sample.Text ?? throw new ArgumentException("A picture of text needs its transcription.", nameof(samples)))).ToList(),
+    {
+        var lines = samples.Select(sample => (Image: ResizeCrop(PictureSampleObjective<T>.SinglePicture(sample.Image, Name)),
+            Target: sample.Text ?? throw new ArgumentException("A picture of text needs its transcription.", nameof(samples)))).ToList();
+        int width = lines.Count == 0 ? 0 : lines.Max(line => line.Image.Shape[3]);
+        return RunPictureSamples(lines.Select(line => (line.Image.Shape[3] == width ? line.Image : PadWidthReplicate(line.Image, width), line.Target)).ToList(),
             update, TrainRecognition);
+    }
 }

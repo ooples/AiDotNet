@@ -319,7 +319,8 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         return prepared;
     }
 
-    private Tensor<T> PreprocessCropCore(Tensor<T> crop)
+    // The crop at the network's height, with its aspect ratio kept and its values as they were.
+    private Tensor<T> ResizeCrop(Tensor<T> crop)
     {
         int targetH = Options.RecognitionHeight;
         int srcH = crop.Shape[2];
@@ -330,7 +331,13 @@ public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Inte
         targetW = Math.Max(1, Math.Min(targetW, Options.MaxRecognitionWidth));
 
         // Resize
-        var resized = ResizeBilinear(crop, targetH, targetW);
+        return ResizeBilinear(crop, targetH, targetW);
+    }
+
+    private Tensor<T> PreprocessCropCore(Tensor<T> crop)
+    {
+        var resized = ResizeCrop(crop);
+        int targetH = resized.Shape[2], targetW = resized.Shape[3];
 
         // Normalize to [-1, 1]
         for (int i = 0; i < resized.Length; i++)
