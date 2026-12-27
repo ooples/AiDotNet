@@ -190,20 +190,13 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         if (image.Rank != 4 || image.Shape[0] < 1 || image.Shape[1] != 3)
             throw new ArgumentException("Mask R-CNN segments a three-channel image [1, 3, H, W].", nameof(image));
 
-        // HasInputSize also inspects both entries to detect in-place edits to the default array.
-        var size = Options.InputSize;
-        if (size is null || size.Length != 2 || size[0] <= 0 || size[1] <= 0)
-            throw new ArgumentException("InputSize must contain exactly two positive dimensions [height, width].", nameof(Options.InputSize));
-
         var startTime = DateTime.UtcNow;
         int imageHeight = image.Shape[2];
         int imageWidth = image.Shape[3];
         if (image.Shape[0] > 1) image = Engine.TensorSlice(image, new[] { 0, 0, 0, 0 }, new[] { 1, 3, imageHeight, imageWidth });
 
         var published = RcnnSettings.Defaults(_settings.Preset);
-        var (height, width) = Options.HasInputSize ? (size[0], size[1]) : (published.InputHeight, published.InputWidth);
-        var transform = DetectionImageTransform.Create(published.Resize, imageHeight, imageWidth, height, width, published.Interpolation);
-        var input = transform.Pad(Normalize(transform.Resize(image), published), 0.0);
+        var (input, transform) = Prepare(image);
         var frame = new RcnnBoxes.Frame(0, 0, transform.ResizedWidth, transform.ResizedHeight);
 
         var (pyramid, regions) = Propose(input);
@@ -332,6 +325,20 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
         return image;
     }
 
+    /// <summary>The network input of a picture <c>[N, 3, H, W]</c> with values from 0 to 255, and the transform that made it.</summary>
+    private (Tensor<T> Input, DetectionImageTransform Transform) Prepare(Tensor<T> image)
+    {
+        // HasInputSize also inspects both entries to detect in-place edits to the default array.
+        var size = Options.InputSize;
+        if (size is null || size.Length != 2 || size[0] <= 0 || size[1] <= 0)
+            throw new ArgumentException("InputSize must contain exactly two positive dimensions [height, width].", nameof(Options.InputSize));
+
+        var published = RcnnSettings.Defaults(_settings.Preset);
+        var (height, width) = Options.HasInputSize ? (size[0], size[1]) : (published.InputHeight, published.InputWidth);
+        var transform = DetectionImageTransform.Create(published.Resize, image.Shape[2], image.Shape[3], height, width, published.Interpolation);
+        return (transform.Pad(Normalize(transform.Resize(image), published), 0.0), transform);
+    }
+
     private Tensor<T> Normalize(Tensor<T> image, DetectorDefaults published)
     {
         var scaled = Engine.TensorMultiplyScalar(image, NumOps.FromDouble(1.0 / 255.0));
@@ -377,7 +384,8 @@ public partial class MaskRCNN<T> : InstanceSegmenterBase<T>, IHostProposalVision
                 throw new ArgumentException($"Each mask must be [{height}, {width}], the input's size.", nameof(targets));
         }
 
-        var random = _trainingRandom ??= AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(Options.RandomSeed);
+        var random = EvaluationRandom
+            ?? (_trainingRandom ??= AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.CreateComponentRandom(Options.RandomSeed));
         TrainWithTargets(input, targets, image => new List<Tensor<T>> { image },
             (images, objects) => InstanceLoss(images[0], objects, random));
     }
