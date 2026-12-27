@@ -97,7 +97,7 @@ public class TabTransformerGenOptions<T> : SyntheticDataGeneratorOptions<T>
     public int GenerationSteps { get; set; } = 0;
 
     /// <summary>
-    /// Gets or sets the training batch size.
+    /// Gets or sets how many rows one training step learns from.
     /// </summary>
     /// <value>The batch size, defaulting to 64.</value>
     public int BatchSize { get; set; } = 64;
@@ -111,8 +111,8 @@ public class TabTransformerGenOptions<T> : SyntheticDataGeneratorOptions<T>
     /// <summary>
     /// Gets or sets the learning rate.
     /// </summary>
-    /// <value>The learning rate, defaulting to 1e-3.</value>
-    public double LearningRate { get; set; } = 1e-3;
+    /// <value>The learning rate, defaulting to 2e-3, the rate of TabMT (Gulati and Roysdon 2023, training details).</value>
+    public double LearningRate { get; set; } = 2e-3;
 
     /// <summary>
     /// Gets or sets the number of VGM modes for continuous column transformation.
