@@ -91,6 +91,18 @@ public class SelfSupervisedHalfPrecisionTests
         Assert.Equal(1.0 / 3.0, (double)(matrix?[1, 1001] ?? Half.NaN), 3);
     }
 
+    [Theory]
+    [InlineData(224, 11)] // the 23-pixel kernel of the SimCLR and BYOL papers
+    [InlineData(32, 1)]
+    [InlineData(8, 0)]
+    public void BlurRadius_FollowsThePictureHeight(int height, int radius)
+    {
+        var method = typeof(AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningAugmentationPolicies<double>)
+            .GetMethod("BlurRadius", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(method);
+        Assert.Equal(radius, method?.Invoke(null, new object[] { height }));
+    }
+
     [Fact]
     public void PretrainerFeatureStdDev_Half_SquaresBeyondHalfRange()
     {

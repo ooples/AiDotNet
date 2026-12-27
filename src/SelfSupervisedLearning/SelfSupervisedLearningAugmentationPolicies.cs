@@ -501,7 +501,7 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
         double brightnessRange, double contrastRange, double saturationRange, double hueRange)
     {
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        // Apply random brightness/contrast adjustments
+        // Apply random brightness/contrast adjustments, then saturation/hue
         var brightness = 1.0 + (_random.NextDouble() * 2 - 1) * brightnessRange;
         var contrast = 1.0 + (_random.NextDouble() * 2 - 1) * contrastRange;
 
@@ -510,7 +510,46 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
             Engine.TensorMultiplyScalar(Engine.TensorAddScalar(image, NumOps.Negate(half)), NumOps.FromDouble(contrast)),
             half);                                                                       // Contrast
         var brightened = Engine.TensorMultiplyScalar(contrasted, NumOps.FromDouble(brightness)); // Brightness
-        return Engine.TensorClamp(brightened, NumOps.Zero, NumOps.One);                  // Clamp
+        var lit = Engine.TensorClamp(brightened, NumOps.Zero, NumOps.One);               // Clamp
+
+        // Saturation and hue exist only for RGB; ForEachPicture hands over one picture at a time.
+        if (lit.Shape.Length != 4 || lit.Shape[0] != 1 || lit.Shape[1] != 3 || lit.Length == 0) return lit;
+
+        var saturation = 1.0 + (_random.NextDouble() * 2 - 1) * saturationRange;
+        var hue = (_random.NextDouble() * 2 - 1) * hueRange;
+        var recoloured = Engine.TensorMatMul(
+            ColorMatrix(saturation, hue), lit.Contiguous().Reshape(3, lit.Shape[2] * lit.Shape[3]));
+        return Engine.TensorClamp(recoloured, NumOps.Zero, NumOps.One).Reshape(lit.Shape.ToArray());
+    }
+
+    /// <summary>
+    /// [3, 3] matrix that scales an RGB pixel's distance from its own grey by <paramref name="saturation"/> and turns
+    /// its colour by <paramref name="hue"/> of a full circle, leaving its luminance and every grey pixel alone.
+    /// </summary>
+    /// <remarks>
+    /// Without a colour distortion, two crops of a picture are recognised by their colour histogram and the encoder
+    /// learns little else (SimCLR, arXiv 2002.05709, section 3.1). The turn is made in YIQ, where it is linear; the
+    /// papers' code turns the hue in HSV, which differs slightly for strongly saturated colours.
+    /// </remarks>
+    private static Tensor<T> ColorMatrix(double saturation, double hue)
+    {
+        double[] luminance = { 0.299, 0.587, 0.114 };                                    // Y of ITU-R BT.601
+        double[] i = { 0.5959, -0.2746, -0.3213 }, q = { 0.2115, -0.5227, 0.3112 };      // RGB to I and Q
+        double[] fromI = { 0.956, -0.272, -1.106 }, fromQ = { 0.619, -0.647, 1.703 };    // and back
+        double along = saturation * Math.Cos(2 * Math.PI * hue), across = saturation * Math.Sin(2 * Math.PI * hue);
+
+        var values = new double[9];
+        for (int to = 0; to < 3; to++)
+        {
+            for (int from = 0; from < 3; from++)
+            {
+                double own = (to == from ? 1.0 : 0.0) - luminance[from];
+                double turned = fromQ[to] * i[from] - fromI[to] * q[from];
+                values[to * 3 + from] = luminance[from] + along * own + across * turned;
+            }
+        }
+
+        return new Tensor<double>(values, new[] { 3, 3 }).Cast<T>();
     }
 
     private Tensor<T> ToGrayscale(Tensor<T> image)
@@ -587,10 +626,9 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
                 return new Tensor<T>(image._shape);
             }
 
-            // Compute kernel size (must be odd, at least 3)
-            // Standard practice: kernel_size = ceil(6*sigma) | 1 to make it odd
-            var kernelSize = Math.Max(3, (int)Math.Ceiling(sigma * 6) | 1);
-            var radius = kernelSize / 2;
+            var radius = BlurRadius(height);
+            if (radius == 0) return image;
+            var kernelSize = 2 * radius + 1;
 
             // Generate the normalized 1D Gaussian kernel: exp(-0.5 x^2 / sigma^2), x = -radius..radius
             var offsets = Engine.TensorAddScalar(Arange(kernelSize), (double)(-radius));
@@ -611,6 +649,13 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
             return new Tensor<T>(result, image._shape);
         }
     }
+
+    /// <summary>
+    /// How far the blur reaches: the kernel is a tenth of the picture's height, 23 pixels for 224, as in SimCLR's
+    /// data_util.random_blur (kernel_size = height // 10) and BYOL's augmentations (blur_divider = 10). Sigma is in
+    /// pixels of a 224 picture, so a kernel sized by sigma alone wipes out a small one; under 20 pixels there is none.
+    /// </summary>
+    private static int BlurRadius(int height) => height / 10 / 2;
 
     /// <summary>
     /// [size, size] blur matrix: M[o, s] = sum_k kernel[k] where clamp(o + offset[k], 0, size - 1) == s.

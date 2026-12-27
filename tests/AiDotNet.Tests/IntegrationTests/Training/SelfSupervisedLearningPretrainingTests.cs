@@ -244,6 +244,34 @@ public class SelfSupervisedLearningPretrainingTests
     }
 
     /// <summary>
+    /// The recipes turn the hue as well (SimCLR, arXiv 2002.05709, section 3.1): brightness and contrast alone move
+    /// all channels alike and leave (red - green) / (green - blue) at 1 for this colour, whatever they draw.
+    /// </summary>
+    [Theory]
+    [InlineData("SimCLR")]
+    [InlineData("BYOL")]
+    public void AView_ChangesTheHueOfAColour_ButNotOfGrey(string recipe)
+    {
+        double[] Colours(double red, double green, double blue)
+        {
+            const int Pixels = PictureSize * PictureSize;
+            var picture = Enumerable.Repeat(red, Pixels).Concat(Enumerable.Repeat(green, Pixels)).Concat(Enumerable.Repeat(blue, Pixels));
+            var batch = new Tensor<double>(
+                Enumerable.Repeat(picture.ToArray(), 16).SelectMany(p => p).ToArray(), new[] { 16, 3, PictureSize, PictureSize });
+            var policies = new SelfSupervisedLearningAugmentationPolicies<double>(5);
+            var view = (recipe == "SimCLR" ? policies.ApplySimCLR(batch) : policies.ApplyBYOL(batch)).view1.ToArray();
+            return Enumerable.Range(0, 16).Select(i =>
+            {
+                double r = view[i * 3 * Pixels], g = view[(i * 3 + 1) * Pixels], b = view[(i * 3 + 2) * Pixels];
+                return (r - g) - (g - b);
+            }).ToArray();
+        }
+
+        Assert.Contains(Colours(0.5, 0.45, 0.4), difference => Math.Abs(difference) > 1e-3);
+        Assert.All(Colours(0.45, 0.45, 0.45), difference => Assert.True(Math.Abs(difference) < 1e-9));
+    }
+
+    /// <summary>
     /// A batch that holds one picture several times does not get one view for all of them, nor the same views on both
     /// sides; the same seed gives the same views.
     /// </summary>
