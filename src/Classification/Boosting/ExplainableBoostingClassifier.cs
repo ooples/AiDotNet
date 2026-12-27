@@ -100,6 +100,10 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     // do. Saved, so that saving such a model again does not make it look complete.
     private bool _interactionTermsNotInFile;
 
+    // Whether the pairs come from a version before 0.238.0, whose grids held the first bins of a feature one by one and
+    // all further ones in the last cell. Such a caller can keep the pairs itself and put them back into InteractionTerms.
+    private bool _lastPairCellHoldsRest;
+
     /// <summary>
     /// The intercept (baseline log-odds).
     /// </summary>
@@ -243,7 +247,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
                 $"Input has {input.Columns} columns but model requires at least {_numFeatures} features.");
         }
 
-        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+        if (_interactionTermsNotInFile && _interactionTerms.Count == 0) throw AdditiveModelFitter.PairsNotInFile();
 
         int n = input.Rows;
         if (n == 0)
@@ -278,7 +282,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
     /// <returns>Dictionary mapping feature index to its contribution.</returns>
     public Dictionary<string, T> ExplainPrediction(Vector<T> sample)
     {
-        if (_interactionTermsNotInFile) throw AdditiveModelFitter.PairsNotInFile();
+        if (_interactionTermsNotInFile && _interactionTerms.Count == 0) throw AdditiveModelFitter.PairsNotInFile();
 
         var contributions = new Dictionary<string, T>
         {
@@ -348,6 +352,7 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
         _intercept = NumOps.FromDouble(intercept);
         _shapeFunctions = fit.Shapes.Select(shape => new Vector<T>(ConversionsHelper.FromDoubles<T>(shape))).ToList();
         _interactionTermsNotInFile = false;
+        _lastPairCellHoldsRest = false;
         _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
         for (int p = 0; p < fit.Pairs.Count; p++)
         {
@@ -409,9 +414,12 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
             _interactionTerms = new Dictionary<(int, int), Matrix<T>>();
             _interactionTermsNotInFile = true;
         });
+        state.ResetWhenAbsent("ExplainableBoostingClassifier._lastPairCellHoldsRest", () => _lastPairCellHoldsRest = false);
         state.DeclareLayoutVersion("ExplainableBoostingClassifier.$terms", 1, saved =>
         {
             if (saved >= 1) return;
+
+            _lastPairCellHoldsRest = true;
 
             // With these settings a version before 0.238.0 always fitted a pair, for InnerBags rounds, and it saved none.
             _interactionTermsNotInFile = _interactionTermsNotInFile && _options.InnerBags > 0
@@ -562,14 +570,17 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
 
     /// <summary>
     /// Flat cell index of each sample in a pair's grid, through the same map as the fit
-    /// (<see cref="AdditiveModelFitter.CoarseBin"/>).
+    /// (<see cref="AdditiveModelFitter.CoarseBin"/>, or for the pairs of an older file the last cell for all bins past it).
     /// </summary>
     private Tensor<int> InteractionCells(Tensor<int>[] sampleBins, (int F1, int F2) pair, int rows, int columns)
     {
         int count1 = _binEdges[pair.F1].Length + 1, count2 = _binEdges[pair.F2].Length + 1;
         int[] cells = sampleBins[pair.F1].ToArray().Zip(sampleBins[pair.F2].ToArray(), (b1, b2) =>
-            AdditiveModelFitter.CoarseBin(b1, count1, rows) * columns + AdditiveModelFitter.CoarseBin(b2, count2, columns)).ToArray();
+            Cell(b1, count1, rows) * columns + Cell(b2, count2, columns)).ToArray();
         return new Tensor<int>(cells, new[] { cells.Length });
+
+        int Cell(int bin, int bins, int cellCount)
+            => _lastPairCellHoldsRest ? Math.Min(bin, cellCount - 1) : AdditiveModelFitter.CoarseBin(bin, bins, cellCount);
     }
 
     /// <summary>

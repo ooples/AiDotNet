@@ -109,6 +109,55 @@ public class SpikingNeuralNetworkTests : NeuralNetworkModelTestBase<float>
             $"slow delta L2={slowDeltaNorm:R}, fast delta L2={fastDeltaNorm:R}.");
     }
 
+    /// <summary>
+    /// The rule for stacked layers moves the weight between an input and an output when both take part: the input is active
+    /// and the output has an error. The weights are stored as [inputs, outputs].
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void StackedLayers_MoveTheWeightsOfActiveInputsToTheWrongOutput(int wrongOutput)
+    {
+        var hidden = new AiDotNet.NeuralNetworks.Layers.SpikingLayer<float>(3, 3, AiDotNet.Enums.SpikingNeuronType.IntegrateAndFire);
+        var readout = new AiDotNet.NeuralNetworks.Layers.DenseLayer<float>(2, new AiDotNet.ActivationFunctions.IdentityActivation<float>() as IActivationFunction<float>);
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: AiDotNet.Enums.InputType.OneDimensional,
+            taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression,
+            inputSize: 3, outputSize: 2,
+            layers: new List<ILayer<float>> { hidden, readout });
+        // One step: the average over several rounds, and Adam would turn that rounding error into a full step.
+        using var network = new SpikingNeuralNetwork<float>(architecture, vectorActivation: (IVectorActivationFunction<float>?)null,
+            options: new SpikingNeuralNetworkOptions { SimulationSteps = 1, ReadoutLearningRate = 0.01 });
+        // Each hidden neuron spikes for its own input, and the middle one is 0.
+        var input = new Tensor<float>([3]);
+        input[0] = 1f;
+        input[2] = 2f;
+        network.Predict(input);
+        var hiddenWeights = hidden.GetTrainableParameters();
+        for (int i = 0; i < 9; i++) hiddenWeights[0].SetFlat(i, i % 4 == 0 ? 10f : 0f);
+        for (int i = 0; i < 3; i++) hiddenWeights[1].SetFlat(i, 0f);
+        var before = new[] { 0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 0f, 0f };
+        readout.SetParameters(new Vector<float>(before));
+
+        // The outputs are exactly 0.25 + 1.25 and 0.5 + 1.5.
+        var target = new Tensor<float>([2]);
+        target[0] = 1.5f;
+        target[1] = 2f;
+        target[wrongOutput] += 1f;
+        network.Train(input, target);
+
+        float[] after = readout.GetParameters().ToArray();
+        for (int from = 0; from < 3; from++)
+        {
+            for (int to = 0; to < 2; to++)
+            {
+                float change = after[from * 2 + to] - before[from * 2 + to];
+                if (from != 1 && to == wrongOutput) Assert.True(change > 1e-5f, $"weight {from} -> {to} changed by {change}");
+                else Assert.True(change == 0f, $"weight {from} -> {to} changed by {change}");
+            }
+        }
+    }
+
     [Fact]
     public void Clone_ShouldPreserveReadoutLearningRate()
     {

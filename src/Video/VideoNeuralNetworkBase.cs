@@ -152,6 +152,27 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     protected abstract Tensor<T> PostprocessOutput(Tensor<T> modelOutput);
 
     /// <summary>
+    /// Puts the caller's training target on the scale <c>ForwardForTraining</c> predicts on. A model that divides its
+    /// frames by 255 for the network must divide the target too: a bounded output never reaches a 0-255 target, so its
+    /// loss stays flat.
+    /// </summary>
+    private protected virtual Tensor<T> PrepareTrainingTarget(Tensor<T> target) => target;
+
+    /// <inheritdoc />
+    protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingPair(Tensor<T> input, Tensor<T>? target, long draw)
+    {
+        var pair = base.PrepareTrainingPair(input, target, draw);
+        return pair.Target is null ? pair : PrepareTrainingFrames(pair.Input, pair.Target);
+    }
+
+    /// <summary>
+    /// Puts the frames and the target of one training step on their scales. Override it when both must share a pixel
+    /// scale that is read from the data.
+    /// </summary>
+    private protected virtual (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
+        => (input, PrepareTrainingTarget(target));
+
+    /// <summary>
     /// Runs inference using ONNX model(s).
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
@@ -211,6 +232,17 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     {
         return Engine.TensorDivideScalar(frames, NumOps.FromDouble(255.0));
     }
+
+    /// <summary>[0, 255] pixels on the [-1, 1] scale of the Stable Diffusion networks.</summary>
+    private protected Tensor<T> ToSignedFrames(Tensor<T> frames)
+        => Engine.TensorAddScalar(
+            Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(2.0 / 255.0)), NumOps.FromDouble(-1.0));
+
+    /// <summary>The inverse of <see cref="ToSignedFrames"/>, clamped to [0, 255].</summary>
+    private protected Tensor<T> FromSignedFrames(Tensor<T> frames)
+        => Engine.TensorClamp(
+            Engine.TensorMultiplyScalar(Engine.TensorAddScalar(frames, NumOps.One), NumOps.FromDouble(127.5)),
+            NumOps.Zero, NumOps.FromDouble(255.0));
 
     /// <summary>
     /// Denormalizes frame values from [0, 1] back to [0, 255].
@@ -430,4 +462,122 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         }
         base.Dispose(disposing);
     }
+
+    /// <summary>
+    /// Builds a network that only takes part in training (a discriminator or a teacher), with first weights from the
+    /// model's seed. It is built in the first training step, long after the layers used up the seeds of the construction.
+    /// </summary>
+    private protected TNetwork CreateTrainingNetwork<TNetwork>(string name, Func<TNetwork> create)
+    {
+        TNetwork network = default!;
+        BuildFromConstructionSequence(name, () => network = create());
+        return network;
+    }
+
+    /// <summary>
+    /// Declares the weights of a network that only takes part in training. A file without them, whether it holds none or
+    /// predates them, drops the network this model trained with before, so training goes on as in a new model with that file.
+    /// </summary>
+    /// <param name="state">The registry of the model's state.</param>
+    /// <param name="name">The stable name of the entry.</param>
+    /// <param name="get">The network's weights, or null while it doesn't exist.</param>
+    /// <param name="restore">Builds the network from saved weights.</param>
+    /// <param name="clear">Drops the network and whatever belongs to it, such as its optimizer.</param>
+    private protected void DeclareTrainingNetwork(
+        AiDotNet.Models.ModelStateRegistry<T> state, string name, Func<Vector<T>?> get, Action<Vector<T>> restore, Action clear)
+    {
+        void Reset()
+        {
+            clear();
+            // A compiled training step still holds the dropped network's weights.
+            InvalidateParameterCountCache();
+        }
+
+        state.Declare(name, get, saved =>
+        {
+            Reset();
+            if (saved is not null) restore(saved);
+        });
+        state.ResetWhenAbsent(name, Reset);
+    }
+
+    #region Pretrained perceptual loss
+
+    private bool _perceptualWeightsLoaded;
+    private bool _reportedMissingPerceptualWeights;
+
+    /// <summary>Whether this configuration has a perceptual loss network to load weights into.</summary>
+    internal virtual bool HasPerceptualNetwork => false;
+
+    /// <summary>Copies released weights into the network of the model's perceptual loss.</summary>
+    private protected virtual void CopyPerceptualWeights(ModelLoading.TorchTensorSource weights)
+        => throw new NotSupportedException($"{GetType().Name} has no perceptual loss.");
+
+    /// <summary>
+    /// Loads the released weights of the network that the model's perceptual loss compares with. Training adds that term
+    /// from then on.
+    /// </summary>
+    internal void LoadPerceptualNetwork(ModelLoading.TorchTensorSource weights)
+    {
+        if (!HasPerceptualNetwork)
+            throw new InvalidOperationException($"{GetType().Name} is configured without a perceptual loss, so there is nothing to load.");
+        ResolveLazyLayerShapes();
+        CopyPerceptualWeights(weights);
+        _perceptualWeightsLoaded = true;
+        // A compiled training step still leaves the term out.
+        InvalidateParameterCountCache();
+    }
+
+    /// <summary>
+    /// Loads the weights from the path in the model's options, if there is one and they are not loaded yet. Called before a
+    /// loss is put together, so no compiled step can exist without the term.
+    /// </summary>
+    private protected void LoadPerceptualNetworkFrom(string? path)
+    {
+        if (path is not { Length: > 0 } given || _perceptualWeightsLoaded || !HasPerceptualNetwork) return;
+        CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given));
+        _perceptualWeightsLoaded = true;
+    }
+
+    /// <summary>
+    /// Whether the perceptual term belongs in the loss: only with released weights. The features of an untrained network
+    /// mean nothing, so the term would pull the frames in an arbitrary direction. Says once when it is left out.
+    /// </summary>
+    /// <param name="term">The term and its network, for the notice.</param>
+    /// <param name="weight">The term's weight.</param>
+    /// <param name="option">The option that takes the weights' path, for the notice; null when there is none.</param>
+    private protected bool UsesPerceptualTerm(string term, double weight, string? option = null)
+    {
+        if (weight <= 0) return false;
+        if (_perceptualWeightsLoaded) return true;
+        if (!_reportedMissingPerceptualWeights)
+        {
+            _reportedMissingPerceptualWeights = true;
+            System.Diagnostics.Trace.TraceWarning($"[AiDotNet] {GetType().Name} trains without the {term} term of its method "
+                + $"(weight {weight.ToString(System.Globalization.CultureInfo.InvariantCulture)}): the term needs the network's "
+                + "released weights, and none are loaded." + (option is null ? "" : $" Set {option} to add it."));
+        }
+        return false;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareBoolean("VideoNetwork.PerceptualWeightsLoaded", () => _perceptualWeightsLoaded, SetPerceptualWeightsLoaded);
+        // A file from before the flag holds the untrained network of its time.
+        state.DeclareLayoutVersion("VideoNetwork.$perceptualWeights", 1, saved =>
+        {
+            if (saved == 0) SetPerceptualWeightsLoaded(false);
+        });
+    }
+
+    private void SetPerceptualWeightsLoaded(bool loaded)
+    {
+        if (_perceptualWeightsLoaded == loaded) return;
+        _perceptualWeightsLoaded = loaded;
+        InvalidateParameterCountCache();
+    }
+
+    #endregion
 }

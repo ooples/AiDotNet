@@ -1193,6 +1193,27 @@ def build_issue_cases(datasets):
     svr_case("sklearn.svm.SVR() defaults: C=1, epsilon=0.1, gamma='scale' (#2819)")
 
 
+def build_default_cases(datasets):
+    """The randomized tree ensembles at the defaults AiDotNet takes from their papers and reference implementations."""
+    from sklearn.ensemble import ExtraTreesRegressor, RandomForestRegressor
+    from sklearn.tree import DecisionTreeRegressor
+
+    d = datasets["diabetes"]
+    seed_entry("sklearn.tree.DecisionTreeRegressor() defaults: no depth limit", "DecisionTreeRegression", d,
+               lambda s: DecisionTreeRegressor(random_state=s).fit(d.xtr, d.ytr).predict(d.xte))
+    seed_entry("sklearn.ensemble.RandomForestRegressor() defaults: 100 trees, no depth limit", "RandomForestRegression", d,
+               lambda s: RandomForestRegressor(random_state=s).fit(d.xtr, d.ytr).predict(d.xte))
+    seed_entry("sklearn.ensemble.ExtraTreesRegressor(min_samples_split=5): Geurts et al. (2006), n_min = 5, K = n, M = 100",
+               "ExtremelyRandomizedTreesRegression", d,
+               lambda s: ExtraTreesRegressor(min_samples_split=5, random_state=s).fit(d.xtr, d.ytr).predict(d.xte))
+    seed_entry("Meinshausen (2006) quantile regression forest, median, at the paper's settings: "
+               "RandomForestRegressor(n_estimators=1000, max_features=1/3, min_samples_leaf=11)",
+               "QuantileRegressionForests", d,
+               lambda s: meinshausen_quantile(
+                   RandomForestRegressor(n_estimators=1000, max_features=1 / 3, min_samples_leaf=11, random_state=s)
+                   .fit(d.xtr, d.ytr), d.xtr, d.ytr, d.xte, 0.5))
+
+
 def main():
     versions = check_versions()
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -1204,6 +1225,7 @@ def main():
     build_mixed_and_learned(datasets)
     build_tree_ensembles(datasets)
     build_issue_cases(datasets)
+    build_default_cases(datasets)
     out = {
         "generator": "scripts/reference-fixtures/regression.py",
         "versions": {"python": platform.python_version(), **versions},

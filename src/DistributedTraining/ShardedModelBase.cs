@@ -557,7 +557,10 @@ public abstract partial class ShardedModelBase<T, TInput, TOutput> :
         // itself and silently accept an incompatible destination.
         var currentCompatibility = GetStrategyCompatibilityValues()
             .ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal);
-        var payload = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+        // Without declared state no trailer was written, and one at the end belongs to the wrapped model, which comes last.
+        var payload = DeclaredState.Count > 0
+            ? AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data)
+            : data;
 
         using var stream = new MemoryStream(payload);
         using var reader = new BinaryReader(stream);

@@ -21,6 +21,16 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class AdaBoostR2RegressionOptions : DecisionTreeOptions
 {
+    /// <summary>Creates options with the default values.</summary>
+    /// <remarks>
+    /// <see cref="DecisionTreeOptions.MaxDepth"/> starts at 3 here: scikit-learn's AdaBoostRegressor boosts
+    /// DecisionTreeRegressor(max_depth=3).
+    /// </remarks>
+    public AdaBoostR2RegressionOptions()
+    {
+        MaxDepth = 3;
+    }
+
     /// <summary>
     /// Gets or sets the number of decision tree estimators (weak learners) to use in the ensemble.
     /// </summary>

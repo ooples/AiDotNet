@@ -128,8 +128,8 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     /// <inheritdoc />
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
-        (x, y) = SeriesWindows(x, y, _l);
-        int n = x.Rows;
+        var (rows, targets) = SeriesWindows(x, y, _l);
+        int n = rows.Shape[0];
         using var _ = Tensors.Helpers.TensorArena.Suspend();
         // Every new fit learns its bias under the current formula, whatever checkpoint was loaded before.
         _predictionFormula = CurrentPredictionFormula;
@@ -141,8 +141,6 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
         // the same amount, since the normalized problem is unchanged). Separate x/y scalers: for a genuine
         // forecast x and y are the same series so they coincide (plain NLinear), but keeping them independent
         // is what makes the equivariance exact when only the target is transformed.
-        var rows = Tensor<T>.FromMatrix(x).Cast<double>();
-        var targets = Tensor<T>.FromVector(y, new[] { n, 1 }).Cast<double>();
         var (xMean, xStd, yMean, yStd) = FitScalers(rows, targets);
 
         // x-normalized windows and y-normalized targets — the whole regression runs in double scaler space so
@@ -319,7 +317,7 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
     private protected override bool LookbackPredictIsForecast => true;
 
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
-    private T PredictWindow(Vector<T> input)
+    private double PredictWindow(double[] input)
     {
         if (!(_xStd > 0.0) || double.IsNaN(_xStd) || double.IsInfinity(_xStd)
             || !(_yStd > 0.0) || double.IsNaN(_yStd) || double.IsInfinity(_yStd))
@@ -327,18 +325,12 @@ public partial class NLinearModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("NLinear scaler standard deviations must be finite and strictly positive.");
         }
 
-        var raw = Tensor<T>.FromVector(input, new[] { 1, input.Length }).Cast<double>();
+        var raw = Tensor<double>.FromVector(new Vector<double>(input), new[] { 1, input.Length });
         var window = NormalizedWindow(raw, _xMean, _xStd);
         var weights = _w.AsTensor().Cast<double>().ToVector();
         double bias = NumOps.ToDouble(_b);
         double predDouble = ForecastNormalized(window, weights, bias).Prediction[0, 0] * _yStd + _yMean;
-        if (double.IsNaN(predDouble) || double.IsInfinity(predDouble))
-        {
-            return NumOps.Zero;
-        }
-
-        T pred = NumOps.FromDouble(predDouble);
-        return NumOps.IsNaN(pred) || NumOps.IsInfinity(pred) ? NumOps.Zero : pred;
+        return double.IsNaN(predDouble) || double.IsInfinity(predDouble) ? 0.0 : predDouble;
     }
 
     /// <inheritdoc />

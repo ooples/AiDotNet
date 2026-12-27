@@ -21,14 +21,15 @@ public class FlashVSRPaperTests
 {
     private const int Low = 8;
 
-    private static FlashVSR<double> Small(int decoderIterations = 20000, int teacherIterations = 20000, int sparseIterations = 10000) =>
+    internal static FlashVSR<double> Small(int decoderIterations = 20000, int teacherIterations = 20000, int sparseIterations = 10000,
+        double lpips = 0) =>
         new(new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
                 inputFrames: 2, inputDepth: 3, inputHeight: Low, inputWidth: Low, outputSize: 3 * 16 * Low * Low),
             new FlashVSROptions
             {
                 Seed = 1, ModelDim = 24, FfnDim = 32, NumHeads = 2, NumLayers = 1, FrequencyDim = 8, TextDim = 8, TextLength = 4,
                 LoraRank = 4, LqHiddenDim1 = 8, LqHiddenDim2 = 8, DecoderChannels = new[] { 4, 4, 4, 4 }, VaeDim = 4,
-                VaeDimMultipliers = new[] { 1, 1, 1, 1 }, VaeResidualBlocks = 1, ScaleFactor = 4, NumFrames = 2, LpipsWeight = 0.0,
+                VaeDimMultipliers = new[] { 1, 1, 1, 1 }, VaeResidualBlocks = 1, ScaleFactor = 4, NumFrames = 2, LpipsWeight = lpips,
                 DecoderIterations = decoderIterations, TeacherIterations = teacherIterations, SparseIterations = sparseIterations,
             });
 

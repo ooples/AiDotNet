@@ -14,7 +14,7 @@ namespace AiDotNet.Generators;
 /// </remarks>
 internal static class OptionsFidelityBaselines
 {
-    /// <summary>ADNOPT001: options properties nothing in the library reads, 2222 entries, keyed DeclaringType.Property.</summary>
+    /// <summary>ADNOPT001: options properties nothing in the library reads, 2221 entries, keyed DeclaringType.Property.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> UnreadOptions =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -190,11 +190,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.MetaLearning.Options.MCLOptions<T, TInput, TOutput>.NumWays",
             "AiDotNet.MetaLearning.Options.R2D2Options<T, TInput, TOutput>.UseWoodburyIdentity",
             "AiDotNet.Models.Options.ABCNetOptions<T>.RecognitionHiddenSize",
-            "AiDotNet.Models.Options.CrossformerOptions<T>.AttentionDropout",
-            "AiDotNet.Models.Options.CrossformerOptions<T>.FeedForwardDimension",
-            "AiDotNet.Models.Options.CrossformerOptions<T>.LossFunction",
-            "AiDotNet.Models.Options.CrossformerOptions<T>.RouterTopK",
-            "AiDotNet.Models.Options.CrossformerOptions<T>.UsePreNorm",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.SplitCriterion",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.DARTClassifierOptions<T>.VerboseEval",
@@ -217,13 +212,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.LearningRate",
             "AiDotNet.Models.Options.GraphAttentionPortfolioOptions<T>.MaxEpochs",
             "AiDotNet.Models.Options.GraphWaveNetOptions<T>.DropoutRate",
-            "AiDotNet.Models.Options.ITransformerOptions<T>.AttentionDropout",
-            "AiDotNet.Models.Options.ITransformerOptions<T>.LossFunction",
-            "AiDotNet.Models.Options.ITransformerOptions<T>.UseChannelAttention",
-            "AiDotNet.Models.Options.ITransformerOptions<T>.UsePreNorm",
-            "AiDotNet.Models.Options.LSTNetOptions<T>.BatchSize",
-            "AiDotNet.Models.Options.LSTNetOptions<T>.Epochs",
-            "AiDotNet.Models.Options.LSTNetOptions<T>.SkipRecurrentLayers",
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.BoundVarianceComponents",
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.ComputeBLUPs",
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.ComputeVarianceCI",
@@ -231,11 +219,8 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.Optimizer",
             "AiDotNet.Models.Options.LinearMixedModelOptions<T>.UseSVD",
             "AiDotNet.Models.Options.MAModelOptions<T>.LearningRate",
-            "AiDotNet.Models.Options.MQCNNOptions<T>.BatchSize",
-            "AiDotNet.Models.Options.MQCNNOptions<T>.Epochs",
             "AiDotNet.Models.Options.MTGNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.NGBoostClassifierOptions<T>.ColumnSubsampleRatio",
-            "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.ColumnSubsampleRatio",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.Verbose",
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>.LossFunction",
@@ -246,9 +231,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.DecompositionType",
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.MaxIterations",
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.Tolerance",
-            "AiDotNet.Models.Options.PatchTSTOptions<T>.AttentionDropout",
-            "AiDotNet.Models.Options.PatchTSTOptions<T>.LossFunction",
-            "AiDotNet.Models.Options.PatchTSTOptions<T>.UsePreNorm",
             "AiDotNet.Models.Options.S4Options<T>.UseBidirectional",
             "AiDotNet.Models.Options.STGNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.STGNNOptions<T>.TemporalKernelSize",
@@ -274,7 +256,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.NormalizeSequences",
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.SubsequenceLength",
             "AiDotNet.Models.Options.TimeSeriesClassifierOptions<T>.UseSubsequences",
-            "AiDotNet.Models.Options.TimesNetOptions<T>.LossFunction",
             "AiDotNet.Models.Options.TradingAgentOptions<T>.AllowShortSelling",
             "AiDotNet.Models.Options.VisionTSOptions<T>.ImageHeight",
             "AiDotNet.Models.Options.VisionTSOptions<T>.ImageWidth",
@@ -971,7 +952,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>",
             "AiDotNet.Models.Options.ExplainableBoostingMachineOptions",
             "AiDotNet.Models.Options.ExtraTreesClassifierOptions<T>",
-            "AiDotNet.Models.Options.ExtremelyRandomizedTreesRegressionOptions",
             "AiDotNet.Models.Options.FEDformerOptions<T>",
             "AiDotNet.Models.Options.FactorVAEOptions<T>",
             "AiDotNet.Models.Options.FinBERTOptions<T>",
@@ -1016,7 +996,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.LinearSARSAOptions<T>",
             "AiDotNet.Models.Options.LocallyWeightedRegressionOptions",
             "AiDotNet.Models.Options.LogisticRegressionOptions<T>",
-            "AiDotNet.Models.Options.M5ModelTreeOptions",
             "AiDotNet.Models.Options.MADDPGOptions<T>",
             "AiDotNet.Models.Options.MAModelOptions<T>",
             "AiDotNet.Models.Options.MGTSDOptions<T>",
@@ -1078,7 +1057,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.PrioritizedSweepingOptions<T>",
             "AiDotNet.Models.Options.QLambdaOptions<T>",
             "AiDotNet.Models.Options.QMIXOptions<T>",
-            "AiDotNet.Models.Options.QuantileRegressionForestsOptions",
             "AiDotNet.Models.Options.QuantileRegressionOptions<T>",
             "AiDotNet.Models.Options.REINFORCEOptions<T>",
             "AiDotNet.Models.Options.REaLTabFormerOptions<T>",

@@ -113,7 +113,8 @@ namespace AiDotNet.PhysicsInformed.PINNs
         public DeepRitzMethod(NeuralNetworkArchitecture<T> architecture,
             Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>> energyFunctional,
             DeepRitzMethodOptions? options = null)
-            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 1.0)
+            : base(architecture, NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new DeepRitzMethodOptions()).MaxGradNorm)
         {
             options ??= new DeepRitzMethodOptions();
             options.Validate();
