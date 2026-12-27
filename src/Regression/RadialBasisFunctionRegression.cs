@@ -187,6 +187,7 @@ public partial class RadialBasisFunctionRegression<T> : NonLinearRegressionBase<
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        RegressionTrainingRows.ValidateQuery(input, _weights.Length > 0, _centers.Columns);
         Matrix<T> rbfFeatures = ComputeRBFFeatures(input);
         // RBF features are computed directly - no transformation needed
         return rbfFeatures.Multiply(_weights);

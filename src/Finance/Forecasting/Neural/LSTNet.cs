@@ -69,6 +69,8 @@ namespace AiDotNet.Finance.Forecasting.Neural;
 [ModelTask(ModelTask.Forecasting)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, Provenance = RecipeProvenance.ReleasedCode,
+    Source = "The authors' main.py: --optim adam, --lr 0.001, --clip 10 (Optim.py cuts the gradient norm of all weights), --batch_size 128, --epochs 100.")]
 [ResearchPaper("Modeling Long- and Short-Term Temporal Patterns with Deep Neural Networks", "https://arxiv.org/abs/1703.07015", Year = 2018, Authors = "Guokun Lai, Wei-Cheng Chang, Yiming Yang, Hanxiao Liu")]
 public partial class LSTNet<T> : ForecastingModelBase<T>
 {
@@ -180,7 +182,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// Mean Squared Error penalizes large errors more heavily than small ones.
     /// </para>
     /// </remarks>
-    private readonly ILossFunction<T> _lossFunction;
+    private readonly ILossFunction<T>? _lossFunction;
     private readonly LSTNetOptions<T> _options;
 
     /// <summary>
@@ -288,7 +290,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         LSTNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanAbsoluteErrorLoss<T>(), maxGradNorm: 0.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -304,13 +306,8 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         OnnxModelPath = onnxModelPath;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _optimizer = optimizer ?? CreateOptimizer();
+        _lossFunction = lossFunction;
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -346,7 +343,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         LSTNetOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? new MeanAbsoluteErrorLoss<T>(), maxGradNorm: 0.0)
     {
         options ??= new LSTNetOptions<T>();
         _options = options;
@@ -357,13 +354,8 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         OnnxSession = null;
         OnnxModelPath = null;
 
-        // The rate this model publishes on its own options. Built bare, the optimizer
-        // would use its own default instead and LearningRate would be configuration that
-        // nothing reads — the defect that diverged MusicFlamingo's training.
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
-            new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            { InitialLearningRate = _options.LearningRate });
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _optimizer = optimizer ?? CreateOptimizer();
+        _lossFunction = lossFunction;
 
         _lookbackWindow = options.LookbackWindow;
         _forecastHorizon = options.ForecastHorizon;
@@ -406,13 +398,28 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultLSTNetLayers(
+            var layers = LayerHelper<T>.CreateDefaultLSTNetLayers(
                 _lookbackWindow, _forecastHorizon, _numFeatures,
                 _convolutionFilters, _convolutionKernelSize, _hiddenRecurrentSize,
-                _hiddenSkipSize, _skipPeriod, _dropout));
+                _hiddenSkipSize, _skipPeriod, _dropout).ToList();
+            // LSTNet.py builds the autoregressive part only when it is used.
+            if (!UsesHighway) layers.RemoveAt(layers.Count - 2);
+            // The published network has one recurrent-skip layer; more are stacked on it.
+            int skip = layers.FindLastIndex(layer => layer is GRULayer<T>);
+            if (_options.SkipRecurrentLayers > 1 && skip > layers.FindIndex(layer => layer is GRULayer<T>))
+            {
+                layers.RemoveAt(skip);
+                layers.InsertRange(skip, Enumerable.Range(1, _options.SkipRecurrentLayers).Select(depth => (ILayer<T>)new GRULayer<T>(
+                    hiddenSize: _hiddenSkipSize,
+                    returnSequences: depth < _options.SkipRecurrentLayers,
+                    activation: (IActivationFunction<T>?)null,
+                    recurrentActivation: null)));
+            }
+
+            Layers.AddRange(layers);
 
             ExtractLayerReferences();
-            PinRecurrentInputWidths();
+            PinInputWidths();
         }
     }
 
@@ -421,14 +428,21 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     /// 2018, Sec. 3.3-3.4). Left lazy, the layer-chain shape walk sized them from the series' feature count, and a GRU
     /// keeps only the first input-size features of each step, so the recurrent components saw one filter of 100.
     /// </summary>
-    private void PinRecurrentInputWidths()
+    private void PinInputWidths()
     {
         int convSteps = _lookbackWindow - _convolutionKernelSize + 1;
         if (convSteps < 1) return;
         (_gruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, convSteps, _convolutionFilters });
         int skipSteps = (_lookbackWindow - _convolutionKernelSize) / _skipPeriod;
         if (skipSteps > 0)
+        {
             (_skipGruLayer as LayerBase<T>)?.ResolveShapesOnly(new[] { 1, skipSteps, _convolutionFilters });
+            foreach (var layer in StackedSkipLayers()) layer.ResolveShapesOnly(new[] { 1, skipSteps, _hiddenSkipSize });
+        }
+
+        int joined = _hiddenRecurrentSize + (_skipGruLayer is null ? 0 : _skipPeriod * _hiddenSkipSize);
+        (_highwayLayer as DenseLayer<T>)?.ResolveFromShape(new[] { 1, Math.Min(_autoregressiveWindow, _lookbackWindow) });
+        (_combinationLayer as DenseLayer<T>)?.ResolveFromShape(new[] { 1, joined });
     }
 
     /// <summary>
@@ -453,8 +467,10 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
         _gruLayer = idx < Layers.Count ? Layers[idx++] : null;
         _gruDropout = _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
         _skipGruLayer = hasSkip && idx < Layers.Count ? Layers[idx++] : null;
+        while (hasSkip && idx < Layers.Count && Layers[idx] is GRULayer<T>) idx++; // SkipRecurrentLayers above 1
         _skipDropout = hasSkip && _dropout > 0 && idx < Layers.Count ? Layers[idx++] : null;
-        _highwayLayer = idx < Layers.Count ? Layers[idx++] : null;
+        // Files saved before keep a highway layer that UseHighway = false leaves unused.
+        _highwayLayer = Layers.Count - idx > 1 ? Layers[idx++] : null;
         _combinationLayer = idx < Layers.Count ? Layers[idx++] : null;
     }
 
@@ -505,7 +521,17 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
             errors.Add("ConvolutionKernelSize must be at least 1.");
         if (options.SkipPeriod < 1)
             errors.Add("SkipPeriod must be at least 1.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
+        if (options.SkipRecurrentLayers < 1)
+            errors.Add("SkipRecurrentLayers must be at least 1.");
+        if (options.AutoregressiveWindow < 0)
+            errors.Add("AutoregressiveWindow must be at least 0 (0 leaves the autoregressive part out).");
+        if (!(options.LearningRate > 0) || double.IsInfinity(options.LearningRate))
+            errors.Add("LearningRate must be a positive number.");
+        if (options.Epochs < 1)
+            errors.Add("Epochs must be at least 1.");
+        if (options.BatchSize < 1)
+            errors.Add("BatchSize must be at least 1.");
+        if (double.IsNaN(options.DropoutRate) || options.DropoutRate < 0 || options.DropoutRate >= 1)
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
         if (options.ConvolutionKernelSize >= options.LookbackWindow)
             errors.Add("ConvolutionKernelSize must be less than LookbackWindow.");
@@ -520,6 +546,68 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    // Optim.py and main.py of the authors: Adam, the gradient norm of all weights cut to 10, no weight decay.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer() =>
+        new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+        {
+            InitialLearningRate = _options.LearningRate,
+            Seed = _options.Seed,
+            UseAdaptiveBetas = false,
+            MaxIterations = _options.Epochs,
+            BatchSize = _options.BatchSize,
+            EnableGradientClipping = true,
+            GradientClippingMethod = GradientClippingMethod.ByNorm,
+            MaxGradientNorm = 10.0,
+        });
+
+    // The recurrent-skip layers after the first.
+    private IEnumerable<GRULayer<T>> StackedSkipLayers() =>
+        _skipGruLayer is null
+            ? Enumerable.Empty<GRULayer<T>>()
+            : Layers.SkipWhile(layer => !ReferenceEquals(layer, _skipGruLayer)).Skip(1).TakeWhile(layer => layer is GRULayer<T>).Cast<GRULayer<T>>();
+
+    private bool UsesHighway => _useHighway && _autoregressiveWindow > 0;
+
+    /// <inheritdoc/>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
+        => _useNativeMode
+            ? new[]
+            {
+                new Training.TrainingObjective<T>(new[] { input, target }, data => TrainingLoss(data[0], data[1]))
+                {
+                    Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers),
+                    Optimizer = _optimizer,
+                },
+            }
+            : null;
+
+    /// <summary>
+    /// The loss of one training step: the given loss function or, without one, the authors' default, the sum of the absolute
+    /// errors (main.py: --L1Loss True, nn.L1Loss(size_average=False)).
+    /// </summary>
+    internal Tensor<T> TrainingLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var forecast = ForwardForTraining(input);
+        target = MatchForecast(forecast, target);
+        if (_lossFunction is not null) return _lossFunction.ComputeTapeLoss(forecast, target);
+        var error = Engine.TensorAbs(Engine.TensorSubtract(forecast, target));
+        return Engine.ReduceSum(Engine.Reshape(error, new[] { 1, error.Length }), new[] { 0, 1 }, keepDims: false);
+    }
+
+    /// <inheritdoc/>
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+        => EvaluateOnTrainingForward(input, forecast => loss.ComputeTapeLoss(forecast, MatchForecast(forecast, target)));
+
+    // A univariate target may carry a trailing series axis of one that the forecast does not have.
+    private Tensor<T> MatchForecast(Tensor<T> forecast, Tensor<T> target)
+    {
+        if (target.Length != forecast.Length)
+            throw new ArgumentException(
+                $"LSTNet target [{string.Join(",", target.Shape.ToArray())}] does not fit the forecast " +
+                $"[{string.Join(",", forecast.Shape.ToArray())}] (windows, horizon, series).", nameof(target));
+        return Engine.Reshape(target, forecast.Shape.ToArray());
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -704,6 +792,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
     private Tensor<T> Forward(Tensor<T> input, Dictionary<string, Tensor<T>>? activations)
     {
         // [batch, P, m]; every component keeps the batch axis, so the forecast has one row per window.
+        if (_convLayer is not null && !ReferenceEquals(_convLayer, Layers[0])) ExtractLayerReferences();
         var window = AsSequence(input);
         int batchSize = window.Shape[0];
         int steps = window.Shape[1];
@@ -752,6 +841,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
                 var byPhase = Engine.TensorPermute(phases, new[] { 0, 2, 1, 3 }).Contiguous();               // [B, p, pt, C]
                 var sequences = Engine.Reshape(byPhase, new[] { batchSize * _skipPeriod, skipSteps, channels });
                 var skipHidden = _skipGruLayer.Forward(sequences);                                           // [B*p, hidS]
+                foreach (var layer in StackedSkipLayers()) skipHidden = layer.Forward(skipHidden);
                 var skipOutput = Engine.Reshape(skipHidden, new[] { batchSize, _skipPeriod * skipHidden.Shape[1] });
                 if (_skipDropout is not null)
                     skipOutput = _skipDropout.Forward(skipOutput);
@@ -771,7 +861,7 @@ public partial class LSTNet<T> : ForecastingModelBase<T>
 
         // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
         // Each series' last q values map linearly to its horizon (weights shared across series), added to the output.
-        if (_useHighway && _highwayLayer is not null && _autoregressiveWindow > 0)
+        if (UsesHighway && _highwayLayer is not null)
         {
             int q = Math.Min(_autoregressiveWindow, steps);
             var lastValues = Engine.TensorNarrow(window, 1, steps - q, q);                                  // [B, q, m]

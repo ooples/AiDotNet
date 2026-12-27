@@ -334,7 +334,7 @@ public partial class IsotonicRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (Alphas.Length == 0) return new Vector<T>(input.Rows);
+        RegressionTrainingRows.ValidateQuery(input, Alphas.Length > 0, featureCount: 0);
         ValidateFeatureCount(input.Columns, nameof(input));
         if (input.Rows == 0) return new Vector<T>(0);
 

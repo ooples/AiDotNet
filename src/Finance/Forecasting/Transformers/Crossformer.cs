@@ -69,14 +69,12 @@ namespace AiDotNet.Finance.Forecasting.Transformers;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Crossformer: Transformer Utilizing Cross-Dimension Dependency for Multivariate Time Series Forecasting", "https://openreview.net/forum?id=vSVLM2j9eie", Year = 2023, Authors = "Yunhao Zhang, Junchi Yan")]
-[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-3, ReferenceBatchSize = 16,
-                DecayRate = 0.98, StepSize = 2, MaxGradientNorm = 5.0,
-                Schedule = LearningRateSchedulerType.Step,
-                ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Zhang and Yan 2023, Sec. 4: all models train for 100 epochs with Adam at an "
-                        + "initial learning rate of 1e-3, a batch size of 2 across 8 GPUs, the rate "
-                        + "decayed by 0.98 every two epochs and gradient clipping at a maximum norm of "
-                        + "5.")]
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, ReferenceBatchSize = 32,
+                Schedule = LearningRateSchedulerType.MultiStep, Milestones = [2, 4, 6, 8, 10], DecayRate = 0.5,
+                ScheduleStepMode = SchedulerStepMode.StepPerEpoch, MaxGradientNorm = 0,
+                Source = "Thinklab-SJTU/Crossformer, main_crossformer.py and utils/tools.py: Adam at an initial learning "
+                        + "rate of 1e-4 with batches of 32 for 20 epochs, the rate halved after epochs 2, 4, 6, 8 and "
+                        + "10 (lradj 'type1'), without gradient clipping.")]
 public partial class Crossformer<T> : ForecastingModelBase<T>
 {
     #region Execution Mode
@@ -266,7 +264,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         CrossformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         if (string.IsNullOrWhiteSpace(onnxModelPath))
             throw new ArgumentException("ONNX model path cannot be null or empty.", nameof(onnxModelPath));
@@ -286,7 +284,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -320,9 +318,13 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         CrossformerOptions<T>? options = null,
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
+        : base(architecture, lossFunction ?? options?.LossFunction ?? new MeanSquaredErrorLoss<T>(), 1.0)
     {
         options ??= new CrossformerOptions<T>();
+        var errors = options.Validate();
+        if (errors.Count > 0)
+            throw new ArgumentException($"Invalid options: {string.Join(" ", errors)}", nameof(options));
+
         _options = options;
         Options = _options;
 
@@ -335,7 +337,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.SequenceLength;
         _predictionHorizon = options.PredictionHorizon;
@@ -379,12 +381,19 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultCrossformerLayers(
-                _sequenceLength, _predictionHorizon, _numFeatures,
-                _segmentLength, _modelDimension, _numHeads, _numLayers, _dropout));
-
-            ExtractLayerReferences();
+            Layers.Add(new CrossDimensionNetwork<T>(_sequenceLength, _predictionHorizon, _numFeatures, _segmentLength,
+                _options.RouterTopK, _modelDimension, _numHeads, _numLayers, _options.FeedForwardDimension, _dropout,
+                _options.AttentionDropout, _options.UsePreNorm));
         }
+    }
+
+    /// <summary>
+    /// Points the layer fields at the current list when it is a chain of layers: a custom one, or that of a model saved
+    /// before the network followed the reference, which loading puts in place of the constructor's.
+    /// </summary>
+    private void ReferToLayers()
+    {
+        if (Layers.Count > 1 && !ReferenceEquals(_dseLayer, Layers[0])) ExtractLayerReferences();
     }
 
     /// <summary>
@@ -466,6 +475,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override void ResolveLazyLayerShapes()
     {
+        ReferToLayers();
         if (!_useNativeMode || _positionEmbedding is null || _dseLayer is null)
         {
             base.ResolveLazyLayerShapes();
@@ -617,6 +627,15 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
+        if (historicalData is null) throw new ArgumentNullException(nameof(historicalData));
+        if (historicalData.Rank == 2)
+        {
+            // One window [steps, features] gives one forecast [horizon, features].
+            var single = ForecastCore(
+                Engine.Reshape(historicalData, new[] { 1, historicalData.Shape[0], historicalData.Shape[1] }), quantiles);
+            return Engine.Reshape(single, new[] { single.Shape[1], single.Shape[2] });
+        }
+
         if (_useInstanceNormalization)
             historicalData = ApplyInstanceNormalization(historicalData);
 
@@ -660,21 +679,16 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> In the Crossformer model, Evaluate performs a supporting step in the workflow. It keeps the Crossformer architecture pipeline consistent.
+    /// <b>For Beginners:</b> Forecasts every input window and reports how far the forecasts are from the targets: the
+    /// mean squared error (MSE), the mean absolute error (MAE) and the root of the MSE. Lower is better.
     /// </para>
     /// </remarks>
-    public override Dictionary<string, T> Evaluate(Tensor<T> predictions, Tensor<T> actuals)
+    public override Dictionary<string, T> Evaluate(Tensor<T> inputs, Tensor<T> targets)
     {
-        var metrics = new Dictionary<string, T>();
-
-        // Calculate MSE and MAE
-        var (mse, mae, count) = MeanSquaredAndAbsoluteError(predictions, actuals);
-
-        metrics["MSE"] = mse;
-        metrics["MAE"] = mae;
-        metrics["RMSE"] = NumOps.Sqrt(mse);
-
-        return metrics;
+        if (inputs is null) throw new ArgumentNullException(nameof(inputs));
+        if (targets is null) throw new ArgumentNullException(nameof(targets));
+        var (mse, mae, _) = MeanSquaredAndAbsoluteError(Forecast(inputs, null), targets);
+        return new Dictionary<string, T> { ["MSE"] = mse, ["MAE"] = mae, ["RMSE"] = NumOps.Sqrt(mse) };
     }
 
     /// <inheritdoc/>
@@ -913,6 +927,10 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> ForecastNative(Tensor<T> input)
     {
+        if (Layers.Count == 1 && Layers[0] is CrossDimensionNetwork<T> network) return network.Forward(input);
+
+        // Custom layers, and models saved before the network followed the reference, keep their own forward.
+        ReferToLayers();
         // No training-mode switch here: Forecast and PredictCore run this in inference mode, and the training
         // forward reaches it too, where dropout and batch normalization keep their training behaviour.
         return Forward(input);

@@ -706,7 +706,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <b>For Beginners:</b> Not all neural networks can learn. Some are designed only for making predictions
     /// with pre-set parameters. This property tells you if the network can learn from data.
     /// </remarks>
-    public virtual bool SupportsTraining => Layers.Count > 0;
+    public virtual bool SupportsTraining => Layers.Count > 0 || OwnsNetworkWithLayers();
+
+    private string ForwardWithMemoryUnavailable => SupportsTraining
+        ? $"{GetType().Name} has no layers of its own to run: call ForwardWithMemory on the networks it owns."
+        : "This network does not support training mode";
+
+    // A GAN keeps its layers in the networks it owns (its generator and its discriminator) and none of its own.
+    private bool OwnsNetworkWithLayers()
+    {
+        var plan = GetOwnedOptimizerPlan(GetType());
+        return plan.Models.Select(field => field.GetValue(this))
+            .Concat(plan.ModelSequences.SelectMany(field => EnumerateOwned(field.GetValue(this)).Cast<object?>()))
+            .OfType<NeuralNetworkBase<T>>()
+            .Any(network => network.Layers.Count > 0);
+    }
 
     /// <summary>
     /// Gets whether all layers in the network support GPU-resident training.
@@ -2380,9 +2394,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <exception cref="InvalidOperationException">Thrown when the network doesn't support training.</exception>
     public virtual Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (!SupportsTraining)
+        // Without layers of its own (a GAN, whose networks it owns) the loop below would return the input as the output.
+        if (!SupportsTraining || Layers.Count == 0)
         {
-            throw new InvalidOperationException("This network does not support training mode");
+            throw new InvalidOperationException(ForwardWithMemoryUnavailable);
         }
 
         // Use memory-managed forward if gradient checkpointing is enabled
@@ -2421,8 +2436,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <returns>Final output tensor.</returns>
     public virtual Tensor<T> ForwardWithMemory(Tensor<T> input, IReadOnlyDictionary<string, Tensor<T>> auxiliaryInputs)
     {
-        if (!SupportsTraining)
-            throw new InvalidOperationException("This network does not support training mode");
+        // Without layers of its own (a GAN, whose networks it owns) the loop below would return the input as the output.
+        if (!SupportsTraining || Layers.Count == 0)
+            throw new InvalidOperationException(ForwardWithMemoryUnavailable);
 
         Tensor<T> current = input;
 
@@ -5733,8 +5749,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private int PublishParameterGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, bool sourcesOutliveStep)
         => PublishParameterGradients(grads, sourcesOutliveStep ? GradientSourceOwnership.Plan : GradientSourceOwnership.Caller);
 
+    // Set while a declared objective steps tensors it names itself.
+    private bool _objectiveNamesItsParameters;
+
     private int PublishParameterGradients(IReadOnlyDictionary<Tensor<T>, Tensor<T>> grads, GradientSourceOwnership ownership)
     {
+        // A discriminator that exists only for training is no part of the model: its step must not erase the gradients the
+        // model's own step has just published.
+        if (_objectiveNamesItsParameters && grads is { Count: > 0 } && !CollectModelTrainableTensors().Any(grads.ContainsKey))
+            return 0;
+
         _gradientSurfaceUnavailable = false;
         _publishedExtraTensorGradients = null;
         _publishedFlatParameterGradients = null;
@@ -10727,6 +10751,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 nameof(target));
         }
 
+        ReportAccumulationWithoutObjective();
         if (_distributedCoordinator is not null || _mixedPrecisionContext is not null)
         {
             int totalRows = input.Shape[0];
@@ -10739,6 +10764,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 chunks.Add((SliceAlongAxis0(input, chunkStart, chunkEnd), SliceAlongAxis0(target, chunkStart, chunkEnd)));
             }
             TrainWithTapeAccumulatedCore(chunks, learningRate: default, optimizerOverride: null, normalizeAndPrepareInputs: false);
+            ReportUntrainedObjectiveParameters();
             return;
         }
 
@@ -10835,7 +10861,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 chunkSampleCounts[chunkIdx] = chunkSamples;
                 T chunkSamplesT = chunkSamples == batchSize ? fullChunkSamplesT : tailChunkSamplesT;
 
-                var trainableParams = CollectModelTrainableTensors();
+                var trainableParams = AccumulatedStepTensors();
                 // Restricted sources release each intermediate gradient after its last use; they find the same
                 // parameter gradients as the full walk (RestrictedBackwardSourcesParityTests).
                 var allGrads = tape.ComputeGradients(lossTensor, sources: trainableParams);
@@ -10894,7 +10920,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // once for the logical full batch, matching PyTorch's grad-
             // accum pattern.
             var optimizer = GetOrCreateBaseOptimizer();
-            var paramsList = CollectModelTrainableTensors();
+            var paramsList = AccumulatedStepTensors();
 
             // Mirror TrainWithTape's pre-step global gradient-norm clipping
             // on the ACCUMULATED gradient (PyTorch grad-accum idiom: clip
@@ -16278,6 +16304,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private protected virtual bool AccumulatesDeclaredObjective => false;
 
+    // What the accumulated objective trains. It can be more than the model's own parameters: RIFE's step also trains the
+    // teacher it distills from, which only exists for training.
+    private Func<IReadOnlyList<Tensor<T>>>? _accumulatedObjectiveParameters;
+
+    private IReadOnlyList<Tensor<T>> AccumulatedStepTensors()
+        => AccumulatesDeclaredObjective && _accumulatedObjectiveParameters is { } declared ? declared() : CollectModelTrainableTensors();
+
+    private bool _reportedAccumulationWithoutObjective;
+
+    // The builder refuses this combination before the first step; a direct call used to train something else silently.
+    private void ReportAccumulationWithoutObjective()
+    {
+        if (_reportedAccumulationWithoutObjective || !DeclaresTrainingObjectives() || AccumulatesDeclaredObjective
+            || IsOverridden(new Func<Tensor<T>, Tensor<T>, Func<Tensor<T>>?>(DeclaredMicroBatchObjective))) return;
+        _reportedAccumulationWithoutObjective = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] {GetType().Name} has a training objective of its own, which gradient accumulation cannot take: these steps "
+            + "train the prediction against the target instead. Call Train(input, target) for the model's own objective.");
+    }
+
+    // Distributed and mixed-precision accumulation step the model's own parameters only.
+    private void ReportUntrainedObjectiveParameters()
+    {
+        if (_reportedAccumulationWithoutObjective || _accumulatedObjectiveParameters is not { } declared) return;
+        var own = new HashSet<Tensor<T>>(CollectModelTrainableTensors(), Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        if (declared().All(own.Contains)) return;
+        _reportedAccumulationWithoutObjective = true;
+        System.Diagnostics.Trace.TraceWarning(
+            $"[AiDotNet] {GetType().Name}: gradient accumulation in distributed or mixed-precision training steps the model's own "
+            + "parameters only. The network that exists just for training, such as a teacher, keeps its present weights.");
+    }
+
     // Evaluates the declared objective of one micro-batch on the current tape; null when accumulation does not train it.
     // What the declaration computes (normalized inputs, draws) is the step's data: it stays off the tape and is the same
     // however often the objective is evaluated.
@@ -16292,6 +16350,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (objectives is not { Count: 1 })
                 throw new InvalidOperationException($"{GetType().Name} accumulates its declared objective but declares {objectives?.Count ?? 0}.");
             objective = objectives[0];
+            _accumulatedObjectiveParameters = objective.Parameters;
             data = objective.Data;
         }
 
@@ -16479,12 +16538,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 Guard.NotNull(objective);
                 var owner = objective.Network ?? this;
                 T loss = default!;
-                // The caller's optimizer (TrainStepWithOptimizer) outranks every configured one on this network; an
-                // objective another network owns (a GAN's generator and discriminator) resolves its optimizer on that
-                // owner, so the override is scoped there too for the objective's step, and restored after it.
+                // The caller's optimizer (TrainStepWithOptimizer), then one configured on this network, outranks the
+                // model's own; an objective another network owns (a GAN's generator and discriminator) resolves its
+                // optimizer on that owner, so the override is scoped there too for the objective's step, and restored
+                // after it.
                 var ownerPrevious = owner._externalStepOptimizer;
-                bool scopeOwner = !ReferenceEquals(owner, this) && _externalStepOptimizer is not null;
-                if (scopeOwner) owner._externalStepOptimizer = _externalStepOptimizer;
+                var configured = _externalStepOptimizer ?? (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : null);
+                bool scopeOwner = !ReferenceEquals(owner, this) && configured is not null;
+                if (scopeOwner) owner._externalStepOptimizer = configured;
                 try
                 {
                     owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
@@ -16553,21 +16614,30 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // The settings the loss reads are frozen into a plan like the layout, so they are numbered with it.
         var layoutTarget = ObjectiveTarget(
             string.Join(";", shapes.Select(shape => string.Join(",", shape))) + "/" + objective.Settings);
-        return TrainCustomTapeStep(
-            packed,
-            layoutTarget,
-            step =>
-            {
-                var views = new Tensor<T>[shapes.Length];
-                for (int i = 0; i < views.Length; i++)
-                    views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
-                return objective.Loss(views);
-            },
-            static (loss, _) => loss,
-            objective.Optimizer,
-            objective.TrainedParameters,
-            sessionPerOptimizer: true,
-            eagerReason: objective.EagerReason);
+        bool outer = _objectiveNamesItsParameters;
+        _objectiveNamesItsParameters = objective.Parameters is not null;
+        try
+        {
+            return TrainCustomTapeStep(
+                packed,
+                layoutTarget,
+                step =>
+                {
+                    var views = new Tensor<T>[shapes.Length];
+                    for (int i = 0; i < views.Length; i++)
+                        views[i] = Training.StepInputPacking<T>.Slice(step, offsets[i], shapes[i]);
+                    return objective.Loss(views);
+                },
+                static (loss, _) => loss,
+                objective.Optimizer,
+                objective.TrainedParameters,
+                sessionPerOptimizer: true,
+                eagerReason: objective.EagerReason);
+        }
+        finally
+        {
+            _objectiveNamesItsParameters = outer;
+        }
     }
 
     /// <summary>
@@ -24987,6 +25057,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // Compatible unversioned layouts restore normally. Pre-component heads or a different layer
     // topology cannot be mapped by position, so load them in their original release instead.
     private protected virtual bool RequiresInPlaceLayerRestore => RequiresComponentCheckpoint;
+
+    // Whether loading a file replaces a layer that is already in use when the file holds weights of other shapes for it, or
+    // none yet. The state of such a layer doesn't fit in place: the next training step or read of the weights would throw.
+    // Only for models that find their layers through Layers after a load and use none of them in two places.
+    private protected virtual bool ReplacesUsedLayersOfOtherShape => false;
     private protected virtual bool RequiresComponentCheckpoint => false;
 
     // The two vectors follow the layer metadata. Input-sized buffers use the independent LayerBase
@@ -25565,7 +25640,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 int[]? candidate = inputShape is { Length: > 0 } && inputShape.All(d => d > 0)
                     ? inputShape
                     : null;
-                if (candidate is null && i == 0)
+                // Without saved weights there is nothing to size. RIFE's first layer reads a pair of frames, not the single one
+                // of the architecture, so it stays unresolved until its first input.
+                if (candidate is null && i == 0 && !(ReplacesUsedLayersOfOtherShape && parametersVector is null))
                 {
                     var archShape = Architecture?.GetInputShape();
                     if (archShape is { Length: > 0 } && archShape.All(d => d > 0))
@@ -25608,6 +25685,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 throw new InvalidDataException(
                     $"Layer '{layerType}' carries input-sized buffers but was reconstructed outside LayerBase<{typeof(T).Name}>.");
 
+            // A layer read without weights draws them on first use, from the seed of the layer it replaces.
+            bool replacesUsedLayer = false;
+            if (ReplacesUsedLayersOfOtherShape && !inPlace && i < previousLayers.Length
+                && previousLayers[i] is LayerBase<T> used && layer is LayerBase<T> read
+                && used.GetType() == read.GetType() && HoldsOtherWeightShapes(used, read))
+            {
+                replacesUsedLayer = true;
+                read.RandomSeed = used.RandomSeed;
+                // Its weights don't exist yet: without a new sizing forward the next training step would leave them out.
+                _warmedCustomForwards.Clear();
+            }
+
             // Prefer restoring into the constructor-created layer at the same canonical slot when
             // the full layer persistence contract accepts it. This preserves readonly model fields
             // that are aliases into Layers: replacing the canonical object would leave such a field
@@ -25620,6 +25709,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 && layer is LayerBase<T> restoredLayer
                 && previousLayer.GetType() == restoredLayer.GetType()
                 && !IsProtectedCloneSourceLayer(previousLayer)
+                && !replacesUsedLayer
                 && BeforeLayerWrite(i)
                 && TryRestoreLayerStateForClone(restoredLayer, previousLayer))
             {
@@ -27880,6 +27970,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private static Dictionary<string, object> CaptureLayerConstructionValuesForClone(
         LayerBase<T> source)
         => source.CaptureConstructionValuesForClone();
+
+    /// <summary>
+    /// Whether a layer is set up for other weights than the saved ones: its own have other shapes, or the saved ones were
+    /// never created, or a convolution already expects another number of input channels.
+    /// </summary>
+    private static bool HoldsOtherWeightShapes(LayerBase<T> current, LayerBase<T> saved)
+    {
+        var held = Layout(current);
+        if (HasWeights(held)) return !SameShapes(held, Layout(saved));
+        return current is ConvolutionalLayer<T> { InputDepth: > 0 } resolved
+            && saved is ConvolutionalLayer<T> { InputDepth: > 0 } read && resolved.InputDepth != read.InputDepth;
+
+        static AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode Layout(LayerBase<T> layer)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            layer.WriteParameterLayout(writer);
+            writer.Flush();
+            stream.Position = 0;
+            using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+            return AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode.Read(reader);
+        }
+
+        static bool HasWeights(AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode node)
+            => node.TensorShapes.Any(shape => shape.Length > 0 && shape.All(size => size > 0)) || node.Children.Any(HasWeights);
+
+        static bool SameShapes(
+            AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode a, AiDotNet.NeuralNetworks.Layers.ParameterLayoutNode b)
+            => a.TensorShapes.Length == b.TensorShapes.Length && a.Children.Length == b.Children.Length
+                && a.TensorShapes.Zip(b.TensorShapes, (x, y) => x.SequenceEqual(y)).All(same => same)
+                && a.Children.Zip(b.Children, SameShapes).All(same => same);
+    }
 
     /// <summary>
     /// Restores one mismatched child through the same layout-aware contract used by checkpoints.

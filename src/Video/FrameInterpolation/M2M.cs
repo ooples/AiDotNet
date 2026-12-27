@@ -236,7 +236,10 @@ public partial class M2M<T> : FrameInterpolationBase<T>, ITrainingObjectiveProvi
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunPairs(PreprocessFrames(input), 0.5);
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunPairs(PreprocessFrames(input), 0.5);
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>The refined flows each way, the photometric weights and the frame at the midpoint.</remarks>

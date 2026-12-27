@@ -193,6 +193,7 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     protected override void TrainWeighted(Matrix<T> x, Vector<T> y, Vector<T>? sampleWeights)
     {
         ValidationHelper<T>.ValidateInputData(x, y);
+        RegressionTrainingRows.Validate(x, y);
         _options.Validate();
         var (encoded, labels) = ValidationHelper<T>.EncodeMulticlassTarget(y, nameof(LogisticRegression<T>));
         int classes = labels.Count;

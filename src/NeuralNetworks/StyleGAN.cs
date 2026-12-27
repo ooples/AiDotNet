@@ -376,7 +376,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         // too: this step's second latent codes and its coarse/fine mask (all ones when the step does not mix, so the
         // second mapping contributes nothing). The styles and images the discriminator sees come from training-mode
         // forwards that record nothing and leave the generator's running statistics to its own steps.
-        bool mixing = _enableStyleMixing && RandomHelper.ThreadSafeRandom.NextDouble() < _styleMixingProbability;
+        bool mixing = _enableStyleMixing && Random.NextDouble() < _styleMixingProbability;
         var mixLatents = mixing ? GenerateRandomLatentCodes(batchSize) : latentCodes;
         var mask = StyleMixingMask(batchSize, mixing);
         var noise = GenerateSynthesisNoise(batchSize);
@@ -550,7 +550,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         int styleDimension = synthesis.StyleDimension;
         int crossover = numStyles;
         if (mix && numStyles >= 2)
-            crossover = RandomHelper.ThreadSafeRandom.Next(1, numStyles);
+            crossover = Random.Next(1, numStyles);
 
         // 1 on the columns of the first `crossover` layers' w, 0 on the rest.
         int width = numStyles * styleDimension;
@@ -575,6 +575,17 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         return Tensor<T>.FromVector(
             Engine.GenerateGaussianNoise<T>(batchSize * length, NumOps.Zero, NumOps.One, Random.Next()),
             [batchSize, length]);
+    }
+
+    /// <summary>
+    /// The noise of a prediction, [batch, NoiseLength]: one fixed draw for every image, as the reference generates with
+    /// <c>noise_mode='const'</c>, so a prediction is repeatable and a clone's is the same.
+    /// </summary>
+    private Tensor<T> ConstantSynthesisNoise(int batchSize)
+    {
+        int length = ((StyleSynthesisNetwork)SynthesisNetwork).NoiseLength;
+        var noise = Tensor<T>.FromVector(Engine.GenerateGaussianNoise<T>(length, NumOps.Zero, NumOps.One, 0), [1, length]);
+        return batchSize == 1 ? noise : Engine.TensorTile(noise, new[] { batchSize, 1 });
     }
 
     /// <summary>Rows fitted to <paramref name="width"/> features by cycling or trimming, as engine ops.</summary>
@@ -668,7 +679,9 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
     /// </remarks>
     /// <param name="latentCodes">Latent codes Z. Can be any rank - will be reshaped/padded as needed.</param>
     /// <returns>Generated images.</returns>
-    public Tensor<T> Generate(Tensor<T> latentCodes)
+    public Tensor<T> Generate(Tensor<T> latentCodes) => Generate(latentCodes, GenerateSynthesisNoise);
+
+    private Tensor<T> Generate(Tensor<T> latentCodes, Func<int, Tensor<T>> synthesisNoise)
     {
         MappingNetwork.SetTrainingMode(false);
         SynthesisNetwork.SetTrainingMode(false);
@@ -678,7 +691,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
         var reshapedLatent = ReshapeForCNN(latentCodes, MappingNetwork.Architecture);
 
         var styles = ToStylesPlus(MappingNetwork.Predict(reshapedLatent));
-        var noise = GenerateSynthesisNoise(styles.Shape[0]);
+        var noise = synthesisNoise(styles.Shape[0]);
 
         // One w per synthesis layer, then the noise of every noise layer.
         return SynthesisNetwork.Predict(Engine.Concat(new[] { styles, noise }, 1));
@@ -797,7 +810,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
             result["Mapping/" + kv.Key] = kv.Value;
 
         var stylesPlus = ToStylesPlus(MappingNetwork.Predict(latent));
-        var styles = Engine.Concat(new[] { stylesPlus, GenerateSynthesisNoise(stylesPlus.Shape[0]) }, 1);
+        var styles = Engine.Concat(new[] { stylesPlus, ConstantSynthesisNoise(stylesPlus.Shape[0]) }, 1);
         foreach (var kv in SynthesisNetwork.GetNamedLayerActivations(styles))
             result["Synthesis/" + kv.Key] = kv.Value;
 
@@ -810,8 +823,7 @@ public partial class StyleGAN<T> : ImageGeneratorModelLayoutBase<T>
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
-        return Generate(input);
+        return Generate(input, ConstantSynthesisNoise);
     }
 
     /// <inheritdoc />

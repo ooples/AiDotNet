@@ -184,9 +184,14 @@ public partial class LSTMDetector<T> : AnomalyDetectorBase<T>
             {
                 new LSTMLayer<T>(_hiddenDim),
                 new DenseLayer<T>(_inputDim, new IdentityActivation<T>() as IActivationFunction<T>)
-            });
+            })
+        {
+            // From the detector's own stream, which files and copies keep: they train on with the same weights
+            RandomSeed = _random.Next()
+        };
 
-        _forecaster = new NeuralNetwork<T>(architecture);
+        _forecaster = new NeuralNetwork<T>(architecture, new AdamOptimizer<T, Tensor<T>, Tensor<T>>(null,
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = _learningRate }));
 
         // Sliding-window teacher forcing, batched. Each window is an independent length-
         // _seqLength sequence (the LSTM resets its state per batch element), with the same

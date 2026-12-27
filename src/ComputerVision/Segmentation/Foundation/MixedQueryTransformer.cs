@@ -376,7 +376,8 @@ public partial class MixedQueryTransformer<T> : Common.PanopticSegmentationBase<
             return PaperOptimizerFactory.VerifyHandBuilt(this, WithDefaultGradientClip(CreateAdamWOptimizer(_options.LearningRate, 0.05)));
         }
 
-        var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true);
+        var solver = new Common.DetectronSolver(_options.LearningRate, 0.05, BackboneMultiplier: 0.1, ClipValue: _options.MaxGradNorm, NoNormDecay: true, NoEmbeddingDecay: true,
+            WarmupSteps: 10); // Xu et al. 2024, Sec. 4
         return PaperOptimizerFactory.VerifyHandBuilt(this, solver.Create(CollectTrainableParameters(), _network.BackboneLayers,
             _network.EmbeddingLayers(), LayersIncludingComponents().Cast<object?>().Concat(_network.ParameterModules())));
     }

@@ -13,8 +13,8 @@ namespace AiDotNet.Tests.Helpers;
 /// </summary>
 /// <remarks>
 /// Nothing in the library implements <see cref="IMultiScalePDE{T}"/>, so MultiScalePINN could not be
-/// constructed by a generated fixture. Both scales solve the same 2-D Poisson equation and the solution is
-/// their sum, so the scales need no coupling residual. The characteristic lengths (1 and 0.1) mark a coarse
+/// constructed by a generated fixture. Both scales solve the same 2-D Poisson equation, so the coupling residual
+/// is the difference of their solutions. The characteristic lengths (1 and 0.1) mark a coarse
 /// and a fine scale; each contributes one output with unit loss weight.
 /// </remarks>
 public sealed class TwoScalePoissonProblem<T> : IMultiScalePDE<T>
@@ -54,7 +54,10 @@ public sealed class TwoScalePoissonProblem<T> : IMultiScalePDE<T>
         Tensor<T> fineOutputs,
         PDEDerivatives<T> coarseDerivatives,
         PDEDerivatives<T> fineDerivatives)
-        => new Tensor<T>(new[] { inputs.Shape[0] });
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.Reshape(engine.TensorSubtract(coarseOutputs, fineOutputs), new[] { inputs.Shape[0] });
+    }
 
     /// <inheritdoc/>
     public T GetScaleLossWeight(int scaleIndex) => NumOps.One;

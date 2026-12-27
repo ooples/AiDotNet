@@ -8488,9 +8488,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // keeps the R50 backbone (MQ-Former's paper default is Swin-B), 128x128 inputs, four classes and
                 // eight selected queries (four learnable for MQ-Former) instead of 300 / 900, the same rung as
                 // Mask2Former above. Paper defaults remain the options' defaults.
+                // MQ-Former is narrower and shallower too (ResNet-18, width 64, two encoder and three decoder layers).
+                // At the published size a test takes one to three optimizer steps, fewer than the paper's ten warmup
+                // steps, and the loss swings for about 25 (measured: 264.8 untrained, 269.8 after one step, 302.6 after
+                // five, 227.9 after 45). The compact network takes six and falls from 124.9 to 120.1.
                 string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
                 string extra = model.ClassName == "MixedQueryTransformer"
-                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50"
+                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50, "
+                        + "ArchitectureOverride = AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration.MaskDino("
+                        + "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), 4, 8, 4, decoderLayers: 3) with { "
+                        + "DecoderFeedForward = 256, Pixel = new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { "
+                        + "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), "
+                        + "Dim = 64, EncoderLayers = 2, EncoderFeedForward = 256, ExtraLevels = 1, Classes = 4 } }"
                     : "";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
@@ -9643,9 +9652,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Pix2Pix" && model.TypeParameterCount == 1)
             {
-                // Generator 16 -> 4; the conditional discriminator sees the source and the image being
-                // judged side by side, 16 + 4 = 20 values, and emits one logit.
-                constructorExpr = "new " + typeName + "<double>(generatorArchitecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, inputSize: 16, outputSize: 4), discriminatorArchitecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 20, outputSize: 1), inputType: AiDotNet.Enums.InputType.OneDimensional)";
+                // The published networks at a small width on 64x64 images; six levels are the fewest with dropout. Predictions are
+                // repeatable only in evaluation mode. Built from its options, not from architectures of
+                // the fixture's own: those replace the options that describe the networks.
+                constructorExpr = "new " + typeName + "<double>(new AiDotNet.NeuralNetworks.Options.Pix2PixOptions { "
+                    + "ImageHeight = 64, ImageWidth = 64, GeneratorChannels = 4, UNetDepth = 6, DiscriminatorChannels = 4, "
+                    + "DiscriminatorLayers = 1, EvaluationMode = true })";
             }
             else if (model.ClassName == "CodeT5" && model.TypeParameterCount == 1)
             {
@@ -15542,9 +15554,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
             sb.AppendLine("    protected override double MoreDataTolerance => 1.0;");
-            sb.AppendLine("    protected override int MemorizationTaskIterations => 1;");
+            // One iteration has no second loss to compare with, so the test only checked that the loss was below 1.
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 20;");
+            // Every training step draws another hole, so its loss also says how hard that hole was.
+            sb.AppendLine("    protected override bool MemorizationTaskUsesDeterministicEvalLoss => true;");
             sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
-            sb.AppendLine("    protected override double MemorizationTaskAbsoluteLossFloor => 1.0;");
             sb.AppendLine("    protected override double TrainingErrorMultiplier => 10.0;");
         }
         else if (family == TestFamily.LatentDiffusion)
@@ -16510,12 +16524,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 16, 16 };");
         }
-        else if (model.ClassName is "StyleGAN" or "Pix2Pix")
+        else if (model.ClassName == "Pix2Pix")
         {
-            // Pinned with dense sub-networks (see their constructor pins): one flat 16-wide sample in, a
-            // 4-wide sample out. Their image-generator categories send them down the vision branch below,
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3, 64, 64 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 3, 64, 64 };");
+        }
+        else if (model.ClassName == "StyleGAN")
+        {
+            // Pinned with dense sub-networks (see its constructor pin): one flat 16-wide sample in, a
+            // 4-wide sample out. Its image-generator category sends it down the vision branch below,
             // which fed a [3, 128, 128] image to a generator that takes 16 values. Rank 2 like WGAN's and
-            // ACGAN's, because each TrainStep reads Shape[0] as the batch.
+            // ACGAN's, because TrainStep reads Shape[0] as the batch.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
         }
@@ -17046,8 +17065,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         : naturalSpeechWarmup || model.ClassName is "NonAttentiveTacotron" or "GlowTTS" or "CoMoSpeech" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
+                        // SpeedySpeech fell 7.2215 -> 7.1584 (0.87 %) in one step.
 
-                        : model.ClassName is "AdaSpeech" or "AdaSpeech2" or "VoiceFlow" ? 4
+                        : model.ClassName is "AdaSpeech" or "AdaSpeech2" or "VoiceFlow" or "SpeedySpeech" ? 4
 
                         // ForwardTacotron's objective falls a fraction of a percent per step at the fixture's constant 1e-3;
 
@@ -18571,8 +18591,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "ACGAN")
             {
-                // One sample, rank 2, as for WGAN: each TrainStep reads Shape[0] as the batch. (StyleGAN and
-                // Pix2Pix get the same shapes in the vision branch, which claims them first.)
+                // One sample, rank 2, as for WGAN: each TrainStep reads Shape[0] as the batch. (StyleGAN
+                // gets the same shapes in the vision branch, which claims it first.)
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
@@ -23819,12 +23839,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimesNet (Wu et al. 2023 ICLR): output is [B, T, M] with M =
             // TimesNetOptions.NumFeatures default 7. After
             // AdjustToPredictionHorizon trims the sequence dim from S to
-            // predictionHorizon=24, the final output is [1, 24, 7]. Pairs with
+            // predictionHorizon=96, the final output is [1, 96, 7]. Pairs with
             // GetForecastingPaperInputShape returning "1, 96, 7" so the
             // embedding's input feature count matches at construction (no
             // EnsureWeightShapeForInput re-init mid-test, which would break
             // determinism + Clone parity invariants).
-            "TimesNet" => "1, 24, 7",
+            "TimesNet" => "1, 96, 7",
 
             // NHiTSFinance: NHiTSOptions.ForecastHorizon = 24. Pairs with
             // GetForecastingPaperContextLength returning 48 for NHiTSFinance
