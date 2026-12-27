@@ -315,7 +315,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
         MarkTrainingForwardOutsideOwnStep();
-        int examples = input.Length / Math.Max(1, _sequenceLength * _numFeatures);
+        int examples = input.Rank >= 3 || (_numFeatures == 1 && input.Rank == 2 && input.Shape[1] > 1) ? input.Shape[0] : 1;
         var history = NormalizedHistory(input, examples, out _, out _);
         var steps = Enumerable.Repeat(_numDiffusionSteps / 2, examples).ToArray();
         return BoundNetwork().PredictNoise(
@@ -353,15 +353,16 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// </summary>
     private Tensor<T> NormalizedHistory(Tensor<T> input, int examples, out Tensor<T> mean, out Tensor<T> std)
     {
-        if (examples < 1 || input.Length != examples * _sequenceLength * _numFeatures)
+        int steps = examples < 1 ? 0 : input.Length / (examples * _numFeatures);
+        if (steps < 1 || input.Length != examples * steps * _numFeatures)
             throw new ArgumentException(
-                $"CSDI reads windows of {_sequenceLength} steps of {_numFeatures} features; got [{string.Join(", ", input.Shape.ToArray())}].",
+                $"CSDI reads windows of time steps with {_numFeatures} features each; got [{string.Join(", ", input.Shape.ToArray())}].",
                 nameof(input));
         var series = _numFeatures == 1
-            ? Engine.Reshape(input, new[] { examples, _sequenceLength })
+            ? Engine.Reshape(input, new[] { examples, steps })
             : Engine.Reshape(
-                Engine.TensorPermute(Engine.Reshape(input, new[] { examples, _sequenceLength, _numFeatures }), new[] { 0, 2, 1 }),
-                new[] { examples * _numFeatures, _sequenceLength });
+                Engine.TensorPermute(Engine.Reshape(input, new[] { examples, steps, _numFeatures }), new[] { 0, 2, 1 }),
+                new[] { examples * _numFeatures, steps });
         var normalized = NormalizeInstanceReversibly(series, out mean, out std);
         if (_numFeatures > 1)
         {
@@ -370,7 +371,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
             std = Engine.TensorNarrow(Engine.Reshape(std, perSeries), 1, 0, 1).Contiguous();
         }
 
-        return Engine.Reshape(normalized, new[] { examples, _numFeatures, _sequenceLength });
+        return Engine.Reshape(normalized, new[] { examples, _numFeatures, steps });
     }
 
     // 2: the published network. 1: a chain of dense layers that reads the step embedding. 0: the same with one sine value per step.
@@ -617,10 +618,10 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         // denoiser learns the normalized values the sampler produces (and ForwardNative maps back).
         var conditioned = NormalizedHistory(input, examples, out var windowMean, out var windowStd);
         var targetRows = new[] { examples, target.Length / examples };
-        if (targetRows[1] > _sequenceLength || targetRows[1] * examples != target.Length)
+        if (targetRows[1] * examples != target.Length)
             throw new ArgumentException(
-                $"CSDI forecasts up to {_sequenceLength} steps of the first feature for each of the {examples} windows; "
-                + $"got a target of {target.Length} values.", nameof(target));
+                $"CSDI forecasts the first feature of each of the {examples} windows; got a target of {target.Length} values.",
+                nameof(target));
         var normalizedTarget = Engine.TensorDivide(
             Engine.TensorSubtract(Engine.Reshape(target, targetRows), windowMean), windowStd);
         return new[] { normalizedTarget, Engine.Reshape(epsilonTrue, targetRows), sqrtAlphaBarT, sqrtOneMinusT, stepEmbedding, conditioned };
@@ -781,7 +782,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         for (int i = 0; i < samples * outputLen; i++)
             xt.Data.Span[i] = SampleStandardNormal(rand);
 
-        var observed = Engine.TensorBroadcastTo(history, new[] { samples, _numFeatures, _sequenceLength }).Contiguous();
+        var observed = Engine.TensorBroadcastTo(history, new[] { samples, _numFeatures, history.Shape[2] }).Contiguous();
         T eps10 = NumOps.FromDouble(1e-10);
 
         // Per-step timestep embeddings and update coefficients, computed once for the whole schedule.
