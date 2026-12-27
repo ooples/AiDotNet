@@ -163,14 +163,22 @@ public class TextDetectionTargetTests
     }
 
     // A reopened result rebuilds the model from its options, so its weights fit only when those were saved.
-    private static void AssertReopensTheSame(AiModelResult<double, Tensor<double>, Tensor<double>> result, Tensor<double> image)
+    private static void AssertReopensTheSame(AiModelResult<double, Tensor<double>, Tensor<double>> result, Tensor<double> image,
+        double relative = 0)
     {
         var reopened = new AiModelResult<double, Tensor<double>, Tensor<double>>();
         using (ModelPersistenceGuard.InternalOperation())
             reopened.Deserialize(result.Serialize());
         Assert.NotNull(result.Model);
         Assert.NotNull(reopened.Model);
-        Assert.Equal(result.Model.Predict(image).ToArray(), reopened.Model.Predict(image).ToArray());
+        // The weights and running statistics come back bit for bit.
+        Assert.Equal(result.Model.GetParameters().ToArray(), reopened.Model.GetParameters().ToArray());
+        var expected = result.Model.Predict(image).ToArray();
+        var answered = reopened.Model.Predict(image).ToArray();
+        Assert.Equal(expected.Length, answered.Length);
+        double limit = relative * expected.Max(value => Math.Abs(value));
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - answered[i]) <= limit, $"[{i}] {expected[i]:R} against {answered[i]:R} after reopening.");
     }
 
     [Theory(Timeout = 600000)]
@@ -194,7 +202,9 @@ public class TextDetectionTargetTests
 
         var result = Train(model, (Image: image, Texts: texts), (Image: new Tensor<double>(new[] { 3, 64, 64 }), Texts: none));
 
-        AssertReopensTheSame(result, image);
+        // CRAFT's two answers differed in the 17th digit (0.0023363489428369754 and ...741). The saved values are compared
+        // exactly above, so that is rounding in the arithmetic, not a value lost in the file.
+        AssertReopensTheSame(result, image, architecture == TextDetectionArchitecture.CRAFT ? 1e-9 : 0);
     }
 
     [Fact(Timeout = 600000)]

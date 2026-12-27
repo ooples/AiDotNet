@@ -366,7 +366,7 @@ public sealed class DetrSemanticTrainingModelTests
 
     /// <summary>
     /// Every model that trains on pictures through the builder is saved with its result and reopened from the file alone: it
-    /// finds the same boxes, masks or text. A constructor setting other than the default comes back too.
+    /// finds the same boxes, masks or text, and so does a copy. A constructor setting other than the default comes back too.
     /// </summary>
     [Theory(Timeout = 600000)]
     [InlineData(typeof(YOLOv8<>), null)]
@@ -405,14 +405,75 @@ public sealed class DetrSemanticTrainingModelTests
         Assert.IsType(model.GetType(), reopened.Model);
         var trained = model.Predict(picture).ToArray();
         Assert.NotEqual(untrained, trained);
+        // NaN equals NaN here, so a diverged step would compare nothing.
+        Assert.DoesNotContain(trained, float.IsNaN);
         Assert.Equal(trained, reopened.Model.Predict(picture).ToArray());
+        var copy = model.DeepCopy();
+        Assert.NotSame(model, copy);
+        Assert.Equal(trained, copy.Predict(picture).ToArray());
 
+        // One step need not find anything: CRAFT's decoder has fixed score thresholds, and the proposal networks of Cascade
+        // and Mask R-CNN can move every box off the picture. Their raw outputs are compared above.
         var findings = Findings(model, picture);
-        // CRAFT's decoder has fixed score thresholds, which one step need not reach; its score maps are compared above.
-        if (model is not CRAFT<float>) Assert.NotEmpty(findings);
+        if (model is not (CRAFT<float> or CascadeRCNN<float> or MaskRCNN<float>)) Assert.NotEmpty(findings);
         Assert.Equal(findings, Findings(reopened.Model, picture));
+        Assert.Equal(findings, Findings(copy, picture));
+        (copy as IDisposable)?.Dispose();
         (reopened.Model as IDisposable)?.Dispose();
         (model as IDisposable)?.Dispose();
+    }
+
+    /// <summary>
+    /// The running statistics of the YOLO head are saved beside the parameters. A file written before they were still opens,
+    /// with every parameter, and the head keeps the statistics it is built with, as it did then.
+    /// </summary>
+    [Fact(Timeout = 300000)]
+    public async Task Deserialize_OpensAYoloSavedWithoutItsHeadStatistics()
+    {
+        await Task.Yield();
+        using var model = Assert.IsType<YOLOv8<float>>(CreateDetector(typeof(YOLOv8<>)));
+        var picture = new Tensor<float>(new[] { 1, 3, 64, 64 });
+        SyntheticTextImages.Draw(picture, 0, "HI", 6, 8, 4, 255);
+        TrainOneStep(model, picture);
+
+        using var older = Assert.IsType<YOLOv8<float>>(CreateDetector(typeof(YOLOv8<>)));
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+            older.Deserialize(WithoutState(model.Serialize(), "buffers-outside-parameters"));
+
+        Assert.Equal(model.GetParameters().ToArray(), older.GetParameters().ToArray());
+        var answer = older.Predict(picture).ToArray();
+        Assert.DoesNotContain(answer, float.IsNaN);
+        Assert.NotEqual(model.Predict(picture).ToArray(), answer);
+    }
+
+    // A saved model as it was before the named entry of its state block existed.
+    private static byte[] WithoutState(byte[] saved, string name)
+    {
+        using var reader = new System.IO.BinaryReader(new System.IO.MemoryStream(saved));
+        using var older = new System.IO.MemoryStream();
+        using var writer = new System.IO.BinaryWriter(older);
+        writer.Write(reader.ReadInt32());
+        writer.Write(reader.ReadString());
+        int parameters = reader.ReadInt32();
+        writer.Write(parameters);
+        writer.Write(reader.ReadBytes(parameters * sizeof(double)));
+        int entries = reader.ReadInt32();
+        writer.Write(entries - 1);
+        int removed = 0;
+        for (int i = 0; i < entries; i++)
+        {
+            string entry = reader.ReadString();
+            int length = reader.ReadInt32();
+            var bytes = reader.ReadBytes(length);
+            if (entry == name) { removed++; continue; }
+            writer.Write(entry);
+            writer.Write(length);
+            writer.Write(bytes);
+        }
+
+        Assert.Equal(1, removed);
+        writer.Flush();
+        return older.ToArray();
     }
 
     [Fact(Timeout = 300000)]

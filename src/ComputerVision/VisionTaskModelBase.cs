@@ -61,6 +61,9 @@ public abstract class VisionTaskModelBase<T> : ModelBase<T, Tensor<T>, Tensor<T>
         IsTrainingMode = training;
     }
 
+    /// <inheritdoc />
+    private protected override IEnumerable<Tensor<T>> BuffersOutsideParameters() => ComponentBuffersOutsideParameters();
+
     /// <summary>The trainable tensors a training step leaves as they are. None by default.</summary>
     internal virtual IEnumerable<Tensor<T>> FrozenTensors() => Array.Empty<Tensor<T>>();
 

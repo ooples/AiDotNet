@@ -250,6 +250,29 @@ public class DetectionHeadNeckReferenceTests
     }
 
     [Fact]
+    public void BiFPN_CopyKeepsTheRunningStatistics()
+    {
+        var neck = new BiFPN<double>(new[] { 4, 6, 8 }, 5, 1);
+        var features = new List<Tensor<double>>();
+        for (int i = 0; i < 3; i++)
+        {
+            var map = new Tensor<double>(new[] { 1, 4 + (2 * i), 16 >> i, 16 >> i });
+            for (int k = 0; k < map.Length; k++) map[k] = ((k * 0.37) + i) % 1.0;
+            features.Add(map);
+        }
+
+        var before = neck.Forward(features)[0].ToArray();
+        neck.SetTrainingMode(true);
+        neck.Forward(features);
+        neck.SetTrainingMode(false);
+        var after = neck.Forward(features)[0].ToArray();
+        Assert.NotEqual(before, after);
+
+        var copy = Assert.IsType<BiFPN<double>>(neck.DeepCopy());
+        Assert.Equal(after, copy.Forward(features)[0].ToArray());
+    }
+
+    [Fact]
     public void PANet_UsesThreeByThreeConvolutions()
     {
         var neck = new PANet<double>(new[] { 4, 6, 8 }, 5);

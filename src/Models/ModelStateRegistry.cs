@@ -1156,6 +1156,28 @@ public sealed class ModelStateRegistry<T>
     public void DeclareInPlace(string name, Func<Dictionary<int, Vector<T>>?> get)
         => Declare(name, get, new StagedSetter<Dictionary<int, Vector<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
 
+    /// <summary>
+    /// Declares tensors that live inside a model's components, such as running statistics, and restores their values
+    /// into the live tensors. Their number and shapes must match the checkpoint.
+    /// </summary>
+    internal void DeclareBuffersInPlace(string name, Func<IEnumerable<Tensor<T>>> get)
+        => Declare(name, () => get().ToList(), new StagedSetter<List<Tensor<T>>?>(restored =>
+        {
+            if (restored is null || !SameShapes(get().ToList(), restored))
+                throw new InvalidDataException($"State '{name}' does not match the number and shapes of this model's tensors.");
+            return () =>
+            {
+                var targets = get().ToList();
+                if (!SameShapes(targets, restored))
+                    throw new InvalidDataException($"State '{name}' changed shape between staging and commit.");
+                for (int i = 0; i < targets.Count; i++) targets[i].CopyFromArray(restored[i].ToArray());
+            };
+        }).Set);
+
+    private static bool SameShapes(List<Tensor<T>> targets, List<Tensor<T>> restored)
+        => targets.Count == restored.Count
+            && targets.Zip(restored, (target, saved) => target.Shape.ToArray().SequenceEqual(saved.Shape.ToArray())).All(same => same);
+
     private static Action PrepareCollectionInPlace<TState>(
         string name,
         Func<TState?> get,
