@@ -94,6 +94,7 @@ internal static class ProphetEstimation
         // Every change of the active set lowers the objective, so the search ends; the bound is for rounding.
         for (int round = 0; round < 20 * count + 100; round++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             double[] target = SolveActive(system, right, active, sign, limit);
             int first = -1;
             double share = 1.0;

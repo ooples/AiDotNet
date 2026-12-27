@@ -181,6 +181,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]));
         for (int t = 0; t < NumTrees; t++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int[] rows = Enumerable.Range(0, n).ToArray();
             if (Bootstrap)
             {
@@ -297,6 +298,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         waiting.Push((root, rows, 0));
         while (waiting.Count > 0)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var (node, nodeRows, depth) = waiting.Pop();
             if (Split(growing, node, nodeRows, depth) is not { } children) continue;
             node.Left = new SurvivalTree();

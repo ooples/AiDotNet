@@ -509,6 +509,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             int limit = Math.Max(1, (periods[i] - 1) / 2);
             while (harmonics[i] < limit)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 harmonics[i]++;
                 double score = Aic(harmonics);
                 if (score < best)

@@ -116,6 +116,7 @@ internal sealed class BoundedLbfgsMinimizer
         int stored = 0, newest = -1;
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Projected gradient (in z units) and the variables held at a bound by a gradient pushing outward.
             double largest = 0.0;
             for (int i = 0; i < n; i++)
