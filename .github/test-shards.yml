@@ -1792,6 +1792,9 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BestEpochScoreTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TabularBuildTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.RiskModelsReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsKnownBestPolicyTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.ChronosBoltReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.CrossformerReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TS2VecReferenceTests.|

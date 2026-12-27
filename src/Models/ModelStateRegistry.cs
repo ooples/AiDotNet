@@ -2174,26 +2174,44 @@ public sealed class ModelStateRegistry<T>
             r => Assign(setRoot, ReadNode(r, shape)));
     }
 
-    private static void WriteNode<TNode>(BinaryWriter w, TNode? node, NodeShape<TNode> shape)
+    private static void WriteNode<TNode>(BinaryWriter w, TNode? root, NodeShape<TNode> shape)
         where TNode : class
     {
-        // A presence flag per node, so an absent child costs one byte and a null root is representable.
-        if (node is null) { w.Write(false); return; }
-
-        w.Write(true);
-        foreach (var field in shape.Fields) field.Write(node, w);
-        foreach (var child in shape.Children) WriteNode(w, child.Get(node), shape);
+        // A presence flag per node, so an absent child costs one byte and a null root is representable. The open nodes are on
+        // a stack of their own: a tree without a depth limit can be deeper than the thread's stack.
+        var pending = new Stack<TNode?>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            w.Write(node is not null);
+            if (node is null) continue;
+            foreach (var field in shape.Fields) field.Write(node, w);
+            for (int child = shape.Children.Count - 1; child >= 0; child--) pending.Push(shape.Children[child].Get(node));
+        }
     }
 
     private static TNode? ReadNode<TNode>(BinaryReader r, NodeShape<TNode> shape)
         where TNode : class
     {
-        if (!r.ReadBoolean()) return null;
+        var pending = new Stack<(TNode Parent, int Child)>();
+        var root = Next();
+        while (pending.Count > 0)
+        {
+            var (parent, child) = pending.Pop();
+            shape.Children[child].Set(parent, Next());
+        }
 
-        var node = (shape.Factory ?? throw new InvalidOperationException("shape.Factory is null where it is required."))();
-        foreach (var field in shape.Fields) field.Read(node, r);
-        foreach (var child in shape.Children) child.Set(node, ReadNode(r, shape));
-        return node;
+        return root;
+
+        TNode? Next()
+        {
+            if (!r.ReadBoolean()) return null;
+            var node = (shape.Factory ?? throw new InvalidOperationException("shape.Factory is null where it is required."))();
+            foreach (var field in shape.Fields) field.Read(node, r);
+            for (int child = shape.Children.Count - 1; child >= 0; child--) pending.Push((node, child));
+            return node;
+        }
     }
 
     /// <summary>Declares a LIST of node graphs — a forest, where each entry is its own root.</summary>
@@ -2862,8 +2880,24 @@ public sealed class ModelStateRegistry<T>
         Func<DecisionTreeNode<T>?> get,
         Action<DecisionTreeNode<T>?> set)
         => Add(name,
-            w => { w.Write(TreeWithMissingRoute); WriteNode(w, get()); },
+            w => { w.Write(TreeWithMissingRoute); WriteTree(w, get()); },
             r => Assign(set, ReadTree(r, name)));
+
+    // A parent before its children, left before right, and one byte for a side without a node. The stack is the walk's own:
+    // a tree without a depth limit can be deeper than the thread's stack.
+    private static void WriteTree(BinaryWriter w, DecisionTreeNode<T>? root)
+    {
+        var pending = new Stack<DecisionTreeNode<T>?>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var node = pending.Pop();
+            WriteNode(w, node);
+            if (node is null) continue;
+            pending.Push(node.Right);
+            pending.Push(node.Left);
+        }
+    }
 
     private static void WriteNode(BinaryWriter w, DecisionTreeNode<T>? node)
     {
@@ -2890,9 +2924,6 @@ public sealed class ModelStateRegistry<T>
             w.Write(payload.Length);
             w.Write(payload);
         }
-
-        WriteNode(w, node.Left);
-        WriteNode(w, node.Right);
     }
 
     // An older tree starts directly with the root's presence flag (0 or 1). Its nodes hold no side for missing values,
@@ -2902,18 +2933,36 @@ public sealed class ModelStateRegistry<T>
     private static DecisionTreeNode<T>? ReadTree(BinaryReader r, string name)
     {
         byte first = r.ReadByte();
-        if (first == TreeWithMissingRoute) return r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute: true) : null;
+        if (first == TreeWithMissingRoute) return r.ReadBoolean() ? ReadNodes(r, name, hasMissingRoute: true) : null;
         if (first > 1)
         {
             throw new InvalidDataException(
                 $"State '{name}' holds a tree in an unknown format ({first}). Load it with the AiDotNet version that saved it.");
         }
 
-        return first == 0 ? null : ReadNodeBody(r, name, hasMissingRoute: false);
+        return first == 0 ? null : ReadNodes(r, name, hasMissingRoute: false);
     }
 
-    private static DecisionTreeNode<T>? ReadNode(BinaryReader r, string name, bool hasMissingRoute)
-        => r.ReadBoolean() ? ReadNodeBody(r, name, hasMissingRoute) : null;
+    // The root whose presence flag was just read, and every node below it, in the order WriteTree wrote them.
+    private static DecisionTreeNode<T> ReadNodes(BinaryReader r, string name, bool hasMissingRoute)
+    {
+        var root = ReadNodeBody(r, name, hasMissingRoute);
+        var pending = new Stack<(DecisionTreeNode<T> Parent, bool Left)>();
+        pending.Push((root, false));
+        pending.Push((root, true));
+        while (pending.Count > 0)
+        {
+            var (parent, left) = pending.Pop();
+            if (!r.ReadBoolean()) continue;
+            var child = ReadNodeBody(r, name, hasMissingRoute);
+            if (left) parent.Left = child;
+            else parent.Right = child;
+            pending.Push((child, false));
+            pending.Push((child, true));
+        }
+
+        return root;
+    }
 
     private static DecisionTreeNode<T> ReadNodeBody(BinaryReader r, string name, bool hasMissingRoute)
     {
@@ -2946,8 +2995,6 @@ public sealed class ModelStateRegistry<T>
             node.LinearModel = leaf as RegressionBase<T>;
         }
 
-        node.Left = ReadNode(r, name, hasMissingRoute);
-        node.Right = ReadNode(r, name, hasMissingRoute);
         return node;
     }
 
@@ -3041,7 +3088,7 @@ public sealed class ModelStateRegistry<T>
                     if (!MaySave(property)) w.Write(OptionLeftOut);
                     else if (property.IsDefined(typeof(SavedIntArrayAttribute), inherit: true) && property.GetValue(options) is int[] list)
                         WriteOption(w, string.Join(",", list.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture))));
-                    else WriteOption(w, property.GetValue(options));
+                    else WriteOption(w, property.PropertyType, property.GetValue(options));
                 }
                 if (marker is not null)
                 {
@@ -3080,8 +3127,8 @@ public sealed class ModelStateRegistry<T>
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
-                    // Files written before arrays were saved do not name them.
-                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray && !savedNames.Contains(p.Name)).Select(p => p.Name));
+                    // Files written before arrays, lists and dictionaries were saved do not name them.
+                    notRestored.AddRange(properties.Where(p => !IsCarriedScalar(p.PropertyType) && !savedNames.Contains(p.Name)).Select(p => p.Name));
                 }
                 else
                 {
@@ -3094,7 +3141,7 @@ public sealed class ModelStateRegistry<T>
                             $"An options payload carries an unknown format marker {marker}.");
                     }
 
-                    var scalars = properties.Where(p => !p.PropertyType.IsArray).ToList();
+                    var scalars = properties.Where(p => IsCarriedScalar(p.PropertyType)).ToList();
                     for (int i = 0; i < marker; i++)
                     {
                         var target = i < scalars.Count ? scalars[i] : null;
@@ -3104,7 +3151,7 @@ public sealed class ModelStateRegistry<T>
                         else if (options is not null && target is not null) assignments.Add((target, value));
                     }
 
-                    notRestored.AddRange(properties.Where(p => p.PropertyType.IsArray).Select(p => p.Name));
+                    notRestored.AddRange(properties.Where(p => !IsCarriedScalar(p.PropertyType)).Select(p => p.Name));
                 }
 
                 if (options is null) return NoOp;
@@ -3176,7 +3223,7 @@ public sealed class ModelStateRegistry<T>
     private static List<System.Reflection.PropertyInfo> SavedOptionProperties(Type type)
         => type.GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0)
-            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray)
+            .Where(p => IsCarriedScalar(p.PropertyType) || p.PropertyType.IsArray || IsCarriedCollection(p.PropertyType))
             // A property that hides one of another type is listed twice; the most derived one is the setting.
             .GroupBy(p => p.Name, StringComparer.Ordinal)
             .Select(same => same.Aggregate((a, b) => a.DeclaringType is { } declaring && b.DeclaringType?.IsAssignableFrom(declaring) == true ? a : b))
@@ -3197,13 +3244,54 @@ public sealed class ModelStateRegistry<T>
 
     private static bool MaySave(System.Reflection.PropertyInfo property)
         => !Attribute.IsDefined(property, typeof(NotSavedWithModelAttribute))
-            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType));
+            && (IsCarriedScalar(property.PropertyType) || IsCarriedArray(property.PropertyType)
+                || IsCarriedCollection(property.PropertyType));
+
+    private static bool IsCarriedCollection(Type type) => ListElement(type) is not null || DictionaryEntry(type) is not null;
+
+    // The element type of a list setting the file can hold (hidden layer sizes, for one); null for any other type.
+    private static Type? ListElement(Type type)
+    {
+        if (!type.IsGenericType) return null;
+        var definition = type.GetGenericTypeDefinition();
+        if (definition != typeof(List<>) && definition != typeof(IList<>) && definition != typeof(IReadOnlyList<>)
+            && definition != typeof(ICollection<>) && definition != typeof(IReadOnlyCollection<>)) return null;
+        var element = type.GetGenericArguments()[0];
+        return IsCarriedScalar(element) || IsCarriedArray(element) ? element : null;
+    }
+
+    // The key and value types of a dictionary setting the file can hold (class weights, for one).
+    private static (Type Key, Type Value)? DictionaryEntry(Type type)
+    {
+        if (!type.IsGenericType) return null;
+        var definition = type.GetGenericTypeDefinition();
+        if (definition != typeof(Dictionary<,>) && definition != typeof(IDictionary<,>)
+            && definition != typeof(IReadOnlyDictionary<,>)) return null;
+        var arguments = type.GetGenericArguments();
+        return IsCarriedScalar(arguments[0]) && (IsCarriedScalar(arguments[1]) || IsCarriedArray(arguments[1]))
+            ? (arguments[0], arguments[1]) : null;
+    }
+
+    // The keys and values in turn, or null if the dictionary is of a kind the file could not give back as it was.
+    private static object?[]? DictionaryItems(object value)
+    {
+        var type = value.GetType();
+        if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Dictionary<,>)) return null;
+        object? comparer = type.GetProperty("Comparer")?.GetValue(value);
+        object? usual = type.GetProperty("Comparer")?.GetValue(Activator.CreateInstance(type));
+        if (!Equals(comparer, usual) && !Equals(comparer, StringComparer.Ordinal)) return null;
+        var entries = (System.Collections.IDictionary)value;
+        return entries.Keys.Cast<object?>().Zip(entries.Values.Cast<object?>(), (key, item) => new[] { key, item })
+            .SelectMany(pair => pair).ToArray();
+    }
 
     private static bool SameOption(object? a, object? b)
-        => a is Array first && b is Array second
-            ? ReferenceEquals(a, b) || (first.Length == second.Length
-                && first.Cast<object?>().Zip(second.Cast<object?>(), SameOption).All(same => same))
+        => a is System.Collections.IEnumerable first and not string && b is System.Collections.IEnumerable second and not string
+            ? ReferenceEquals(a, b) || SameItems(first.Cast<object?>().ToArray(), second.Cast<object?>().ToArray())
             : Equals(a, b);
+
+    private static bool SameItems(object?[] a, object?[] b)
+        => a.Length == b.Length && a.Zip(b, SameOption).All(same => same);
 
     private static void ReportNotRestored(string type, string names)
         => System.Diagnostics.Trace.TraceWarning(
@@ -3231,6 +3319,22 @@ public sealed class ModelStateRegistry<T>
     private const byte OptionArray = 8;
     private const byte OptionLeftOut = 9;
 
+    // Lists and dictionaries travel as arrays, which readers that do not know the setting can already pass over.
+    private static void WriteOption(BinaryWriter w, Type declared, object? value)
+    {
+        if (value is not null && ListElement(declared) is not null)
+        {
+            value = ((System.Collections.IEnumerable)value).Cast<object?>().ToArray();
+        }
+        else if (value is not null && DictionaryEntry(declared) is not null)
+        {
+            value = DictionaryItems(value);
+            if (value is null) { w.Write(OptionLeftOut); return; }
+        }
+
+        WriteOption(w, value);
+    }
+
     private static void WriteOption(BinaryWriter w, object? value)
     {
         switch (value)
@@ -3255,6 +3359,21 @@ public sealed class ModelStateRegistry<T>
         }
     }
 
+    private static object NewCollection(Type type)
+        => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type} could not be created.");
+
+    private static object ToDictionary(Type key, Type value, List<object?> items)
+    {
+        if (items.Count % 2 != 0) throw new InvalidDataException("An options payload carries a dictionary key without a value.");
+        var entries = (System.Collections.IDictionary)NewCollection(typeof(Dictionary<,>).MakeGenericType(key, value));
+        for (int i = 0; i < items.Count; i += 2)
+        {
+            entries[items[i] ?? throw new InvalidDataException("An options payload carries an empty dictionary key.")] = items[i + 1];
+        }
+
+        return entries;
+    }
+
     private static object? ReadOption(BinaryReader r, Type? target)
     {
         byte tag = r.ReadByte();
@@ -3263,12 +3382,22 @@ public sealed class ModelStateRegistry<T>
         {
             int length = r.ReadInt32();
             if (length < 0) throw new InvalidOperationException($"An options payload carries an array of length {length}.");
-            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : null;
+            var entry = target is null ? null : DictionaryEntry(target);
+            var listed = target is null ? null : ListElement(target);
+            var element = target is not null && IsCarriedArray(target) ? target.GetElementType() : listed;
 
             // Grown item by item, so a damaged length runs into the end of the payload instead of a huge allocation.
             var items = new List<object?>();
-            for (int i = 0; i < length; i++) items.Add(ReadOption(r, element));
+            for (int i = 0; i < length; i++) items.Add(ReadOption(r, entry is { } types ? (i % 2 == 0 ? types.Key : types.Value) : element));
+            if (entry is { } kinds) return ToDictionary(kinds.Key, kinds.Value, items);
             if (element is null) return target is null ? null : LeftOut;
+            if (listed is not null)
+            {
+                var list = (System.Collections.IList)NewCollection(typeof(List<>).MakeGenericType(listed));
+                foreach (object? item in items) list.Add(item);
+                return list;
+            }
+
             var array = Array.CreateInstance(element, length);
             for (int i = 0; i < length; i++) array.SetValue(items[i], i);
             return array;

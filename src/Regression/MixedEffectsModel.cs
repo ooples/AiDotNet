@@ -257,6 +257,7 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        RegressionTrainingRows.Validate(x, y);
         var (features, groups) = SplitGroupColumn(x);
         TrainCore(features, y, groups);
     }
@@ -268,6 +269,9 @@ public partial class MixedEffectsModel<T> : NonLinearRegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        int groupColumns = _options.GroupColumnIndex is null ? 0 : 1;
+        RegressionTrainingRows.ValidateQuery(
+            input, _fixedEffects is not null, _numFeatures > 0 ? _numFeatures + groupColumns : 0);
         var (features, groups) = SplitGroupColumn(input);
         return Predict(features, groups);
     }
