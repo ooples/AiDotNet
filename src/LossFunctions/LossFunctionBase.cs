@@ -17,6 +17,13 @@ public abstract class LossFunctionBase<T> : ILossFunction<T>
     /// averages over every target element. Distributed training weights each rank's gradient by this count over the
     /// global count, so a loss that leaves targets out of its mean (cross-entropy's ignored rows) must report it.
     /// </summary>
+    /// <summary>
+    /// Whether this loss reports a per-chunk mean reduction count via <see cref="MeanReductionCapture{T}"/>
+    /// and <see cref="CountMeanReductionElements(Tensor{T}, object?)"/>, allowing held-out evaluation to
+    /// accumulate chunk losses directly without materializing full-dataset predictions.
+    /// </summary>
+    internal virtual bool SupportsChunkedMeanReduction => false;
+
     internal virtual long? CountMeanReductionElements(Tensor<T> target) => null;
 
     /// <summary>

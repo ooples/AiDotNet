@@ -926,6 +926,22 @@ public class SegmentationInterfaceContractTests : IDisposable
             value = Enum.ToObject(type, underlyingValue + 1);
             return true;
         }
+        if (typeof(System.Runtime.CompilerServices.ITuple).IsAssignableFrom(type) && type.IsValueType && type.IsGenericType)
+        {
+            var fields = type.GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+            var ctor = type.GetConstructor(fields.Select(f => f.FieldType).ToArray());
+            if (ctor is not null && fields.Length > 0)
+            {
+                var args = new object?[fields.Length];
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    object? cur = current is not null ? fields[i].GetValue(current) : null;
+                    if (!TryDistinctValue(fields[i].FieldType, cur, depth + 1, out args[i])) return false;
+                }
+                value = ctor.Invoke(args);
+                return true;
+            }
+        }
         if (type.IsArray)
         {
             var element = type.GetElementType() ?? throw new InvalidOperationException(type.Name);

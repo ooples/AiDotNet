@@ -1118,6 +1118,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     internal T MeanHeldOutLoss(
         NeuralNetworks.NeuralNetworkBase<T> network, ILossFunction<T> loss, Tensor<T> input, Tensor<T> target, int rows, int chunk)
     {
+        if (loss is not LossFunctions.LossFunctionBase<T> { SupportsChunkedMeanReduction: true })
+        {
+            T whole = network.EvaluateHeldOutLoss(input, target, loss, chunk);
+            return network.HeldOutLossHasOwnTerms ? network.EvaluateHeldOutLoss(input, target, loss) : whole;
+        }
+
         double sum = 0.0;
         long weight = 0;
         for (int start = 0; start < rows; start += chunk)

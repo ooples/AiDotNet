@@ -45,13 +45,16 @@ public abstract partial class NeuralNetworkBase<T>
         {
             using var noGradient = new NoGradScope<T>();
 
-            // Only a number leaves this method. Device results are freed here unless a layer or the loss keeps one.
+            // Only a number leaves this method. Both host (TensorArena) and device (TensorScope) results are recycled here
+            // unless a layer or the loss keeps a result between calls.
             if (!ReleasesPredictResults || loss is not LossFunctionBase<T> { KeepsResultsBetweenCalls: false })
             {
                 // The caller's scope must not reclaim results a layer or the loss keeps for its next call.
+                using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
                 using var suspend = TensorScope.Suspend();
                 return HeldOutObjective(input, target, loss);
             }
+            using var arena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true);
             using var results = TensorScope.Begin();
             return HeldOutObjective(input, target, loss);
         }
@@ -89,30 +92,64 @@ public abstract partial class NeuralNetworkBase<T>
         int rows = _heldOutRows, chunk = _heldOutChunk;
         if (rows == 0 || input.Rank < 2 || input.Shape[0] != rows) return AdaptedTrainingForward(input);
 
+        bool reuseChunkBuffers = ReleasesPredictResults && input.IsContiguous && !input.HasPendingGpuData
+            && Engine is not DirectGpuTensorEngine;
+        var fullBuffer = reuseChunkBuffers ? t_predictChunkBuffer : null;
+        var tailBuffer = reuseChunkBuffers ? t_predictTailBuffer : null;
+        if (reuseChunkBuffers)
+        {
+            t_predictChunkBuffer = null;
+            t_predictTailBuffer = null;
+        }
+
         T[]? values = null;
         int[] shape = Array.Empty<int>();
         int rowSize = 0;
-        for (int start = 0; start < rows; start += chunk)
+        try
         {
-            int count = Math.Min(chunk, rows - start);
-            using var results = TensorScope.Current is null ? null : TensorScope.Begin();
-            var output = AdaptedTrainingForward(SliceAlongAxis0(input, start, start + count));
-            if (values is null)
+            for (int start = 0; start < rows; start += chunk)
             {
-                // An output without a row per sample cannot be put together again.
-                if (output.Rank == 0 || output.Shape[0] != count) break;
-                shape = output.Shape.ToArray();
-                shape[0] = rows;
-                rowSize = output.Length / count;
-                values = new T[checked(rows * rowSize)];
-            }
-            else if (output.Length != count * rowSize)
-            {
-                values = null;
-                break;
-            }
+                int count = Math.Min(chunk, rows - start);
+                using var results = TensorScope.Current is null ? null : TensorScope.Begin();
+                var slice = reuseChunkBuffers
+                    ? (count == chunk
+                        ? CopyRowsInto(ref fullBuffer, input, start, start + count)
+                        : CopyRowsInto(ref tailBuffer, input, start, start + count))
+                    : SliceAlongAxis0(input, start, start + count);
+                var output = AdaptedTrainingForward(slice);
+                if (values is null)
+                {
+                    // An output without a row per sample cannot be put together again.
+                    if (output.Rank == 0 || output.Shape[0] != count) break;
+                    shape = output.Shape.ToArray();
+                    shape[0] = rows;
+                    rowSize = output.Length / count;
+                    values = new T[checked(rows * rowSize)];
+                }
+                else if (output.Length != count * rowSize)
+                {
+                    values = null;
+                    break;
+                }
 
-            output.ToArray().CopyTo(values, start * rowSize);
+                if (output.IsContiguous && !output.HasPendingGpuData)
+                {
+                    using var outputKeep = new KeepAliveScope(output);
+                    output.AsSpanUnmarked().Slice(0, count * rowSize).CopyTo(values.AsSpan(start * rowSize, count * rowSize));
+                }
+                else
+                {
+                    output.ToArray().CopyTo(values, start * rowSize);
+                }
+            }
+        }
+        finally
+        {
+            if (reuseChunkBuffers)
+            {
+                t_predictChunkBuffer ??= fullBuffer;
+                t_predictTailBuffer ??= tailBuffer;
+            }
         }
 
         return values is null ? AdaptedTrainingForward(input) : new Tensor<T>(values, shape);

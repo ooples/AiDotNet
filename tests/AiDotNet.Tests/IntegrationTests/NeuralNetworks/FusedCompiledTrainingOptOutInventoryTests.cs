@@ -87,6 +87,15 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         //   compile-once forward-backward plan cannot replay:
         "DeepRitzMethod", "HamiltonianNeuralNetwork", "LagrangianNeuralNetwork", "PhysicsInformedNeuralNetwork",
         "VariationalPINN",
+
+        // - interactive segmentation models whose objective draws prompts / corrective points on the host each step:
+        "RepViTSAM", "SAMHQ",
+
+        // - referring segmentation and chat models whose CLIP image resizing reads host pixels per step:
+        "LISA", "VideoLISA", "VisualChatModelBase",
+
+        // - MIAVSR when FineTuneFlowEstimator is enabled: SPyNet starts frozen off-tape and joins after FlowFreezeSteps:
+        "MIAVSR",
     };
 
     [Fact]

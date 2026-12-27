@@ -721,6 +721,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (names.Length != _numClasses)
             throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");
         int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             if (_textEncoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
@@ -781,6 +782,7 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
                 var prompts = _classPrompts ?? throw new InvalidOperationException("The saved model has class prompts but this instance has no native network.");
                 if (value.Length != prompts.Length)
                     throw new InvalidOperationException($"The saved class prompts hold {value.Length} values; this network needs {prompts.Length}.");
+                using var suspendArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
                 _classPrompts = new Tensor<double>(value.ToArray(), prompts.Shape.ToArray()).Cast<T>();
             });
     }

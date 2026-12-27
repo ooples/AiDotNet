@@ -323,6 +323,9 @@ public class CrossEntropyWithLogitsLoss<T> : LossFunctionBase<T>
     private sealed record ReductionLayout(int[] TargetShape, bool ClassIndex, int ClassAxis, int Classes);
 
     /// <inheritdoc />
+    internal override bool SupportsChunkedMeanReduction => true;
+
+    /// <inheritdoc />
     internal override long? CountMeanReductionElements(Tensor<T> target, object? reductionLayout)
         => reductionLayout is ReductionLayout recorded ? CountWithLayout(target, recorded)
             : CountMeanReductionElements(target);

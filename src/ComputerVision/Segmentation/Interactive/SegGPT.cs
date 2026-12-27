@@ -77,6 +77,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
                 ReferenceBatchSize = 2048, WarmupFraction = 0.2, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
                 Source = "Wang et al. 2023, Sec. 4: AdamW with a cosine schedule, base learning rate 1e-4, weight decay 0.05, batch size 2048, and a 1.8K warm-up over a 9K iteration run, which is the 20% declared here rather than a step count fixed to that run.")]
+[PreprocessesInput("Forward splits/resizes the 4D [B, 6, H, W] (or [B, 3, H, W]) canvas into patch embeddings before passing to the ViT layers.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Features)]
 public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
 {
     private readonly SegGPTOptions _options;
@@ -117,7 +119,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, optimizer, ResolveLoss(lossFunction, options ??= new SegGPTOptions()), options.NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = new SegGPTOptions(_options);
+        Options = _options;
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -142,7 +144,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, onnxModelPath, Validated(options ??= new SegGPTOptions()).NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = new SegGPTOptions(_options);
+        Options = _options;
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
