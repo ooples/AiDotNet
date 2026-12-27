@@ -36,6 +36,50 @@ public class ClassificationCancellationTests
         return (x, y);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptedBaggingNeverPublishesPartialMembers(bool retrain)
+    {
+        using var source = new CancellationTokenSource();
+        int members = 0;
+        bool interrupt = false;
+        var model = new BaggingClassifier<double>(() =>
+        {
+            if (interrupt && ++members == 2) source.Cancel();
+            return new DecisionTreeClassifier<double>();
+        }, new BaggingClassifierOptions<double> { NumEstimators = 4, Seed = 42 });
+        var (x, y) = MakeBinaryData();
+        if (retrain)
+        {
+            model.Train(x, y);
+        }
+        interrupt = true;
+        var expected = retrain ? model.Predict(x).ToArray() : null;
+        var (other, target) = MakeBinaryData(cols: 7);
+        using (BuildCancellation.Enter(source.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() => model.Train(other, target));
+        Assert.Equal(2, members);
+        if (retrain) Assert.Equal(expected, model.Predict(x).ToArray());
+        else Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+    }
+
+    [Fact]
+    public void LinearSvmCancelsBetweenRoundsOfOneMachine()
+    {
+        using var source = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(source.Token);
+        int rounds = 0;
+        var settings = new LinearSvmSettings
+        {
+            OnRound = (_, _) => { rounds++; source.Cancel(); return true; }
+        };
+        Assert.ThrowsAny<OperationCanceledException>(() => LinearSvmFit.Fit(
+            new double[] { -3, -1, 1, 3 }, 1, new[] { 0, 0, 1, 1 }, 2,
+            new double[] { 1, 1, 1, 1 }, settings));
+        Assert.Equal(1, rounds);
+    }
+
     private static void AssertCancelledPromptly(Action trainAction)
     {
         using var source = new CancellationTokenSource();

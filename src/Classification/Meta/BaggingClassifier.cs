@@ -78,11 +78,6 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
     private IClassifier<T>[]? _estimators;
 
     /// <summary>
-    /// Random number generator.
-    /// </summary>
-    private Random _random = Tensors.Helpers.RandomHelper.CreateSecureRandom();
-
-    /// <summary>
     /// Feature indices selected for each estimator.
     /// Used to ensure prediction uses the same features as training.
     /// </summary>
@@ -116,19 +111,15 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
             throw new ArgumentException("Number of samples in X must match length of y.");
         }
 
-        NumFeatures = x.Columns;
-        ClassLabels = ExtractClassLabels(y);
-        NumClasses = ClassLabels.Length;
-        TaskType = InferTaskType(y);
-
-        _random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        var labels = ExtractClassLabels(y);
+        var task = InferTaskType(y);
+        var random = AiDotNet.Helpers.FitSeed.Start(Options.Seed, out int usedSeed);
 
         int n = x.Rows;
         int numEstimators = Options.NumEstimators;
 
-        _estimators = new IClassifier<T>[numEstimators];
-        _featureIndicesPerEstimator = new int[numEstimators][];
+        var estimators = new IClassifier<T>[numEstimators];
+        var features = new int[numEstimators][];
 
         // Train each estimator on a bootstrap sample
         for (int e = 0; e < numEstimators; e++)
@@ -136,37 +127,44 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
             BuildCancellation.ThrowIfRequested();
             // Create bootstrap sample
             int sampleSize = (int)(n * Options.MaxSamples);
-            var (xSample, ySample) = CreateBootstrapSample(x, y, sampleSize);
+            var (xSample, ySample) = CreateBootstrapSample(x, y, sampleSize, random);
 
             // Optionally sample features randomly
             Matrix<T> xFinal;
             if (Options.MaxFeatures < 1.0)
             {
-                int numFeaturesToSample = (int)(NumFeatures * Options.MaxFeatures);
-                var (sampledData, featureIndices) = SampleFeaturesRandomly(xSample, numFeaturesToSample);
+                int numFeaturesToSample = (int)(x.Columns * Options.MaxFeatures);
+                var (sampledData, featureIndices) = SampleFeaturesRandomly(xSample, numFeaturesToSample, random);
                 xFinal = sampledData;
-                _featureIndicesPerEstimator[e] = featureIndices;
+                features[e] = featureIndices;
             }
             else
             {
                 xFinal = xSample;
-                _featureIndicesPerEstimator[e] = Enumerable.Range(0, NumFeatures).ToArray();
+                features[e] = Enumerable.Range(0, x.Columns).ToArray();
             }
 
             // Train classifier
-            _estimators[e] = CreateBaseEstimator();
-            _estimators[e].Train(xFinal, ySample);
+            estimators[e] = CreateBaseEstimator();
+            estimators[e].Train(xFinal, ySample);
         }
+
+        // Publish only a complete fit. A cancelled retrain leaves the previous ensemble usable.
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = x.Columns;
+        ClassLabels = labels;
+        NumClasses = labels.Length;
+        TaskType = task;
+        UsedSeed = usedSeed;
+        _estimators = estimators;
+        _featureIndicesPerEstimator = features;
     }
 
     /// <summary>
     /// Creates a bootstrap sample from the data.
     /// </summary>
-    private (Matrix<T> x, Vector<T> y) CreateBootstrapSample(Matrix<T> x, Vector<T> y, int sampleSize)
+    private (Matrix<T> x, Vector<T> y) CreateBootstrapSample(Matrix<T> x, Vector<T> y, int sampleSize, Random random)
     {
-        var random = _random ?? throw new InvalidOperationException(
-            $"{GetType().Name}: Random not initialized. Call Fit() first.");
-
         if (sampleSize > x.Rows && !Options.Bootstrap)
         {
             throw new ArgumentException(
@@ -197,20 +195,19 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
             Array.Copy(pool, 0, indices, 0, sampleSize);
         }
 
-        var (xSample, ySample) = SelectSamples(x, y, indices);
-        return (x.Columns == NumFeatures ? xSample : SelectColumns(xSample, Enumerable.Range(0, NumFeatures).ToArray()), ySample);
+        return SelectSamples(x, y, indices);
     }
 
     /// <summary>
     /// Randomly samples a subset of features.
     /// </summary>
     /// <returns>A tuple of the sampled data matrix and the selected feature indices.</returns>
-    private (Matrix<T> data, int[] featureIndices) SampleFeaturesRandomly(Matrix<T> x, int numFeatures)
+    private (Matrix<T> data, int[] featureIndices) SampleFeaturesRandomly(Matrix<T> x, int numFeatures, Random random)
     {
         // Randomly select feature indices without replacement
         // Sort the selected indices to maintain consistent ordering and avoid bias
         var featureIndices = Enumerable.Range(0, x.Columns)
-            .OrderBy(_ => _random.Next())
+            .OrderBy(_ => random.Next())
             .Take(numFeatures)
             .OrderBy(i => i)
             .ToArray();
