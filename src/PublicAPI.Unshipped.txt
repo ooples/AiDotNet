@@ -36799,3 +36799,6 @@ override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelState
 override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.SymbolicRegression<T>.ValidateInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.OnParametersRestored() -> void
+override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.OnParametersRestored() -> void
+override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.OnParametersRestored() -> void

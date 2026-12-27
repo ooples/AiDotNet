@@ -257,7 +257,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         _y = y;
 
         // Compute kernel matrix
-        _K = CalculateKernelMatrix(X, X);
+        _K = KernelMatrix(_kernel, X, X);
         AddJitter(_K);
 
         // Cholesky decomposition for efficient computation
@@ -305,8 +305,9 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         // Compute (K + σ²I)^(-1)
         var KPlusNoise = GaussianProcessEngineOps.AddToDiagonal(_K, _numOps.FromDouble(noiseVar));
 
-        // Solve (K + σ²I) * alpha = y
-        var alpha = MatrixSolutionHelper.SolveLinearSystem(KPlusNoise, _y, _decompositionType);
+        // Solve (K + σ²I) * alpha = y, factoring the system once for this and the covariance below
+        var solve = MatrixSolutionHelper.Factor(KPlusNoise, _decompositionType);
+        var alpha = solve(_y);
 
         // Cache the well-conditioned system and posterior weights so prediction
         // can use the numerically stable GP-regression closed form rather than
@@ -323,7 +324,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         for (int j = 0; j < n; j++)
         {
             var col = _K.GetColumn(j);
-            var solved = MatrixSolutionHelper.SolveLinearSystem(KPlusNoise, col, _decompositionType);
+            var solved = solve(col);
             KKplusNoiseInv.SetColumn(j, solved);
         }
 
@@ -364,6 +365,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     private void OptimizeNonGaussianLikelihood()
     {
         int n = _X.Rows;
+        var solveK = MatrixSolutionHelper.Factor(_K, _decompositionType);
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
@@ -371,7 +373,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
             var gradLogLik = ComputeLikelihoodGradient();
 
             // Compute gradient from KL divergence (prior term)
-            var KInvM = MatrixSolutionHelper.SolveLinearSystem(_K, _variationalMean, _decompositionType);
+            var KInvM = solveK(_variationalMean);
 
             // Total gradient for mean: grad_loglik - K^(-1) * m
             var engine = Engine;
@@ -385,7 +387,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
             // Update covariance based on likelihood Hessian (simplified)
             if (iter == 0 || iter % 50 == 0)
             {
-                UpdateVariationalCovariance();
+                UpdateVariationalCovariance(solveK);
             }
 
             // Check convergence
@@ -454,7 +456,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
     /// Points with higher curvature (more data information) have smaller variance.
     /// </para>
     /// </remarks>
-    private void UpdateVariationalCovariance()
+    private void UpdateVariationalCovariance(Func<Vector<T>, Vector<T>> solveK)
     {
         int n = _variationalMean.Length;
 
@@ -486,7 +488,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         for (int j = 0; j < n; j++)
         {
             var col = eye.GetColumn(j);
-            var solved = MatrixSolutionHelper.SolveLinearSystem(_K, col, _decompositionType);
+            var solved = solveK(col);
             KInv.SetColumn(j, solved);
         }
 
@@ -542,7 +544,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         if (_likelihood == VGPLikelihood.Gaussian && _KPlusNoise is not null && _alpha is not null)
         {
             T gMean = Engine.DotProduct(kStar, _alpha);
-            var KnInvKStar = MatrixSolutionHelper.SolveLinearSystem(_KPlusNoise, kStar, _decompositionType);
+            var KnInvKStar = SolverFor(_KPlusNoise, _y, _decompositionType).Solve(kStar);
             T gVariance = _numOps.Subtract(kStarStar, Engine.DotProduct(kStar, KnInvKStar));
             if (_numOps.LessThan(gVariance, _numOps.Zero))
                 gVariance = NumericTolerance.Of<T>(1e-10);
@@ -551,12 +553,13 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         }
 
         // Solve K^(-1) * k*
-        var KInvKStar = MatrixSolutionHelper.SolveLinearSystem(_K, kStar, _decompositionType);
+        var solver = SolverFor(_K, _variationalMean, _decompositionType);
+        var KInvKStar = solver.Solve(kStar);
 
         // Predictive mean: k*^T * K^(-1) * m_q
         // But m_q is already K * alpha for Gaussian, so we use a different formulation
         var engine = Engine;
-        T mean = engine.DotProduct(KInvKStar, _variationalMean);
+        T mean = engine.DotProduct(kStar, solver.Weights);
 
         // Predictive variance: k** - k*^T * K^(-1) * k* + k*^T * K^(-1) * S * K^(-1) * k*
         // Prior variance reduction
@@ -574,6 +577,18 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         }
 
         return (mean, variance);
+    }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> PredictMeans(Matrix<T> input)
+    {
+        // The single-point path refuses an unfitted model
+        if (_X.IsEmpty || _variationalMean.IsEmpty) return base.PredictMeans(input);
+
+        var weights = _likelihood == VGPLikelihood.Gaussian && _KPlusNoise is not null && _alpha is not null
+            ? _alpha
+            : SolverFor(_K, _variationalMean, _decompositionType).Weights;
+        return Engine.MatrixVectorMultiply(KernelMatrix(_kernel, _X, input).Transpose(), weights);
     }
 
     /// <inheritdoc/>
@@ -686,23 +701,6 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var engine = Engine;
         var diagonal = engine.TensorAbs(Tensor<T>.FromVector(GaussianProcessEngineOps.Diagonal(L)));
         return _numOps.Multiply(_numOps.FromDouble(2.0), engine.TensorSum(engine.TensorLog(diagonal)));
-    }
-
-    /// <summary>
-    /// Calculates the kernel matrix between two sets of points.
-    /// </summary>
-    private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
-    {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-        return K;
     }
 
     /// <summary>
