@@ -62,7 +62,7 @@ public class DeclaredObjectiveFacadeTests
     private static readonly string[] Names =
     {
         "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
-        "FloRNN", "ShiftNet", "UDVD",
+        "ChronosBolt", "TS2Vec", "LSTNet", "FloRNN", "ShiftNet", "UDVD",
     };
 
     public static TheoryData<string> ModelNames()
@@ -127,6 +127,21 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 16, 1 }),
+        "ChronosBolt" => (new ChronosBolt<double>(Series(16, 4), new ChronosBoltOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, EncoderHiddenDim = 8, DecoderHiddenDim = 8,
+            NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, NumQuantiles = 3, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
+        "TS2Vec" => (new TS2Vec<double>(Series(16, 4), new TS2VecOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, OutputDimension = 8, NumLayers = 2,
+            DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
+        "LSTNet" => (new LSTNet<double>(Series(1, 4), new LSTNetOptions<double>
+        {
+            LookbackWindow = 16, ForecastHorizon = 4, ConvolutionFilters = 4, ConvolutionKernelSize = 3,
+            HiddenRecurrentSize = 4, HiddenSkipSize = 2, SkipPeriod = 4, AutoregressiveWindow = 4, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
         "FloRNN" => (new FloRNN<double>(Clip(4, 16), new FloRNNOptions
         {
             Seed = 1, NumFeatures = 8, NumResBlocks = 1, ForwardCount = 1, FlowPyramidLevels = 3,
