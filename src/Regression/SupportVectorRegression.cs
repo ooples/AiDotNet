@@ -215,6 +215,8 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     /// <inheritdoc />
     protected override void OptimizeModel(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally and the guard below it made the entire
         // kernel/epsilon-tube/SMO implementation unreachable. A caller asking for support-vector

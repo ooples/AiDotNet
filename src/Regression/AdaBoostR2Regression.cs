@@ -189,6 +189,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
 
         for (int i = 0; i < _options.NumberOfEstimators; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             treeOptions.Seed = _random.Next();
 
             // Drucker (1997) AdaBoost.R2: each regressor is grown on a sample of n rows drawn WITH REPLACEMENT with
