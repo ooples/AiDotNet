@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
@@ -64,6 +65,35 @@ public class FirstVisitMonteCarloReferenceTests
 
         RunRevisitingEpisode(agent);
         AssertFirstVisitValues(agent);
+    }
+
+    [Fact]
+    public void FirstVisitMonteCarlo_AveragesAllReturns()
+    {
+        var agent = new FirstVisitMonteCarloAgent<double>(new MonteCarloOptions<double>
+        {
+            StateSize = StateSize, ActionSize = ActionSize, LearningRate = 0.1, DiscountFactor = 0.9, Seed = 1,
+            LossFunction = new MeanSquaredErrorLoss<double>()
+        });
+        var state = Vec(1.0, 0.0);
+        var returns = Enumerable.Range(1, 50).Select(i => 1.0 / i).ToArray();
+        foreach (double r in returns) agent.StoreExperience(state, Vec(1.0, 0.0), r, state, true);
+        Assert.Equal(returns.Average(), agent.GetParameters().ToArray().Max(), 12);
+    }
+
+    [Fact]
+    public void ReturnAverages_GoOnWithTheSameNumbersFromACopyOfTheList()
+    {
+        // As after loading: the list has the saved returns, but no sum was kept for it
+        var averages = new ReturnAverages<double>();
+        var returns = new List<double>();
+        for (int i = 1; i <= 50; i++)
+        {
+            returns.Add(1.0 / i);
+            Assert.Equal(averages.Of(new List<double>(returns)), averages.Of(returns));
+        }
+
+        Assert.Equal(0.0, averages.Of(new List<double>()));
     }
 
     [Fact]

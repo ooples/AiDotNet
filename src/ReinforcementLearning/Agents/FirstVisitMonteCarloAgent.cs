@@ -69,6 +69,8 @@ public partial class FirstVisitMonteCarloAgent<T> : ReinforcementLearningAgentBa
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
     private Dictionary<string, Dictionary<int, List<T>>> _returns;
+    [AiDotNet.Attributes.Scratch]
+    private readonly ReturnAverages<T> _averages = new();
     private List<(string state, int action, T reward)> _episode;
     private double _epsilon;
     private Random _random;
@@ -188,7 +190,7 @@ public partial class FirstVisitMonteCarloAgent<T> : ReinforcementLearningAgentBa
             return NumOps.Zero;
         }
 
-        return RLTensorOps.Average(values);
+        return _averages.Of(values);
     }
 
     /// <inheritdoc />
