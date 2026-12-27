@@ -113,7 +113,10 @@ public partial class DINO<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<T>
     /// <remarks>A method, not a property: the parameter registry names components after the members that hold them.</remarks>
     internal DinoDetectionTransformer<T> GetTransformer() => _transformer;
 
-    /// <summary>The authors' batch on one device (DINO_4scale.py: <c>batch_size = 2</c>).</summary>
+    /// <summary>
+    /// One GPU's share of the paper's batch of 16 (Zhang et al. 2022, appendix D.3), because the model trains on one device:
+    /// IDEA-Research/DINO trains the 4-scale model with 2 images on each of 8 GPUs (DINO_4scale.py: <c>batch_size = 2</c>).
+    /// </summary>
     private protected override int SampleBatchSize => 2;
 
     /// <inheritdoc/>

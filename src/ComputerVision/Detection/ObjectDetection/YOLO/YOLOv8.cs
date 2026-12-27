@@ -76,7 +76,7 @@ public partial class YOLOv8<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
     }
 
-    /// <summary>Ultralytics' default batch (default.yaml: <c>batch: 16</c>).</summary>
+    /// <summary>The authors' batch (Ultralytics cfg/default.yaml: <c>batch: 16</c>); there is no paper.</summary>
     private protected override int SampleBatchSize => 16;
 
     /// <summary>Trains the head with task-aligned assignment, BCE classification, CIoU and distribution focal loss.</summary>

@@ -50,6 +50,8 @@ public partial class DBNet<T> : TextDetectorBase<T>
     private readonly DbHead<T> _probabilityHead;
     private readonly DbHead<T> _thresholdHead;
     private readonly int _hiddenDim;
+    // Saved under the constructor parameter's name: a reopened result rebuilds the model from its constructor's arguments.
+    [Newtonsoft.Json.JsonProperty("k")]
     private readonly double _k;
 
     /// <inheritdoc/>
@@ -116,7 +118,7 @@ public partial class DBNet<T> : TextDetectorBase<T>
     /// <summary>The threshold map's target range, [0.3, 0.7] in the reference.</summary>
     internal const double ThresholdMin = 0.3, ThresholdMax = 0.7;
 
-    /// <summary>The paper's batch (Liao et al. 2020, Section 4.2).</summary>
+    /// <summary>The paper's batch (Liao et al. 2020, Experiments, "Implementation details": "the training batch size is set to 16").</summary>
     private protected override int SampleBatchSize => 16;
 
     /// <summary>The paper's optimizer (Liao et al. 2020, Section 4.2): SGD with momentum 0.9 at learning rate 0.007.</summary>

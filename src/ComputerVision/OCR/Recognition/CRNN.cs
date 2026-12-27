@@ -662,7 +662,7 @@ public partial class CRNN<T> : OCRBase<T>
             (logits, encoded) => MeanCtcLoss(ctc, logits, encoded, labels));
     }
 
-    /// <summary>The default batch of the PyTorch reference (crnn.pytorch train.py: <c>--batchSize 64</c>); the paper names none.</summary>
+    /// <summary>The authors' batch (bgshih/crnn, model/crnn_demo/config.lua: <c>trainBatchSize = 64</c>); the paper names none.</summary>
     private protected override int SampleBatchSize => 64;
 
     /// <summary>The paper's optimizer (Shi et al. 2015, Section 3.2): ADADELTA with rho 0.9.</summary>
