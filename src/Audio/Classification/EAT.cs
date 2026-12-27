@@ -235,18 +235,25 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxEncoder is not null) return PostprocessOutput(OnnxEncoder.Run(input));
-        var scores = PostprocessOutput(base.PredictCore(Clips(input)));
-        return IsPublishedNetwork && input.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
+        var clips = ToSpectrograms(input);
+        var scores = PostprocessOutput(base.PredictCore(Clips(clips)));
+        return IsPublishedNetwork && clips.Rank < 3 ? Engine.Reshape(scores, new[] { scores.Length }) : scores;
     }
 
     /// <inheritdoc />
     /// <remarks>Every event's score in the clip, before the sigmoid.</remarks>
-    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(input));
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => base.ForwardForTraining(Clips(ToSpectrograms(input)));
 
     // Layers of the caller's own take and return what they like.
     private bool IsPublishedNetwork => Layers.Count == 1 && Layers[0] is EatNetworkLayer<T>;
 
-    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c>, <c>[T, F]</c> or its values in a row.</summary>
+    /// <inheritdoc />
+    private protected override int? SpectrogramBands => IsPublishedNetwork ? _options.NumMels : null;
+
+    /// <inheritdoc />
+    private protected override int ShortestRecording => _fbank.WindowSize;
+
+    /// <summary>Clips <c>[B, 1, T, F]</c> of <c>[B, T, F]</c> or <c>[T, F]</c>.</summary>
     private Tensor<T> Clips(Tensor<T> input)
     {
         if (!IsPublishedNetwork || input.Rank > 3 || input.Length == 0 || input.Length % _options.NumMels != 0) return input;
@@ -299,7 +306,7 @@ public partial class EAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     {
         Tensor<T> output;
         if (IsOnnxMode && OnnxEncoder is not null) { output = Predict(Engine.Reshape(melSpec, [1, 1, melSpec.Shape[0], melSpec.Shape[1]])); }
-        else if (_useNativeMode) { output = Predict(AudioEventDetectionOps.Flatten(Engine, melSpec)); }
+        else if (_useNativeMode) { output = Predict(IsPublishedNetwork ? melSpec : AudioEventDetectionOps.Flatten(Engine, melSpec)); }
         else { throw new InvalidOperationException("No model available for classification. Provide an ONNX model path or use native training mode."); }
         return AudioEventDetectionOps.HeadScores(Engine, output, ClassLabels.Count);
     }

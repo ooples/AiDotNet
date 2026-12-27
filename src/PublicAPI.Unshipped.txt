@@ -30941,6 +30941,7 @@ override AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork<T>.Reg
 AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.get -> double
 AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetworkOptions.DropoutRate.set -> void
 override AiDotNet.Audio.Classification.CRNNEventDetector<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.Classification.AudioClassifierBase<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
 override AiDotNet.Audio.Classification.CRNNEventDetector<T>.PrepareTrainingPair(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? target, long draw) -> (AiDotNet.Tensors.LinearAlgebra.Tensor<T>! Input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>? Target)
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.InitializeLayers() -> void
 override AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork<T>.MaxGradNormValue.get -> double
