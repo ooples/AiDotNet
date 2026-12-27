@@ -32,7 +32,7 @@ public class HTSATPaperTests
         0.6809358960042202, 0.4633928670676835, 0.9016511716499105, 0.28262185121533984, 0.6581248928235862, 0.9801575856677931, 0.48828374968454535,
     };
 
-    private static HTSAT<double> Create(params (string Option, object Value)[] changes)
+    internal static HTSAT<double> Create(params (string Option, object Value)[] changes)
     {
         var options = BandSplitRNNReference.Changed(new HTSATOptions
         {

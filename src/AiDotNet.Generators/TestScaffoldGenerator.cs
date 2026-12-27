@@ -13723,7 +13723,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.Classification.AudioMAEOptions { EncoderEmbeddingDim = 64, " +
+                    "new AiDotNet.Audio.Classification.AudioMAEOptions { NumMels = 32, EncoderEmbeddingDim = 64, " +
                     "NumEncoderLayers = 2, NumEncoderHeads = 4, " +
                     "CustomLabels = new[] { \"a\", \"b\", \"c\", \"d\" } })";
             }
