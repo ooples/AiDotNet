@@ -484,8 +484,10 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
             }));
     }
 
+    // None of the persisted fields here is readonly: the generated model state skips readonly vectors.
+    [RequiredState]
     private Vector<T> _parameters;
-    private readonly Vector<T>? _contextRepresentation;
+    private Vector<T>? _contextRepresentation;
 
     /// <inheritdoc />
     public Vector<T>? AdaptedSupportFeatures => _contextRepresentation ?? Context()?.Z.ToVector();
@@ -518,15 +520,60 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     // set and the seed of the predictive draws. Null for a model built through the public constructor, which predicts
     // with the backbone alone. Each field has its constructor parameter's name and type, so a clone rebuilds it.
     private readonly NeuralProcessHead<T>? _head;
-    private readonly Vector<T>? _encoder;
-    private readonly Vector<T>? _decoder;
-    private readonly TInput? _supportInput;
-    private readonly TOutput? _supportOutput;
-    private readonly int _seed;
+    private Vector<T>? _encoder;
+    private Vector<T>? _decoder;
+    private TInput? _supportInput;
+    private TOutput? _supportOutput;
+    private int _seed;
 
     /// <summary>The context set embedded with the current parameters; rebuilt after the parameters change.</summary>
     [Scratch]
     private (Tensor<T> Z, Tensor<T> Y, Tensor<T>? Positions)? _context;
+
+    // The generated state runs this after a restore: the embedded context belongs to the replaced support set.
+    private void RefreshContextCache() => _context = null;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Adds what the generated state cannot place: the support set, whose type is the learner's, and the head's
+    /// layout, so that a file is refused by a model whose head would read its weights differently.
+    /// </remarks>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutString("NeuralProcessModel.HeadLayout", HeadLayoutText(),
+            "The saved neural process has another head than this model. Adapt a model with the same settings and load it into that.",
+            "The file lacks the neural process's support set and head, so it cannot be restored. Adapt the model again and save it with this version.");
+        DeclareData<TInput>(state, "NeuralProcessModel.SupportInput", () => _supportInput, value => _supportInput = value);
+        DeclareData<TOutput>(state, "NeuralProcessModel.SupportOutput", () => _supportOutput, value => _supportOutput = value);
+    }
+
+    private string HeadLayoutText()
+    {
+        if (_head is null) return "none";
+        var spec = _head.Spec;
+        return FormattableString.Invariant(
+            $"{_head.InputWidth},{_head.OutputWidth},{_head.Classes},{spec.Representation},{spec.Latent},{spec.AttentionHeads},{spec.RelativeBands},{spec.RelativeHeads},{spec.PredictiveSamples}");
+    }
+
+    private static void DeclareData<TData>(
+        ModelStateRegistry<T> state, string name, Func<TData?> get, Action<TData?> set)
+    {
+        void Install(object? value) => set(value is TData data ? data : default);
+
+        if (typeof(TData) == typeof(Matrix<T>))
+            state.Declare(name, () => (object?)get() as Matrix<T>, (Matrix<T>? value) => Install(value));
+        else if (typeof(TData) == typeof(Vector<T>))
+            state.Declare(name, () => (object?)get() as Vector<T>, (Vector<T>? value) => Install(value));
+        else if (typeof(TData) == typeof(Tensor<T>))
+            state.Declare(name, () => (object?)get() as Tensor<T>, (Tensor<T>? value) => Install(value));
+        else if (typeof(TData) == typeof(T[]))
+            state.Declare(name, () => (object?)get() is T[] array ? new Vector<T>(array) : null,
+                (Vector<T>? value) => Install(value?.ToArray()));
+        else
+            throw new NotSupportedException(
+                $"A neural process can save its support set as Vector, T[], Matrix or Tensor, not as '{typeof(TData).Name}'.");
+    }
 
     /// <summary>An adapted neural process conditioned on a copy of the support set.</summary>
     internal NeuralProcessModel(
