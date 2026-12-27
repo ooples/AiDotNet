@@ -7,14 +7,13 @@ using AiDotNet.Optimizers;
 using AiDotNet.PointCloud.Layers;
 using AiDotNet.PointCloud.Models;
 using Xunit;
+using static AiDotNet.Tests.UnitTests.PointCloud.TurnedShapes;
 
 namespace AiDotNet.Tests.UnitTests.PointCloud;
 
 /// <summary>PointNet on batches of clouds, <c>[clouds, points, 3]</c>, and with the batch normalization of its paper.</summary>
 public class PointNetBatchTests
 {
-    private const int Points = 96;
-
     private static PointNet<double> Small(int seed = 5, double dropout = 0) => new(new PointNetOptions
     {
         NumClasses = 2, InputMlpChannels = new[] { 16, 16 }, FeatureMlpChannels = new[] { 16, 64 }, ClassifierChannels = new[] { 32 },
@@ -22,62 +21,6 @@ public class PointNetBatchTests
         FeatureTransformMlpChannels = new[] { 16, 32 }, FeatureTransformFcChannels = new[] { 16 },
         UseDropout = dropout > 0, DropoutRate = dropout, Seed = seed
     });
-
-    /// <summary>Points on a ball (even rows) or a cube (odd rows), each turned another way and scaled to the unit ball.</summary>
-    private static Tensor<double> Shapes(int first, int count)
-    {
-        var clouds = new Tensor<double>(new[] { count, Points, 3 });
-        for (int c = 0; c < count; c++)
-        {
-            var random = RandomHelper.CreateSeededRandom(first + c);
-            double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
-            // A random unit quaternion is a random rotation.
-            var q = new[] { Normal(), Normal(), Normal(), Normal() };
-            double size = Math.Sqrt(q.Sum(v => v * v));
-            double w = q[0] / size, x = q[1] / size, y = q[2] / size, z = q[3] / size;
-            var turn = new[,]
-            {
-                { 1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w) },
-                { 2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w) },
-                { 2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y) },
-            };
-            double reach = (first + c) % 2 == 0 ? 1 : Math.Sqrt(3);
-            for (int p = 0; p < Points; p++)
-            {
-                double[] at;
-                if ((first + c) % 2 == 0)
-                {
-                    at = new[] { Normal(), Normal(), Normal() };
-                    double length = Math.Sqrt(at.Sum(v => v * v));
-                    at = at.Select(v => v / length).ToArray();
-                }
-                else
-                {
-                    at = new[] { 2 * random.NextDouble() - 1, 2 * random.NextDouble() - 1, 2 * random.NextDouble() - 1 };
-                    at[random.Next(3)] = random.Next(2) * 2 - 1;
-                }
-
-                for (int d = 0; d < 3; d++) clouds[c, p, d] = (at[0] * turn[d, 0] + at[1] * turn[d, 1] + at[2] * turn[d, 2]) / reach;
-            }
-        }
-
-        return clouds;
-    }
-
-    private static Tensor<double> Classes(int count, int? changed = null)
-    {
-        var target = new Tensor<double>(new[] { count, 2 });
-        for (int c = 0; c < count; c++) target[c, c == changed ? 1 - c % 2 : c % 2] = 1;
-        return target;
-    }
-
-    private static Tensor<double> One(Tensor<double> clouds, int index)
-    {
-        var one = new Tensor<double>(new[] { Points, 3 });
-        for (int p = 0; p < Points; p++)
-            for (int d = 0; d < 3; d++) one[p, d] = clouds[index, p, d];
-        return one;
-    }
 
     [Fact]
     public void EveryLayerButTheLastIsNormalized()
