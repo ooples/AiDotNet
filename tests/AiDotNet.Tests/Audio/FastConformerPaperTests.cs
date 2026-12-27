@@ -100,6 +100,42 @@ public class FastConformerPaperTests
         Assert.NotEqual(Trained(off), Trained(off, (option, value)));
     }
 
+    /// <summary>As many labels as the vocabulary has symbols are not one frame of scores, whatever the batch size.</summary>
+    [Fact]
+    public void Labels_StayLabels_WhenThereAreAsManyAsSymbols()
+    {
+        using var model = Create(("DownsampleFactor", 4));
+        var audio = RelativeConformerChecks.Voice().ToArray();
+        double[] labels = [1, 2, 3, 4, 5, 6, 7, 1];
+        Tensor<double> Rows(double[] row, int rows) => new(new[] { rows, row.Length }, new Vector<double>(Enumerable.Repeat(row, rows).SelectMany(v => v).ToArray()));
+        double Loss(Tensor<double> input, Tensor<double> target) => ((AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(input, target);
+        double expected = model.Network!.CtcTrainingLoss(model.Network.FeatureTensor(RelativeConformerChecks.Voice()), labels.Select(l => (int)l).ToArray(), training: false).ToArray()[0];
+        Assert.InRange(expected, 0.1, 1e3);
+        Assert.Equal(expected, Loss(RelativeConformerChecks.Voice(), new Tensor<double>(new[] { 8 }, new Vector<double>(labels))), 9);
+        Assert.Equal(expected, Loss(Rows(audio, 1), Rows(labels, 1)), 9);
+        Assert.Equal(expected, Loss(Rows(audio, 2), Rows(labels, 2)), 9);
+        // Scores per frame stay scores: frames that name 1, blank and 2 are the labels 1 and 2.
+        var frames = new double[24];
+        frames[1] = frames[8] = frames[18] = 1;
+        double two = Loss(RelativeConformerChecks.Voice(), new Tensor<double>(new[] { 2 }, new Vector<double>(new double[] { 1, 2 })));
+        Assert.Equal(two, Loss(RelativeConformerChecks.Voice(), new Tensor<double>(new[] { 3, 8 }, new Vector<double>(frames))), 9);
+        Assert.Equal(two, Loss(Rows(audio, 1), new Tensor<double>(new[] { 1, 3, 8 }, new Vector<double>(frames))), 9);
+    }
+
+    /// <summary>A layer of the caller's own can give infinite scores. The winners then share the probability.</summary>
+    [Theory]
+    [InlineData(new[] { 0.0, double.PositiveInfinity, 3.0 }, 1.0)]
+    [InlineData(new[] { 0.0, double.PositiveInfinity, double.PositiveInfinity }, 0.5)]
+    [InlineData(new[] { double.NegativeInfinity, 4.0, double.NaN }, 1.0)]
+    [InlineData(new[] { 0.0, 1.0, 0.0 }, 0.57611688476)]
+    public void Confidence_IsFinite_ForEveryScore(double[] scores, double expected)
+    {
+        var (tokens, confidence) = AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(new Tensor<double>(new[] { 1, 3 }, new Vector<double>(scores)), 5);
+        Assert.Equal(1, Assert.Single(tokens));
+        Assert.Equal(expected, confidence, 8);
+        Assert.Equal(expected, AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(new Tensor<float>(new[] { 1, 3 }, new Vector<float>(scores.Select(s => (float)s).ToArray())), 5).confidence, 6);
+    }
+
     [Fact]
     public void Transcription_ReportsTheCtcProbabilities_AndStreams()
     {

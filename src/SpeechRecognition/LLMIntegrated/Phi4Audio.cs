@@ -246,7 +246,7 @@ public partial class Phi4Audio<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
         return AverageWaveformBatchLoss(input, (r, wave) =>
         {
             var prompt = network.Prompt(network.Speech(Samples(wave)), _options.Instruction);
-            return network.Loss(prompt, Transcript(network, SliceBatchTargetRow(target, r, rows)));
+            return network.Loss(prompt, Transcript(network, SliceBatchTargetRow(target, r, rows, input.Rank > 1)));
         });
     }
 
@@ -263,7 +263,7 @@ public partial class Phi4Audio<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
         for (int r = 0; r < rows; r++)
         {
             rowMels[r] = network.NormalizedMel(network.Features(Samples(SliceBatchAudioRow(input, r, rows))));
-            rowTranscripts[r] = Transcript(network, SliceBatchTargetRow(target, r, rows));
+            rowTranscripts[r] = Transcript(network, SliceBatchTargetRow(target, r, rows, input.Rank > 1));
         }
         network.Llm.Training = true;
         try

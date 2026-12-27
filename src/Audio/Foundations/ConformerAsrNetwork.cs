@@ -665,7 +665,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             int best = AudioEngineOps.FirstArgMaxSequential(_engine, next);
             if (best == EndToken) break;
             tokens.Add(best);
-            choices.Add(_engine.TensorLogSoftmax(_engine.Reshape(next, new[] { 1, 1, _o.VocabSize }), axis: -1));
+            choices.Add(Chosen(_engine, _engine.TensorLogSoftmax(_engine.Reshape(next, new[] { 1, 1, _o.VocabSize }), axis: -1)));
         }
         tokens.RemoveAt(0);
         confidence = MeanProbability(_engine, choices);
@@ -1075,11 +1075,14 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         return labels;
     }
 
-    /// <summary>The mean probability of greedily chosen symbols, each the most likely of its log-probabilities
-    /// <c>[1, 1, symbols]</c> (0 without any).</summary>
+    /// <summary>The log-probability <c>[1, 1, 1]</c> of the most likely symbol in <c>[1, 1, symbols]</c>, which is all that
+    /// <see cref="MeanProbability"/> needs of a step.</summary>
+    internal static Tensor<T> Chosen(IEngine engine, Tensor<T> logProbabilities) => engine.ReduceMax(logProbabilities, new[] { 2 }, keepDims: true);
+
+    /// <summary>The mean probability of greedily chosen symbols, each given by <see cref="Chosen"/> (0 without any).</summary>
     internal static double MeanProbability(IEngine engine, List<Tensor<T>> choices) => choices.Count == 0 ? 0.0 : NumOps.ToDouble(engine.ReduceMean(
-        engine.TensorExp(engine.ReduceMax(engine.TensorConcatenate(choices.ToArray(), 0), new[] { 2 }, keepDims: false)),
-        new[] { 0, 1 }, keepDims: false).ToArray()[0]);
+        engine.TensorExp(engine.TensorConcatenate(choices.ToArray(), 0)),
+        new[] { 0, 1, 2 }, keepDims: false).ToArray()[0]);
 
     private List<int> GreedyLabels(Tensor<T> encoded, int maxSymbolsPerFrame, List<Tensor<T>> choices)
     {
@@ -1096,7 +1099,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                 int best = AudioEngineOps.FirstArgMaxSequential(_engine, symbols);
                 if (best == 0) break;
                 labels.Add(best);
-                choices.Add(symbols);
+                choices.Add(Chosen(_engine, symbols));
             }
         }
         return labels;
@@ -1117,7 +1120,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             int token = AudioEngineOps.FirstArgMaxSequential(_engine, tokens);
             int duration = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, v }, new[] { 1, 1, _o.Durations.Length }));
             int step = _o.Durations[duration];
-            if (token != 0) { labels.Add(token); symbols++; choices.Add(tokens); }
+            if (token != 0) { labels.Add(token); symbols++; choices.Add(Chosen(_engine, tokens)); }
             if (token == 0 || step > 0 || symbols >= maxSymbolsPerFrame) { t += Math.Max(step, 1); symbols = 0; }
         }
         return labels;

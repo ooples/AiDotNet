@@ -194,16 +194,19 @@ internal static class CtcGreedyDecoding
     private static (Tensor<int> bestIndex, Tensor<T> frameConfidence) ScoreFrames<T>(Tensor<T> scores)
     {
         var engine = AiDotNetEngine.Current;
-        var (bestIndex, rowMaxWide) = FirstMax(scores);
+        var (bestIndex, clean, rowMaxWide) = FirstMax(scores);
 
-        // Softmax probability of the winning entry: 1 / sum(exp(logit - max)).
-        var sumExp = engine.ReduceSum(
-            engine.TensorExp(engine.TensorSubtract(scores, rowMaxWide)), new[] { 1 }, false);
+        // Softmax probability of the winning entry: 1 / sum(exp(logit - max)). A winner is 0 below the maximum also when
+        // both are infinite, where subtracting gives NaN; several such winners share the probability.
+        var below = engine.TensorWhere(
+            engine.TensorEquals(clean, rowMaxWide), engine.TensorZerosLike(clean), engine.TensorSubtract(clean, rowMaxWide));
+        var sumExp = engine.ReduceSum(engine.TensorExp(below), new[] { 1 }, false);
         return (bestIndex, engine.TensorReciprocal(sumExp));
     }
 
-    /// <summary>First-maximum index per row, plus the row maximum broadcast back to the scores' shape.</summary>
-    private static (Tensor<int> BestIndex, Tensor<T> RowMaxWide) FirstMax<T>(Tensor<T> scores)
+    /// <summary>First-maximum index per row, the scores with the lowest number for every entry that can't win, and the
+    /// row maximum broadcast back to their shape.</summary>
+    private static (Tensor<int> BestIndex, Tensor<T> Clean, Tensor<T> RowMaxWide) FirstMax<T>(Tensor<T> scores)
     {
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
@@ -231,7 +234,7 @@ internal static class CtcGreedyDecoding
         var key = engine.ReduceMax(engine.TensorMultiply(isMax, reversedColumn), new[] { 1 }, false);
         var bestIndex = engine.TensorMultiply(
             engine.ScalarMinusTensor(cols, key), engine.TensorGreaterThan(key, 0));
-        return (bestIndex, rowMaxWide);
+        return (bestIndex, clean, rowMaxWide);
     }
 
     /// <summary>The tokens at <paramref name="frames"/>, in order, and the mean of their frame confidences.</summary>

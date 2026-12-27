@@ -159,7 +159,7 @@ internal sealed class FireRedAsrLlmNetwork<T> : ILayerAliasOwner<T>
             int best = AudioEngineOps.FirstArgMaxSequential(_engine, scores);
             if (best == EndToken) break;
             answer.Add(best);
-            choices.Add(_engine.TensorLogSoftmax(scores, axis: -1));
+            choices.Add(ConformerAsrNetwork<T>.Chosen(_engine, _engine.TensorLogSoftmax(scores, axis: -1)));
             input = TokenEmbeddings(new[] { best });
         }
         confidence = ConformerAsrNetwork<T>.MeanProbability(_engine, choices);
