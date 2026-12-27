@@ -126,66 +126,57 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
             return;
         }
 
-        // Compute initial pairwise distance matrix
-        var distMatrix = ComputeDistanceMatrix(x);
+        BuildCancellation.ThrowIfRequested();
+        var distances = ComputeDistanceMatrix(x);
 
-        // Track cluster sizes
-        var clusterSizes = new int[2 * n - 1];
-        for (int i = 0; i < n; i++)
+        // Every active cluster has a slot, and a merged cluster takes the slot of the later of the two. ids[s] is the
+        // cluster in slot s, or -1 when the slot is empty.
+        var ids = Enumerable.Range(0, n).ToArray();
+        var sizes = Enumerable.Repeat(1, n).ToArray();
+
+        // The closest later slot of every slot, so that a merge looks again only at the slots it affects
+        var nearest = new int[n];
+        var smallest = new T[n];
+        for (int slot = 0; slot < n; slot++)
         {
-            clusterSizes[i] = 1;
+            if ((slot & 255) == 0) BuildCancellation.ThrowIfRequested();
+            FindNearest(distances, ids, slot, nearest, smallest);
         }
 
-        // Dendrogram storage
-        _dendrogram = new List<(int, int, T, int)>();
-
-        // Active clusters (using UnionFind-like structure)
-        var active = new HashSet<int>();
-        for (int i = 0; i < n; i++)
-        {
-            active.Add(i);
-        }
-
-        int nextClusterId = n;
+        var dendrogram = new List<(int, int, T, int)>();
+        int remaining = n;
 
         // Main loop: merge until desired number of clusters
         int targetClusters = _options.DistanceThreshold.HasValue ? 1 : _options.NumClusters;
 
-        while (active.Count > targetClusters)
+        while (remaining > targetClusters)
         {
-            // Find closest pair
-            var (minI, minJ, minDist) = FindClosestPair(distMatrix, active);
+            BuildCancellation.ThrowIfRequested();
 
-            if (minI < 0 || minJ < 0)
+            // Find closest pair
+            int first = ClosestSlot(nearest, smallest);
+            if (first < 0)
             {
                 break; // No more pairs to merge
             }
 
             // Check distance threshold
-            if (ExceedsDistanceThreshold(minDist))
+            int second = nearest[first];
+            if (ExceedsDistanceThreshold(smallest[first]))
             {
                 break;
             }
 
             // Record merge
-            int newSize = clusterSizes[minI] + clusterSizes[minJ];
-            _dendrogram.Add((minI, minJ, minDist, newSize));
-            clusterSizes[nextClusterId] = newSize;
-
-            // Update distance matrix with Lance-Williams formula
-            UpdateDistanceMatrix(distMatrix, active, minI, minJ, nextClusterId, clusterSizes);
-
-            // Update active clusters
-            active.Remove(minI);
-            active.Remove(minJ);
-            active.Add(nextClusterId);
-
-            nextClusterId++;
+            dendrogram.Add((ids[first], ids[second], smallest[first], sizes[first] + sizes[second]));
+            Merge(distances, ids, sizes, nearest, smallest, first, second, 2 * n - remaining);
+            remaining--;
         }
 
         // Assign final cluster labels
-        Labels = AssignLabels(n, active);
-        NumClusters = active.Count;
+        _dendrogram = dendrogram;
+        Labels = AssignLabels(n, ids.Where(id => id >= 0).ToArray());
+        NumClusters = remaining;
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -202,79 +193,91 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
     private Matrix<T> ComputeDistanceMatrix(Matrix<T> x)
     {
-        int n = x.Rows;
-        int size = 2 * n - 1;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-
-        // Pairwise distances (squared for Ward) between the points; entries for merged clusters start at infinity
-        var pairwise = Tensor<T>.FromMatrix(metric.ComputePairwise(x));
-        if (_options.Linkage == LinkageMethod.Ward)
+        var pairwise = metric.ComputePairwise(x);
+        if (_options.Linkage != LinkageMethod.Ward)
         {
-            pairwise = Engine.TensorMultiply(pairwise, pairwise);
+            // A copy: merging overwrites the distances, and a caller's own metric may hand out a matrix it keeps
+            return pairwise.Clone();
         }
 
-        var distMatrix = Engine.TensorFullLike(Tensor<T>.CreateZeros(new[] { size, size }), NumOps.MaxValue).ToMatrix();
-        distMatrix.SetSubMatrix(0, 0, pairwise.ToMatrix());
-        return distMatrix;
+        // Ward works on squared distances
+        var tensor = Tensor<T>.FromMatrix(pairwise);
+        return Engine.TensorMultiply(tensor, tensor).ToMatrix();
     }
 
-    private (int I, int J, T Dist) FindClosestPair(Matrix<T> distMatrix, HashSet<int> active)
+    /// <summary>Finds the first later slot with the strictly smallest distance to <paramref name="slot"/>, or -1.</summary>
+    [AiDotNet.Attributes.ScalarKernel("An arg-min over the filled slots of one row; copying them out for an engine op costs more than the scan.")]
+    private void FindNearest(Matrix<T> distances, int[] ids, int slot, int[] nearest, T[] smallest)
     {
-        // Scan pairs (ai < aj) in active-set order; the first strictly smallest distance wins
-        var activeList = active.ToArray();
-        int a = activeList.Length;
-        if (a < 2)
+        int n = ids.Length;
+        var row = distances.AsSpan().Slice(slot * n, n);
+        int best = -1;
+        T bestDistance = NumOps.MaxValue;
+        for (int other = slot + 1; other < n; other++)
         {
-            return (-1, -1, NumOps.MaxValue);
+            if (ids[other] < 0 || !NumOps.LessThan(row[other], bestDistance)) continue;
+            best = other;
+            bestDistance = row[other];
         }
 
-        var sub = ClusteringTensorOps.SelectColumns(Tensor<T>.FromMatrix(ClusteringTensorOps.SelectRows(distMatrix, activeList)), activeList);
-        var upper = Engine.TensorTriu(Engine.TensorOnesLike(sub), 1);
-        var candidates = Engine.Reshape(Engine.TensorWhere(upper, sub, Engine.TensorFullLike(sub, NumOps.MaxValue)), new[] { a * a }).ToVector();
-        int best = ClusteringTensorOps.ArgMin(candidates);
-        T minDist = candidates[best];
-        if (!NumOps.LessThan(minDist, NumOps.MaxValue))
-        {
-            return (-1, -1, NumOps.MaxValue);
-        }
-
-        return (activeList[best / a], activeList[best % a], minDist);
+        nearest[slot] = best;
+        smallest[slot] = bestDistance;
     }
 
-    private void UpdateDistanceMatrix(
-        Matrix<T> distMatrix,
-        HashSet<int> active,
-        int mergedI,
-        int mergedJ,
-        int newCluster,
-        int[] sizes)
+    /// <summary>The first slot whose nearest later slot is closest, or -1 when no pair has a finite distance.</summary>
+    [AiDotNet.Attributes.ScalarKernel("An arg-min that skips slots without a neighbor.")]
+    private int ClosestSlot(int[] nearest, T[] smallest)
     {
-        int size = distMatrix.Rows;
-
-        // Lance-Williams update against every other active cluster k
-        var others = new int[size];
-        foreach (int k in active)
+        int best = -1;
+        for (int slot = 0; slot < nearest.Length; slot++)
         {
-            if (k != mergedI && k != mergedJ)
+            if (nearest[slot] >= 0 && (best < 0 || NumOps.LessThan(smallest[slot], smallest[best]))) best = slot;
+        }
+
+        return best;
+    }
+
+    /// <summary>Joins the clusters of two slots, <paramref name="first"/> before <paramref name="second"/>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Compares one new distance per slot with the slot's smallest; the distances themselves come from engine ops.")]
+    private void Merge(
+        Matrix<T> distances, int[] ids, int[] sizes, int[] nearest, T[] smallest, int first, int second, int newCluster)
+    {
+        // Lance-Williams update against every other cluster. The values of the empty slots are never read.
+        var joined = ComputeLinkageDistances(
+            distances.GetRow(first).AsTensor(),
+            distances.GetRow(second).AsTensor(),
+            smallest[first],
+            NumOps.FromDouble(sizes[first]),
+            NumOps.FromDouble(sizes[second]),
+            ClusteringTensorOps.FromIntArray<T>(sizes).AsTensor()).ToVector();
+        Engine.SetRow(distances, second, joined);
+        Engine.SetColumn(distances, second, joined);
+
+        ids[second] = newCluster;
+        sizes[second] += sizes[first];
+        ids[first] = -1;
+        sizes[first] = 0;
+        nearest[first] = -1;
+
+        // Only earlier slots compare themselves with the merged cluster's slot
+        var toMerged = joined.AsSpan();
+        for (int slot = 0; slot < second; slot++)
+        {
+            if (ids[slot] < 0) continue;
+            if (nearest[slot] == first || nearest[slot] == second)
             {
-                others[k] = 1;
+                FindNearest(distances, ids, slot, nearest, smallest);
+            }
+            else if (NumOps.LessThan(toMerged[slot], smallest[slot])
+                || (second < nearest[slot] && NumOps.Equals(toMerged[slot], smallest[slot])))
+            {
+                nearest[slot] = second;
+                smallest[slot] = toMerged[slot];
             }
         }
 
-        var newRow = ComputeLinkageDistances(
-            distMatrix.GetRow(mergedI).AsTensor(),
-            distMatrix.GetRow(mergedJ).AsTensor(),
-            distMatrix[mergedI, mergedJ],
-            NumOps.FromDouble(sizes[mergedI]),
-            NumOps.FromDouble(sizes[mergedJ]),
-            ClusteringTensorOps.FromIntArray<T>(sizes).AsTensor());
-
-        var mask = ClusteringTensorOps.FromIntArray<T>(others).AsTensor();
-        var updated = Engine.TensorWhere(mask, newRow, distMatrix.GetRow(newCluster).AsTensor()).ToVector();
-        Engine.SetRow(distMatrix, newCluster, updated);
-
-        var column = Engine.TensorWhere(mask, newRow, distMatrix.GetColumn(newCluster).AsTensor()).ToVector();
-        Engine.SetColumn(distMatrix, newCluster, column);
+        FindNearest(distances, ids, second, nearest, smallest);
     }
 
     private Tensor<T> ComputeLinkageDistances(
@@ -322,7 +325,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         }
     }
 
-    private Vector<T> AssignLabels(int n, HashSet<int> finalClusters)
+    private Vector<T> AssignLabels(int n, int[] finalClusters)
     {
         var labels = new int[n];
         for (int i = 0; i < n; i++)

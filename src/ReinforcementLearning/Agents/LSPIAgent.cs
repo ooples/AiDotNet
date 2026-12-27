@@ -104,6 +104,12 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>LSPI is a batch method (Lagoudakis &amp; Parr 2003, Figure 8): it collects samples and then iterates over all of
+    /// them. Doing that after every step made a run's cost grow with the square of its steps.</remarks>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => AiDotNet.ReinforcementLearning.Training.LearningSchedule.EveryEpisode;
+
+    /// <inheritdoc />
     public override T Train()
     {
         if (_samples.Count == 0) return NumOps.Zero;

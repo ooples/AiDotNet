@@ -1749,6 +1749,8 @@ internal static class RLTensorOps
         if (samples is null) throw new ArgumentNullException(nameof(samples));
         if (stateActionFeatures is null) throw new ArgumentNullException(nameof(stateActionFeatures));
         if (policy is null) throw new ArgumentNullException(nameof(policy));
+        // One solve reads every stored sample, and policy iteration asks for many of them
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
 
         var ops = MathHelper.GetNumericOperations<T>();
         int jointSize = actionSize * featureSize;

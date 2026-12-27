@@ -47,6 +47,8 @@ public partial class MonteCarloExploringStartsAgent<T> : ReinforcementLearningAg
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
     private Dictionary<string, Dictionary<int, List<T>>> _returns;
+    [AiDotNet.Attributes.Scratch]
+    private readonly ReturnAverages<T> _averages = new();
     private List<(Vector<T> state, int action, T reward)> _episode;
     private bool _isFirstAction;
     private Random _random;
@@ -209,7 +211,7 @@ public partial class MonteCarloExploringStartsAgent<T> : ReinforcementLearningAg
             return NumOps.Zero;
         }
 
-        return RLTensorOps.Average(values);
+        return _averages.Of(values);
     }
 
     private int ArgMax(Vector<T> values)

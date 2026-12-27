@@ -189,6 +189,8 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
         _ = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
 
+        // The weights of an earlier fit are replaced below, so a fit that is stopped must not leave the detector usable
+        _isFitted = false;
         int n = X.Rows;
         _inputDim = X.Columns;
 
@@ -290,6 +292,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
             for (int batch = 0; batch < n; batch += batchSize)
             {
+                BuildCancellation.ThrowIfRequested();
                 int actualBatchSize = Math.Min(batchSize, n - batch);
 
                 // Train Discriminator: one SGD step per sample (real row, then a fake row generated from a
@@ -657,6 +660,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
 
         for (int step = 0; step < _inferenceSteps; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Forward with cached activations for the analytic backward pass.
             var (gH1, gH2, xGen) = Generate(w, z);
             var (discH1, featGen, _) = Discriminate(w, xGen);

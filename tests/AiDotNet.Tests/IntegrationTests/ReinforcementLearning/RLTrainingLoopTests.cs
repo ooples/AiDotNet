@@ -79,6 +79,38 @@ public class RLTrainingLoopTests
         => new AiModelBuilder<double, Vector<double>, Vector<double>>()
             .ConfigureReinforcementLearning(options).ConfigureModel(agent).BuildAsync();
 
+    [Theory(Timeout = 120000)]
+    [InlineData(false)]
+    [InlineData(true)] // The only episode has ended, and an evaluation without end follows
+    public async Task ACancelledBuild_EndsTheTrainingAtTheNextStep(bool whileEvaluating)
+    {
+        using var source = new System.Threading.CancellationTokenSource();
+        int steps = 0;
+        bool completed = false;
+        var options = new RLTrainingOptions<double>
+        {
+            Environment = new ScriptedEnvironment(whileEvaluating ? 5 : int.MaxValue),
+            Episodes = int.MaxValue, MaxStepsPerEpisode = int.MaxValue, LogFrequency = 0,
+            EvaluationConfig = whileEvaluating
+                ? new RLEvaluationConfig { EvaluateEveryEpisodes = 1, EvaluationEpisodes = int.MaxValue }
+                : null,
+            OnStepComplete = _ =>
+            {
+                if (++steps != 5) return;
+                if (whileEvaluating) source.CancelAfter(100);
+                else source.Cancel();
+            },
+            OnTrainingComplete = _ => completed = true,
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Run(() =>
+            new AiModelBuilder<double, Vector<double>, Vector<double>>()
+                .ConfigureReinforcementLearning(options).ConfigureModel(new RecordingAgent(SmallDqn())).BuildAsync(source.Token)));
+
+        Assert.Equal(5, steps);
+        Assert.False(completed);
+    }
+
     [Theory]
     [InlineData(false, 10, false)] // The environment ends the episode.
     [InlineData(true, 10, true)]   // The environment's own time limit.
