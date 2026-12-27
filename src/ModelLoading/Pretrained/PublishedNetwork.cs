@@ -69,7 +69,7 @@ internal sealed class PublishedNetwork<T>
     /// <summary>A network of its own that shares these weights.</summary>
     internal NeuralNetworkBase<T> Copy()
     {
-        lock (_network) return (NeuralNetworkBase<T>)_network.DeepCopy();
+        lock (_network) return AiDotNet.Helpers.CopyOnWriteCloneHelper.ShareWithMany(() => (NeuralNetworkBase<T>)_network.DeepCopy());
     }
 
     internal int LayerCount => _digests.Length;

@@ -75,11 +75,46 @@ internal static class CopyOnWriteCloneHelper
                 sparse.DataVector.ToArray());
         }
 
+        if (t_sharesWithMany && TryShareAgain(source) is { } another) return another;
+
         // CloneShared materializes device-backed tensors on the host. Preserve clone
         // independence with a device copy when executing on the GPU.
         return source.HasPendingGpuData && AiDotNetEngine.Current is AiDotNet.Tensors.Engines.DirectGpuTensorEngine
             ? TensorCheckpoint<T>.Capture(new[] { source })[0]
             : (Tensor<T>)source.CloneShared();
+    }
+
+    [ThreadStatic]
+    private static bool t_sharesWithMany;
+
+    /// <summary>
+    /// Runs <paramref name="copy"/> with clones on this thread sharing a tensor that already has a sharer, which
+    /// <c>CloneShared</c> copies instead. For a source that is only ever copied, never trained, run or disposed.
+    /// </summary>
+    internal static TResult ShareWithMany<TResult>(Func<TResult> copy)
+    {
+        bool before = t_sharesWithMany;
+        t_sharesWithMany = true;
+        try { return copy(); }
+        finally { t_sharesWithMany = before; }
+    }
+
+    /// <summary>One more sharer of a tensor that CloneShared has shared before, or null when it cannot be shared like that.</summary>
+    /// <remarks>
+    /// The new tensor gets an alias family of its own. A write to any sharer compares the storage's reference count with the
+    /// size of its own family, so it takes a private copy however many others there are.
+    /// </remarks>
+    private static Tensor<T>? TryShareAgain<T>(Tensor<T> source)
+    {
+        if (!source.IsCowShared || source.IsSparse || source.IsView || !source.IsContiguous || source._storageOffset != 0
+            || source._storage.Length != source.Length || source.Device != AiDotNet.Tensors.TensorDevice.CPU)
+            return null;
+
+        var another = new Tensor<T>(source._storage.GetVector(), source.Shape.ToArray(), source.Strides.ToArray(),
+            source._storageOffset, source._storage, isView: false);
+        another.Layout = source.Layout;
+        another.MarkCowShared();
+        return another;
     }
 
     /// <summary>

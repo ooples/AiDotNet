@@ -150,6 +150,10 @@ public sealed class TrainedPartSaveTests : IDisposable
         var first = NetworkOf(new Builder().DeserializeModel(saved));
         var second = NetworkOf(new Builder().DeserializeModel(saved));
 
+        var third = NetworkOf(new Builder().DeserializeModel(saved));
+
+        Assert.Contains(first.GetParameterStateChunks().Zip(third.GetParameterStateChunks(), (a, b) => (A: a.Tensor, B: b.Tensor)),
+            pair => pair.A.Length == Inputs * Hidden && pair.A.SharesStorageWith(pair.B));
         var pairs = first.GetParameterStateChunks().Zip(second.GetParameterStateChunks(), (a, b) => (a.StableId, A: a.Tensor, B: b.Tensor)).ToList();
         Assert.Contains(pairs, pair => pair.A.Length == Inputs * Hidden && pair.A.SharesStorageWith(pair.B));
         Assert.All(pairs.Where(pair => pair.StableId.StartsWith("layers/00000002", StringComparison.Ordinal)),
@@ -159,6 +163,7 @@ public sealed class TrainedPartSaveTests : IDisposable
         var before = second.Layers[0].GetParameters().ToArray();
         first.Layers[0].SetParameters(new Vector<float>(new float[before.Length]));
         Assert.Equal(before, second.Layers[0].GetParameters().ToArray());
+        Assert.Equal(before, third.Layers[0].GetParameters().ToArray());
     }
 
     // The ordinary save has the layout it had before, so this is also what an earlier file looks like.
