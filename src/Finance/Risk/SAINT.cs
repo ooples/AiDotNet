@@ -107,6 +107,8 @@ public partial class SAINT<T> : RiskModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        // 0 means no clipping, as in the authors' training loop.
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
 
         InitializeLayers();
     }
@@ -143,6 +145,8 @@ public partial class SAINT<T> : RiskModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        // 0 means no clipping, as in the authors' training loop.
+        MaxGradNorm = NumOps.FromDouble(_options.MaxGradNorm);
 
         InitializeLayers();
     }
@@ -167,21 +171,21 @@ public partial class SAINT<T> : RiskModelBase<T>
         }
         else if (UseNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultSAINTLayers(
-                Architecture,
-                _options.NumFeatures,
-                _options.HiddenDimension,
-                _options.NumHeads,
-                _options.NumLayers,
-                _options.BatchSize,
-                1,
-                _options.DropoutRate,
-                feedForwardDimension: _options.FeedForwardDimension,
-                hiddenVectorActivation: _options.HiddenVectorActivation));
+            Layers.AddRange(LayerHelper<T>.CreateSAINTLayers(Architecture, _options.NumFeatures, 1, _options));
         }
     }
 
     #endregion
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Rows attend to the rows they are predicted with, so a long table is predicted in batches of
+    /// <see cref="SAINTOptions{T}.BatchSize"/> rows.
+    /// </remarks>
+    protected override Tensor<T> PredictCore(Tensor<T> input)
+        => UseNativeMode
+            ? AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.InBlocks(input, _options.BatchSize, base.PredictCore)
+            : base.PredictCore(input);
 
     /// <summary>
     /// Not available: this network predicts the mean of its target, which is not a risk measure.

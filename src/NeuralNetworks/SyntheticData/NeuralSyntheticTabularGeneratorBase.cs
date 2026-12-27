@@ -51,7 +51,21 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     [Scratch]
     private bool _rowMakerTrained;
 
+    // Whether a fit has trained these weights, even one that was cancelled or failed. A copy or a saved model keeps it.
+    // RegisterState declares it, since nothing is generated for this class.
+    private bool _fitHasTrained;
+
+    // The generators save it as their IsFitted.
     private bool _canMakeRows;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string fitHasTrained = "NeuralSyntheticTabularGeneratorBase._fitHasTrained";
+        state.DeclareBoolean(fitHasTrained, () => _fitHasTrained, value => _fitHasTrained = value);
+        state.ResetWhenAbsent(fitHasTrained, () => _fitHasTrained = false);
+    }
 
     /// <summary>
     /// Whether the generator can make rows: the value behind every generator's <c>IsFitted</c>. The first epoch of a fit
@@ -63,6 +77,12 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         get => _canMakeRows;
         set => _canMakeRows = value && (!_fitStopped || _rowMakerTrained);
     }
+
+    /// <summary>
+    /// Whether the next fit has to build its networks again. The weights of a cancelled fit do not count as fitted, but the
+    /// next fit must not go on from them either.
+    /// </summary>
+    private protected bool NextFitStartsOver => _canMakeRows || _fitHasTrained;
 
     /// <summary>
     /// Runs <paramref name="fit"/> and reports each finished epoch (its index and the planned number) to
@@ -105,7 +125,9 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         if (epoch == 0) _canMakeRows = _rowMakerTrained = false;
         BuildCancellation.ThrowIfRequested();
         (_fitEpoch, _fitEpochs) = (epoch, epochs);
-        return !_fitStopped;
+        if (_fitStopped) return false;
+        _fitHasTrained = true;
+        return true;
     }
 
     /// <summary>Called when the epoch that <see cref="BeginFitEpoch"/> started is complete, to report it.</summary>

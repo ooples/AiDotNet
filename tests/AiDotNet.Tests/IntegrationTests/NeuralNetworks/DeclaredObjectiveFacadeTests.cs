@@ -826,8 +826,7 @@ public class DeclaredObjectiveFacadeTests
             var built = CreateRule();
             var direct = CreateRule();
             int width = built.Architecture.InputSize;
-            // MisGAN's networks read one row at a time.
-            int rows = name == "MisGAN" ? 1 : 4;
+            const int rows = 4;
             var x = Varied(rows, width, 0.0);
             var probe = built.Predict(x);
             direct.Predict(x);

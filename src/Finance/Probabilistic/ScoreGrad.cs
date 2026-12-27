@@ -1158,14 +1158,14 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     /// </summary>
     /// <param name="input">Current input.</param>
     /// <param name="prediction">New prediction to append.</param>
-    /// <returns>Shifted input.</returns>
+    /// <returns>The shifted input, as long as before: the score network's first layer is sized for the whole window.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> In the ScoreGrad model, ShiftInputWindow performs a supporting step in the workflow. It keeps the ScoreGrad architecture pipeline consistent.
     /// </para>
     /// </remarks>
     private Tensor<T> ShiftInputWindow(Tensor<T> input, Tensor<T> prediction)
-        => ShiftFlatWindow(input, prediction, prediction.Length, windowLength: ContextLength * _numFeatures);
+        => ShiftFlatWindow(input, prediction, prediction.Length);
 
     /// <summary>
     /// Concatenates multiple predictions into one tensor.
