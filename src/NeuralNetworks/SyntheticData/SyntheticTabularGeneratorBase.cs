@@ -86,6 +86,7 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = BuildCancellation.Enter(ct);
             FitInternal(data, _columns, epochCount);
         }, ct).ConfigureAwait(false);
 
