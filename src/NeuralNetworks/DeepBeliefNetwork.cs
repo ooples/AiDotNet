@@ -515,6 +515,7 @@ public partial class DeepBeliefNetwork<T> : VectorModelLayoutBase<T>
         {
             for (int epoch = 0; epoch < epochsPerLayer; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Preserve the batch axes. The old ToVector conversion flattened
                 // [batch, visible] into one oversized sample, making multi-sample
                 // pretraining fail its visible-width check and discarding the
