@@ -36799,3 +36799,154 @@ override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelState
 override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.SymbolicRegression<T>.ValidateInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.AssignedBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.Assignments.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.BudgetBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ContextLength.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.KvCacheBudgetPlan(string! modelName, int contextLength, double budgetBytes, double assignedBytes, double optimalTotalDeltaKl, double uniformFp16Bytes, double uniformInt4Bytes, double uniformInt4DeltaKl, double uniformInt2Bytes, double uniformInt2DeltaKl, double reductionVsUniformInt4Pct, double reductionVsUniformInt2Pct, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment!>! assignments) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ModelName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.OptimalTotalDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ReductionVsUniformInt2Pct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ReductionVsUniformInt4Pct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformFp16Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt2Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt2DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt4Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt4DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.HeadIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyRhtInt4RelMse.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KvHeadSensitivity(int layerIdx, int headIdx, double keyDeltaKlInt4, double keyDeltaKlInt2, double valDeltaKlInt4, double valDeltaKlInt2, double keyRhtInt4RelMse, double valRhtInt4RelMse) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValRhtInt4RelMse.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KeyBits.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KeyBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KvLayerBitAssignment(int layerIdx, int keyBits, int valBits, double keyBytes, double valBytes, double layerDeltaKl) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.LayerDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.ValBits.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.ValBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.HeadDim.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.Heads.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlFp16.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KvHeads.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KvLayerSensitivity(int layerIdx, int kvHeads, int headDim, double keyDeltaKlFp16, double keyDeltaKlInt4, double keyDeltaKlInt2, double valDeltaKlFp16, double valDeltaKlInt4, double valDeltaKlInt2, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity!>! heads) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlFp16.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.GroupName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.MixedPrecisionGroup(string! groupName, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption!>! options) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.Options.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.BranchAndBoundNodesVisited.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.BudgetBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.CertifiedExactIntegerOptimum.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.LpRelaxationLowerBound.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.MixedPrecisionKnapsackSolution(double budgetBytes, double totalBytes, double totalDeltaKl, double lpRelaxationLowerBound, double optimalityGapAbs, double optimalityGapPct, bool certifiedExactIntegerOptimum, int branchAndBoundNodesVisited, int[]! selectedOptionIndices, System.Collections.Generic.IReadOnlyList<string!>! selectedFormats) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.OptimalityGapAbs.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.OptimalityGapPct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.SelectedFormats.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.SelectedOptionIndices.get -> int[]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.TotalBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.TotalDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.FormatName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.MixedPrecisionOption(string! formatName, double bytes, double deltaKl) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.BiasB.get -> double[]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.FrobErrorAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.FrobErrorBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Lambda.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.MatrixA.get -> double[,]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.MoeRouterAlignmentResult(int numTokens, int numExperts, int topK, double lambda, double optimalTemperature, double frobErrorBefore, double frobErrorAfter, double topKJaccardBefore, double topKJaccardAfter, double top1FlipRateBefore, double top1FlipRateAfter, double routingL1Before, double routingL1After, double routerKlBefore, double routerKlAfter, double[,]! matrixA, double[]! biasB) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.NumExperts.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.NumTokens.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.OptimalTemperature.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RouterKlAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RouterKlBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RoutingL1After.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RoutingL1Before.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Top1FlipRateAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Top1FlipRateBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopK.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopKJaccardAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopKJaccardBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentSolver
+AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRooflineBenchmark.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRooflineBenchmark.set -> void
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.UseExactKnapsackBitAllocation.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.UseExactKnapsackBitAllocation.set -> void
+AiDotNet.Diagnostics.DequantGemvRooflineBenchmark
+AiDotNet.Diagnostics.QuantizedKernelSpec
+AiDotNet.Diagnostics.QuantizedKernelSpec.EffectiveBitsPerWeight.get -> double
+AiDotNet.Diagnostics.QuantizedKernelSpec.FormatName.get -> string!
+AiDotNet.Diagnostics.QuantizedKernelSpec.QuantizedKernelSpec(string! formatName, double effectiveBitsPerWeight, double unpackOpsPerWeight, double scaleReadBytesPerRow) -> void
+AiDotNet.Diagnostics.QuantizedKernelSpec.ScaleReadBytesPerRow.get -> double
+AiDotNet.Diagnostics.QuantizedKernelSpec.UnpackOpsPerWeight.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult
+AiDotNet.Diagnostics.RooflineBenchmarkResult.AchievedGbPerSec.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.ArithmeticIntensityFlopPerByte.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BottleneckClassification.get -> string!
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BytesReadInputOutput.get -> long
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BytesReadWeights.get -> long
+AiDotNet.Diagnostics.RooflineBenchmarkResult.EffectiveBitsPerWeight.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.FormatName.get -> string!
+AiDotNet.Diagnostics.RooflineBenchmarkResult.InDim.get -> int
+AiDotNet.Diagnostics.RooflineBenchmarkResult.MeasuredMedianMicroseconds.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.OutDim.get -> int
+AiDotNet.Diagnostics.RooflineBenchmarkResult.PercentOfPeakBandwidth.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.RooflineBenchmarkResult(string! formatName, int outDim, int inDim, double effectiveBitsPerWeight, long bytesReadWeights, long bytesReadInputOutput, long totalBytesRead, double arithmeticIntensityFlopPerByte, double measuredMedianMicroseconds, double achievedGbPerSec, double percentOfPeakBandwidth, double theoreticalMinMicroseconds, string! bottleneckClassification) -> void
+AiDotNet.Diagnostics.RooflineBenchmarkResult.TheoreticalMinMicroseconds.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.TotalBytesRead.get -> long
+AiDotNet.Evaluation.DownstreamEvaluationRunner
+AiDotNet.Evaluation.MathEvalItem
+AiDotNet.Evaluation.MathEvalItem.GoldAnswerText.get -> string!
+AiDotNet.Evaluation.MathEvalItem.GoldNumber.get -> string!
+AiDotNet.Evaluation.MathEvalItem.MathEvalItem(string! question, string! goldAnswerText, string! goldNumber) -> void
+AiDotNet.Evaluation.MathEvalItem.Question.get -> string!
+AiDotNet.Evaluation.MultipleChoiceEvalItem
+AiDotNet.Evaluation.MultipleChoiceEvalItem.ChoiceLabels.get -> string![]!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.ChoiceTexts.get -> string![]!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.GoldChoiceIdx.get -> int
+AiDotNet.Evaluation.MultipleChoiceEvalItem.Id.get -> string!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.MultipleChoiceEvalItem(string! id, string! question, string![]! choiceLabels, string![]! choiceTexts, int goldChoiceIdx) -> void
+AiDotNet.Evaluation.MultipleChoiceEvalItem.Question.get -> string!
+AiDotNet.Evaluation.NeedleRetrievalTask
+AiDotNet.Evaluation.NeedleRetrievalTask.ContextTokens.get -> int
+AiDotNet.Evaluation.NeedleRetrievalTask.DepthFraction.get -> double
+AiDotNet.Evaluation.NeedleRetrievalTask.ExpectedNeedle.get -> string!
+AiDotNet.Evaluation.NeedleRetrievalTask.NeedleRetrievalTask(int contextTokens, double depthFraction, string! prompt, string! expectedNeedle) -> void
+AiDotNet.Evaluation.NeedleRetrievalTask.Prompt.get -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.QuantizationRooflineReport.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult!>?
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.ComputeKvTensorBytes(int kvHeads, int headDim, int seqLen, int bits) -> double
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.ProfileLayerFromActivations(int layerIdx, int kvHeads, int headDim, System.ReadOnlySpan<float> keyTensor, System.ReadOnlySpan<float> valTensor, double klScalePerRelMse = 0.05) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.SolveOptimalAllocation(string! modelName, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity!>! layers, int contextLength, double budgetBytes) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver.SolveExact(System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup!>! groups, double budgetBytes, int maxBnbNodes = 200000) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver.SolveLpRelaxation(System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup!>! groups, double budgetBytes) -> (double LpLowerBound, double FeasibleBytes, double FeasibleKl, int[]! GreedyIndices)
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentSolver.FitAlignment(double[,]! rQuant, double[,]! rRef, int topK, double lambda = 0.01) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter.ComputeTokenWeights(System.Collections.Generic.IReadOnlyList<string!>! tokenTexts, double reasoningWeight = 3, double answerWeight = 5, double fillerWeight = 1) -> double[]!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter.ComputeWeightedKl(System.ReadOnlySpan<double> tokenKls, System.ReadOnlySpan<double> tokenWeights) -> double
+static AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.EvaluateRoofline(AiDotNet.Diagnostics.QuantizedKernelSpec! spec, int outDim, int inDim, double measuredMedianMicroseconds, double peakTflopsFp32 = 35.6, double peakBandwidthGbPerSec = 936) -> AiDotNet.Diagnostics.RooflineBenchmarkResult!
+static AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.MeasureCpuInt2Gemv(int outDim = 1024, int inDim = 1024, int iterations = 15, double peakBandwidthGbPerSec = 50) -> AiDotNet.Diagnostics.RooflineBenchmarkResult!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.BuildNeedleRetrievalSuite(int trialsPerCell = 4, int seed = 101, int[]? contextLengths = null, double[]? depthFractions = null) -> System.Collections.Generic.List<AiDotNet.Evaluation.NeedleRetrievalTask!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.ExtractFinalNumericAnswer(string! text) -> string!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMathJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MathEvalItem!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMultipleChoiceJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MultipleChoiceEvalItem!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.ScoreExactNumericMatch(string! predictedText, string! goldAnswerText) -> bool
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.SelectChoiceByNormalizedLogProb(System.ReadOnlySpan<double> choiceLogProbs, System.ReadOnlySpan<int> choiceTokenLens) -> int
