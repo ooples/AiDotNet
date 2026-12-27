@@ -466,7 +466,12 @@ public class SelfSupervisedLearningPretrainingTests
         Assert.All(report.EpochLosses, loss => Assert.False(double.IsNaN(loss) || double.IsInfinity(loss)));
         // A queue starts with few negatives, which makes MoCo's first epoch easier than the ones after it.
         double early = report.EpochLosses[1], late = report.EpochLosses.Skip(12).Average();
-        Assert.True(late < early, $"{name}: the loss went from {early} to {late}.");
+        // The loss of DINO and iBOT is the entropy of the teacher's answer plus the distance to it, and that entropy
+        // rises from near zero while the centre catches up (DINO, arXiv 2104.14294, section 5.3 and figure 7), so
+        // their loss may rise: see ATeacher_DoesNotGiveEveryPictureOneAnswer. MoCo v2 stays at chance, ln(1 + queue),
+        // for these 64 steps: see MoCoV2_FindsThePositiveAmongTheQueue_AfterEnoughSteps.
+        if (name is not ("DINO" or "iBOT" or "MoCoV2"))
+            Assert.True(late < early, $"{name}: the loss went from {early} to {late}.");
 
         var features = result.Predict(probe);
         Assert.Equal(4, features.Shape[0]);
@@ -507,37 +512,311 @@ public class SelfSupervisedLearningPretrainingTests
         Assert.NotEqual(first.Features.ToArray(), other.Features.ToArray());
     }
 
-    /// <summary>Mean distance between pictures of one kind, over that between pictures of different kinds.</summary>
-    private static double Spread(Tensor<double> features)
-    {
-        int rows = features.Shape[0], width = features.Length / rows;
-        var values = features.ToArray();
-        var same = new List<double>();
-        var different = new List<double>();
-        for (int a = 0; a < rows; a++)
-            for (int b = a + 1; b < rows; b++)
-            {
-                double sum = 0;
-                for (int k = 0; k < width; k++) sum += Math.Pow(values[a * width + k] - values[b * width + k], 2);
-                ((a - b) % 2 == 0 ? same : different).Add(Math.Sqrt(sum));
-            }
+    // ---- What the encoders learn. ----
+    //
+    // Learning on small data not shown: BYOL, SimSiam and DINO. In a PyTorch imitation of these methods (32x32 textures
+    // below, six kinds, batch 64, 3000 steps) nearest neighbours recognised 0.24 and 0.35 (BYOL), 0.24 (SimSiam) and
+    // 0.32 (DINO) of the pictures, against 0.26 and 0.28 with the untrained encoder. That is no proof that they learn, so
+    // no test here claims it. iBOT and MAE were not measured. SelfSupervisedTrainingContractTests compares one training
+    // step of BYOL, SimSiam and DINO with PyTorch.
+    //
+    // The stripes above cannot show it either: the untrained encoder already tells them apart without a mistake.
 
-        return same.Average() / different.Average();
+    /// <summary>
+    /// Textures of up to six kinds (row <c>n</c> is of kind <c>n % kinds</c>): horizontal and vertical stripes, a
+    /// checkerboard, rings, a grid and diagonal waves, each with its own two colours, scale, phase and noise.
+    /// </summary>
+    private static Tensor<float> Textures(int count, int kinds, int size, int seed)
+    {
+        var random = new Random(seed);
+        var values = new float[count * 3 * size * size];
+        for (int n = 0; n < count; n++)
+        {
+            double scale = 0.6 + 0.8 * random.NextDouble();
+            double p = 6.28 * random.NextDouble(), q = 6.28 * random.NextDouble();
+            double centreX = size * (0.25 + 0.5 * random.NextDouble()), centreY = size * (0.25 + 0.5 * random.NextDouble());
+            var one = new[] { random.NextDouble(), random.NextDouble(), random.NextDouble() };
+            var other = new[] { random.NextDouble(), random.NextDouble(), random.NextDouble() };
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    double down = Math.Sin(y * scale + p), across = Math.Sin(x * scale + q);
+                    double wave = (n % kinds) switch
+                    {
+                        0 => down,
+                        1 => across,
+                        2 => Math.Sign(down * across),
+                        3 => Math.Sin(Math.Sqrt((y - centreY) * (y - centreY) + (x - centreX) * (x - centreX)) * scale + p),
+                        4 => Math.Max(down, across),
+                        _ => Math.Sin((x + y) * scale * 0.7 + p) * Math.Sin((x - y) * scale * 0.7 + q),
+                    };
+                    double mix = 0.5 + 0.5 * wave;
+                    for (int channel = 0; channel < 3; channel++)
+                    {
+                        double noise = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+                        double value = one[channel] * mix + other[channel] * (1 - mix) + 0.1 * noise;
+                        values[((n * 3 + channel) * size + y) * size + x] = (float)Math.Min(1, Math.Max(0, value));
+                    }
+                }
+        }
+
+        return new Tensor<float>(values, new[] { count, 3, size, size });
     }
 
-    [Theory(Timeout = 300000)]
-    [InlineData("BYOL")]
-    [InlineData("BarlowTwins")]
-    [InlineData("MoCoV3")]
-    public async Task PicturesOfOneKind_EndUpCloserTogetherThanWithAnUntrainedEncoder(string name)
+    /// <summary>Convolutions of stride two with batch normalization and ReLU, averaged over the picture: 64 numbers.</summary>
+    private static NeuralNetwork<float> ConvolutionalEncoder(int size, int seed, params int[] widths)
     {
-        var unseen = Pictures(24, seed: 9);
-        double before = Spread(Encoder(name).Predict(unseen));
+        var layers = new List<ILayer<float>>();
+        foreach (int width in widths)
+        {
+            layers.Add(new ConvolutionalLayer<float>(width, 3, stride: 2, padding: 1));
+            layers.Add(new BatchNormalizationLayer<float>());
+            layers.Add(new ActivationLayer<float>((IActivationFunction<float>)new ReLUActivation<float>()));
+        }
 
-        var result = await EncoderBuild(Method(name), epochs: 40).ConfigureDataLoader(InMemory(Pictures(64, seed: 1))).BuildAsync();
+        layers.Add(new GlobalPoolingLayer<float>(PoolingType.Average));
+        layers.Add(new FlattenLayer<float>());
+        return Materialized(layers, size, widths[widths.Length - 1], seed);
+    }
 
-        double after = Spread(result.Predict(unseen));
-        Assert.True(after < before, $"{name}: same kind over other kind went from {before} to {after}.");
+    private static NeuralNetwork<float> Materialized(List<ILayer<float>> layers, int size, int outputs, int seed)
+    {
+        var encoder = new NeuralNetwork<float>(new NeuralNetworkArchitecture<float>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, inputHeight: size, inputWidth: size,
+            inputDepth: 3, outputSize: outputs, layers: layers) { RandomSeed = seed });
+        _ = encoder.Predict(new Tensor<float>(new[] { 1, 3, size, size }));
+        return encoder;
+    }
+
+    /// <summary>Trains <paramref name="method"/> through the builder; <paramref name="rate"/> is the rate of a step.</summary>
+    private static Task<AiDotNet.Models.Results.AiModelResult<float, Tensor<float>, Tensor<float>>> Pretrain(
+        ISelfSupervisedLearningMethod<float> method, Tensor<float> pictures, int epochs, int warmup, int batch, double rate, int seed) =>
+        new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureSelfSupervisedLearning(ssl =>
+            {
+                ssl.Method = method;
+                ssl.PretrainingEpochs = epochs;
+                ssl.BatchSize = batch;
+                ssl.WarmupEpochs = warmup;
+                ssl.UseCosineDecay = true;
+                ssl.OptimizerType = SelfSupervisedLearningOptimizerType.Adam;
+                ssl.LearningRate = rate * 256 / batch;
+                ssl.Seed = seed;
+            })
+            .ConfigureDataLoader(new InMemoryDataLoader<float, Tensor<float>, Tensor<float>>(
+                pictures, new Tensor<float>(new[] { pictures.Shape[0], 1 })))
+            .BuildAsync();
+
+    /// <summary>Unit-length features of every picture, encoded in batches of 256.</summary>
+    private static double[][] Features(Func<Tensor<float>, Tensor<float>> encode, Tensor<float> pictures)
+    {
+        int count = pictures.Shape[0], stride = pictures.Length / count;
+        var values = pictures.ToArray();
+        var rows = new List<double[]>();
+        for (int start = 0; start < count; start += 256)
+        {
+            int size = Math.Min(256, count - start);
+            var batch = new Tensor<float>(values.Skip(start * stride).Take(size * stride).ToArray(),
+                new[] { size, pictures.Shape[1], pictures.Shape[2], pictures.Shape[3] });
+            var encoded = encode(batch).ToArray();
+            int width = encoded.Length / size;
+            for (int i = 0; i < size; i++)
+            {
+                var row = encoded.Skip(i * width).Take(width).Select(v => (double)v).ToArray();
+                double length = Math.Sqrt(row.Sum(v => v * v)) + 1e-12;
+                rows.Add(row.Select(v => v / length).ToArray());
+            }
+        }
+
+        return rows.ToArray();
+    }
+
+    /// <summary>The share of new pictures whose kind the five nearest known pictures (cosine) name.</summary>
+    private static double Recognised(
+        Func<Tensor<float>, Tensor<float>> encode, Tensor<float> known, Tensor<float> unseen, int kinds)
+    {
+        var library = Features(encode, known);
+        var queries = Features(encode, unseen);
+        int right = 0;
+        for (int n = 0; n < queries.Length; n++)
+        {
+            var query = queries[n];
+            var votes = library.Select((row, index) => (Kind: index % kinds, Likeness: row.Zip(query, (a, b) => a * b).Sum()))
+                .OrderByDescending(entry => entry.Likeness).Take(5).GroupBy(entry => entry.Kind);
+            int answer = votes.OrderByDescending(group => group.Count()).ThenBy(group => group.Key).First().Key;
+            if (answer == n % kinds) right++;
+        }
+
+        return (double)right / queries.Length;
+    }
+
+    private static ISelfSupervisedLearningMethod<float> TextureMethod(
+        string name, NeuralNetwork<float> encoder, Func<NeuralNetwork<float>> another, int queueSize)
+    {
+        INeuralNetwork<float> Copy(INeuralNetwork<float> source)
+        {
+            var copy = another();
+            copy.SetParameters(source.GetParameters());
+            return copy;
+        }
+
+        return name switch
+        {
+            "MoCo" => MoCo<float>.Create(encoder, Copy, 64, projectionDim: 32, queueSize: queueSize),
+            "MoCoV2" => MoCoV2<float>.Create(encoder, Copy, 64, projectionDim: 32, hiddenDim: 128, queueSize: queueSize),
+            "MoCoV3" => MoCoV3<float>.Create(encoder, Copy, 64, projectionDim: 32, hiddenDim: 128),
+            "BarlowTwins" => BarlowTwins<float>.Create(encoder, 64, projectionDim: 32, hiddenDim: 128),
+            _ => throw new ArgumentOutOfRangeException(nameof(name), name, "No texture test for this method."),
+        };
+    }
+
+    // The limits of the two tests below come from a PyTorch imitation with the same pictures, views, encoder, heads,
+    // rate and number of steps, but its own random numbers. They are about half of its smallest gain, and a gain of 0.10
+    // is over twice the standard error of the difference (0.04 for 300 pictures).
+    private const double LeastGain = 0.10;
+
+    /// <summary>
+    /// Nearest neighbours recognise unseen textures better with the trained encoder than with the untrained one of the
+    /// same seed. Imitation, untrained to trained for seeds 0 and 1: MoCo 0.26 to 0.65 and 0.28 to 0.60, MoCo v2 0.26 to
+    /// 0.45 and 0.28 to 0.56, MoCo v3 0.26 to 0.55 and 0.28 to 0.55, Barlow Twins 0.26 to 0.65 and 0.28 to 0.51.
+    /// </summary>
+    [Theory(Timeout = 3_600_000)]
+    [Trait("Category", "HeavyTimeout")]
+    [InlineData("MoCo", 0)]
+    [InlineData("MoCo", 1)]
+    [InlineData("MoCoV2", 0)]
+    [InlineData("MoCoV2", 1)]
+    [InlineData("MoCoV3", 0)]
+    [InlineData("MoCoV3", 1)]
+    [InlineData("BarlowTwins", 0)]
+    [InlineData("BarlowTwins", 1)]
+    public async Task ATrainedEncoder_RecognisesTexturesBetterThanTheUntrainedOne(string name, int seed)
+    {
+        const int Kinds = 6, Size = 32;
+        var known = Textures(2048, Kinds, Size, seed + 100);
+        var unseen = Textures(300, Kinds, Size, seed + 900);
+        NeuralNetwork<float> Build() => ConvolutionalEncoder(Size, seed + 7, 16, 32, 64);
+        var encoder = Build();
+        double before = Recognised(encoder.Predict, known, unseen, Kinds);
+
+        // 94 epochs of 32 steps: 3008 steps.
+        var result = await Pretrain(TextureMethod(name, encoder, Build, queueSize: 256), known,
+            epochs: 94, warmup: 9, batch: 64, rate: 0.002, seed);
+
+        double after = Recognised(result.Predict, known, unseen, Kinds);
+        Assert.True(after > before + LeastGain, $"{name}, seed {seed}: recognised {before} before and {after} after training.");
+    }
+
+    /// <summary>
+    /// The fast form of the test above: MoCo, three kinds of 16x16 textures, about 1000 steps, the mean of two seeds.
+    /// Imitation, eight seeds: six gained 0.25 or more, two 0.14 and 0.07, hence the mean of two.
+    /// </summary>
+    [Fact(Timeout = 900000)]
+    public async Task MoCo_RecognisesSmallTexturesBetterThanTheUntrainedEncoder()
+    {
+        const int Kinds = 3, Size = 16;
+        double before = 0, after = 0;
+        for (int seed = 3; seed < 5; seed++)
+        {
+            int own = seed;
+            var known = Textures(512, Kinds, Size, own + 100);
+            var unseen = Textures(300, Kinds, Size, own + 900);
+            NeuralNetwork<float> Build() => ConvolutionalEncoder(Size, own + 7, 16, 64);
+            var encoder = Build();
+            before += Recognised(encoder.Predict, known, unseen, Kinds) / 2;
+
+            var result = await Pretrain(TextureMethod("MoCo", encoder, Build, queueSize: 256), known,
+                epochs: 63, warmup: 6, batch: 32, rate: 0.003, own);
+            after += Recognised(result.Predict, known, unseen, Kinds) / 2;
+        }
+
+        Assert.True(after > before + LeastGain, $"recognised {before} before and {after} after training.");
+    }
+
+    /// <summary>
+    /// MoCo's loss is a choice between the picture's other view and the queue, so an encoder that has learned nothing
+    /// scores ln(1 + queue), ln 17 here, once the queue is full. The first steps have fewer choices and score lower
+    /// without having learned anything. Imitation, four seeds: 2.57 to 2.61 in the last quarter of 500 steps.
+    /// </summary>
+    [Fact(Timeout = 600000)]
+    public async Task MoCoV2_FindsThePositiveAmongTheQueue_AfterEnoughSteps()
+    {
+        const int Queue = 16;
+        NeuralNetwork<float> Build() => ConvolutionalEncoder(16, 7, 16, 64);
+        var method = TextureMethod("MoCoV2", Build(), Build, Queue);
+
+        var result = await Pretrain(method, Textures(256, 3, 16, seed: 100), epochs: 32, warmup: 3, batch: 16, rate: 0.003, seed: 3);
+
+        var report = result.SelfSupervisedLearningPretrainingResult ?? throw new InvalidOperationException("The result has no pretraining report.");
+        double late = report.EpochLosses.Skip(24).Average();
+        Assert.True(late < Math.Log(1 + Queue), $"the loss is {late}; chance is {Math.Log(1 + Queue)}.");
+    }
+
+    /// <summary>
+    /// Self-distillation collapses in two ways: the teacher gives every picture the same sharp answer, or the same flat
+    /// one (DINO, arXiv 2104.14294, section 5.3). Against the first, the mean of the teacher's answers must stay near
+    /// the largest entropy; against the second, a single answer must stay below it.
+    /// </summary>
+    /// <remarks>
+    /// Shares of the largest entropy in a PyTorch imitation after 64 steps, five seeds. DINO: single answers 0.87 to
+    /// 0.97, their mean 0.99 or more. iBOT: single answers 0.984 to 0.999, their mean 1.00; that is so close to flat
+    /// that no limit on its single answers would tell learning from collapse, so only the first way is checked for it,
+    /// and this test does not show that iBOT learns.
+    /// </remarks>
+    [Theory(Timeout = 600000)]
+    [InlineData("DINO")]
+    [InlineData("iBOT")]
+    public async Task ATeacher_DoesNotGiveEveryPictureOneAnswer(string name)
+    {
+        const int Size = 16, Answers = 16, Epochs = 8;
+        bool dino = name == "DINO";
+        int width = dino ? 64 : 32;
+        NeuralNetwork<float> Build() => dino
+            ? ConvolutionalEncoder(Size, 7, 16, 64)
+            : Materialized(new List<ILayer<float>>
+            {
+                new PatchEmbeddingLayer<float>(4, width),
+                new PrependCLSTokenLayer<float>(width, seed: 7),
+                new TransformerEncoderLayer<float>(2, 64, width),
+            }, Size, width, seed: 7);
+        var student = Build();
+        var teacher = Build();
+        teacher.SetParameters(student.GetParameters());
+        int bottleneck = dino ? 32 : 256;
+        var studentHead = UnnormalizedProjector<float>.Dino(width, 64, bottleneck, Answers, seed: 7);
+        var teacherHead = UnnormalizedProjector<float>.Dino(width, 64, bottleneck, Answers, seed: 8);
+        teacherHead.SetParameters(studentHead.GetParameters());
+        var start = teacher.GetParameters().ToArray();
+        var config = new SelfSupervisedLearningConfig<float> { Seed = 3 };
+        ISelfSupervisedLearningMethod<float> method = dino
+            ? new DINO<float>(student, new MomentumEncoder<float>(teacher, 0.996), studentHead, teacherHead, Answers, config)
+            : new iBOT<float>(student, new MomentumEncoder<float>(teacher, 0.996), studentHead, teacherHead, Answers, config: config);
+        var pictures = Textures(256, 3, Size, seed: 100);
+
+        await Pretrain(method, pictures, Epochs, warmup: 1, batch: 32, rate: 0.003, seed: 3);
+
+        Assert.NotEqual(start, teacher.GetParameters().ToArray());
+        var encoded = teacher.Predict(pictures).ToArray();
+        int stride = encoded.Length / 256; // iBOT: the class token comes first
+        var tokens = new Tensor<float>(
+            Enumerable.Range(0, 256).SelectMany(i => encoded.Skip(i * stride).Take(width)).ToArray(), new[] { 256, width });
+        var scores = teacherHead.Project(tokens).ToArray();
+        // The centre is the running mean of these scores. The class token's temperature: DINO's rises from 0.04 to 0.07
+        // over 30 epochs, iBOT's stays 0.04.
+        double temperature = dino ? 0.04 + 0.03 * (Epochs - 1) / 29 : 0.04;
+        var centre = Enumerable.Range(0, Answers).Select(k => Enumerable.Range(0, 256).Average(i => (double)scores[i * Answers + k])).ToArray();
+        var answers = Enumerable.Range(0, 256).Select(i =>
+        {
+            var powers = Enumerable.Range(0, Answers).Select(k => Math.Exp((scores[i * Answers + k] - centre[k]) / temperature)).ToArray();
+            double total = powers.Sum();
+            return powers.Select(v => v / total).ToArray();
+        }).ToArray();
+        double Entropy(double[] answer) => -answer.Sum(v => v * Math.Log(v + 1e-30)) / Math.Log(Answers);
+
+        double single = answers.Average(Entropy);
+        double mean = Entropy(Enumerable.Range(0, Answers).Select(k => answers.Average(answer => answer[k])).ToArray());
+        Assert.True(mean > 0.95, $"{name}: the mean answer has {mean} of the largest entropy.");
+        if (dino) Assert.True(single < 0.99, $"{name}: a single answer has {single} of the largest entropy.");
     }
 
     [Fact(Timeout = 120000)]
