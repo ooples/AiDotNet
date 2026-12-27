@@ -998,19 +998,12 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
     {
-        var newData = new T[input.Length];
-        int shiftAmount = stepsToShift * _numFeatures;
+        // Each batch row moves on by its own predictions; [steps, features] is one row.
+        if (input.Rank == 3) return ForecastWindowOps.ShiftWindow(input, Rows(predictions), _sequenceLength, stepsToShift);
+        var shifted = ForecastWindowOps.ShiftWindow(Rows(input), Rows(predictions), _sequenceLength, stepsToShift);
+        return Engine.Reshape(shifted, new[] { _sequenceLength, _numFeatures });
 
-        // Both operands may be SLICED VIEWS, whose backing memory is not contiguous; reading .Data
-        // off one throws "Cannot get contiguous Memory from a non-contiguous tensor view". Same
-        // guard TimeMachine uses in this folder.
-        var sourceInput = input.IsContiguous ? input : input.Contiguous();
-        var sourcePredictions = predictions.IsContiguous ? predictions : predictions.Contiguous();
-
-        Array.Copy(sourceInput.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(sourcePredictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
-
-        return new Tensor<T>(input._shape, new Vector<T>(newData));
+        Tensor<T> Rows(Tensor<T> steps) => steps.Rank == 3 ? steps : Engine.Reshape(steps, new[] { 1, steps.Shape[0], _numFeatures });
     }
 
     /// <summary>
@@ -1027,6 +1020,9 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     /// </remarks>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)
     {
+        if (predictions[0].Rank == 3 && predictions[0].Shape[0] > 1)
+            return ForecastWindowOps.ConcatenateLeadingSteps(predictions, totalSteps, _numFeatures);
+
         var outputData = new T[totalSteps * _numFeatures];
         int currentIdx = 0;
 

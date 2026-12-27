@@ -380,6 +380,8 @@ public partial class DeepState<T> : ForecastingModelBase<T>
             return;
         }
 
+        if (Layers.All(layer => layer is not LayerBase<T> { IsShapeResolved: false })) return;
+
         int steps = _lookbackWindow + 1;
         int width = Resolve(_inputProjection, new[] { 1, steps, 1 });
         foreach (var layer in _rnnLayers) width = Resolve(layer, new[] { 1, steps, width });

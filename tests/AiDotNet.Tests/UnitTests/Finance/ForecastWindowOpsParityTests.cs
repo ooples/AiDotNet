@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
+using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -204,5 +208,36 @@ public class ForecastWindowOpsParityTests
                 for (int f = 0; f < 2; f++) forecast[b, t, f] = 1234.5;
 
         Assert.Equal(before, chunk.ToArray());
+    }
+
+    /// <summary>FEDformer and iTransformer copied a batch as if it were one row: rows got each other's predictions, and later rows were left out.</summary>
+    [Theory]
+    [InlineData("FEDformer", 3)]
+    [InlineData("FEDformer", 9)]
+    [InlineData("ITransformer", 3)]
+    [InlineData("ITransformer", 9)]
+    public void Every_row_of_a_batch_is_forecast_further_by_itself(string name, int steps)
+    {
+        const int length = 16, horizon = 4, features = 2;
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+            inputHeight: length, inputWidth: features, outputSize: horizon * features);
+        using ForecastingModelBase<double> model = name == "FEDformer"
+            ? new FEDformer<double>(architecture, options: new FEDformerOptions<double>
+            {
+                SequenceLength = length, LabelLength = 8, PredictionHorizon = horizon, NumFeatures = features, ModelDimension = 8, NumHeads = 2,
+                NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDimension = 16, NumModes = 4, MovingAverageKernel = 3, Dropout = 0, Seed = 3
+            })
+            : new ITransformer<double>(architecture, options: new ITransformerOptions<double>
+            {
+                SequenceLength = length, PredictionHorizon = horizon, NumFeatures = features, ModelDimension = 8, NumHeads = 2, NumLayers = 1,
+                FeedForwardDimension = 16, AttentionDropout = 0, Dropout = 0, Seed = 3
+            });
+        var input = Random<double>(5, 2, length, features);
+        var together = model.AutoregressiveForecast(input, steps);
+        Assert.Equal(new[] { 2, steps, features }, together.Shape.ToArray());
+        double[] apart = Enumerable.Range(0, 2).SelectMany(row => model.AutoregressiveForecast(
+            new Tensor<double>(input.ToArray().Skip(row * length * features).Take(length * features).ToArray(), new[] { 1, length, features }), steps).ToArray()).ToArray();
+        Assert.Equal(apart.Length, together.Length);
+        for (int i = 0; i < apart.Length; i++) Assert.Equal(apart[i], together.ToArray()[i], 9);
     }
 }
