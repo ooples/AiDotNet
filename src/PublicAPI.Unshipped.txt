@@ -36817,6 +36817,7 @@ override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.OnParamete
 override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.OnParametersRestored() -> void
 override AiDotNet.GaussianProcesses.GPWithMCMC<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.HopeNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.HopeNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
 override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.OnParametersRestored() -> void
