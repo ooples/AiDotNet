@@ -365,7 +365,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <param name="y">The training targets.</param>
     /// <remarks>
     /// <para>
-    /// Expressions are trees over the function set {+, -, *, /} (unprotected division: a non-finite expression has
+    /// Expressions are trees over the function set {+, -, *, /} (protected division; an expression that is not finite, or
+    /// whose divisor can be 0 within the ranges of the training features by interval arithmetic (Keijzer 2003), has
     /// the worst fitness) and the terminals x_0 .. x_(d-1) and ephemeral random constants uniform on [-1, 1]. The
     /// initial population of <see cref="SymbolicRegressionOptions.PopulationSize"/> is ramped half-and-half over
     /// depths 2 to 6. An expression's fitness is the mean squared error of <c>a + b f(x)</c> with a and b the least-
@@ -458,7 +459,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             population[i] = RandomTree(random, features, depth, full: i % 2 == 0);
         }
 
-        var fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
+        var ranges = Array.ConvertAll(columns, column => (Low: column.Min(), High: column.Max()));
+        var fitness = population.Select(tree => Fitness(tree, columns, ranges, target).Mse).ToArray();
         for (int generation = 0; generation < _options.MaxGenerations; generation++)
         {
             int elite = ArgMin(fitness);
@@ -493,11 +495,11 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             }
 
             population = next;
-            fitness = population.Select(tree => Fitness(tree, columns, target).Mse).ToArray();
+            fitness = population.Select(tree => Fitness(tree, columns, ranges, target).Mse).ToArray();
         }
 
         int best = ArgMin(fitness);
-        var (_, intercept, slope) = Fitness(population[best], columns, target);
+        var (_, intercept, slope) = Fitness(population[best], columns, ranges, target);
 
         // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
         // as in ridge/lasso), and a is refitted to the shrunk slope.
@@ -625,14 +627,68 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     }
 
     /// <summary>
-    /// Linear-scaling fitness (Keijzer 2003): the mean squared error of <c>a + b f(x)</c> for the least-squares a and b,
-    /// or +infinity when the expression is not finite on every row.
+    /// The interval arithmetic of Keijzer (2003): bounds of the expression over the training range of every feature. False
+    /// when a divisor can be 0 somewhere in those ranges, or a bound is not finite. Such an expression can fit every training
+    /// row and still have a pole right between two of them, which the protected division hides.
     /// </summary>
-    private static (double Mse, double Intercept, double Slope) Fitness(GpNode tree, double[][] columns, double[] y)
+    private static bool TryBound(GpNode node, (double Low, double High)[] ranges, out double low, out double high)
+    {
+        if (node.Type == ExpressionNodeType.Constant)
+        {
+            low = high = node.Value;
+            return true;
+        }
+
+        if (node.Type == ExpressionNodeType.Variable)
+        {
+            (low, high) = ranges[(int)node.Value];
+            return true;
+        }
+
+        low = high = 0.0;
+        if (node.Left is not { } left || node.Right is not { } right
+            || !TryBound(left, ranges, out double leftLow, out double leftHigh)
+            || !TryBound(right, ranges, out double rightLow, out double rightHigh))
+        {
+            return false;
+        }
+
+        switch (node.Type)
+        {
+            case ExpressionNodeType.Add:
+                (low, high) = (leftLow + rightLow, leftHigh + rightHigh);
+                break;
+            case ExpressionNodeType.Subtract:
+                (low, high) = (leftLow - rightHigh, leftHigh - rightLow);
+                break;
+            default:
+                if (node.Type == ExpressionNodeType.Divide)
+                {
+                    const double Threshold = ExpressionTree<T, Matrix<T>, Vector<T>>.ProtectedDivisionThreshold;
+                    if (rightLow <= Threshold && rightHigh >= -Threshold) return false;
+                    (rightLow, rightHigh) = (1.0 / rightHigh, 1.0 / rightLow);
+                }
+
+                double a = leftLow * rightLow, b = leftLow * rightHigh, c = leftHigh * rightLow, d = leftHigh * rightHigh;
+                low = Math.Min(Math.Min(a, b), Math.Min(c, d));
+                high = Math.Max(Math.Max(a, b), Math.Max(c, d));
+                break;
+        }
+
+        return !double.IsNaN(low) && !double.IsInfinity(low) && !double.IsNaN(high) && !double.IsInfinity(high);
+    }
+
+    /// <summary>
+    /// Linear-scaling fitness (Keijzer 2003): the mean squared error of <c>a + b f(x)</c> for the least-squares a and b,
+    /// or +infinity when the expression is not finite on every row, or may be undefined between them.
+    /// </summary>
+    private static (double Mse, double Intercept, double Slope) Fitness(
+        GpNode tree, double[][] columns, (double Low, double High)[] ranges, double[] y)
     {
         // Every generation spends its time here, on one expression after another
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         int n = y.Length;
+        if (!TryBound(tree, ranges, out _, out _)) return (double.PositiveInfinity, y.Average(), 0.0);
         var f = Evaluate(tree, columns, n);
         double meanF = 0.0, meanY = 0.0;
         for (int i = 0; i < n; i++)

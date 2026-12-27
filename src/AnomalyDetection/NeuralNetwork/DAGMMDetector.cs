@@ -315,6 +315,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
             for (int batch = 0; batch < n; batch += batchSize)
             {
+                BuildCancellation.ThrowIfRequested();
                 var batchRows = new int[Math.Min(batchSize, n - batch)];
                 Array.Copy(indices, batch, batchRows, 0, batchRows.Length);
                 TrainStep(AnomalyTensorOps.SelectRows(values, batchRows), adam);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AiDotNet.AnomalyDetection.AngleBased;
+using AiDotNet.AnomalyDetection.NeuralNetwork;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Density;
 using AiDotNet.Clustering.Ensemble;
@@ -108,6 +109,7 @@ public class StopTypesCancellationTests
     [InlineData("ConsensusClustering")]
     [InlineData("SpectralClustering")]
     [InlineData("SymbolicRegression")]
+    [InlineData("DAGMMDetector")]
     public async Task CancelLatency_1k_And_10k_Rows(string typeName)
     {
         var x1k = MakeRows(1_000, 3);
@@ -142,6 +144,7 @@ public class StopTypesCancellationTests
         "ConsensusClustering" => () => new ConsensusClustering<double>().Train(x),
         "SpectralClustering" => () => new SpectralClustering<double>().Train(x),
         "SymbolicRegression" => () => new SymbolicRegression<double>().Train(x, y),
+        "DAGMMDetector" => () => new DAGMMDetector<double>().Fit(x),
         _ => throw new ArgumentOutOfRangeException(nameof(typeName))
     };
 
