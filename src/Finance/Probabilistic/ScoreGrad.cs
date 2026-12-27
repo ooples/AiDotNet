@@ -889,7 +889,7 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     /// <remarks>
     /// <para><b>For Beginners:</b> Annealed Langevin dynamics samples from the distribution by:
     /// 1. Starting from random noise
-    /// 2. At each noise level σ, run multiple Langevin steps:
+    /// 2. At each noise level σ, run multiple Langevin steps with ε = StepSize * (σ / σ_min)²:
     ///    x_{t+1} = x_t + ε * score(x_t, σ) + sqrt(2ε) * noise
     /// 3. Gradually reduce σ (annealing) for refinement
     /// 4. The final x is the forecast
@@ -914,7 +914,9 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
             for (int sigmaIdx = 0; sigmaIdx < _numNoiseScales; sigmaIdx++)
             {
                 double sigma = _sigmas[sigmaIdx];
-                double effectiveStepSize = _stepSize * Math.Pow(sigma / _sigmaMax, _annealingPower);
+                // Song & Ermon 2019, Algorithm 1: StepSize is the step at the LOWEST noise level, and a level's step grows
+                // with (sigma / sigma_min)^2. Taken relative to sigma_max, a step of 2e-5 left the sample where it started.
+                double effectiveStepSize = _stepSize * Math.Pow(sigma / _sigmaMin, _annealingPower);
 
                 // Langevin steps at this noise level
                 for (int step = 0; step < _numLangevinSteps / _numNoiseScales; step++)

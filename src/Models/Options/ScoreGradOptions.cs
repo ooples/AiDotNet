@@ -201,7 +201,8 @@ public class ScoreGradOptions<T> : TimeSeriesRegressionOptions<T>
     /// <remarks>
     /// <para><b>For Beginners:</b> How big each Langevin step is.
     /// Smaller steps are more accurate but require more iterations.
-    /// The step size is automatically scaled by sigma² during annealing.
+    /// This is the step at the lowest noise level; during annealing it is scaled by (sigma / SigmaMin)², so the step at
+    /// SigmaMax is this value times (SigmaMax / SigmaMin)² (0.2 with the defaults). Lower it when you raise that ratio.
     /// </para>
     /// </remarks>
     public double StepSize { get; set; } = 0.00002;
