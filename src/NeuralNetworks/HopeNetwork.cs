@@ -126,6 +126,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 Epsilon = DefaultHopeAdamEpsilon,
                 InitialLearningRate = DefaultHopeAdamInitialLearningRate,
             });
+        SetBaseTrainOptimizer(_optimizer);
         _options = options;
         Options = _options;
         _hiddenDim = options.HiddenDim;

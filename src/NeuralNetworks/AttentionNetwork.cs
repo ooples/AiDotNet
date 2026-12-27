@@ -220,6 +220,7 @@ public partial class AttentionNetwork<T> : SequenceModelLayoutBase<T>, IAuxiliar
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
     }
 
     /// <summary>
