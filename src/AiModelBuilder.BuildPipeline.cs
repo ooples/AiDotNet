@@ -7576,6 +7576,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                     else
                     {
+                        if (finalOptimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> directGbo
+                            && model is NeuralNetworks.NeuralNetworkBase<T> directNn)
+                        {
+                            InstallTrainingOptimizer(directNn, directGbo);
+                        }
+
                         TrainingRows.Train(model, directX, directY, useFullData ? fullRowData : trainRowData);
                     }
                 }
