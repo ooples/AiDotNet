@@ -853,19 +853,19 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
     /// <remarks>
     /// The batch norms' scale and shift of every Conv block. Their running statistics are not parameters
     /// (<c>Detect.parameters()</c> leaves them out, as <see cref="GetParameterCount"/> does): exposing each block
-    /// whole put them in this head's vector and handed them to the optimizer. <see cref="WriteParameters"/> persists them.
+    /// whole put them in this head's vector and handed them to the optimizer. <see cref="OwnNonParameterBuffers"/> hands
+    /// them to the model to save.
     /// </remarks>
     protected override IEnumerable<Tensor<T>> OwnParameterTensors()
-    {
-        foreach (var block in _clsConvs.SelectMany(level => level).Concat(_regConvs.SelectMany(level => level)))
-        {
-            foreach (var norm in block.Children().OfType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>>())
-            {
-                yield return norm.GetGamma();
-                yield return norm.GetBeta();
-            }
-        }
-    }
+        => Norms().SelectMany(norm => new[] { norm.GetGamma(), norm.GetBeta() });
+
+    /// <inheritdoc />
+    protected override IEnumerable<Tensor<T>> OwnNonParameterBuffers()
+        => Norms().SelectMany(norm => new[] { norm.GetRunningMean(), norm.GetRunningVariance() });
+
+    private IEnumerable<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>> Norms()
+        => _clsConvs.Concat(_regConvs).SelectMany(level => level).SelectMany(block => block.Children())
+            .OfType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>>();
 
     /// <inheritdoc />
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
