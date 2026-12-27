@@ -91,6 +91,25 @@ public class MultinomialDiffusion<T>
         return MixWithUniform(Tensor<T>.FromVector(x0), _alphasCumprod[t]).ToVector();
     }
 
+    /// <summary>Draws one category from the probabilities of <see cref="AddNoise"/>, as a one-hot vector.</summary>
+    internal Vector<T> DrawNoisy(Vector<T> x0, int t) => SampleCategorical(MixWithUniform(Tensor<T>.FromVector(x0), _alphasCumprod[t]));
+
+    /// <summary>
+    /// Draws the category one step earlier for a network that was trained with the cross-entropy on the clean category.
+    /// </summary>
+    /// <remarks>
+    /// Such a network answers with p(x_0 | x_t), and x_{t-1} then follows the sum over x_0 of q(x_{t-1} | x_t, x_0) p(x_0 | x_t)
+    /// (the x_0 parameterization of Austin et al. 2021): draw x_0 and then x_{t-1}. <see cref="DenoisingStep"/> puts the probabilities themselves
+    /// into the posterior, which is right for a network trained with <see cref="ComputeLoss"/>. For this one it moved the
+    /// shares: a category of 10% came out at 24%, even with exact probabilities.
+    /// </remarks>
+    internal Vector<T> DrawPrevious(Vector<T> noisy, Vector<T> predictedLogProbs, int t)
+    {
+        var clean = SampleCategorical(Softmax(predictedLogProbs));
+        var posterior = Posterior(Tensor<T>.FromVector(noisy), Tensor<T>.FromVector(clean), t);
+        return NumOps.GreaterThan(AiDotNetEngine.Current.TensorSum(posterior), NumOps.Zero) ? SampleCategorical(posterior) : clean;
+    }
+
     /// <summary>
     /// Computes the KL divergence loss between predicted and true posterior.
     /// </summary>

@@ -1045,7 +1045,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             if (elementsToCopy <= 0)
                 break;
 
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
+            Array.Copy(pred.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
 
             if (currentIdx >= totalSteps * _numFeatures)

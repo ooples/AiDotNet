@@ -722,6 +722,16 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
             _numOps.Divide(_numOps.Multiply(_numOps.FromDouble(0.5), engine.DotProduct(residuals, residuals)), _numOps.FromDouble(noiseVar)),
             _numOps.FromDouble(_y.Length * 0.5 * Math.Log(2 * Math.PI * noiseVar))));
 
+        // The expectation is over f, whose variance under q is k_ii - q_ii + p_i^T S p_i with P = Kuu^{-1} Kuf (the trace
+        // terms of the bound for a Gaussian likelihood). Without -var/(2 noise) the value was no lower bound, and the search
+        // for inducing points that maximizes it was free to move them where they explain the inputs badly.
+        var projection = Tensor<T>.FromMatrix(GaussianProcessEngineOps.SolveCholesky(_LKuu, Kuf));
+        var spread = engine.TensorMatMul(engine.TensorTranspose(Tensor<T>.FromMatrix(_variationalCovCholesky)), projection);
+        T explained = engine.TensorSum(engine.TensorMultiply(Tensor<T>.FromMatrix(Kuf), projection));
+        T prior = engine.TensorSum(Tensor<T>.FromVector(KernelDiagonal(_kernel, _X)));
+        T latentVariance = _numOps.Add(_numOps.Subtract(prior, explained), engine.TensorSumOfSquares(spread));
+        logLik = _numOps.Subtract(logLik, _numOps.Multiply(latentVariance, _numOps.FromDouble(0.5 / noiseVar)));
+
         // KL divergence: KL(q(u)||p(u))
         // tr(Kuu^{-1} S) = tr(L_uu^{-T} L_uu^{-1} L_S L_S^T) = || L_uu^{-1} L_S ||_F^2
         T trace;

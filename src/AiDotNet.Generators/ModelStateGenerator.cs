@@ -279,7 +279,10 @@ public class ModelStateGenerator : IIncrementalGenerator
             // the exact runtime layout.
             var classification = ParameterMemberSemanticModel.ClassifyWithRegistrations(
                 member, registrations);
-            hasScratchState |= classification.Kind == ParameterMemberSemanticModel.Kind.Scratch;
+            // The annotation alone decides here. A parameter setter that also clears the cache names it inside the
+            // registration call, which makes the combined classification conflicting; the cache is still one that a
+            // restore has to refresh.
+            hasScratchState |= ParameterMemberSemanticModel.Classify(member).Kind == ParameterMemberSemanticModel.Kind.Scratch;
 
             // The same double ownership on the registry-owning bases. ModelParameterGenerator registers
             // every parameter-source member (a layer, a sub-network, an encoder), and the base's payload

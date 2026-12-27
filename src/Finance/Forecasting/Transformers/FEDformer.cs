@@ -1027,7 +1027,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
             int elementsToCopy = stepsToCopy * _numFeatures;
 
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
+            Array.Copy(pred.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
 
             if (currentIdx >= totalSteps * _numFeatures)

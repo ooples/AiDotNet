@@ -62,6 +62,38 @@ public class ContextFlow<T> : NestedLearningBase<T>, IContextFlow<T>
         }
     }
 
+    /// <summary>
+    /// <see cref="PropagateContext"/> for every row of <c>[rows, contextDimension]</c>, as operations on the gradient tape.
+    /// </summary>
+    /// <param name="rows">One input per row; the rows are independent of each other.</param>
+    /// <param name="level">The context level.</param>
+    /// <param name="carryState">
+    /// Whether a single row reads and advances the level's context state. Otherwise every row starts from an empty context.
+    /// </param>
+    internal Tensor<T> PropagateRows(Tensor<T> rows, int level, bool carryState)
+    {
+        if (carryState && rows.Shape[0] == 1)
+        {
+            // The state a call leaves behind is a value, not part of the next call's gradient.
+            var previous = Tensor<T>.FromVector(_contextStates[level]).Reshape([1, _contextDimension]);
+            var next = Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(previous, NumOps.FromDouble(0.9)),
+                Transform(rows, level));
+            _contextStates[level] = next.ToVector();
+            return next;
+        }
+
+        return Transform(rows, level);
+    }
+
+    /// <summary>The part of the new context that comes from the input: a tenth of each row through the level's matrix.</summary>
+    private Tensor<T> Transform(Tensor<T> rows, int level)
+    {
+        var transposed = Engine.TensorTranspose(Tensor<T>.FromMatrix(_transformationMatrices[level]));
+        return Engine.TensorMultiplyScalar(
+            Engine.TensorMatMul(rows, transposed), NumOps.Subtract(NumOps.One, NumOps.FromDouble(0.9)));
+    }
+
     /// <inheritdoc />
     public Vector<T> PropagateContext(Vector<T> input, int currentLevel)
     {

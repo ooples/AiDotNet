@@ -75,10 +75,13 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     #region Fields
 
     private readonly bool _useNativeMode;
-    private ILayer<T>? _encoder;
+    // The tokenizer: a convolutional VQ-VAE whose encoder shortens the series four times.
+    private const int Compression = 4;
+    private readonly List<ILayer<T>> _encoderLayers = [];
+    private readonly List<ILayer<T>> _decoderLayers = [];
+
+    // The forecaster: the projection of the tokens, their positions and the transformer, and a head that reads all tokens.
     private readonly List<ILayer<T>> _transformerLayers = [];
-    private ILayer<T>? _quantizationProjection;
-    private ILayer<T>? _decoder;
     private ILayer<T>? _forecastHead;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
@@ -89,24 +92,13 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     private int _forecastHorizon;
     private int _hiddenDimension;
     private int _numLayers;
-    private int _numHeads;
     private int _codebookSize;
     private int _codebookDimension;
     private int _numCodebooks;
-    private double _dropout;
 
     // VQ codebook: [numCodebooks x codebookSize x codebookDimension]
     [AiDotNet.Attributes.TrainableParameter]
     private Tensor<T>? _codebooks;
-
-    // RevIN (reversible instance normalization, Kim et al. 2022) statistics.
-    // The VQ bottleneck snaps the encoder output to a discrete codebook entry, so
-    // constant inputs of different levels map to the same token and decode
-    // identically — restoring the input level keeps the forecast input-dependent.
-    [Scratch]
-    private Tensor<T>? _revinMean;
-    [Scratch]
-    private Tensor<T>? _revinStd;
 
     #endregion
 
@@ -212,11 +204,9 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         _forecastHorizon = options.ForecastHorizon;
         _hiddenDimension = options.HiddenDimension;
         _numLayers = options.NumLayers;
-        _numHeads = options.NumHeads;
         _codebookSize = options.CodebookSize;
         _codebookDimension = options.CodebookDimension;
         _numCodebooks = options.NumCodebooks;
-        _dropout = options.DropoutRate;
         InitializeCodebooks();
     }
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateForecastingOptimizer(
@@ -242,8 +232,6 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
                 }));
     }
 
-
-
     /// <summary>
     /// Initializes the VQ codebook embeddings with random values from N(0, 1/dim).
     /// </summary>
@@ -266,23 +254,6 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
             : RandomHelper.CreateSecureRandom();
         SeededNoiseTensors.WriteStandardNormal(_codebooks.AsWritableSpan(), rand, 1.0 / Math.Sqrt(_codebookDimension));
     }
-
-    /// <summary>Gets a codebook value at the given indices.</summary>
-    private T GetCodebookValue(int codebook, int entry, int dim)
-    {
-        int idx = codebook * _codebookSize * _codebookDimension + entry * _codebookDimension + dim;
-        var codebooks = _codebooks ?? throw new InvalidOperationException("Codebooks not initialized.");
-        return codebooks[idx];
-    }
-
-    /// <summary>Sets a codebook value at the given indices.</summary>
-    private void SetCodebookValue(int codebook, int entry, int dim, T value)
-    {
-        int idx = codebook * _codebookSize * _codebookDimension + entry * _codebookDimension + dim;
-        var codebooks = _codebooks ?? throw new InvalidOperationException("Codebooks not initialized.");
-        codebooks.Data.Span[idx] = value;
-    }
-
     #endregion
 
     #region Initialization
@@ -297,127 +268,120 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         }
         else if (_useNativeMode)
         {
-            Layers.AddRange(LayerHelper<T>.CreateDefaultTOTEMLayers(
-                Architecture, _contextLength, _forecastHorizon, _hiddenDimension,
-                _numLayers, _numHeads, _codebookDimension, _dropout));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultTOTEMLayers(Architecture, _options, TokenCount));
             ExtractLayerReferences();
         }
     }
 
     private void ExtractLayerReferences()
     {
-        int idx = 0;
-
-        if (idx < Layers.Count)
-            _encoder = Layers[idx++];
-
+        _encoderLayers.Clear();
+        _decoderLayers.Clear();
         _transformerLayers.Clear();
-        // Must match CreateDefaultTOTEMLayers' per-block layer count: BatchNorm,
-        // Dense, Dense, [Dropout], BatchNorm, Dense, Dense, [Dropout] = 6, or 8
-        // when dropout > 0.
-        int layersPerBlock = _dropout > 0 ? 8 : 6;
-        int totalTransformerLayers = _numLayers * layersPerBlock;
+        _forecastHead = null;
+        if (Architecture.Layers is { Count: > 0 }) return;
 
-        for (int i = 0; i < totalTransformerLayers && idx < Layers.Count; i++)
-            _transformerLayers.Add(Layers[idx++]);
+        // The order of CreateDefaultTOTEMLayers: 3 convolutions, 2 residual blocks of 2 and the projection; 1 convolution,
+        // 2 residual blocks and 2 transposed convolutions; the forecaster; the head.
+        const int encoder = 8, decoder = 7;
+        _encoderLayers.AddRange(Layers.Take(encoder));
+        _decoderLayers.AddRange(Layers.Skip(encoder).Take(decoder));
+        _transformerLayers.AddRange(Layers.Skip(encoder + decoder).Take(Layers.Count - encoder - decoder - 1));
+        _forecastHead = Layers[Layers.Count - 1];
+    }
 
-        if (idx < Layers.Count)
-            _quantizationProjection = Layers[idx++];
+    // The tokens of one window, whose length is rounded up to a multiple of the compression.
+    private int TokenCount => (_contextLength + Compression - 1) / Compression;
 
-        if (idx < Layers.Count)
-            _decoder = Layers[idx++];
-
-        if (idx < Layers.Count)
-            _forecastHead = Layers[idx++];
+    /// <inheritdoc/>
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
+    {
+        base.ValidateCheckpointBeforeRestore(source);
+        var (architectureLayers, layers) = ReadSavedLayers(source);
+        if (architectureLayers <= 0 && layers.Count > 0 && layers[0].TypeName == typeof(DenseLayer<>).Name)
+            throw new InvalidDataException(
+                "This TOTEM was saved by an earlier version of AiDotNet, whose tokenizer was never trained and whose forecast "
+                + "did not depend on the order of the values. Its weights can't be used; train the model again.");
     }
 
     #endregion
 
     #region NeuralNetworkBase Overrides
 
+    /// <summary>
+    /// The default layers have their sizes from the start and do not form a chain, so there is nothing to resolve from the
+    /// architecture's input.
+    /// </summary>
+    protected override int[]? TryGetArchitectureInputShape()
+        => _encoderLayers.Count > 0 ? null : base.TryGetArchitectureInputShape();
+
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
     /// <inheritdoc/>
-    // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
-    // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
+        => _useNativeMode ? ForwardNative(input) : ForecastOnnx(input);
 
     /// <inheritdoc/>
-    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input)
+    protected override Tensor<T> ForwardNativeForTraining(Tensor<T> input) => ForecastRows(input);
+
+    /// <summary>
+    /// The forecast loss plus the tokenizer's own loss, in one step.
+    /// </summary>
+    /// <remarks>
+    /// Talukder et al. 2024 train the tokenizer first, at a learning rate of 0.001, and freeze it. <c>Train</c> has no such
+    /// stage, so both parts learn together with the model's optimizer. As in the paper, the forecast loss never reaches the
+    /// tokenizer: the forecaster reads the tokens without a gradient.
+    /// </remarks>
+    protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        return ForwardNativeForTrainingCore(input);
+        if (!_useNativeMode || _forecastHead is null) return null;
+        return new[]
+        {
+            new Training.TrainingObjective<T>(new[] { input, target }, data =>
+            {
+                var forecast = ForecastRows(data[0]);
+                var loss = LossFunction.ComputeTapeLoss(forecast, Engine.Reshape(data[1], forecast._shape));
+                return Engine.TensorAdd(Engine.Reshape(loss, new[] { 1 }), TokenizerLoss(data[0]));
+            })
+            {
+                Optimizer = _optimizer,
+            },
+        };
+    }
+
+    // Both losses are means over the rows, so micro-batches add up to the whole batch.
+    private protected override bool AccumulatesDeclaredObjective => _useNativeMode && _forecastHead is not null;
+
+    /// <summary>
+    /// The VQ-VAE loss of van den Oord et al. 2017: the reconstruction, the codebook moving to the encoder's vectors, and
+    /// 0.25 times the encoder committing to the codebook.
+    /// </summary>
+    private Tensor<T> TokenizerLoss(Tensor<T> input)
+    {
+        var series = NormalizedRows(input, out _, out _);
+        var encoded = Encode(series);
+        var codes = NearestCodes(encoded);
+        var decoded = Decode(StraightThrough(encoded, codes));
+        var commitment = SquaredError(encoded, Engine.StopGradient(codes));
+        return Engine.TensorAdd(
+            Engine.TensorAdd(SquaredError(decoded, series), SquaredError(codes, Engine.StopGradient(encoded))),
+            Engine.TensorMultiplyScalar(commitment, NumOps.FromDouble(0.25)));
+    }
+
+    private Tensor<T> SquaredError(Tensor<T> a, Tensor<T> b)
+    {
+        var difference = Engine.TensorSubtract(a, b);
+        var squares = Engine.Reshape(Engine.TensorMultiply(difference, difference), new[] { 1, a.Length });
+        return Engine.ReduceMean(squares, new[] { 1 }, keepDims: false);
     }
 
     /// <inheritdoc/>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(
         IReadOnlyList<Tensor<T>> parameters)
     {
-        // The forecasting stage in the official TOTEM pipeline consumes a frozen
-        // tokenizer/codebook and optimizes only the time-series decoder. In this
-        // integrated model those trainable forecasting components are the decoder
-        // projection and forecast head.
-        var forecastingParameters = new HashSet<Tensor<T>>(
-            Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
-
-        static void AddLayerParameters(
-            ILayer<T>? layer,
-            HashSet<Tensor<T>> destination)
-        {
-            if (layer is not ITrainableLayer<T> trainable)
-                return;
-
-            foreach (var parameter in trainable.GetTrainableParameters())
-                destination.Add(parameter);
-        }
-
-        foreach (var layer in _transformerLayers)
-            AddLayerParameters(layer, forecastingParameters);
-        AddLayerParameters(_decoder, forecastingParameters);
-        AddLayerParameters(_forecastHead, forecastingParameters);
-
-        return parameters.Where(forecastingParameters.Contains).ToArray();
-    }
-
-    /// <summary>
-    /// Runs the forecasting-stage forward pass through a frozen tokenizer and codebook.
-    /// The official TOTEM forecasting pipeline optimizes the downstream transformer and
-    /// forecast head only; tokenizer pretraining is a separate stage.
-    /// </summary>
-    private Tensor<T> ForwardNativeForTrainingCore(Tensor<T> input)
-    {
-        var normalized = ApplyInstanceNormalization(input);
-        // Tokenize to [1, contextLength, 1] for the per-token encoder/decoder.
-        int seqLen = normalized.Length;
-        var current = Engine.Reshape(normalized, new[] { 1, seqLen, 1 });
-
-        if (_encoder is not null)
-            current = _encoder.Forward(current);
-        if (_quantizationProjection is not null)
-            current = _quantizationProjection.Forward(current);
-
-        // The tokenizer and codebook are frozen during the forecasting stage. Quantization
-        // remains on-tape only so downstream gradients traverse the straight-through values.
-        var quantized = VectorQuantizeTraceable(current);
-
-        var decoded = quantized;
-        if (_decoder is not null)
-            decoded = _decoder.Forward(decoded);
-        foreach (var layer in _transformerLayers)
-            decoded = layer.Forward(decoded);
-
-        // Pool the token sequence so the head emits one [1, forecastHorizon] forecast.
-        if (decoded.Rank == 3)
-            decoded = Engine.ReduceMean(decoded, new[] { 1 }, keepDims: false);
-
-        if (_forecastHead is not null)
-            decoded = _forecastHead.Forward(decoded);
-
-        // RevIN reverse: train against the input-scale forecast.
-        decoded = DenormalizeForecast(decoded);
-
-        return decoded;
+        // Every part trains; the losses decide which part each of them reaches.
+        return parameters;
     }
 
     // UpdateParameters was an empty override, silently dropping every restore. The base
@@ -437,17 +401,11 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
                 { "CodebookSize", _codebookSize },
                 { "NumCodebooks", _numCodebooks },
                 { "UseNativeMode", _useNativeMode },
-                { "ParameterCount", GetParameterCount() }
+                { "ParameterCount", ParameterCount }
             },
             ModelDataProvider = () => _useNativeMode ? this.Serialize() : Array.Empty<byte>()
         };
     }
-
-    /// <inheritdoc/>
-
-
-    /// <inheritdoc/>
-
 
     #endregion
 
@@ -456,11 +414,6 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
     {
-        // The native core treats its input as ONE series, so a [B, L, F] batch is forecast row by row: one forecast
-        // per row, each equal to that row's forecast alone (#3004 item 5).
-        if (_useNativeMode && historicalData.Rank == 3 && historicalData.Shape[0] > 1)
-            return PredictEachRow(historicalData, row => ForecastCore(row, quantiles));
-
         if (quantiles is not null && quantiles.Length > 0)
             throw new NotSupportedException("TOTEM does not support quantile forecasting. Pass null for point forecasts.");
 
@@ -507,21 +460,7 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
         // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
         // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out _revinMean, out _revinStd);
-
-    /// <summary>
-    /// RevIN reverse step (Kim et al. 2022): restores each instance's mean/std to the
-    /// forecast so it is expressed on the input's original scale, via tape-connected
-    /// Engine ops.
-    /// </summary>
-    private Tensor<T> DenormalizeForecast(Tensor<T> forecast)
-    {
-        int batch = forecast.Shape.Length > 1 ? forecast.Shape[0] : 1;
-        if (_revinMean is null || _revinStd is null || _revinMean.Length != batch || forecast.Length % batch != 0)
-            return forecast;
-
-        return DenormalizeInstance(forecast, _revinMean, _revinStd);
-    }
+        => NormalizeInstanceReversibly(input, DefaultRevInEpsilon, out _, out _);
 
     /// <inheritdoc/>
     public override Dictionary<string, T> GetFinancialMetrics()
@@ -542,143 +481,105 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
 
     #region Forward/Backward Pass
 
-    /// <summary>
-    /// VQ-VAE forward pass: encode → transformer → project to codebook dim →
-    /// vector quantize (nearest neighbor lookup) → decode → forecast.
-    /// The quantization bottleneck forces discrete token representations.
-    /// </summary>
+    // One series gives [horizon], a batch [batch, horizon].
     private Tensor<T> ForwardNative(Tensor<T> input)
     {
-        var normalized = ApplyInstanceNormalization(input);
-
-        // Tokenize: [contextLength] (or [1, contextLength]) → [1, contextLength, 1]
-        // so the per-token encoder/decoder project each timestep.
-        int seqLen = normalized.Length;
-        var current = Engine.Reshape(normalized, new[] { 1, seqLen, 1 });
-
-        // Encoder → [1, seqLen, hiddenDim]
-        if (_encoder is not null)
-            current = _encoder.Forward(current);
-
-        // Transformer layers (per-token)
-
-        // Project to codebook dimension → [1, seqLen, codebookDim]
-        if (_quantizationProjection is not null)
-            current = _quantizationProjection.Forward(current);
-
-        // Vector Quantization: snap each position to its nearest codebook entry.
-        var quantized = VectorQuantize(current);
-
-        // Decoder → [1, seqLen, hiddenDim]
-        if (_decoder is not null)
-            quantized = _decoder.Forward(quantized);
-        // Forecasting transformer consumes the frozen code embeddings.
-        foreach (var layer in _transformerLayers)
-            quantized = layer.Forward(quantized);
-
-        // Pool the token sequence so the head emits one [1, forecastHorizon] forecast.
-        if (quantized.Rank == 3)
-            quantized = Engine.ReduceMean(quantized, new[] { 1 }, keepDims: false);
-
-        if (_forecastHead is not null)
-            quantized = _forecastHead.Forward(quantized);
-
-        // RevIN reverse: restore the input's per-instance level/scale so distinct
-        // input levels yield distinct forecasts despite the VQ bottleneck.
-        quantized = DenormalizeForecast(quantized);
-
-        if (quantized.Rank == 2 && quantized.Shape[0] == 1)
-            quantized = quantized.Reshape(new[] { quantized.Shape[1] });
-
-        return quantized;
+        var forecast = ForecastRows(input);
+        return forecast.Shape[0] == 1 ? Engine.Reshape(forecast, new[] { forecast.Length }) : forecast;
     }
-    /// <summary>
-    /// Applies the frozen product-quantization tokenizer used by both inference and forecasting training.
-    /// </summary>
-    /// <remarks>
-    /// The tokenizer/codebook objective is optimized in TOTEM's separate pretraining stage; this
-    /// forecasting model consumes those discrete representations without mutating the codebook.
-    /// </remarks>
-    private Tensor<T> VectorQuantize(Tensor<T> encoderOutput)
+
+    /// <summary>The forecast [rows, horizon] of every window, each on its own level and scale.</summary>
+    private Tensor<T> ForecastRows(Tensor<T> input)
     {
-        return VectorQuantizeTraceable(encoderOutput);
+        MarkTrainingForwardOutsideOwnStep();
+        EnsureLayerRandomSeedsWired();
+        var series = NormalizedRows(input, out var mean, out var std);
+        int rows = series.Shape[0];
+        Tensor<T> hidden;
+        if (_forecastHead is not { } head)
+        {
+            // Layers of the architecture's own run one after the other over [rows, steps, 1].
+            hidden = Engine.Reshape(series, new[] { rows, series.Shape[1], 1 });
+            foreach (var layer in Layers) hidden = layer.Forward(hidden);
+            return DenormalizeInstance(Engine.Reshape(hidden, new[] { rows, hidden.Length / rows }), mean, std);
+        }
+
+        // The tokenizer is a fixed input of the forecaster.
+        hidden = Engine.StopGradient(NearestCodes(Encode(series)));
+        foreach (var layer in _transformerLayers) hidden = layer.Forward(hidden);
+
+        // The head reads the tokens in their order; an average over them would forget it.
+        return DenormalizeInstance(head.Forward(Engine.Reshape(hidden, new[] { rows, hidden.Length / rows })), mean, std);
     }
 
+    /// <summary>The windows as [rows, steps], normalized per row and as long as the tokenizer needs.</summary>
+    private Tensor<T> NormalizedRows(Tensor<T> input, out Tensor<T> mean, out Tensor<T> std)
+    {
+        // [steps] and [steps, 1] are one series; [rows, steps] and [rows, steps, 1] are a batch.
+        int rows = input.Rank <= 1 || (input.Rank == 2 && input.Shape[1] == 1) ? 1 : input.Shape[0];
+        int steps = input.Length / rows;
+        var series = NormalizeInstanceReversibly(Engine.Reshape(input, new[] { rows, steps }), out mean, out std);
+
+        // Only the newest values count; a shorter window continues its first value into the past.
+        int wanted = TokenCount * Compression;
+        if (steps > wanted) return Engine.TensorNarrow(series, 1, steps - wanted, wanted);
+        if (steps == wanted) return series;
+        var first = Engine.TensorBroadcastTo(Engine.TensorNarrow(series, 1, 0, 1), new[] { rows, wanted - steps });
+        return Engine.TensorConcatenate(new[] { first, series }, 1);
+    }
+
+    // [rows, steps] to [rows, tokens, codebooks * width].
+    private Tensor<T> Encode(Tensor<T> series)
+    {
+        var x = Engine.Reshape(series, new[] { series.Shape[0], 1, series.Shape[1] });
+        for (int i = 0; i < 3; i++) x = _encoderLayers[i].Forward(x);
+        x = _encoderLayers[7].Forward(Residual(x, _encoderLayers, 3));
+        return Engine.TensorPermute(x, new[] { 0, 2, 1 });
+    }
+
+    // [rows, tokens, codebooks * width] back to [rows, steps].
+    private Tensor<T> Decode(Tensor<T> codes)
+    {
+        var x = _decoderLayers[0].Forward(Engine.TensorPermute(codes, new[] { 0, 2, 1 }));
+        x = _decoderLayers[6].Forward(_decoderLayers[5].Forward(Residual(x, _decoderLayers, 1)));
+        return Engine.Reshape(x, new[] { x.Shape[0], x.Shape[2] });
+    }
+
+    // Two blocks x + conv(relu(conv(relu(x)))) and a last relu; the first convolution of a block ends with its relu.
+    private Tensor<T> Residual(Tensor<T> x, List<ILayer<T>> layers, int first)
+    {
+        for (int block = 0; block < 2; block++)
+            x = Engine.TensorAdd(x, layers[first + 2 * block + 1].Forward(layers[first + 2 * block].Forward(Engine.ReLU(x))));
+        return Engine.ReLU(x);
+    }
+
+    // The value of the codes, with the gradient handed to the encoder as if they were its own vectors.
+    private Tensor<T> StraightThrough(Tensor<T> encoded, Tensor<T> codes)
+        => Engine.TensorAdd(encoded, Engine.StopGradient(Engine.TensorSubtract(codes, encoded)));
+
     /// <summary>
-    /// Applies the frozen TOTEM product-quantization codebook and returns straight-through
-    /// quantized values. The forecasting stage does not update the tokenizer or codebook;
-    /// their VQ objective belongs to the separate tokenizer-pretraining stage.
+    /// Replaces every token's vector by the nearest entry of each codebook. The result has a gradient to the entries only.
     /// </summary>
-    private Tensor<T> VectorQuantizeTraceable(Tensor<T> encoderOutput)
+    private Tensor<T> NearestCodes(Tensor<T> encoded)
     {
         if (_codebooks is null) InitializeCodebooks();
-        var codebooks = _codebooks;
-
-        int totalLen = encoderOutput.Length;
-        int dimPerCodebook = Math.Max(1, _codebookDimension);
-        int blockSize = dimPerCodebook * _numCodebooks;
-        int numPositions = Math.Max(1, totalLen / Math.Max(1, blockSize));
-        int quantizedElements = numPositions * blockSize;
-
-        // If the input cannot form a complete PQ block, leave it unchanged.
-        if (numPositions <= 0 || quantizedElements > totalLen)
-            return encoderOutput;
-
-        // Split input into [quantizable, passThrough]. The passThrough tail is
-        // copied unchanged; the quantizable prefix goes through PQ.
-        var flatInput = encoderOutput.Rank == 1
-            ? encoderOutput
-            : Engine.Reshape(encoderOutput, new[] { totalLen });
-        var quantizable = Engine.TensorSlice(flatInput, new[] { 0 }, new[] { quantizedElements });
-
-        // head[p, c, d] — reshape the quantizable prefix into PQ block layout.
-        var head = Engine.Reshape(quantizable, new[] { numPositions, _numCodebooks, dimPerCodebook });
-
-        // Distance to each codebook entry: broadcast head [P, C, 1, D] against
-        // codebook [1, C, K, D] → diff [P, C, K, D] → sum(diff²) → [P, C, K].
-        // codebooks shape: [numCodebooks, codebookSize, codebookDim] → add batch axis.
-        var headExpanded = Engine.Reshape(head, new[] { numPositions, _numCodebooks, 1, dimPerCodebook });
-        var codebookExpanded = Engine.Reshape((codebooks ?? throw new InvalidOperationException("codebooks is null where it is required.")), new[] { 1, _numCodebooks, _codebookSize, dimPerCodebook });
-        var diff = Engine.TensorSubtract(headExpanded, codebookExpanded);
-        var diffSq = Engine.TensorMultiply(diff, diff);
-        var distances = Engine.ReduceSum(diffSq, new[] { 3 }, keepDims: false);
-        // distances shape: [numPositions, numCodebooks, codebookSize].
+        var codebooks = _codebooks ?? throw new InvalidOperationException("The codebooks are missing.");
+        int positions = encoded.Length / (_numCodebooks * _codebookDimension);
+        var head = Engine.Reshape(encoded, new[] { positions, _numCodebooks, 1, _codebookDimension });
+        var diff = Engine.TensorSubtract(head, Engine.Reshape(codebooks, new[] { 1, _numCodebooks, _codebookSize, _codebookDimension }));
+        var distances = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 3 }, keepDims: false);
 
         // Nearest entry as a one-hot over the codebookSize axis (the first of equal distances, as an argmin picks), so
         // the selection is engine ops a compiled training step traces instead of indices it would have to read.
-        // Non-differentiable by design; the straight-through estimator below routes gradients around it.
-        var nearest = Engine.ReduceMax(Engine.TensorNegate(distances), new[] { 2 }, keepDims: true, out _);
-        var hits = Engine.TensorEquals(Engine.TensorNegate(distances),
-            Engine.TensorBroadcastTo(nearest, distances._shape));
+        var closeness = Engine.TensorNegate(distances);
+        var nearest = Engine.ReduceMax(closeness, new[] { 2 }, keepDims: true, out _);
+        var hits = Engine.TensorEquals(closeness, Engine.TensorBroadcastTo(nearest, distances._shape));
         var oneHot = Engine.StopGradient(Engine.TensorMultiply(hits, Engine.TensorEquals(Engine.TensorCumSum(hits, 2), NumOps.One)));
 
-        // zq[p, c, :] = codebooks[c, nearest(p, c), :] = sum_k oneHot[p, c, k] codebooks[c, k, :], as a batched product
-        // over the codebooks: [C, P, K] x [C, K, D] -> [C, P, D] -> [P, C, D].
-        var zq = Engine.TensorPermute(
-            Engine.TensorBatchMatMul(Engine.TensorPermute(oneHot, new[] { 1, 0, 2 }), codebooks),
-            new[] { 1, 0, 2 });
-
-        // Straight-through: quantized = head + StopGradient(zq - head). Forward-values
-        // equal codebook entries; backward gradient flows through head as if identity.
-        var straightThroughShift = Engine.StopGradient(Engine.TensorSubtract(zq, head));
-        var quantizedBlocks = Engine.TensorAdd(head, straightThroughShift);
-        var quantizedFlat = Engine.Reshape(quantizedBlocks, new[] { quantizedElements });
-
-        Tensor<T> quantized;
-        if (quantizedElements < totalLen)
-        {
-            // Concat the passThrough tail unchanged.
-            var passThroughLen = totalLen - quantizedElements;
-            var passThrough = Engine.TensorSlice(flatInput, new[] { quantizedElements }, new[] { passThroughLen });
-            var combined = Engine.TensorConcatenate(new[] { quantizedFlat, passThrough }, axis: 0);
-            quantized = encoderOutput.Rank == 1 ? combined : Engine.Reshape(combined, encoderOutput._shape);
-        }
-        else
-        {
-            quantized = encoderOutput.Rank == 1 ? quantizedFlat : Engine.Reshape(quantizedFlat, encoderOutput._shape);
-        }
-
-        return quantized;
+        // [codebooks, positions, entries] x [codebooks, entries, width], back to the tokens' own order.
+        var codes = Engine.TensorPermute(
+            Engine.TensorBatchMatMul(Engine.TensorPermute(oneHot, new[] { 1, 0, 2 }), codebooks), new[] { 1, 0, 2 });
+        return Engine.Reshape(codes, encoded._shape);
     }
 
     /// <inheritdoc />
@@ -715,24 +616,6 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length)));
 
         return output;
-    }
-
-    #endregion
-
-    #region Parameter Estimation
-
-    private new int GetParameterCount()
-    {
-        long total = (long)_contextLength * _hiddenDimension + _hiddenDimension;
-        long perLayer = 4L * _hiddenDimension * _hiddenDimension + 4 * _hiddenDimension;
-        perLayer += 2L * _hiddenDimension * (_hiddenDimension * 4) + _hiddenDimension + (_hiddenDimension * 4);
-        perLayer += 4L * _hiddenDimension;
-        total += perLayer * _numLayers;
-        total += (long)_codebookSize * _codebookDimension * _numCodebooks;
-        total += (long)_hiddenDimension * _codebookDimension + _codebookDimension;
-        total += (long)_codebookDimension * _hiddenDimension + _hiddenDimension;
-        total += (long)_hiddenDimension * _forecastHorizon + _forecastHorizon;
-        return (int)Math.Min(total, int.MaxValue);
     }
 
     #endregion

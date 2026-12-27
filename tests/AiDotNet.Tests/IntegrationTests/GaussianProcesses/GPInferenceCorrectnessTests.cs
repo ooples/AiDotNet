@@ -269,7 +269,7 @@ public class GPInferenceCorrectnessTests
     /// <summary>
     /// With every training point used as an inducing point, the FITC diagonal correction is
     /// Lambda_i = k(x_i, x_i) - k_i^T Kuu^{-1} k_i. This test rebuilds the FITC posterior mean densely
-    /// (same jitters as the model: 1e-4 on Kuu, 1e-4 on Lambda, 1e-6 * mean diagonal on Ky) and checks
+    /// (as the model: jitter 1e-4 on Kuu, the noise variance 0.01 on Lambda, 1e-6 * mean diagonal on Ky) and checks
     /// the model against it. A non-unit output scale makes the check sensitive to the Qff diagonal:
     /// using ||Kuu^{-1} k_i||^2 instead of k_i^T Kuu^{-1} k_i gives Lambda close to 3 instead of 0 here.
     /// </summary>
@@ -308,7 +308,7 @@ public class GPInferenceCorrectnessTests
             double qff = 0;
             for (int r = 0; r < n; r++) qff += column[r] * solved[r];
             double lambda = Math.Max(K[i, i] - qff, 0.0);
-            d[i] = 1.0 / (lambda + 1e-4);
+            d[i] = 1.0 / (lambda + 0.01);
         }
 
         var ky = new double[n, n];

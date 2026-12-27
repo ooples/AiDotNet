@@ -36361,6 +36361,10 @@ override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.Supports
 override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionObjects(System.Collections.Generic.Dictionary<string!, object!>! __values) -> void
 override AiDotNet.NeuralNetworks.Layers.TabularTransformerBlockLayer<T>.WriteConstructionState(System.Collections.Generic.Dictionary<string!, string!>! __metadata) -> void
 override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.ComputeGradients(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null) -> AiDotNet.Tensors.LinearAlgebra.Vector<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.OnTrainingStepStarting(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabRNetwork<T>.SupportsFusedCompiledTraining.get -> bool
 override AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork<T>.TrainWithGradientAccumulation(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target, int batchSize) -> void
 override AiDotNet.TextToSpeech.CodecBased.CSM<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.VisionLanguage.Grounding.GroundingDetectorBase<T>.Deserialize(System.IO.Stream! source) -> void
@@ -36836,5 +36840,17 @@ override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.OnParametersRestored(
 override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.OnParametersRestored() -> void
 override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.OnParametersRestored() -> void
 override AiDotNet.GaussianProcesses.GPWithMCMC<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.HopeNetwork<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.NeuralNetworks.LiquidStateMachine<T>.SupportsFusedCompiledTraining.get -> bool
+override AiDotNet.GaussianProcesses.SparseGaussianProcess<T>.OnParametersRestored() -> void
+override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
+override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.TryGetArchitectureInputShape() -> int[]?
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.LFTAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnParametersRestored() -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

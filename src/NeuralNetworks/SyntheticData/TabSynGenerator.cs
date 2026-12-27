@@ -661,13 +661,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             return (mean, logVar);
         }
 
-        // Default encoder: last layer outputs [mean | logVar] concatenated. Use
+        // Default encoder: last layer outputs [mean | logVar] side by side per row. Use
         // tape-connected Engine slices so the VAE backward flows into the encoder.
-        var flat = encoderOutput.Rank == 1
-            ? encoderOutput
-            : Engine.Reshape(encoderOutput, new[] { encoderOutput.Length });
-        var meanTensor = Engine.TensorSlice(flat, new[] { 0 }, new[] { latentDim });
-        var logVarTensor = Engine.TensorSlice(flat, new[] { latentDim }, new[] { latentDim });
+        int rows = encoderOutput.Shape[0];
+        var meanTensor = Engine.TensorSlice(encoderOutput, new[] { 0, 0 }, new[] { rows, latentDim });
+        var logVarTensor = Engine.TensorSlice(encoderOutput, new[] { 0, latentDim }, new[] { rows, latentDim });
         return (meanTensor, logVarTensor);
     }
 
@@ -763,24 +761,25 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region VAE Training
 
     /// <summary>
-    /// Trains the VAE on a batch of rows: forward encode, reparameterize, decode, backward.
+    /// One optimizer step of the VAE on the mean loss of the given rows: forward encode, reparameterize, decode, backward.
     /// </summary>
     private void TrainVAEBatch(Matrix<T> transformedData, int startRow, int endRow, T scaledLr)
     {
-        // Build the VAE sub-network's layer list once — same set used per row.
+        if (endRow <= startRow) return;
+
+        var batch = RowsTensor(transformedData, startRow, endRow);
         var vaeLayers = new List<ILayer<T>>(Layers);
         if (_meanLayer is not null) vaeLayers.Add(_meanLayer);
         if (_logVarLayer is not null) vaeLayers.Add(_logVarLayer);
         vaeLayers.AddRange(_decoderLayers);
 
-        // GPU-RESIDENT fast path — the ELBO closure is identical per row, so
-        // the fused plan compiles on the first row and replays across the batch
-        // with refreshed input per iteration.
+        // GPU-RESIDENT fast path — the ELBO closure is identical per batch, so
+        // the fused plan compiles on the first batch and replays with refreshed input.
         var trainableVaeLayers = vaeLayers.OfType<ITrainableLayer<T>>().ToList();
         if (trainableVaeLayers.Count > 0 && AiDotNet.Training.FusedTrainingStep<T>.IsAvailable)
         {
             // Closure-captured (mean, logVar) from Fwd's single encoder pass —
-            // reused by Loss so the encoder doesn't run twice per row. Since input
+            // reused by Loss so the encoder doesn't run twice per step. Since input
             // and target are the same tensor for VAE ELBO training, the encoder
             // output is genuinely the same value in both closures. Fwd/Loss ordering
             // is guaranteed by the fused-step contract.
@@ -806,45 +805,29 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                         "the forward closure, violating its documented Fwd-then-Loss ordering.");
                 return ComputeElboLossTape(rawOutput, target, m, lv);
             }
-            // On a mid-batch fused failure after fusedEngaged, drop out of the
-            // fused loop and let the eager path below reprocess the remaining
-            // rows — no row is silently skipped.
-            bool fusedEngaged = false;
-            int nextEagerRow = startRow;
-            for (int row = startRow; row < endRow; row++)
-            {
-                var inputTensor = VectorToTensor(GetRow(transformedData, row));
-                bool ran = AiDotNet.Training.FusedTrainingStep<T>.TryStep(
-                    trainableVaeLayers, inputTensor, inputTensor,
+            if (AiDotNet.Training.FusedTrainingStep<T>.TryStep(
+                    trainableVaeLayers, batch, batch,
                     forward: Fwd, computeLoss: Loss,
                     optimizer: _optimizer,
-                    out T _, owner: this);
-                if (!ran)
-                {
-                    if (!fusedEngaged) break;
-                    // Fused engaged then failed mid-batch. Resume this row and the
-                    // remainder on the eager path so no gradient is lost.
-                    nextEagerRow = row;
-                    break;
-                }
-                fusedEngaged = true;
-                nextEagerRow = row + 1;
+                    out T _, owner: this))
+            {
+                return;
             }
-            if (fusedEngaged && nextEagerRow >= endRow) return;
-            // Adjust the eager loop's start so it picks up where fused stopped.
-            startRow = nextEagerRow;
         }
 
-        for (int row = startRow; row < endRow; row++)
+        EagerStepOver(() =>
         {
-            var inputTensor = VectorToTensor(GetRow(transformedData, row));
-            EagerStepOver(() =>
-            {
-                var (mean, logVar) = SplitEncoderOutput(EncoderForwardOnTape(inputTensor));
-                var rawOutput = DecoderForward(Reparameterize(mean, logVar));
-                return ComputeElboLossTape(rawOutput, inputTensor, mean, logVar);
-            }, vaeLayers);
-        }
+            var (mean, logVar) = SplitEncoderOutput(EncoderForwardOnTape(batch));
+            var rawOutput = DecoderForward(Reparameterize(mean, logVar));
+            return ComputeElboLossTape(rawOutput, batch, mean, logVar);
+        }, vaeLayers);
+    }
+
+    private static Tensor<T> RowsTensor(Matrix<T> table, int startRow, int endRow)
+    {
+        var rows = new List<Vector<T>>(endRow - startRow);
+        for (int row = startRow; row < endRow; row++) rows.Add(GetRow(table, row));
+        return SyntheticTensorOps<T>.StackRows(rows, table.Columns);
     }
 
     /// <summary>Tape-connected encoder forward (Layers chain) for the VAE training step.</summary>
@@ -856,26 +839,35 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     }
 
     /// <summary>
+    /// The weight of the KL term: the starting value of the reference code (tabsyn/vae/main.py, max_beta). At a weight of 1
+    /// on the sum over the latent numbers the codes said nothing about the row, and every made-up row was nearly the same.
+    /// </summary>
+    private const double KlWeight = 1e-2;
+
+    /// <summary>
     /// Tape-connected negative ELBO: per-column reconstruction (tanh+MSE for the
     /// continuous value, softmax+cross-entropy for mode indicators and categorical
-    /// one-hots — the CTGAN/TVAE transform loss) plus the Gaussian KL to N(0,I).
+    /// one-hots — the CTGAN/TVAE transform loss) plus <see cref="KlWeight"/> times the Gaussian KL to N(0,I). As in the
+    /// reference code, the reconstruction is a mean over rows and columns and the KL one over rows and latent numbers.
     /// </summary>
     private Tensor<T> ComputeElboLossTape(Tensor<T> rawOutput, Tensor<T> target, Tensor<T> mean, Tensor<T> logVar)
     {
-        var raw = rawOutput.Rank == 1 ? rawOutput : Engine.Reshape(rawOutput, new[] { rawOutput.Length });
-        var tgt = target.Rank == 1 ? target : Engine.Reshape(target, new[] { target.Length });
+        var raw = rawOutput;
+        var tgt = target;
+        int rows = raw.Shape[0];
+        int width = raw.Shape[1];
 
         Tensor<T>? recon = null;
         int idx = 0;
         if (_transformer is not null)
         {
-            for (int col = 0; col < _columns.Count && idx < raw.Length; col++)
+            for (int col = 0; col < _columns.Count && idx < width; col++)
             {
                 var transform = _transformer.GetTransformInfo(col);
                 if (transform.IsContinuous)
                 {
-                    var rawScalar = Engine.TensorSlice(raw, new[] { idx }, new[] { 1 });
-                    var tgtScalar = Engine.TensorSlice(tgt, new[] { idx }, new[] { 1 });
+                    var rawScalar = Engine.TensorSlice(raw, new[] { 0, idx }, new[] { rows, 1 });
+                    var tgtScalar = Engine.TensorSlice(tgt, new[] { 0, idx }, new[] { rows, 1 });
                     var diff = Engine.TensorSubtract(Engine.TensorTanh(rawScalar), tgtScalar);
                     recon = AddLoss(recon, ReduceToScalar(Engine.TensorSquare(diff)));
                     idx++;
@@ -895,16 +887,19 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         var klTerm = Engine.TensorSubtract(
             Engine.TensorSubtract(Engine.TensorAddScalar(logVar, NumOps.One), Engine.TensorSquare(mean)),
             Engine.TensorExp(logVar));
-        var kl = Engine.TensorMultiplyScalar(ReduceToScalar(klTerm), NumOps.FromDouble(-0.5));
-        return Engine.TensorAdd(recon, kl);
+        double latents = Math.Max(1, mean.Shape[1]);
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(recon, NumOps.FromDouble(1.0 / ((double)rows * Math.Max(1, _columns.Count)))),
+            Engine.TensorMultiplyScalar(ReduceToScalar(klTerm), NumOps.FromDouble(-0.5 * KlWeight / (rows * latents))));
     }
 
     private Tensor<T> SoftmaxCrossEntropy(Tensor<T> raw, Tensor<T> tgt, int start, int count)
     {
-        if (count <= 0) return ReduceToScalar(Engine.TensorSlice(raw, new[] { start }, new[] { 0 }));
-        var rawSlice = Engine.TensorSlice(raw, new[] { start }, new[] { count });
-        var tgtSlice = Engine.TensorSlice(tgt, new[] { start }, new[] { count });
-        var logProbs = Engine.TensorLogSoftmax(rawSlice, axis: 0);
+        int rows = raw.Shape[0];
+        if (count <= 0) return ReduceToScalar(Engine.TensorSlice(raw, new[] { 0, start }, new[] { rows, 0 }));
+        var rawSlice = Engine.TensorSlice(raw, new[] { 0, start }, new[] { rows, count });
+        var tgtSlice = Engine.TensorSlice(tgt, new[] { 0, start }, new[] { rows, count });
+        var logProbs = Engine.TensorLogSoftmax(rawSlice, axis: 1);
         return Engine.TensorNegate(ReduceToScalar(Engine.TensorMultiply(tgtSlice, logProbs)));
     }
 
@@ -919,24 +914,8 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     /// </summary>
     private Matrix<T> EncodeAllData(Matrix<T> transformedData)
     {
-        int latentDim = _options.LatentDimension;
-        var latentCodes = new Matrix<T>(transformedData.Rows, latentDim);
-
-        for (int i = 0; i < transformedData.Rows; i++)
-        {
-            var inputVec = GetRow(transformedData, i);
-            var inputTensor = VectorToTensor(inputVec);
-
-            var encoderOutput = Predict(inputTensor);
-            var (mean, _) = SplitEncoderOutput(encoderOutput);
-
-            for (int j = 0; j < latentDim && j < mean.Length; j++)
-            {
-                latentCodes[i, j] = mean[j];
-            }
-        }
-
-        return latentCodes;
+        var (mean, _) = SplitEncoderOutput(Predict(Tensor<T>.FromMatrix(transformedData)));
+        return mean.ToMatrix();
     }
 
     #endregion
@@ -1019,89 +998,71 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     #region Diffusion Training
 
     /// <summary>
-    /// Trains the latent diffusion model on a batch of latent codes.
+    /// One optimizer step of the latent diffusion model on the mean loss of the given codes, each with its own time and noise.
     /// </summary>
     private void TrainDiffusionBatch(Matrix<T> latentCodes, int startRow, int endRow, T scaledLr)
     {
-        if (_latentDiffusion is null) return;
+        if (_latentDiffusion is null || endRow <= startRow) return;
 
-        // MultiSlotFusedStep cache: reused across rows so the compiled plan is
-        // built once (on the first row) and replayed per subsequent row by
-        // refreshing slot data. See ooples/AiDotNet#1846.
-        AiDotNet.Training.MultiSlotFusedStep<T>? multiSlotStep = null;
-        // The fused step resolves lazily created weights itself, so it is tried from the first row: an eager first
-        // row would leave its optimizer moments behind when the plan takes over.
-        bool fusedEligible = NeuralNetworks.NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _);
-
+        int rows = endRow - startRow;
+        var inputs = new List<Vector<T>>(rows);
+        var targets = new List<Vector<T>>(rows);
+        var times = new List<Vector<T>>(rows);
         for (int row = startRow; row < endRow; row++)
         {
             int t = _latentDiffusion.SampleTimestep();
             var clean = GetRow(latentCodes, row);
             var (noisyCode, noise) = _latentDiffusion.AddNoise(clean, t);
-            var networkInput = NetworkInput(noisyCode, t);
-            var target = NetworkTarget(clean, noise, t);
-            var timeEmbed = CreateTimestepEmbedding(t);
-
-            if (fusedEligible)
-            {
-                // Slots: [networkInput, target, projectedTimeEmbed].
-                // _timestepProjection is NOT in _diffMLPLayers (parity with the
-                // eager path — it's detached there too), so we precompute the
-                // projected embedding host-side and pass it as slot data.
-                var slots = new[]
-                {
-                    VectorToTensor(networkInput),
-                    VectorToTensor(target),
-                    VectorToTensor(timeEmbed),
-                };
-                multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
-                Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s)
-                {
-                    // s[0] networkInput, s[1] target (unused here — read
-                    // in Loss), s[2] projectedTimeEmbed. Concat + MLP forward.
-                    var input = Engine.TensorConcatenate(new[] { s[0], s[2] }, axis: 0);
-                    var current = input;
-                    foreach (var layer in _diffMLPLayers) current = layer.Forward(current);
-                    return current.Rank == 1 ? current : Engine.Reshape(current, new[] { current.Length });
-                }
-                Tensor<T> ComputeLossFromSlots(Tensor<T> pred, IReadOnlyList<Tensor<T>> s)
-                {
-                    var diff = Engine.TensorSubtract(pred, s[1]);
-                    return ReduceToScalar(Engine.TensorSquare(diff));
-                }
-                if (multiSlotStep.TryStep(
-                        parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(_diffMLPLayers).ToArray(),
-                        zeroGradAction: null,
-                        freshSlotData: slots,
-                        forward: ForwardFromSlots,
-                        computeLoss: ComputeLossFromSlots,
-                        optimizer: _optimizer,
-                        out T _))
-                {
-                    continue;
-                }
-            }
-
-            // Preconditioned denoising loss (Karras et al. 2022) on the VAE latent codes (Zhang et al. 2024, TabSyn).
-            var targetTensor = VectorToTensor(target);
-            EagerStepOver(
-                () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DiffusionMLPForwardOnTape(networkInput, timeEmbed), targetTensor))),
-                _diffMLPLayers);
+            inputs.Add(NetworkInput(noisyCode, t));
+            targets.Add(NetworkTarget(clean, noise, t));
+            times.Add(CreateTimestepEmbedding(t));
         }
+
+        // Slots: [network input, target, projected time embedding]. _timestepProjection is not in _diffMLPLayers, so its
+        // output is slot data.
+        var slots = new[]
+        {
+            SyntheticTensorOps<T>.StackRows(inputs, latentCodes.Columns),
+            SyntheticTensorOps<T>.StackRows(targets, latentCodes.Columns),
+            SyntheticTensorOps<T>.StackRows(times, _options.TimestepEmbeddingDimension),
+        };
+
+        // The fused step resolves lazily created weights itself, so it is tried from the first batch: an eager first
+        // step would leave its optimizer moments behind when the plan takes over.
+        if (NeuralNetworks.NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _))
+        {
+            var fusedStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
+            if (fusedStep.TryStep(
+                    parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(_diffMLPLayers).ToArray(),
+                    zeroGradAction: null,
+                    freshSlotData: slots,
+                    forward: DiffusionForward,
+                    computeLoss: MeanDiffusionLoss,
+                    optimizer: _optimizer,
+                    out T _))
+            {
+                return;
+            }
+        }
+
+        EagerStepOver(() => MeanDiffusionLoss(DiffusionForward(slots), slots), _diffMLPLayers);
     }
 
-    /// <summary>Tape-connected forward of the latent-diffusion network.</summary>
-    private Tensor<T> DiffusionMLPForwardOnTape(Vector<T> latent, Vector<T> timeEmbed)
+    /// <summary>Tape-connected forward of the latent-diffusion network, one row per code.</summary>
+    private Tensor<T> DiffusionForward(IReadOnlyList<Tensor<T>> slots)
     {
-        int totalLen = latent.Length + timeEmbed.Length;
-        var input = new Vector<T>(totalLen);
-        for (int i = 0; i < latent.Length; i++) input[i] = latent[i];
-        for (int i = 0; i < timeEmbed.Length; i++) input[latent.Length + i] = timeEmbed[i];
-
-        var current = VectorToTensor(input);
+        var current = Engine.TensorConcatenate(new[] { slots[0], slots[2] }, axis: 1);
         foreach (var layer in _diffMLPLayers) current = layer.Forward(current);
-        return current.Rank == 1 ? current : Engine.Reshape(current, new[] { current.Length });
+        return current;
     }
+
+    /// <summary>
+    /// Preconditioned denoising loss (Karras et al. 2022) on the VAE latent codes (Zhang et al. 2024, TabSyn): the mean over the
+    /// latent numbers and the rows, as in the reference code (tabsyn/model.py).
+    /// </summary>
+    private Tensor<T> MeanDiffusionLoss(Tensor<T> answer, IReadOnlyList<Tensor<T>> slots)
+        => Engine.TensorMultiplyScalar(
+            ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(answer, slots[1]))), NumOps.FromDouble(1.0 / answer.Length));
 
     #endregion
 

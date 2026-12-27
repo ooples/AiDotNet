@@ -14,7 +14,7 @@ namespace AiDotNet.Generators;
 /// </remarks>
 internal static class OptionsFidelityBaselines
 {
-    /// <summary>ADNOPT001: options properties nothing in the library reads, 2221 entries, keyed DeclaringType.Property.</summary>
+    /// <summary>ADNOPT001: options properties nothing in the library reads, 2218 entries, keyed DeclaringType.Property.</summary>
     internal static readonly System.Collections.Generic.HashSet<string> UnreadOptions =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
         {
@@ -196,12 +196,9 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.DCRNNOptions<T>.DropoutRate",
             "AiDotNet.Models.Options.DeepStateOptions<T>.BatchSize",
             "AiDotNet.Models.Options.DeepStateOptions<T>.Epochs",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.FeedForwardDimension",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.LevelSmoothing",
             "AiDotNet.Models.Options.ETSformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.ETSformerOptions<T>.NumFeatures",
             "AiDotNet.Models.Options.ETSformerOptions<T>.SeasonalSmoothing",
-            "AiDotNet.Models.Options.ETSformerOptions<T>.TrendSmoothing",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.Verbose",
             "AiDotNet.Models.Options.ExplainableBoostingClassifierOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.FEDformerOptions<T>.LossFunction",

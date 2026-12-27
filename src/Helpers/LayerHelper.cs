@@ -12656,6 +12656,56 @@ public static partial class LayerHelper<T>
         => CreateDefaultTimesNetLayers(sequenceLength: sequenceLength, predictionHorizon: predictionHorizon, numFeatures: numFeatures, modelDimension: modelDimension, feedForwardDim: feedForwardDim, numLayers: numLayers, topK: topK, convKernelSize: convKernelSize, dropout: dropout);
 
     /// <summary>
+    /// Creates the layers of ETSformer (Woo et al. 2022) in the order <c>ETSformer.ForwardSmoothing</c> reads them.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateETSformerSmoothingLayers(
+        AiDotNet.Models.Options.ETSformerOptions<T> options, int features)
+    {
+        int model = options.ModelDimension;
+
+        // Embedding: a convolution over the last three steps.
+        yield return new Conv1DLayer<T>(inputChannels: features, outputChannels: model, kernelSize: 3, padding: 2);
+        yield return Drop();
+        for (int i = 0; i < options.NumEncoderLayers; i++)
+        {
+            yield return Drop();               // The season.
+            yield return Linear(model, model); // The growth: into the heads, the differences, out of the heads, the result.
+            yield return Drop();
+            yield return Linear(model, model);
+            yield return Drop();
+            yield return Linear(model, features); // The level: growth and season per feature, and the level itself.
+            yield return Drop();
+            yield return Linear(model, features);
+            yield return Drop();
+            if (i == options.NumEncoderLayers - 1) break;
+
+            yield return new LayerNormalizationLayer<T>(model);
+            yield return Linear(model, options.FeedForwardDimension, new SigmoidActivation<T>());
+            yield return Drop();
+            yield return Linear(options.FeedForwardDimension, model);
+            yield return Drop();
+            yield return new LayerNormalizationLayer<T>(model);
+        }
+
+        for (int i = 0; i < options.NumDecoderLayers; i++)
+        {
+            yield return Drop();
+            yield return Drop();
+        }
+
+        yield return Linear(model, features);
+
+        ILayer<T> Drop() => new DropoutLayer<T>(options.Dropout);
+
+        ILayer<T> Linear(int inputs, int outputs, IActivationFunction<T>? activation = null)
+        {
+            var layer = new DenseLayer<T>(outputs, activation);
+            layer.ResolveFromShape(new[] { inputs });
+            return layer;
+        }
+    }
+
+    /// <summary>
     /// Creates default layers for the ETSformer (Exponential Smoothing Transformer) architecture.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
@@ -17604,17 +17654,8 @@ public static partial class LayerHelper<T>
         int numClasses = 2,
         double dropoutRate = 0.1)
     {
-        // Encoder E + Predictor P: a feed-forward MLP that embeds the whole feature vector into a
-        // d-dim representation and projects to the output. TabR (Gorishniy et al. 2023, "TabR:
-        // Tabular Deep Learning Meets Nearest Neighbors") embeds each object to one vector (not a
-        // per-feature token sequence), then a retrieval module enriches it with similar objects
-        // from the candidate pool.
-        //
-        // These layers are ONLY that encoder and predictor: a layer list sees one batch and has no candidate rows, so
-        // TabRNetwork<T> has no retrieval and is a plain MLP. Missing here are the pool of training rows with their
-        // targets, the search for the nearest encoded rows (without the row itself in training), and the value module
-        // that adds their mixed targets to the encoding. TabRBase<T> has all three: use TabRClassifier<T> or
-        // TabRRegression<T> for the paper's model.
+        // Only an encoder and a predictor, one after the other: a layer list sees one batch and has no candidate rows.
+        // TabRNetwork<T> builds its layers with the overload that takes the options and does the retrieval itself.
         //
         // No LayerNorm and no dropout in the backbone:
         //   * Stacked LayerNorm strips the per-sample magnitude, so constant inputs differing only
@@ -17632,6 +17673,99 @@ public static partial class LayerHelper<T>
         // Predictor P.
         yield return new DenseLayer<T>(embeddingDimension / 2, (IActivationFunction<T>)new ReLUActivation<T>());
         yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+    }
+
+    /// <summary>
+    /// Creates the layers of <see cref="AiDotNet.NeuralNetworks.Tabular.TabRNetwork{T}"/>, which are not a chain: the network
+    /// reads them in this order, but runs the retrieval between the encoder and the predictor.
+    /// </summary>
+    /// <remarks>
+    /// Gorishniy et al. 2023, figure 3 and the reference implementation: the encoder, the key projection, the value module
+    /// with the target embedding, the predictor blocks, and the head Linear(Activation(Norm(x))).
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTabRLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TabROptions<T> options)
+    {
+        int width = options.EmbeddingDimension, blockWidth = (int)(width * options.BlockWidthMultiplier);
+        int outputs = architecture.OutputSize;
+        Guard.Positive(width, nameof(options.EmbeddingDimension));
+        Guard.Positive(blockWidth, nameof(options.BlockWidthMultiplier));
+        Guard.Positive(options.NumNeighbors, nameof(options.NumNeighbors));
+        Guard.Positive(options.RetrievalTemperature, nameof(options.RetrievalTemperature));
+        Guard.NonNegative(options.NumLayers, nameof(options.NumLayers));
+        Guard.NonNegative(options.EncoderNumBlocks, nameof(options.EncoderNumBlocks));
+        Guard.NonNegative(options.PredictorNumBlocks, nameof(options.PredictorNumBlocks));
+        if (options.MixerNormalization == true && options.EncoderNumBlocks == 0)
+            throw new ArgumentException("MixerNormalization needs at least one encoder block. Leave it null or set EncoderNumBlocks.", nameof(options));
+
+        // Encoder: optional hidden layers, Linear(features, d_main), and the residual blocks.
+        int from = architecture.CalculatedInputSize;
+        for (int i = 0; i < options.NumLayers; i++)
+        {
+            yield return Linear(from, width, Activation());
+            from = width;
+        }
+
+        yield return Linear(from, width);
+        for (int i = 0; i < options.EncoderNumBlocks; i++)
+        {
+            foreach (var layer in Block(normalized: i > 0)) yield return layer;
+        }
+
+        // Retrieval: K, the dropout of the retrieval weights, T = Linear(Dropout(Activation(Linear(k - k_i)))), and W_Y.
+        if ((options.MixerNormalization ?? options.EncoderNumBlocks > 0) && Normalization() is { } mixer) yield return mixer;
+        yield return Linear(width, width);
+        yield return new DropoutLayer<T>(options.ContextDropoutRate);
+        yield return Linear(width, blockWidth, Activation());
+        yield return new DropoutLayer<T>(options.DropoutRate);
+        yield return Linear(blockWidth, width, bias: options.ValueOutputBiasMode);
+        if (options.IncludeNeighborTargets)
+        {
+            // The reference draws a class's embedding uniformly from [-1, 1] and the map of a numeric target from
+            // [-1/sqrt(2), 1/sqrt(2)]; the layer drew from [-1/sqrt(inputs), 1/sqrt(inputs)].
+            bool classes = outputs > 1 && architecture.TaskType != NeuralNetworkTaskType.Regression;
+            var targets = Linear(outputs, width, bias: classes ? BiasMode.Never : BiasMode.Always);
+            double scale = Math.Sqrt(outputs) * (classes ? 1.0 : 1.0 / Math.Sqrt(2.0));
+            targets.SetParameters(AiDotNetEngine.Current.Multiply(
+                targets.GetParameters(), MathHelper.GetNumericOperations<T>().FromDouble(scale)));
+            yield return targets;
+        }
+
+        // Predictor.
+        for (int i = 0; i < options.PredictorNumBlocks; i++)
+        {
+            foreach (var layer in Block(normalized: true)) yield return layer;
+        }
+
+        if (Normalization() is { } last) yield return last;
+        yield return new ActivationLayer<T>(Activation());
+        yield return Linear(width, outputs, GetTabularOutputActivation(architecture));
+
+        IActivationFunction<T> Activation() => AiDotNet.Factories.ActivationFunctionFactory<T>.CreateActivationFunction(options.Activation);
+
+        DenseLayer<T> Linear(int inputs, int size, IActivationFunction<T>? activation = null, BiasMode bias = BiasMode.Always)
+        {
+            var layer = new DenseLayer<T>(size, activation, new TorchDefaultInitializationStrategy<T>(), bias);
+            layer.ResolveFromShape(new[] { inputs });
+            return layer;
+        }
+
+        ILayer<T>? Normalization() => options.Normalization switch
+        {
+            TabRNormalization.LayerNorm => new LayerNormalizationLayer<T>(width),
+            TabRNormalization.BatchNorm => new BatchNormalizationLayer<T>(width),
+            TabRNormalization.Identity => null,
+            _ => throw new ArgumentOutOfRangeException(nameof(options), options.Normalization, "Unknown TabR normalization."),
+        };
+
+        IEnumerable<ILayer<T>> Block(bool normalized)
+        {
+            if (normalized && Normalization() is { } normalization) yield return normalization;
+            yield return Linear(width, blockWidth, Activation());
+            yield return new DropoutLayer<T>(options.DropoutRate);
+            yield return Linear(blockWidth, width);
+            yield return new DropoutLayer<T>(options.BlockOutputDropoutRate);
+        }
     }
 
     /// <summary>
@@ -32096,6 +32230,60 @@ public static partial class LayerHelper<T>
         // Forecast head: applied AFTER the model pools the token sequence to a
         // single [B, hiddenDim] vector, producing [B, forecastHorizon].
         yield return new DenseLayer<T>(outputSize: architecture.OutputSize > 0 ? architecture.OutputSize : forecastHorizon, activationFunction: null);
+    }
+
+    /// <summary>
+    /// Creates the layers of TOTEM's two parts: the VQ-VAE tokenizer of the authors' code (compression 4, two residual
+    /// blocks), and the transformer that forecasts from the tokens.
+    /// </summary>
+    /// <remarks>The order is what <c>TOTEM.ExtractLayerReferences</c> reads.</remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTOTEMLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TOTEMOptions<T> options, int tokens)
+    {
+        int model = options.HiddenDimension;
+
+        // The authors' tokenizer is 128 wide and its residual blocks and their forecaster 64.
+        int hidden = 2 * model, half = model;
+        int codes = options.NumCodebooks * options.CodebookDimension;
+
+        // Encoder: two convolutions that halve the series each, one more, the residual blocks, and the codebook width.
+        yield return new Conv1DLayer<T>(inputChannels: 1, outputChannels: half, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DLayer<T>(inputChannels: half, outputChannels: hidden, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: hidden, kernelSize: 3, padding: 1);
+        foreach (var layer in ResidualBlocks()) yield return layer;
+        yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: codes, kernelSize: 1, padding: 0);
+
+        // Decoder: the same steps backwards.
+        yield return new Conv1DLayer<T>(inputChannels: codes, outputChannels: hidden, kernelSize: 3, padding: 1);
+        foreach (var layer in ResidualBlocks()) yield return layer;
+        yield return new Conv1DTransposeLayer<T>(inputChannels: hidden, outputChannels: half, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DTransposeLayer<T>(inputChannels: half, outputChannels: 1, kernelSize: 4, stride: 2, padding: 1);
+
+        // Forecaster.
+        var projection = new DenseLayer<T>(model, (IActivationFunction<T>?)null);
+        projection.ResolveFromShape(new[] { codes });
+        yield return projection;
+        yield return new PositionalEncodingLayer<T>(tokens, model);
+        for (int i = 0; i < options.NumLayers; i++)
+        {
+            yield return new TransformerEncoderLayer<T>(options.NumHeads, 4 * model, model);
+            if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
+        }
+
+        var head = new DenseLayer<T>(architecture.OutputSize > 0 ? architecture.OutputSize : options.ForecastHorizon, (IActivationFunction<T>?)null);
+        head.ResolveFromShape(new[] { tokens * model });
+        yield return head;
+
+        IActivationFunction<T> Relu() => new ReLUActivation<T>();
+
+        IEnumerable<ILayer<T>> ResidualBlocks()
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: half, kernelSize: 3, padding: 1, activation: Relu());
+                yield return new Conv1DLayer<T>(inputChannels: half, outputChannels: hidden, kernelSize: 1, padding: 0);
+            }
+        }
     }
 
     /// <summary>

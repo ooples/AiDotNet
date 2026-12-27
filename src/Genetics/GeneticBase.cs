@@ -87,11 +87,16 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <summary>
     /// The current population of individuals.
     /// </summary>
+    // Not part of the generated state: an individual cannot be built without this search's model factory, and its own
+    // bytes lack the genes. SavePopulation and LoadPopulation carry the population.
+    [AiDotNet.Attributes.Scratch]
     protected List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> Population { get; set; }
 
     /// <summary>
     /// The best individual found so far.
     /// </summary>
+    // Not part of the generated state: Serialize writes it with SerializeIndividual, genes and fitness included.
+    [AiDotNet.Attributes.Scratch]
     protected ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>? BestIndividual { get; set; }
 
     /// <summary>
@@ -1683,6 +1688,10 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
 
             // Read best individual if available
             bool hasBestIndividual = reader.ReadBoolean();
+
+            // The individuals of an earlier search do not belong to the loaded one.
+            BestIndividual = null;
+            Population = new List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>();
 
             if (hasBestIndividual)
             {
