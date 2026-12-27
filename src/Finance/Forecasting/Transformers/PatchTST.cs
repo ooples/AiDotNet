@@ -1371,7 +1371,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             int stepsToCopy = Math.Min(PredictionHorizon, totalSteps - currentIdx / NumFeatures);
             int elementsToCopy = stepsToCopy * NumFeatures;
 
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
+            Array.Copy(pred.Contiguous().Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
 
             if (currentIdx >= totalSteps * NumFeatures)

@@ -1003,8 +1003,8 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         var newData = new T[input.Length];
         int shiftAmount = stepsToShift * _numFeatures;
 
-        Array.Copy(input.Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
-        Array.Copy(predictions.Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
+        Array.Copy(input.Contiguous().Data.ToArray(), shiftAmount, newData, 0, input.Length - shiftAmount);
+        Array.Copy(predictions.Contiguous().Data.ToArray(), 0, newData, input.Length - shiftAmount, shiftAmount);
 
         return new Tensor<T>(input._shape, new Vector<T>(newData));
     }
@@ -1027,7 +1027,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
             int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
             int elementsToCopy = stepsToCopy * _numFeatures;
 
-            Array.Copy(pred.Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
+            Array.Copy(pred.Contiguous().Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
 
             if (currentIdx >= totalSteps * _numFeatures)

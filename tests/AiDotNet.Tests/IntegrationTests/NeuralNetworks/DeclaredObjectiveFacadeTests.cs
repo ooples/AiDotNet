@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Neural;
 using AiDotNet.Finance.Graph;
@@ -62,7 +63,7 @@ public class DeclaredObjectiveFacadeTests
     private static readonly string[] Names =
     {
         "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
-        "FloRNN", "ShiftNet", "UDVD",
+        "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
     };
 
     public static TheoryData<string> ModelNames()
@@ -127,6 +128,11 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 16, 1 }),
+        "ChronosBolt" => (new ChronosBolt<double>(Series(16, 4), new ChronosBoltOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, EncoderHiddenDim = 16, DecoderHiddenDim = 16,
+            NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2, NumQuantiles = 3, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
         "FloRNN" => (new FloRNN<double>(Clip(4, 16), new FloRNNOptions
         {
             Seed = 1, NumFeatures = 8, NumResBlocks = 1, ForwardCount = 1, FlowPyramidLevels = 3,
@@ -223,7 +229,8 @@ public class DeclaredObjectiveFacadeTests
             Assert.True(optimizer.ModelOwnStepCount > 0, $"the declared objective was not trained: {optimizer.LastModelStepDeclineReason}");
 
             direct.SetBaseTrainOptimizer(Optimizer(direct));
-            for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
+            int steps = StepsBehind(built, optimizer, rows);
+            for (int step = 0; step < steps; step++) direct.Train(x, y);
 
             AssertSameTraining(start, direct, built);
         }
@@ -231,6 +238,15 @@ public class DeclaredObjectiveFacadeTests
         {
             AiDotNetEngine.Current = previousEngine;
         }
+    }
+
+    // A forecaster starts over after the first fit and learns from every row, so only the steps of that second fit count.
+    private static int StepsBehind(
+        NeuralNetworkBase<double> built, AdamOptimizer<double, Tensor<double>, Tensor<double>> optimizer, int rows)
+    {
+        if (built is not ForecastingModelBase<double>) return optimizer.ModelOwnStepCount;
+        Assert.True(optimizer.ModelOwnStepCount > rows, $"{optimizer.ModelOwnStepCount} steps leave no second fit on all {rows} rows");
+        return rows;
     }
 
     private static void AssertSameTraining(Vector<double> start, NeuralNetworkBase<double> direct, NeuralNetworkBase<double> built)
@@ -352,7 +368,8 @@ public class DeclaredObjectiveFacadeTests
             Assert.True(optimizer.ModelOwnStepCount > 0, $"the model's own step was not taken: {optimizer.LastModelStepDeclineReason}");
 
             direct.SetBaseTrainOptimizer(Optimizer(direct));
-            for (int step = 0; step < optimizer.ModelOwnStepCount; step++) direct.Train(x, y);
+            int steps = StepsBehind(built, optimizer, rows);
+            for (int step = 0; step < steps; step++) direct.Train(x, y);
             AssertSameTraining(start, direct, built);
         });
     }
