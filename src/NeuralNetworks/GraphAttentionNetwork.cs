@@ -101,7 +101,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
     public int NumHeads { get; }
 
     /// <summary>
-    /// Gets the dropout rate applied to attention coefficients during training.
+    /// Gets the dropout rate applied to the layer inputs and to the attention coefficients during training.
     /// </summary>
     public double DropoutRate { get; }
 
@@ -815,6 +815,12 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
             {
                 graphLayer.SetAdjacencyMatrix(adjacencyMatrix);
             }
+
+            // The paper drops the inputs of both layers with the rate of the attention coefficients (section 3.3). The rate
+            // is set here and not stored in the layers, so it also holds for a clone and for a model saved without it.
+            // Custom layers keep the dropout their author gave them.
+            if ((layer is GraphConvolutionalLoRAAdapter<T> adapter ? adapter.BaseLayer : layer) is GraphAttentionLayer<T> attention)
+                attention.InputDropoutRate = Architecture.Layers is { Count: > 0 } ? 0.0 : DropoutRate;
         }
         return base.ForwardForTraining(input);
     }

@@ -91,6 +91,12 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     private readonly Random _random;
 
     /// <summary>
+    /// The dropout on this layer's input during training. The network that owns the layer sets it before every training
+    /// forward (<see cref="GraphAttentionNetwork{T}"/>, Velickovic et al. 2018 §3.3); every other owner leaves it at zero.
+    /// </summary>
+    internal double InputDropoutRate { get; set; }
+
+    /// <summary>
     /// Weight tensor for each attention head. Shape: [numHeads, inputFeatures, outputFeatures].
     /// </summary>
     [TrainableParameter(Role = PersistentTensorRole.Weights)]
@@ -388,6 +394,12 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             batchSize = flatBatch;
             numNodes = input.Shape[rank - 2];
             processInput = Engine.Reshape(input, [flatBatch, input.Shape[rank - 2], input.Shape[rank - 1]]);
+        }
+
+        if (InputDropoutRate > 0.0 && IsTrainingMode)
+        {
+            processInput = Engine.TensorMultiply(processInput,
+                AiDotNet.Training.CompiledStepRandom<T>.InvertedDropoutMask(processInput.Shape.ToArray(), _random, InputDropoutRate));
         }
 
         Tensor<T> output;
