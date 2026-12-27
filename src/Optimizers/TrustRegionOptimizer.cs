@@ -317,6 +317,7 @@ public partial class TrustRegionOptimizer<T, TInput, TOutput> : GradientBasedOpt
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             _iteration++;
 

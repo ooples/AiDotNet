@@ -149,6 +149,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
 
         for (int iteration = _options.InitialSamples; iteration < _options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Fit Gaussian Process to observed data
             _gaussianProcess.Fit(_sampledPoints, _sampledValues);
 

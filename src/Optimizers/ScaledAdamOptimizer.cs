@@ -381,6 +381,7 @@ public class ScaledAdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBas
         InitializeAdaptiveParameters();
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
             foreach (var (xBatch, yBatch, _) in batcher.GetBatches())

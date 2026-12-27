@@ -165,6 +165,7 @@ public partial class MiniBatchGradientDescentOptimizer<T, TInput, TOutput> : Gra
 
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Notify sampler of new epoch (for curriculum/self-paced learning)
             NotifyEpochStart(epoch);
 

@@ -1,4 +1,4 @@
-﻿using AiDotNet.Helpers;
+using AiDotNet.Helpers;
 using AiDotNet.Caching;
 using AiDotNet.Attributes;
 using AiDotNet.Deployment.Configuration;
@@ -1992,6 +1992,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     protected void NotifyEpochStart(int currentEpoch)
     {
+        BuildCancellation.ThrowIfRequested();
         // Crossing into epoch N means epoch N-1 just ended. Raising the epoch-end event here is
         // what gives EVERY optimizer an epoch cadence, rather than the one that happened to call
         // OnEpochEnd itself.
