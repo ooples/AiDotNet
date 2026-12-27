@@ -144,10 +144,11 @@ public class GPInferenceCorrectnessTests
         return (X, y);
     }
 
-    private static GPWithMCMC<double> Sampled(double sigma, double logLengthscalePriorMean, double frequency)
+    private static GPWithMCMC<double> Sampled(
+        double sigma, double logLengthscalePriorMean, double frequency, int numSamples = 40, int burnIn = 40)
     {
         var (X, y) = Wave(frequency);
-        var gp = new GPWithMCMC<double>(new GaussianKernel<double>(sigma), numSamples: 40, burnIn: 40, thinning: 1,
+        var gp = new GPWithMCMC<double>(new GaussianKernel<double>(sigma), numSamples: numSamples, burnIn: burnIn, thinning: 1,
             logLengthscalePriorMean: logLengthscalePriorMean, seed: 11);
         gp.Fit(X, y);
         return gp;
@@ -157,9 +158,27 @@ public class GPInferenceCorrectnessTests
     public async Task GPWithMCMC_Lengthscale_FollowsTheData()
     {
         await Task.Yield();
-        double fast = Sampled(1.0, 0.0, frequency: 6.0).GetPosteriorStatistics()["lengthscale"].Mean;
+        // Not a frequency of 6: at four points per period these priors explain most of that wave as noise, so its exact
+        // posterior mean, 1.466, is longer than the slow wave's 1.038 (see the test below). At 3 it is 0.540.
+        double fast = Sampled(1.0, 0.0, frequency: 3.0).GetPosteriorStatistics()["lengthscale"].Mean;
         double slow = Sampled(1.0, 0.0, frequency: 1.0).GetPosteriorStatistics()["lengthscale"].Mean;
         Assert.True(fast < slow, $"A faster wave needs a shorter lengthscale: {fast} against {slow}.");
+    }
+
+    // The exact posterior mean of the log lengthscale, from numerical integration over a grid of the three log
+    // hyperparameters (numpy, outside the library). Each tolerance is about five times the standard deviation that this
+    // mean had over eight chains of 2000 samples of an independent slice sampler.
+    [Theory(Timeout = 120000)]
+    [InlineData(1.0, -0.0209, 0.08)]
+    [InlineData(2.0, -0.2747, 0.045)]
+    [InlineData(3.0, -0.6612, 0.06)]
+    [InlineData(6.0, -0.3656, 0.36)]
+    public async Task GPWithMCMC_Lengthscale_MatchesTheExactPosterior(double frequency, double expected, double tolerance)
+    {
+        await Task.Yield();
+        var samples = Sampled(1.0, 0.0, frequency, numSamples: 2000, burnIn: 200).GetSamples();
+        double actual = samples.Average(sample => Math.Log(sample[0]));
+        Assert.True(Math.Abs(actual - expected) <= tolerance, $"Expected {expected}, got {actual}.");
     }
 
     // A kernel twice as wide with half the sampled lengthscale is the same model.
