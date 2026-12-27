@@ -1721,10 +1721,42 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         // gradient capture by NeuralNetworkBase.
         Tensor<T> finalOutput = Layers[Layers.Count - 1].Forward(combined);
 
-        // Apply appropriate activation function based on task type
-        NeuralNetworkHelper<T>.ApplyOutputActivation(finalOutput, Architecture);
+        return ActivateOutput(finalOutput);
+    }
 
-        return finalOutput;
+    /// <summary>
+    /// The output activation of the declared task, as an operation on the gradient tape.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="NeuralNetworkHelper{T}.ApplyOutputActivation"/> makes the same choice but overwrites the logits off the
+    /// tape: the loss then saw probabilities while its gradient reached the projection as if they were logits.
+    /// </remarks>
+    private Tensor<T> ActivateOutput(Tensor<T> logits)
+    {
+        switch (Architecture.TaskType)
+        {
+            case NeuralNetworkTaskType.MultiClassClassification:
+            case NeuralNetworkTaskType.ImageClassification:
+            case NeuralNetworkTaskType.SequenceClassification:
+            case NeuralNetworkTaskType.NaturalLanguageProcessing:
+            case NeuralNetworkTaskType.TextGeneration:
+            case NeuralNetworkTaskType.SpeechRecognition:
+            case NeuralNetworkTaskType.Translation:
+                return Engine.Softmax(logits, axis: -1);
+
+            case NeuralNetworkTaskType.BinaryClassification:
+            case NeuralNetworkTaskType.MultiLabelClassification:
+            case NeuralNetworkTaskType.ObjectDetection:
+            case NeuralNetworkTaskType.ImageSegmentation:
+            case NeuralNetworkTaskType.AnomalyDetection:
+                return Engine.Sigmoid(logits);
+
+            case NeuralNetworkTaskType.ReinforcementLearning:
+                return Engine.Tanh(logits);
+
+            default:
+                return logits;
+        }
     }
 
     /// <summary>
