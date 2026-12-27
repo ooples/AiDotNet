@@ -294,6 +294,9 @@ public partial class EAST<T> : TextDetectorBase<T>
         return Engine.TensorConcatenate(new[] { distances, angle }, 1);
     }
 
+    /// <summary>The paper's minibatch (Zhou et al. 2017, Sec. 3.5).</summary>
+    private protected override int SampleBatchSize => 24;
+
     /// <summary>The paper's optimizer (Zhou et al. 2017, Sec. 3.5): Adam starting at 1e-3, decayed to one tenth every
     /// 27300 minibatches, stopping at 1e-5.</summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
