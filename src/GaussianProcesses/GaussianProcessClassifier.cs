@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -239,6 +240,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     /// </remarks>
     public void Fit(Matrix<T> X, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         _X = X;
         _originalLabels = y;
 
@@ -340,6 +342,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     {
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Calculate pi = sigmoid(f) for each training point
             var pi = CalculateSigmoid(_f);
 
@@ -707,6 +710,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
         var K = new Matrix<T>(X1.Rows, X2.Rows);
         for (int i = 0; i < X1.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = 0; j < X2.Rows; j++)
             {
                 K[i, j] = _kernel.Calculate(X1.GetRow(i), X2.GetRow(j));
@@ -739,6 +743,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
         var k = new Vector<T>(X.Rows);
         for (int i = 0; i < X.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             k[i] = _kernel.Calculate(X.GetRow(i), x);
         }
         return k;

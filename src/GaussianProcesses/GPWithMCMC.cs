@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -375,6 +376,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
         for (int iter = 0; iter < totalIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Slice sample each parameter
             for (int p = 0; p < 3; p++)
             {

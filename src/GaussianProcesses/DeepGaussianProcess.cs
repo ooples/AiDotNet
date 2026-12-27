@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -379,6 +380,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // --- Forward pass ---
             // Propagate through layers, collecting outputs at each layer
             var layerInputs = new List<Matrix<T>> { _X };
