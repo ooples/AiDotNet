@@ -970,8 +970,6 @@ public sealed partial class StreamingTrainingConfigurationTests
                 builder.ConfigureFederatedLearning(new FederatedLearningOptions()),
             nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureContinualLearning) =>
                 builder.ConfigureContinualLearning(),
-            nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureSelfSupervisedLearning) =>
-                builder.ConfigureSelfSupervisedLearning(null, (pretrained, _, _) => Task.FromResult(pretrained)),
             nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureCrossValidation) =>
                 builder.ConfigureCrossValidation(
                     new KFoldCrossValidator<float, Tensor<float>, Tensor<float>>(new CrossValidationOptions { NumberOfFolds = 2 })),
@@ -990,7 +988,6 @@ public sealed partial class StreamingTrainingConfigurationTests
     {
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureFederatedLearning) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureContinualLearning) };
-        yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureSelfSupervisedLearning) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureCrossValidation) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureHyperparameterOptimizer) };
         yield return new object[] { nameof(IAiModelBuilder<float, Tensor<float>, Tensor<float>>.ConfigureDataPreparation) };
@@ -1005,6 +1002,52 @@ public sealed partial class StreamingTrainingConfigurationTests
             .ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(CreateLoader(inputs, targets, batchSize: 4), StepOptions(2))
             .ConfigureGpuAcceleration(CpuOnlyConfig());
+    }
+
+    [Fact(Timeout = 90000)]
+    public async Task SelfSupervisedPretraining_OnStreaming_RunsOnceBeforeTheFit()
+    {
+        var optimizer = CreateAdam();
+        var model = CreateMlp(optimizer);
+        Vector<float> before = model.GetParameters();
+        using var source = new CancellationTokenSource();
+        int runs = 0;
+        bool untrained = false;
+        CancellationToken received = default;
+
+        await StreamingBuilderFor(model, optimizer)
+            .ConfigureSelfSupervisedLearning(null, (pretrained, _, token) =>
+            {
+                runs++;
+                received = token;
+                untrained = MaxAbsDiff(before, model.GetParameters()) == 0.0;
+                return Task.FromResult(pretrained);
+            })
+            .BuildAsync(source.Token);
+
+        Assert.Equal(1, runs);
+        Assert.True(untrained, "The fit had started before the pretraining.");
+        Assert.Equal(source.Token, received);
+        Assert.True(MaxAbsDiff(before, model.GetParameters()) > 0.0, "The model was not fitted after the pretraining.");
+    }
+
+    [Fact(Timeout = 90000)]
+    public async Task SelfSupervisedPretraining_OnSeveralStreamingRanks_IsRefused()
+    {
+        string environment = Guid.NewGuid().ToString("N");
+        async Task<NotSupportedException> RefusalOf(int rank)
+        {
+            var optimizer = CreateAdam();
+            var builder = StreamingBuilderFor(CreateMlp(optimizer), optimizer)
+                .ConfigureSelfSupervisedLearning(null, (pretrained, _, _) => Task.FromResult(pretrained))
+                .ConfigureDistributedTraining(new InMemoryCommunicationBackend<float>(rank, 2, environment));
+            return await Assert.ThrowsAsync<NotSupportedException>(() => builder.BuildAsync());
+        }
+
+        // Both ranks run: a failing rank tells the others.
+        var refusals = await Task.WhenAll(Enumerable.Range(0, 2).Select(rank => Task.Run(() => RefusalOf(rank))));
+        Assert.All(refusals, refused =>
+            Assert.Contains("ConfigureSelfSupervisedLearning", refused.Message, StringComparison.Ordinal));
     }
 
     [Theory(Timeout = 90000)]
