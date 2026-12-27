@@ -35,9 +35,6 @@ public class FuStaOptions : ModelOptions
     public FuStaOptions(FuStaOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumLevels = other.NumLevels;

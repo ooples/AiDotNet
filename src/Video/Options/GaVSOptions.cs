@@ -35,9 +35,6 @@ public class GaVSOptions : ModelOptions
     public GaVSOptions(GaVSOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumGazeHeads = other.NumGazeHeads;

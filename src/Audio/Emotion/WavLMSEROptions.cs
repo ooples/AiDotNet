@@ -32,11 +32,6 @@ public class WavLMSEROptions : ModelOptions
     public WavLMSEROptions(WavLMSEROptions other)
         : base(other)
     {
-        if (other is null)
-        {
-            throw new ArgumentNullException(nameof(other));
-        }
-
         SampleRate = other.SampleRate;
 #pragma warning disable CS0618 // copies keep retired values
 #pragma warning restore CS0618

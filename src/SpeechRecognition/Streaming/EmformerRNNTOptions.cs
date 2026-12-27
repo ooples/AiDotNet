@@ -23,9 +23,6 @@ public class EmformerRNNTOptions : ModelOptions
     public EmformerRNNTOptions(EmformerRNNTOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;

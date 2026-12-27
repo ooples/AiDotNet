@@ -35,9 +35,6 @@ public class ThreeDMFOptions : ModelOptions
     public ThreeDMFOptions(ThreeDMFOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumDepthLayers = other.NumDepthLayers;

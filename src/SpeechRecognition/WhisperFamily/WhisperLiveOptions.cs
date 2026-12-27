@@ -21,9 +21,6 @@ public class WhisperLiveOptions : ModelOptions
     public WhisperLiveOptions(WhisperLiveOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         NumMels = other.NumMels;
         EncoderDim = other.EncoderDim;
         NumEncoderLayers = other.NumEncoderLayers;

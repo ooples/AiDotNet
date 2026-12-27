@@ -36,9 +36,6 @@ public class StableAudioOptions : AiDotNet.Models.Options.ModelOptions
     public StableAudioOptions(StableAudioOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         ModelSize = other.ModelSize;
         SampleRate = other.SampleRate;
         DurationSeconds = other.DurationSeconds;

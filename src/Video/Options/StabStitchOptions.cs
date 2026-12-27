@@ -35,9 +35,6 @@ public class StabStitchOptions : ModelOptions
     public StabStitchOptions(StabStitchOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumWarpBranches = other.NumWarpBranches;

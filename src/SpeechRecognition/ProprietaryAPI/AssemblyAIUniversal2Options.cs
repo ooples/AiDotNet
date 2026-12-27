@@ -21,9 +21,6 @@ public class AssemblyAIUniversal2Options : ModelOptions
     public AssemblyAIUniversal2Options(AssemblyAIUniversal2Options other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;

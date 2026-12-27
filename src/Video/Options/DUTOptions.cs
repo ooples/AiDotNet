@@ -37,9 +37,6 @@ public class DUTOptions : ModelOptions
     public DUTOptions(DUTOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumPyramidLevels = other.NumPyramidLevels;

@@ -35,9 +35,6 @@ public class PWStableNetOptions : ModelOptions
     public PWStableNetOptions(PWStableNetOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumRefinementIters = other.NumRefinementIters;

@@ -22,9 +22,6 @@ public class HuBERTASROptions : ModelOptions
     public HuBERTASROptions(HuBERTASROptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         EncoderDim = other.EncoderDim;

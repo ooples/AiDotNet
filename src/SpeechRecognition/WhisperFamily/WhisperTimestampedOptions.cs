@@ -21,9 +21,6 @@ public class WhisperTimestampedOptions : ModelOptions
     public WhisperTimestampedOptions(WhisperTimestampedOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         NumMels = other.NumMels;
         EncoderDim = other.EncoderDim;
         NumEncoderLayers = other.NumEncoderLayers;

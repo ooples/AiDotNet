@@ -21,9 +21,6 @@ public class WhisperLargeV3TurboOptions : ModelOptions
     public WhisperLargeV3TurboOptions(WhisperLargeV3TurboOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         NumMels = other.NumMels;
         EncoderDim = other.EncoderDim;
         NumEncoderLayers = other.NumEncoderLayers;

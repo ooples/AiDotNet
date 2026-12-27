@@ -22,9 +22,6 @@ public class WavLMASROptions : ModelOptions
     public WavLMASROptions(WavLMASROptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         EncoderDim = other.EncoderDim;

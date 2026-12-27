@@ -24,9 +24,6 @@ public class Chirp2Options : ModelOptions
     public Chirp2Options(Chirp2Options other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;

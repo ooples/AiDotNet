@@ -29,7 +29,6 @@ public class AudioFlamingo2Options : ModelOptions
     public AudioFlamingo2Options(AudioFlamingo2Options other)
         : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         SampleRate = other.SampleRate;
         Variant = other.Variant;
         AudioEncoderDim = other.AudioEncoderDim;

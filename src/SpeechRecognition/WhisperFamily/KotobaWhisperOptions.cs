@@ -21,9 +21,6 @@ public class KotobaWhisperOptions : ModelOptions
     public KotobaWhisperOptions(KotobaWhisperOptions other)
         : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         NumMels = other.NumMels;
         EncoderDim = other.EncoderDim;
         NumEncoderLayers = other.NumEncoderLayers;
