@@ -275,6 +275,7 @@ public partial class BalancedBaggingClassifier<T> : ClassifierBase<T>
         var features = Tensor<T>.FromMatrix(x);
         for (int t = 0; t < _nEstimators; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Create balanced bootstrap sample
             var sampleIndices = CreateBalancedBootstrap(classSamples, minoritySize, majoritySampleSize);
 

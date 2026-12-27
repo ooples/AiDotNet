@@ -133,6 +133,7 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
         // Train each estimator on a bootstrap sample
         for (int e = 0; e < numEstimators; e++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Create bootstrap sample
             int sampleSize = (int)(n * Options.MaxSamples);
             var (xSample, ySample) = CreateBootstrapSample(x, y, sampleSize);

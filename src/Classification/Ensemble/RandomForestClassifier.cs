@@ -159,6 +159,7 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
         var samples = new int[Options.NEstimators][];
         for (int i = 0; i < Options.NEstimators; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var (bootstrapIndices, outOfBag) = CreateBootstrapSample(x.Rows);
             samples[i] = bootstrapIndices;
 
@@ -179,8 +180,12 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
 
         // Rank the data once; each tree grows on its bootstrap rows of it without copying them out.
         var data = DecisionTreeClassifier<T>.CreateDenseData(x);
-        WorkSharing.For(trees.Length, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount() },
-            i => trees[i].TrainOnRows(data, y, samples[i]));
+        WorkSharing.For(trees.Length, new ParallelOptions { MaxDegreeOfParallelism = ResolveJobCount(), CancellationToken = BuildCancellation.Token },
+            i =>
+            {
+                BuildCancellation.ThrowIfRequested();
+                trees[i].TrainOnRows(data, y, samples[i]);
+            });
         Estimators.AddRange(trees);
 
         // Aggregate feature importances
