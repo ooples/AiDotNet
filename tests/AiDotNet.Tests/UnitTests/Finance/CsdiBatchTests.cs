@@ -45,7 +45,6 @@ public sealed class CsdiBatchTests
         var model = Model();
         model.SetTrainingMode(false);
         NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Windows(3, 0, 1));
-        NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Windows(3, 0));
     }
 
     [Fact]

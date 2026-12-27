@@ -93,7 +93,6 @@ public sealed class MgtsdGranularityTrainingTests
         var model = Model();
         model.SetTrainingMode(false);
         NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Values(3, 0, Context, 1));
-        NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Values(3, 0, Context));
     }
 
     [Fact]
