@@ -105,24 +105,43 @@ public static class AiDotNetServingExtensions
         builder.Configuration.GetSection(ServingSecurityOptions.SectionName).Bind(securityOptions);
         securityOptions.Validate();
         builder.Services.AddServingRateLimiting(securityOptions.RateLimiting);
+        // Get serving options early so reverse-tunnel forwarded headers and Kestrel port are configured cleanly.
+        var servingOptions = new ServingOptions();
+        builder.Configuration.GetSection("ServingOptions").Bind(servingOptions);
+        var reverseTunnel = servingOptions.ReverseTunnel ?? new ServingReverseTunnelOptions();
+        bool enableTunnelForwardedHeaders = reverseTunnel.Enabled && reverseTunnel.TrustForwardedHeaders;
+
         var forwardedHeaders = securityOptions.ForwardedHeaders;
-        if (forwardedHeaders.Enabled)
+        bool useForwardedHeaders = forwardedHeaders.Enabled || enableTunnelForwardedHeaders;
+        if (useForwardedHeaders)
         {
             builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
             {
-                options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
-                options.ForwardLimit = forwardedHeaders.ForwardLimit;
-                // Only the configured proxies are trusted: drop the framework's implicit loopback entries.
+                options.ForwardedHeaders = enableTunnelForwardedHeaders
+                    ? Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
+                      | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto
+                      | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedHost
+                    : Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
+                options.ForwardLimit = forwardedHeaders.Enabled ? forwardedHeaders.ForwardLimit : 1;
+                // Drop the framework's implicit defaults and add only explicitly trusted peers.
                 options.KnownProxies.Clear();
                 options.KnownIPNetworks.Clear();
-                foreach (var proxy in forwardedHeaders.ParsedProxies())
+                if (forwardedHeaders.Enabled)
                 {
-                    options.KnownProxies.Add(proxy);
-                }
+                    foreach (var proxy in forwardedHeaders.ParsedProxies())
+                    {
+                        options.KnownProxies.Add(proxy);
+                    }
 
-                foreach (var network in forwardedHeaders.ParsedNetworks())
+                    foreach (var network in forwardedHeaders.ParsedNetworks())
+                    {
+                        options.KnownIPNetworks.Add(network);
+                    }
+                }
+                if (enableTunnelForwardedHeaders)
                 {
-                    options.KnownIPNetworks.Add(network);
+                    options.KnownProxies.Add(System.Net.IPAddress.Loopback);
+                    options.KnownProxies.Add(System.Net.IPAddress.IPv6Loopback);
                 }
             });
         }
@@ -134,10 +153,6 @@ public static class AiDotNetServingExtensions
         string apiKeyHeaderName = string.IsNullOrWhiteSpace(legacyApiKeyHeaderName)
             ? securityOptions.ApiKeys.HeaderName
             : legacyApiKeyHeaderName;
-
-        // Get serving options to configure Kestrel
-        var servingOptions = new ServingOptions();
-        builder.Configuration.GetSection("ServingOptions").Bind(servingOptions);
 
         // Get persistence options to configure EF Core / Data Protection
         var persistenceOptions = new ServingPersistenceOptions();
@@ -297,6 +312,11 @@ public static class AiDotNetServingExtensions
         // Register hosted service to load startup models at application start
         builder.Services.AddHostedService<ModelStartupService>();
 
+        // Register optional managed reverse tunnel status and background host
+        builder.Services.TryAddSingleton<ReverseTunnelStatus>();
+        builder.Services.TryAddSingleton<IReverseTunnelStatus>(sp => sp.GetRequiredService<ReverseTunnelStatus>());
+        builder.Services.AddHostedService<ReverseTunnelHostedService>();
+
         // Add controllers (including the AiDotNet.Serving assembly explicitly so external hosts discover them).
         builder.Services.AddControllers()
             .AddApplicationPart(typeof(ModelsController).Assembly)
@@ -362,7 +382,7 @@ public static class AiDotNetServingExtensions
         });
 
         builder.Services.AddSingleton(new ServingHostPipelineState(
-            forwardedHeaders.Enabled,
+            useForwardedHeaders,
             productionCorsOrigins,
             legacyApiKeyHeaderName,
             port));
