@@ -183,12 +183,21 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
     // Predictions gather neighbours for this many rows at a time: 96 neighbours of width 265 per row add up.
     private const int PredictionRows = 256;
 
-    // The candidates of the retrieval: the training rows [rows, features] and their targets [rows, outputs].
-    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    // The candidates of the retrieval, row after row: the training rows and their targets. Files and copies carry them, but
+    // they are data and not weights: as [Buffer] tensors they stood in the parameter vector, which then grew with every
+    // training row and handed the rows to whoever sets that vector. The arrays are replaced and never written to.
+    private T[]? _candidateFeatureValues;
+    private T[]? _candidateTargetValues;
+
+    // The same values as tables [rows, features] and [rows, outputs], and the array they were made from.
+    [Scratch]
     private Tensor<T>? _candidateFeatures;
 
-    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    [Scratch]
     private Tensor<T>? _candidateTargets;
+
+    [Scratch]
+    private T[]? _tabulatedFeatures;
 
     // Where each training row stands among the candidates, by its features alone and with its target. Built from the
     // candidates they belong to, so a loaded or cloned network builds its own.
@@ -199,7 +208,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
     private Dictionary<string, int>? _positionByRow;
 
     [Scratch]
-    private Tensor<T>? _indexedCandidates;
+    private T[]? _indexedCandidates;
 
     // The batch of the current step and the position of each of its rows.
     [Scratch]
@@ -260,7 +269,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
 
         var (byFeatures, byRow) = CandidatePositions();
         string[] featureKeys = RowKeys(features), targetKeys = RowKeys(targets);
-        int count = _candidateFeatures?.Shape[0] ?? 0;
+        int count = _candidateFeatureValues is null ? 0 : _candidateFeatureValues.Length / width;
         var positions = new int[rows];
         var added = new List<int>();
         for (int row = 0; row < rows; row++)
@@ -284,28 +293,45 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
         if (added.Count > 0)
         {
             var chosen = Tensor<int>.FromVector(new Vector<int>(added.ToArray()));
-            _candidateFeatures = Appended(_candidateFeatures, Engine.TensorIndexSelect(features, chosen, 0));
-            _candidateTargets = Appended(_candidateTargets, Engine.TensorIndexSelect(targets, chosen, 0));
-            _indexedCandidates = _candidateFeatures;
+            var kept = Candidates();
+            _candidateFeatureValues = Appended(kept?.Features, Engine.TensorIndexSelect(features, chosen, 0));
+            _candidateTargetValues = Appended(kept?.Targets, Engine.TensorIndexSelect(targets, chosen, 0));
+            _indexedCandidates = _candidateFeatureValues;
         }
 
         _stepInput = input;
         _stepPositions = positions;
 
-        Tensor<T> Appended(Tensor<T>? kept, Tensor<T> rowsToAdd)
-            => TabularMetrics.KeptCopy(kept is null ? rowsToAdd : Engine.TensorConcatenate(new[] { kept, rowsToAdd }, 0));
+        T[] Appended(Tensor<T>? before, Tensor<T> rowsToAdd)
+            => (before is null ? rowsToAdd : Engine.TensorConcatenate(new[] { before, rowsToAdd }, 0)).ToArray();
+    }
+
+    // The candidates as tables, or null before the first training row.
+    private (Tensor<T> Features, Tensor<T> Targets)? Candidates()
+    {
+        if (_candidateFeatureValues is not { Length: > 0 } features || _candidateTargetValues is not { Length: > 0 } targets) return null;
+        if (_candidateFeatures is { } knownFeatures && _candidateTargets is { } knownTargets && ReferenceEquals(_tabulatedFeatures, features))
+            return (knownFeatures, knownTargets);
+
+        int width = Architecture.CalculatedInputSize, outputs = Architecture.OutputSize;
+        var featureTable = new Tensor<T>(features, new[] { features.Length / width, width });
+        var targetTable = new Tensor<T>(targets, new[] { targets.Length / outputs, outputs });
+        _candidateFeatures = featureTable;
+        _candidateTargets = targetTable;
+        _tabulatedFeatures = features;
+        return (featureTable, targetTable);
     }
 
     private (Dictionary<string, List<int>> ByFeatures, Dictionary<string, int> ByRow) CandidatePositions()
     {
-        if (_positionsByFeatures is { } known && _positionByRow is { } knownRows && ReferenceEquals(_indexedCandidates, _candidateFeatures))
+        if (_positionsByFeatures is { } known && _positionByRow is { } knownRows && ReferenceEquals(_indexedCandidates, _candidateFeatureValues))
             return (known, knownRows);
 
         var byFeatures = new Dictionary<string, List<int>>();
         var byRow = new Dictionary<string, int>();
-        if (_candidateFeatures is { } features && _candidateTargets is { } targets)
+        if (Candidates() is { } candidates)
         {
-            string[] featureKeys = RowKeys(features), targetKeys = RowKeys(targets);
+            string[] featureKeys = RowKeys(candidates.Features), targetKeys = RowKeys(candidates.Targets);
             for (int row = 0; row < featureKeys.Length; row++)
             {
                 byRow[featureKeys[row] + targetKeys[row]] = row;
@@ -313,7 +339,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
             }
         }
 
-        _indexedCandidates = _candidateFeatures;
+        _indexedCandidates = _candidateFeatureValues;
         _positionsByFeatures = byFeatures;
         _positionByRow = byRow;
         return (byFeatures, byRow);
@@ -367,8 +393,10 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
         Tensor<T>? candidateKeys = null;
         List<int>[]? own = null;
         int neighbours = 0;
-        if (_candidateFeatures is { } candidates)
+        var known = Candidates();
+        if (known is { } table)
         {
+            var candidates = table.Features;
             own = training ? OwnCandidates(input, features) : null;
             neighbours = Math.Min(_options.NumNeighbors, candidates.Shape[0] - (own is null ? 0 : own.Max(list => list.Count)));
             if (neighbours > 0) candidateKeys = Keys(Encode(candidates, out _), keyLayer, out _);
@@ -381,7 +409,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
             int count = Math.Min(part, rows - start);
             var x = count == rows ? encoded : Engine.TensorNarrow(encoded, 0, start, count);
             var keys = Keys(x, keyLayer, out int valueLayer);
-            var context = candidateKeys is null ? null : Context(keys, candidateKeys, neighbours, own, valueLayer);
+            var context = candidateKeys is null ? null : Context(keys, candidateKeys, neighbours, own, valueLayer, known?.Targets);
             answers.Add(Answer(context is null ? x : Engine.TensorAdd(x, context), valueLayer + (_options.IncludeNeighborTargets ? 5 : 4)));
         }
 
@@ -419,7 +447,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
         return Layers[next++].Forward(encoded);
     }
 
-    private Tensor<T> Context(Tensor<T> keys, Tensor<T> candidateKeys, int neighbours, List<int>[]? own, int first)
+    private Tensor<T> Context(Tensor<T> keys, Tensor<T> candidateKeys, int neighbours, List<int>[]? own, int first, Tensor<T>? targets)
     {
         int rows = keys.Shape[0], width = keys.Shape[1];
         var chosen = Nearest(keys, candidateKeys, neighbours, own).Reshape(rows * neighbours);
@@ -433,7 +461,7 @@ public partial class TabRNetwork<T> : TabularNeuralNetworkBase<T>
 
         var values = Engine.Reshape(difference, new[] { rows * neighbours, width });
         for (int i = 1; i <= 3; i++) values = Layers[first + i].Forward(values);
-        if (_options.IncludeNeighborTargets && _candidateTargets is { } targets)
+        if (_options.IncludeNeighborTargets && targets is not null)
             values = Engine.TensorAdd(values, Layers[first + 4].Forward(Engine.TensorIndexSelect(targets, chosen, 0)));
 
         return Engine.ReduceSum(

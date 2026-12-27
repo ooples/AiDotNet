@@ -58,6 +58,23 @@ public class TabRNetworkRetrievalTests
         Assert.True(a.Zip(b, (p, q) => Math.Abs(p - q)).Max() > 1e-6);
     }
 
+    /// <summary>The training rows are data: the parameter vector must not grow with them, and a copy must have them.</summary>
+    [Fact]
+    public void TheTrainingRowsAreNotParametersAndACopyKeepsThem()
+    {
+        var x = Rows(12, 1);
+        var model = Create();
+        model.Train(x, Targets(x));
+        int before = model.GetParameters().Length;
+        var more = Rows(12, 7);
+        model.Train(more, Targets(more));
+        Assert.Equal(before, model.GetParameters().Length);
+
+        var query = Rows(4, 2);
+        Assert.Equal(model.Predict(query).ToArray(), model.Clone().Predict(query).ToArray());
+        Assert.Equal(model.Predict(query).ToArray(), model.WithParameters(model.GetParameters()).Predict(query).ToArray());
+    }
+
     /// <summary>A training row that retrieved itself would read its own target.</summary>
     [Fact]
     public void ATrainingRowDoesNotReadItsOwnTarget()
