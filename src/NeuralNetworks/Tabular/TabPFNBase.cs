@@ -239,6 +239,26 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
     }
 
     /// <summary>
+    /// Serializes the model's trainable parameters and in-context conditioning tensors to a binary payload.
+    /// </summary>
+    public virtual byte[] Serialize()
+        => TabularSerializationHelper.Serialize(GetType().Name, GetParameters(), NumOps, writer =>
+        {
+            TabularSerializationHelper.WriteTensor(writer, _contextFeatures, NumOps);
+            TabularSerializationHelper.WriteTensor(writer, _contextLabels, NumOps);
+        });
+
+    /// <summary>
+    /// Restores the model's trainable parameters and in-context conditioning tensors from a binary payload.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+        => TabularSerializationHelper.Deserialize(data, GetType().Name, NumOps, SetParameters, reader =>
+        {
+            _contextFeatures = TabularSerializationHelper.ReadTensor<T>(reader, NumOps);
+            _contextLabels = TabularSerializationHelper.ReadTensor<T>(reader, NumOps);
+        });
+
+    /// <summary>
     /// Initializes a new instance of the TabPFNBase class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical features.</param>

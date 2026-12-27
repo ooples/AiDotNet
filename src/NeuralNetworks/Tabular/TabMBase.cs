@@ -127,6 +127,18 @@ public abstract partial class TabMBase<T>
     }
 
     /// <summary>
+    /// Serializes the model's trainable parameters to a binary payload.
+    /// </summary>
+    public virtual byte[] Serialize()
+        => TabularSerializationHelper.Serialize(GetType().Name, GetParameters(), NumOps);
+
+    /// <summary>
+    /// Restores the model's trainable parameters from a binary payload produced by <see cref="Serialize"/>.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+        => TabularSerializationHelper.Deserialize(data, GetType().Name, NumOps, SetParameters);
+
+    /// <summary>
     /// Initializes a new instance of the TabMBase class.
     /// </summary>
     /// <param name="numFeatures">Number of input features.</param>

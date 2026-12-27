@@ -59,6 +59,16 @@ public class TabTransformerRegression<T> : TabTransformerBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all trainable parameters.
+    /// </summary>
+    public TabTransformerRegression<T> Clone()
+    {
+        var clone = new TabTransformerRegression<T>(NumNumericalFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabTransformerRegression class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical input features.</param>

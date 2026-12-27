@@ -56,6 +56,16 @@ public class MambularRegression<T> : MambularBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all trainable parameters.
+    /// </summary>
+    public MambularRegression<T> Clone()
+    {
+        var clone = new MambularRegression<T>(NumNumericalFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the MambularRegression class.
     /// </summary>
     public MambularRegression(

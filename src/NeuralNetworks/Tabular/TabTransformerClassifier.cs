@@ -59,6 +59,16 @@ public class TabTransformerClassifier<T> : TabTransformerBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public TabTransformerClassifier<T> Clone()
+    {
+        var clone = new TabTransformerClassifier<T>(NumNumericalFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabTransformerClassifier class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical input features.</param>

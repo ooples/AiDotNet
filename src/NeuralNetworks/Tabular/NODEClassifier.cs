@@ -58,6 +58,16 @@ public class NODEClassifier<T> : NODEBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public NODEClassifier<T> Clone()
+    {
+        var clone = new NODEClassifier<T>(NumFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the NODEClassifier class.
     /// </summary>
     /// <param name="numFeatures">Number of input features.</param>

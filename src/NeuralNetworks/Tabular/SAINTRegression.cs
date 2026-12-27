@@ -57,6 +57,16 @@ public class SAINTRegression<T> : SAINTBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all trainable parameters.
+    /// </summary>
+    public SAINTRegression<T> Clone()
+    {
+        var clone = new SAINTRegression<T>(NumNumericalFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the SAINTRegression class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical input features.</param>

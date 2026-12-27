@@ -66,6 +66,16 @@ public class TabRRegression<T> : TabRBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving parameters, BatchNorm stats, and retrieval index.
+    /// </summary>
+    public TabRRegression<T> Clone()
+    {
+        var clone = new TabRRegression<T>(NumFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabRRegression class.
     /// </summary>
     /// <param name="numFeatures">Number of input features.</param>

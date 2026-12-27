@@ -945,6 +945,32 @@ public abstract partial class TabRBase<T> : IParameterSource<T>
         => ParameterRegistry.SetParameters(parameters);
 
     /// <summary>
+    /// Serializes the model's trainable parameters, BatchNorm running statistics, and retrieval index to a binary payload.
+    /// </summary>
+    public virtual byte[] Serialize()
+        => TabularSerializationHelper.Serialize(GetType().Name, GetParameters(), NumOps, writer =>
+        {
+            TabularSerializationHelper.WriteBatchNormStats(writer, _normalizationLayers, NumOps);
+            writer.Write(_numIndexedSamples);
+            TabularSerializationHelper.WriteTensor(writer, _indexEmbeddings, NumOps);
+            TabularSerializationHelper.WriteTensor(writer, _indexFeatures, NumOps);
+            TabularSerializationHelper.WriteTensor(writer, _indexLabels, NumOps);
+        });
+
+    /// <summary>
+    /// Restores the model's trainable parameters, BatchNorm running statistics, and retrieval index from a binary payload.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+        => TabularSerializationHelper.Deserialize(data, GetType().Name, NumOps, SetParameters, reader =>
+        {
+            TabularSerializationHelper.ReadBatchNormStats(reader, _normalizationLayers, NumOps);
+            _numIndexedSamples = reader.ReadInt32();
+            _indexEmbeddings = TabularSerializationHelper.ReadTensor<T>(reader, NumOps);
+            _indexFeatures = TabularSerializationHelper.ReadTensor<T>(reader, NumOps);
+            _indexLabels = TabularSerializationHelper.ReadTensor<T>(reader, NumOps);
+        });
+
+    /// <summary>
     /// Resets internal state.
     /// </summary>
     public virtual void ResetState()

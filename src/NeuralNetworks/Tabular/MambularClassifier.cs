@@ -56,6 +56,16 @@ public class MambularClassifier<T> : MambularBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public MambularClassifier<T> Clone()
+    {
+        var clone = new MambularClassifier<T>(NumNumericalFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the MambularClassifier class.
     /// </summary>
     public MambularClassifier(

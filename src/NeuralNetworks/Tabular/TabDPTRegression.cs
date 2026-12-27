@@ -60,6 +60,16 @@ public class TabDPTRegression<T> : TabDPTBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all trainable parameters.
+    /// </summary>
+    public TabDPTRegression<T> Clone()
+    {
+        var clone = new TabDPTRegression<T>(NumNumericalFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabDPTRegression class.
     /// </summary>
     public TabDPTRegression(

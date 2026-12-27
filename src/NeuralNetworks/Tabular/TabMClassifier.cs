@@ -63,6 +63,16 @@ public class TabMClassifier<T> : TabMBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public TabMClassifier<T> Clone()
+    {
+        var clone = new TabMClassifier<T>(NumFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabMClassifier class with default configuration.
     /// </summary>
     public TabMClassifier()

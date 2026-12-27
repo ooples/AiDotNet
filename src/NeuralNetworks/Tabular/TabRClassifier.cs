@@ -62,6 +62,16 @@ public class TabRClassifier<T> : TabRBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving parameters, BatchNorm stats, and retrieval index.
+    /// </summary>
+    public TabRClassifier<T> Clone()
+    {
+        var clone = new TabRClassifier<T>(NumFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabRClassifier class with default configuration.
     /// </summary>
     public TabRClassifier()

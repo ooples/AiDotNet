@@ -57,6 +57,16 @@ public class SAINTClassifier<T> : SAINTBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public SAINTClassifier<T> Clone()
+    {
+        var clone = new SAINTClassifier<T>(NumNumericalFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the SAINTClassifier class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical input features.</param>

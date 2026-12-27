@@ -64,6 +64,16 @@ public class TabPFNClassifier<T> : TabPFNBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters and context.
+    /// </summary>
+    public TabPFNClassifier<T> Clone()
+    {
+        var clone = new TabPFNClassifier<T>(NumNumericalFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabPFNClassifier class.
     /// </summary>
     public TabPFNClassifier(

@@ -60,6 +60,16 @@ public class TabDPTClassifier<T> : TabDPTBase<T>
     public int NumClasses => _numClasses;
 
     /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all trainable parameters.
+    /// </summary>
+    public TabDPTClassifier<T> Clone()
+    {
+        var clone = new TabDPTClassifier<T>(NumNumericalFeatures, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the TabDPTClassifier class.
     /// </summary>
     public TabDPTClassifier(

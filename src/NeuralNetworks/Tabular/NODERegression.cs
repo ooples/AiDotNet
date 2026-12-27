@@ -58,6 +58,16 @@ public class NODERegression<T> : NODEBase<T>
     public int OutputDimension => _outputDimension;
 
     /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all trainable parameters.
+    /// </summary>
+    public NODERegression<T> Clone()
+    {
+        var clone = new NODERegression<T>(NumFeatures, _outputDimension, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
+
+    /// <summary>
     /// Initializes a new instance of the NODERegression class.
     /// </summary>
     /// <param name="numFeatures">Number of input features.</param>

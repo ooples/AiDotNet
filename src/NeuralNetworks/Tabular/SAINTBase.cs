@@ -92,6 +92,18 @@ public abstract partial class SAINTBase<T> : IParameterSource<T>
     public virtual void SetParameters(Vector<T> parameters) => ParameterRegistry.SetParameters(parameters);
 
     /// <summary>
+    /// Serializes the model's trainable parameters to a binary payload.
+    /// </summary>
+    public virtual byte[] Serialize()
+        => TabularSerializationHelper.Serialize(GetType().Name, GetParameters(), NumOps);
+
+    /// <summary>
+    /// Restores the model's trainable parameters from a binary payload produced by <see cref="Serialize"/>.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+        => TabularSerializationHelper.Deserialize(data, GetType().Name, NumOps, SetParameters);
+
+    /// <summary>
     /// Initializes a new instance of the SAINTBase class.
     /// </summary>
     /// <param name="numNumericalFeatures">Number of numerical input features.</param>
