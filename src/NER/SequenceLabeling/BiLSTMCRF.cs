@@ -555,6 +555,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // Route through the shared CRF-aware training step so the
                 // async path uses the same loss objective as Train(...) —

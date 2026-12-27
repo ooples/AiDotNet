@@ -398,6 +398,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latent = DenoiseStep(latent, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -456,6 +457,7 @@ public partial class ShapEModel<T> : ThreeDDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latent = DenoiseStep(latent, timestep, modelInput =>
             {
                 var noisePrediction = useCFG

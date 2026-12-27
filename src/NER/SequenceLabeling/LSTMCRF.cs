@@ -219,6 +219,7 @@ public partial class LSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // One real training step per epoch, through the same Train the synchronous API uses:
                 // it preprocesses tokens and labels, records the forward on the tape and steps the

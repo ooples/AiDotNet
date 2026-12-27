@@ -276,6 +276,7 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // Shared CRF-aware step — see BiLSTMCRF.TrainAsync for the
                 // longer-form rationale (in short: routes through CRF NLL

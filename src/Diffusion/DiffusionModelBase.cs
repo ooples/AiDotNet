@@ -955,6 +955,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         foreach (var timestep in _scheduler.Timesteps)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            BuildCancellation.ThrowIfRequested();
 
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
@@ -1349,6 +1350,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // Iterative denoising loop
         foreach (var timestep in _scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update tensor data in-place from sample vector using Span copy (scaled to the model input)
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 

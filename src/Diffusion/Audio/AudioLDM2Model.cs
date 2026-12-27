@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -446,6 +446,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latent = DenoiseStep(latent, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -569,6 +570,7 @@ public partial class AudioLDM2Model<T> : AudioDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in remainingTimesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latent = DenoiseStep(latent, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;

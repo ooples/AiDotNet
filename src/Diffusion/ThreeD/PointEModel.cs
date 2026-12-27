@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -429,6 +429,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             points = DenoiseStep(points, timestep, modelInput =>
             {
                 // Reshape for transformer: [batch, numPoints, 6] -> process through DiT
@@ -499,6 +500,7 @@ public partial class PointEModel<T> : ThreeDDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             points = DenoiseStep(points, timestep, modelInput =>
             {
                 var noisePrediction = PredictPointNoise(modelInput, timestep, imageCondition);
