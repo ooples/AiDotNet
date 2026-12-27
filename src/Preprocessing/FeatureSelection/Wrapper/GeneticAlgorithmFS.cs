@@ -120,6 +120,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
 
         for (int i = 0; i < _populationSize; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             population[i] = new bool[p];
             // Initialize with approximately _nFeaturesToSelect features
             var indices = Enumerable.Range(0, p)
@@ -135,6 +136,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         // Evolution loop
         for (int gen = 0; gen < _nGenerations; gen++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Sort by fitness (descending)
             var sortedIndices = PreprocessingTensorOps.StableOrder(
                 new Tensor<T>(fitness, new[] { _populationSize }), descending: true);
@@ -350,6 +352,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int eliteCount = Math.Min(_eliteSize, pop);
             for (int gen = 0; gen < _nGenerations; gen++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = 0; i < pop; i++) popOrder[i] = i;
                 Array.Sort(popOrder, 0, pop, Comparer<int>.Create((a, b) =>
                 {

@@ -106,11 +106,13 @@ public class RFECV<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFea
 
         while (activeFeatures.Count >= _minFeatures)
         {
+            BuildCancellation.ThrowIfRequested();
             // Cross-validation for current feature set
             T totalScore = NumOps.Zero;
 
             for (int fold = 0; fold < _nFolds; fold++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var trainIdx = new List<int>();
                 var valIdx = new List<int>();
 

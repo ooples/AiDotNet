@@ -122,11 +122,13 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
 
         while (selected.Count < numToSelect && remaining.Count > 0)
         {
+            BuildCancellation.ThrowIfRequested();
             double bestScore = double.NegativeInfinity;
             int bestFeature = -1;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = selected.Concat([candidate]).ToArray();
                 double score = scorer(data, target, testSet);
 
@@ -161,11 +163,13 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
 
         for (int iteration = 0; iteration < numToRemove && remaining.Count > 1; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             double bestScore = double.NegativeInfinity;
             int worstFeature = -1;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = remaining.Where(f => f != candidate).ToArray();
                 double score = scorer(data, target, testSet);
 
