@@ -344,23 +344,63 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         // A wrapper that declares nothing writes no block of its own, so a block at the end is the wrapped model's.
         // Stripping it here took the trees out of a wrapped forest, which then predicted NaN.
         if (DeclaredState.Count > 0)
+        {
+            // Without any block, required state is missing as well.
+            if (!AiDotNet.Models.ModelStateEnvelope.HasState(data)) DeclaredState.RequireNothingMissing();
             data = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(DeclaredState, data);
+        }
         BaseModel.Deserialize(data);
     }
 
     /// <inheritdoc/>
-    public virtual void SaveModel(string filePath) => BaseModel.SaveModel(filePath);
+    /// <remarks>
+    /// A wrapper with state of its own writes its whole payload; forwarding would save the wrapped model alone.
+    /// A wrapper without any forwards, so its files stay the wrapped model's.
+    /// </remarks>
+    public virtual void SaveModel(string filePath)
+    {
+        if (DeclaredState.Count == 0) BaseModel.SaveModel(filePath);
+        else File.WriteAllBytes(filePath, Serialize());
+    }
 
     /// <inheritdoc/>
-    public virtual void LoadModel(string filePath) => BaseModel.LoadModel(filePath);
+    public virtual void LoadModel(string filePath)
+    {
+        if (DeclaredState.Count == 0) BaseModel.LoadModel(filePath);
+        else Deserialize(File.ReadAllBytes(filePath));
+    }
 
     // --- ICheckpointableModel ---
 
     /// <inheritdoc/>
-    public virtual void SaveState(Stream stream) => BaseModel.SaveState(stream);
+    public virtual void SaveState(Stream stream)
+    {
+        if (DeclaredState.Count == 0)
+        {
+            BaseModel.SaveState(stream);
+            return;
+        }
+
+        Guard.NotNull(stream);
+        var data = Serialize();
+        stream.Write(data, 0, data.Length);
+        stream.Flush();
+    }
 
     /// <inheritdoc/>
-    public virtual void LoadState(Stream stream) => BaseModel.LoadState(stream);
+    public virtual void LoadState(Stream stream)
+    {
+        if (DeclaredState.Count == 0)
+        {
+            BaseModel.LoadState(stream);
+            return;
+        }
+
+        Guard.NotNull(stream);
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        Deserialize(buffer.ToArray());
+    }
 
     // --- IFeatureAware ---
 
