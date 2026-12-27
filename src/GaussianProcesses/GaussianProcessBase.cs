@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AiDotNet.Attributes;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LossFunctions;
@@ -53,6 +54,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     private protected void FitSelected(Matrix<T> X, Action<Matrix<T>> fit)
     {
         if (X is null) throw new ArgumentNullException(nameof(X));
+        BuildCancellation.ThrowIfRequested();
         int previousWidth = _inputFeatures;
         int width = InputFeatureSelection.InputWidth(_activeFeatures, X.Columns, previousWidth);
         var selected = InputFeatureSelection.Cut(X, _activeFeatures, width);
@@ -181,6 +183,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         var predictions = new Vector<T>(selected.Rows);
         for (int i = 0; i < selected.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var row = selected.GetRow(i);
             var (mean, _) = PredictCore(row);
             predictions[i] = mean;

@@ -284,6 +284,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         double prevLoss = double.MaxValue;
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // E-step: Update noise estimates given current mean GP
             UpdateNoiseLatentValues();
             UpdateNoiseVariances();
@@ -339,6 +340,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var selectedMeanKernel = OnSelection(_meanKernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -384,6 +386,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var selectedMeanKernel = OnSelection(_meanKernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -405,6 +408,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var selectedNoiseKernel = OnSelection(_noiseKernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -489,6 +493,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var selectedNoiseKernel = OnSelection(_noiseKernel);
         for (int ri = 0; ri < _X.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = _X.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -506,6 +511,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var selectedMeanKernel = OnSelection(_meanKernel);
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -516,6 +522,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var noiseCross = new Matrix<T>(XNew.Rows, _X.Rows);
         for (int ri = 0; ri < XNew.Rows; ri++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowA = XNew.GetRow(ri);
             for (int cj = 0; cj < _X.Rows; cj++)
             {
@@ -632,6 +639,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         var L = new Matrix<T>(n, n);
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var rowI = L.GetRow(i);
             for (int j = 0; j <= i; j++)
             {
