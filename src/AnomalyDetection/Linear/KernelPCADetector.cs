@@ -222,6 +222,7 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         _scoresRoots = false;
         int n = X.Rows;

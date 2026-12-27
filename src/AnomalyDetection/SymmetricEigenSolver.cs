@@ -1,4 +1,5 @@
 using System.Buffers;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using Lanes = System.Numerics.Vector<double>;
 
@@ -62,9 +63,14 @@ internal sealed class SymmetricEigenSolver
         // Reflectors first .. first + size - 1 together are 1 - V' T V with V holding one reflector per row
         int panels = (_reflectors.Length + PanelSize - 1) / PanelSize;
         var factors = new double[panels][];
-        CpuParallelSettings.ParallelForOrSerial(0, panels, (long)panels * PanelSize * PanelSize * _n, p => factors[p] = PanelFactor(p * PanelSize));
+        CpuParallelSettings.ParallelForOrSerial(0, panels, (long)panels * PanelSize * PanelSize * _n, p =>
+        {
+            BuildCancellation.ThrowIfRequested();
+            factors[p] = PanelFactor(p * PanelSize);
+        });
         CpuParallelSettings.ParallelForOrSerial(0, (count + VectorGroup - 1) / VectorGroup, 4L * count * _n * _n, group =>
         {
+            BuildCancellation.ThrowIfRequested();
             int from = group * VectorGroup;
             int to = Math.Min(count, from + VectorGroup);
             for (int c = from; c < to; c++) Array.Copy(_rows, _order[c] * _n, result, c * _n, _n);
@@ -203,6 +209,7 @@ internal sealed class SymmetricEigenSolver
         for (int part = 0; part < Parts; part++) sums[part] = new double[n];
         for (int k = 0; k < n; k++)
         {
+            BuildCancellation.ThrowIfRequested();
             Subtract(a, k, k, panelV, panelW);
             _diagonal[k] = a[k * n + k];
             if (k == n - 1) break;
