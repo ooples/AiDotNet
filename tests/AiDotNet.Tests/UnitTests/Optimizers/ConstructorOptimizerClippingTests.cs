@@ -16,6 +16,7 @@ using AiDotNet.NER.SequenceLabeling;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.A2C;
 using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.Tensors.Engines;
@@ -176,16 +177,19 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         var copied = 0;
         var wrong = new List<string>();
         foreach (var type in typeof(NeuralNetworkOptions).Assembly.GetTypes()
-            .Where(type => type is { IsClass: true, IsAbstract: false } && typeof(NeuralNetworkOptions).IsAssignableFrom(type))
+            .Where(type => type is { IsClass: true, IsAbstract: false } && typeof(ModelOptions).IsAssignableFrom(type))
             .Where(type => type.GetGenericArguments().Length < 2)
             .Select(type => type.IsGenericTypeDefinition ? type.MakeGenericType(typeof(double)) : type)
+            .Where(type => typeof(NeuralNetworkOptions).IsAssignableFrom(type)
+                || typeof(TimeSeriesRegressionOptions<double>).IsAssignableFrom(type)
+                || typeof(ReinforcementLearningOptions<double>).IsAssignableFrom(type))
             .Where(type => type.GetConstructor(Type.EmptyTypes) is not null))
         {
             if (type.GetConstructor(new[] { type }) is not { } copyConstructor) continue;
             copied++;
             foreach (var property in type.GetProperties().Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0))
             {
-                var source = Create(type);
+                var source = Assert.IsAssignableFrom<ModelOptions>(Activator.CreateInstance(type));
                 if (Changed(property.PropertyType, property.GetValue(source)) is not { } value) continue;
                 property.SetValue(source, value);
                 var copy = copyConstructor.Invoke(new object[] { source });
