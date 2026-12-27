@@ -150,6 +150,8 @@ public class SparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update codes (ridge regression) and then the dictionary (L1-penalized coordinate descent)
             var codes = UpdateCodes(centered, components);
             var oldComponents = components;

@@ -353,6 +353,8 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle edges
             for (int e = edges.Count - 1; e > 0; e--)
             {
