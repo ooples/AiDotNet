@@ -99,6 +99,28 @@ public static class PretrainedLoader<T>
     private static (NeuralNetworkBase<T> Model, HuggingFaceConfig Config) LoadFromDirectory(string directory, PretrainedSource source,
         IReadOnlyDictionary<string, string>? verifiedFiles = null)
     {
+        var (model, config) = LoadFiles(directory, source, verifiedFiles);
+        model.PublishedOrigin = new PublishedOrigin(
+            source, directory, PublishedReference.WeightFilesIn(directory, verifiedFiles), config.EosTokenIds);
+        return (model, config);
+    }
+
+    /// <summary>Every end-of-sequence id the configuration in <paramref name="directory"/> declares.</summary>
+    internal static IReadOnlyList<int> EosTokenIdsIn(string directory)
+    {
+        string path = Path.Combine(directory, "config.json");
+        if (!File.Exists(path)) path = Path.Combine(directory, "model_config.json");
+        return File.Exists(path) ? HuggingFaceConfig.FromFile(path).EosTokenIds : Array.Empty<int>();
+    }
+
+    /// <summary>The tokenizer whose files are in <paramref name="directory"/>, or null without any.</summary>
+    internal static ITokenizer? TokenizerIn(string directory)
+        => Directory.Exists(directory) && HasLocalTokenizerFiles(directory) ? HuggingFaceTokenizerLoader.LoadFromDirectory(directory) : null;
+
+    /// <summary>Builds the network of a directory, from the named files only when they are given.</summary>
+    internal static (NeuralNetworkBase<T> Model, HuggingFaceConfig Config) LoadFiles(string directory, PretrainedSource source,
+        IReadOnlyDictionary<string, string>? verifiedFiles)
+    {
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             throw new DirectoryNotFoundException($"Model directory not found: {directory}");
 
@@ -259,7 +281,7 @@ public static class PretrainedLoader<T>
         }
     }
 
-    private static bool HasLocalTokenizerFiles(string directory)
+    internal static bool HasLocalTokenizerFiles(string directory)
     {
         return File.Exists(Path.Combine(directory, "tokenizer.json"))
             || (File.Exists(Path.Combine(directory, "tokenizer_config.json")) &&

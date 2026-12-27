@@ -24883,7 +24883,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     public virtual byte[] Serialize()
     {
         ModelPersistenceGuard.EnforceBeforeSerialize();
-        StreamingModelPersistence.ThrowIfTooLargeForArray(this, EstimateSerializedParameterBytes());
+        if (TrainedPartScope.OmittedFrom(this) is null)
+            StreamingModelPersistence.ThrowIfTooLargeForArray(this, EstimateSerializedParameterBytes());
         return StreamingModelPersistence.ToByteArray(this, WriteSerializedPayload);
     }
 
@@ -24971,7 +24972,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
 
         writer.Write(SavedNetworkHeader.Magic);
-        writer.Write(SavedNetworkHeader.Version);
+        var omitted = TrainedPartScope.OmittedFrom(this);
+        writer.Write(omitted is null ? SavedNetworkHeader.Version : SavedNetworkHeader.TrainedPartVersion);
         writer.Write((byte)encoding);
 
         // v10: the architecture that describes these layers, so a restore reproduces the model's input and
@@ -24983,8 +24985,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         writer.Write(Layers.Count);
 
         // Write each layer's type and shape
+        int layerIndex = -1;
         foreach (var layer in Layers)
         {
+            layerIndex++;
             // Write layer type. Use the generic type DEFINITION's full,
             // namespace-qualified name. GetType().Name is only the arity-suffixed
             // short name ("MaxPoolingLayer`1"), which collides across namespaces
@@ -25045,10 +25049,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 writer.Write(false);
             }
 
-            writer.Write(parameters.Length);
-            foreach (var param in parameters)
+            if (omitted is not null && omitted.Contains(layerIndex))
             {
-                WriteParameterValue(writer, NumOps, param, encoding);
+                writer.Write(SavedNetworkHeader.PublishedValues);
+            }
+            else
+            {
+                writer.Write(parameters.Length);
+                foreach (var param in parameters)
+                {
+                    WriteParameterValue(writer, NumOps, param, encoding);
+                }
             }
 
             // Write any optional extra parameter blocks required to fully reconstruct the layer (e.g., frozen base weights in LoRA adapters).
@@ -25108,7 +25119,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             stream.Position += bytes;
         }
 
-        Skip(reader.ReadInt32(), ParameterWidth(encoding));
+        int values = reader.ReadInt32();
+        if (values != SavedNetworkHeader.PublishedValues || !TrainedPartScope.IsReading) Skip(values, ParameterWidth(encoding));
         Skip(reader.ReadInt32(), ParameterWidth(encoding));
         int buffers = reader.ReadInt32();
         if (buffers < 0) throw new InvalidDataException("Checkpoint layer declares a negative buffer count.");
@@ -25637,6 +25649,24 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (extraCount > 0)
             {
                 extraParametersVector = ReadParameterVector(reader, encoding, extraCount);
+            }
+
+            if (paramCount == SavedNetworkHeader.PublishedValues)
+            {
+                if (TrainedPartScope.ReadingInto(this) is not { Published: AiDotNet.ModelLoading.Pretrained.PublishedNetwork<T> published } part
+                    || i >= published.LayerCount)
+                    throw new InvalidDataException($"Layer {i} was saved without its published values, which are not available.");
+                // The network this one was copied from holds them already. Keeping that layer keeps its weights shared.
+                if (i < previousLayers.Length && i < part.Layers.Length && ReferenceEquals(previousLayers[i], part.Layers[i])
+                    && previousLayers[i] is LayerBase<T> held
+                    && IsSavedLayer(held, layerType, additionalParams, parameterLayout, extraParametersVector))
+                {
+                    held.ReadInputSizedBuffers(reader);
+                    if (!inPlace) _layers.Add(held);
+                    return;
+                }
+
+                parametersVector = published.ValuesOf(i);
             }
 
             // Create the layer.
@@ -26867,6 +26897,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             GiveCopyTheConfiguredOptimizer(trainable);
             GiveCopyItsOwnMaskedOptimizers(trainable);
             trainable.ClipsEachParameterSeparately = ClipsEachParameterSeparately;
+            CopyPublishedOriginTo(trainable);
         }
 
         return copy;
@@ -28480,6 +28511,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     protected byte[] SerializeForMetadata()
     {
+        // A result with this network is saved without its published weights, and must not hold a second copy of them here.
+        if (SavesTrainedPart) return [];
+
         try
         {
             return this.Serialize();

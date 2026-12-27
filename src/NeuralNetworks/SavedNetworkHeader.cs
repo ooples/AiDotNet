@@ -24,6 +24,15 @@ internal static class SavedNetworkHeader
     /// </summary>
     internal const int Version = 11;
 
+    /// <summary>
+    /// The format of a network without the layers its published files hold (see <see cref="TrainedPartScope"/>). An earlier
+    /// reader refuses it, and so does this one without those files.
+    /// </summary>
+    internal const int TrainedPartVersion = 12;
+
+    /// <summary>Stands in place of the number of values of a layer that has the published ones.</summary>
+    internal const int PublishedValues = -1;
+
     /// <summary>The oldest format that is still read. It has the values in both places.</summary>
     internal const int OldestVersion = 10;
 
@@ -38,6 +47,13 @@ internal static class SavedNetworkHeader
             if (reader.ReadInt32() != Magic)
                 throw new InvalidDataException("Expected a versioned AIDN neural-network payload.");
             int version = reader.ReadInt32();
+            if (version == TrainedPartVersion)
+            {
+                if (TrainedPartScope.IsReading) return source.Position;
+                throw new InvalidDataException(
+                    "This network was saved without its published weights. Only the result it was saved in can open it.");
+            }
+
             if (version is < OldestVersion or > Version)
                 throw new InvalidDataException(
                     $"Serialized network format version {version} is unsupported. Expected {OldestVersion} to {Version}.");

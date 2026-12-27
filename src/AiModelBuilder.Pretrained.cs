@@ -84,6 +84,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (_tokenizer is null)
             {
                 _tokenizer = PretrainedLoader<T>.TryLoadTokenizer(source);
+                // A result that is saved without the published weights finds this tokenizer next to them.
+                if (string.IsNullOrWhiteSpace(source.TokenizerLocator)
+                    && model is NeuralNetworks.NeuralNetworkBase<T> { PublishedOrigin: { } origin }
+                    && PretrainedLoader<T>.HasLocalTokenizerFiles(origin.Directory))
+                    origin.Tokenizer = _tokenizer;
             }
         }
 

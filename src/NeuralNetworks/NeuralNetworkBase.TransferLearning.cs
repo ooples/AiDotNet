@@ -44,6 +44,7 @@ public abstract partial class NeuralNetworkBase<T>
             RestartFusedSessions(disabled: FusedTrainingDisabledByConfiguration);
         }
 
+        _keepsPublishedLayers = scope == TrainedLayerScope.LastLayer;
         KeepUntrainedLayersInInference();
     }
 

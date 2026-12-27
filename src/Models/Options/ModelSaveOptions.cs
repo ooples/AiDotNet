@@ -44,6 +44,7 @@ public class ModelSaveOptions : ModelOptions
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
         IncludeTrainingData = other.IncludeTrainingData;
+        IncludePretrainedWeights = other.IncludePretrainedWeights;
         MaxRowsForDynamicTimeWarping = other.MaxRowsForDynamicTimeWarping;
     }
 
@@ -70,6 +71,12 @@ public class ModelSaveOptions : ModelOptions
     /// training run later and look at exactly what it was trained and tested on.</para>
     /// </remarks>
     public bool IncludeTrainingData { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether a result that trained only the last layer of a published network is saved with the published
+    /// weights too. Off by default: the file then refers to the published files and needs them to be opened.
+    /// </summary>
+    internal bool IncludePretrainedWeights { get; set; }
 
     private int _maxRowsForDynamicTimeWarping = AiDotNet.Statistics.PairwiseStatisticLimit.Default;
 

@@ -306,6 +306,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     internal byte[] SerializedModelData { get; private set; } = [];
 
     /// <summary>
+    /// The published files <see cref="SerializedModelData"/> needs, when it holds only what training changed; null when it
+    /// holds the whole model.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore, TypeNameHandling = TypeNameHandling.None)]
+    internal AiDotNet.ModelLoading.Pretrained.PublishedReference? PublishedWeights { get; private set; }
+
+    /// <summary>
     /// The neural network's forward as an embedded AiDotNet.Tensors program package (portable program, parameters by
     /// shape only, plus compiled plans for the devices it ran on), so a loaded model predicts compiled from its first
     /// call. Empty when compilation is off, <see cref="AiDotNet.Configuration.JitCompilationConfig.PersistCompiledProgram"/>
@@ -6366,7 +6373,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 {
                     using (ModelPersistenceGuard.InternalOperation())
                     {
-                        SerializedModelData = modelToSerialize.Serialize();
+                        var trainedPart = SerializeTrainedPart(modelToSerialize, options, out var publishedWeights);
+                        SerializedModelData = trainedPart ?? modelToSerialize.Serialize();
+                        PublishedWeights = publishedWeights;
                         CompiledProgram = ExportCompiledProgram();
                     }
 
@@ -6528,6 +6537,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 CompiledProgram = deserializedObject.CompiledProgram ?? [];
                 AllowNondeterminism = deserializedObject.AllowNondeterminism;
                 SerializedModelData = deserializedObject.SerializedModelData;
+                PublishedWeights = deserializedObject.PublishedWeights;
+                // It takes the place of a supplied instance, which could not have the published weights to share.
+                if (PublishedWeights is { } publishedWeights) Model = OpenTrainedPart(publishedWeights, configuredModel);
 
                 // Model is intentionally facade-hidden and is not serialized directly.
                 // Prefer preserving the existing instance (e.g., builder-supplied), otherwise use the deserialized skeleton.
@@ -6592,7 +6604,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                             $"The saved {network.TypeName} does not take {typeof(TInput).Name} and return {typeof(TOutput).Name}.");
                 }
 
-                if (Model != null && modelBytes.Length > 0)
+                if (PublishedWeights is null && Model != null && modelBytes.Length > 0)
                 {
                     if (configuredModel is AiDotNet.Regression.RegressionBase<T> configured &&
                         Model is AiDotNet.Regression.RegressionBase<T> restored && restored.GetType() == configured.GetType() &&
