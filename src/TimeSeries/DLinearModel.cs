@@ -1,3 +1,4 @@
+using AiDotNet.Optimizers;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
@@ -229,6 +230,10 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         rows = Scale(rows, _xMean, _xStd);
         targets = Scale(targets, _yMean, _yStd);
         var maps = MapsAsDouble();
+        // The authors train with Adam (LTSF-Linear, exp/exp_main.py: optim.Adam), which their learning rate is meant for. In plain
+        // gradient steps of that size the maps hardly leave their starting values.
+        var optimizer = AdamOptimizer<double, Matrix<double>, Vector<double>>.CreateForFunction(
+            new AdamOptimizerOptions<double, Matrix<double>, Vector<double>> { InitialLearningRate = _options.LearningRate });
 
         for (int epoch = 0; epoch < _options.Epochs; epoch++)
         {
@@ -243,7 +248,7 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
                 int batchEnd = Math.Min(batchStart + _options.BatchSize, n);
                 var batch = new Tensor<int>(new[] { batchEnd - batchStart }, new Vector<int>(
                     new ArraySegment<int>(order, batchStart, batchEnd - batchStart)));
-                epochErrors.Add(TrainBatch(rows, targets, batch, maps));
+                epochErrors.Add(TrainBatch(rows, targets, batch, maps, optimizer));
             }
 
             StoreMaps(maps);
@@ -323,23 +328,25 @@ public partial class DLinearModel<T> : TimeSeriesModelBase<T>
         Engine.TensorSubtractScalar(Engine.TensorDivideScalar(values, std), mean / std);
 
     /// <summary>One mini-batch gradient step on the rows at <paramref name="batch"/>; returns the batch errors.</summary>
-    private Tensor<double> TrainBatch(Tensor<double> rows, Tensor<double> targets, Tensor<int> batch, DoubleMaps maps)
+    private Tensor<double> TrainBatch(Tensor<double> rows, Tensor<double> targets, Tensor<int> batch, DoubleMaps maps,
+        AdamOptimizer<double, Matrix<double>, Vector<double>> optimizer)
     {
         int bs = batch.Length;
         var window = LastWindow(Engine.TensorIndexSelect(rows, batch, 0), _l);
         var (trend, seasonal) = Decompose(window);
         var err = Engine.TensorSubtract(Forecast(trend, seasonal, maps), Engine.TensorIndexSelect(targets, batch, 0));
 
-        // dMSE/dpred is proportional to the error (linear gradients), averaged over the batch.
-        double step = bs > 0 ? _options.LearningRate / bs : 0.0;
+        // The gradient of the mean squared error over the batch. The two biases have the same one.
+        double scale = 2.0 / bs;
         var gS = Engine.TensorMatMul(Engine.TensorTranspose(seasonal), err).ToVector();
         var gT = Engine.TensorMatMul(Engine.TensorTranspose(trend), err).ToVector();
-        maps.Seasonal.SubtractInPlace(Engine.Multiply(gS, step));
-        maps.Trend.SubtractInPlace(Engine.Multiply(gT, step));
-
-        double biasStep = Engine.TensorSum(err) * step;
-        maps.SeasonalBias -= biasStep;
-        maps.TrendBias -= biasStep;
+        double gB = Engine.TensorSum(err);
+        var gradient = Engine.Multiply(Vector<double>.Concatenate(gS, gT, new Vector<double>(new[] { gB, gB })), scale);
+        var parameters = Vector<double>.Concatenate(maps.Seasonal, maps.Trend, new Vector<double>(new[] { maps.SeasonalBias, maps.TrendBias }));
+        var updated = JoinedParameterStep<double>.Run(optimizer, parameters, gradient);
+        updated.GetSubVector(0, _l).CopyTo(maps.Seasonal.AsWritableSpan());
+        updated.GetSubVector(_l, _l).CopyTo(maps.Trend.AsWritableSpan());
+        (maps.SeasonalBias, maps.TrendBias) = (updated.AsSpan()[2 * _l], updated.AsSpan()[2 * _l + 1]);
         return err;
     }
 
