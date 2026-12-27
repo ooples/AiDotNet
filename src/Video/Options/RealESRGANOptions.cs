@@ -52,7 +52,7 @@ public class RealESRGANOptions : VideoHyperparameterOptions
     public double L1Lambda { get; set; }
 
     /// <summary>
-    /// Gets or sets the perceptual lambda.
+    /// Gets or sets the weight of the VGG19 perceptual loss. Default: 1, as in the release. 0 leaves the VGG19 out.
     /// </summary>
     public double PerceptualLambda { get; set; }
 

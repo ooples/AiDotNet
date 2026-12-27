@@ -127,6 +127,22 @@ public class RealESRGANVideoPaperTests
         Assert.True(Enumerable.Range(0, a.Length).Max(i => Math.Abs(a[i] - p[i])) > 1e-6, "inference must use the average");
     }
 
+    // BasicSR's model_ema(0) copies the weights before the first step, so one step moves the average by a thousandth.
+    [Fact(Timeout = 600000)]
+    public async Task TheMovingAverage_StartsFromTheUntrainedWeights()
+    {
+        await Task.Yield();
+        var (low, high) = Pair();
+        var model = Small(ema: 0.001);
+        var untrained = model.Predict(low).ToArray();
+        model.Train(low, high);
+        var averaged = model.Predict(low).ToArray();
+        var trained = model.UpscaleNormalizedForTest(low.Multiply(1.0 / 255)).ToArray();
+        // Predict clips to 0-255, so only pixels well inside that range compare.
+        double Change(double[] now, double scale) => untrained.Zip(now, (a, b) => a > 5 && a < 250 ? Math.Abs(a - scale * b) : 0).Max();
+        Assert.InRange(Change(averaged, 1), 1e-12, 0.05 * Change(trained, 255));
+    }
+
     // A smooth 32x32 two-frame clip and its 4x box-downsampled 8x8 version, pixel values 0-255.
     private static (Tensor<double> Low, Tensor<double> High) Pair()
     {
