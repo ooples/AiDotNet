@@ -169,6 +169,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             else if (_firstFitEpochs > 0 && totalEpochs > 0) totalEpochs += _firstFitEpochs;
             LastEpoch = epoch;
             LastLoss = epochLoss;
+            // An epoch with a loss may follow ones without, such as those of a search before the fit.
+            NoLossReason = noLossReason;
             EpochsObserved++;
             int effectiveTotal = totalEpochs > 0 ? totalEpochs : _totalEpochs;
             PlannedEpochs = effectiveTotal;

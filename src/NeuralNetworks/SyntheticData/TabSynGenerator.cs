@@ -132,6 +132,17 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
     private readonly List<ILayer<T>> _diffMLPLayers = new();
     private FullyConnectedLayer<T>? _timestepProjection;
 
+    /// <summary>
+    /// The standard deviation of the codes the diffusion network learns: sigma_data = 0.5 in the reference code
+    /// (amazon-science/tabsyn, tabsyn/model.py), from Karras et al. 2022, Table 1.
+    /// </summary>
+    private const double SigmaData = 0.5;
+
+    // What the autoencoder's codes were shifted by and divided by before the diffusion network learned them. Null in a
+    // file saved before that: its network answers with the noise itself, on codes as they are.
+    private double[]? _latentMeans;
+    private double _latentScale = 1.0;
+
     [Scratch]
     private Tensor<T>? _lastEncoderOutput;
 
@@ -204,6 +215,15 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             : RandomHelper.CreateSecureRandom();
 
         InitializeLayers();
+    }
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // A file without them must not inherit those of an earlier fit of this instance.
+        state.ResetWhenAbsent("TabSynGenerator._latentMeans", () => _latentMeans = null);
+        state.ResetWhenAbsent("TabSynGenerator._latentScale", () => _latentScale = 1.0);
     }
 
     #region Layer Initialization (GANDALF Pattern)
@@ -437,7 +457,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         finally { SetTrainingMode(false); }
 
         // Step 4: Encode all data to latent space
-        var latentCodes = EncodeAllData(transformedData);
+        var latentCodes = StandardizeLatents(EncodeAllData(transformedData));
 
         // Step 5: Build and train latent diffusion model
         _latentDiffusion = new GaussianDiffusion<T>(
@@ -513,7 +533,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             }
             finally { SetTrainingMode(false); }
 
-            var latentCodes = EncodeAllData(transformedData);
+            var latentCodes = StandardizeLatents(EncodeAllData(transformedData));
 
             _latentDiffusion = new GaussianDiffusion<T>(
                 _options.DiffusionSteps, _options.BetaStart, _options.BetaEnd, "linear", _random);
@@ -584,9 +604,13 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             for (int t = _options.DiffusionSteps - 1; t >= 0; t--)
             {
                 var timeEmbed = CreateTimestepEmbedding(t);
-                var predictedNoise = DiffusionMLPForward(z, timeEmbed);
+                var predictedNoise = _latentMeans is null
+                    ? DiffusionMLPForward(z, timeEmbed)
+                    : NoiseFromAnswer(z, DiffusionMLPForward(NetworkInput(z, t), timeEmbed), t);
                 z = _latentDiffusion.DenoisingStep(z, predictedNoise, t);
             }
+
+            if (_latentMeans is { } means) z = Combine(z, _latentScale, ToVector(means), 1);
 
             // Decode latent code to data space
             var decoded = DecoderForward(VectorToTensor(z));
@@ -716,7 +740,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     /// <summary>
     /// Runs the diffusion denoiser MLP forward pass.
-    /// Takes concatenated [noised_latent, timestep_embedding] and predicts noise.
+    /// Takes concatenated [noised_latent, timestep_embedding].
     /// </summary>
     private Vector<T> DiffusionMLPForward(Vector<T> latent, Vector<T> timeEmbed)
     {
@@ -917,6 +941,81 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     #endregion
 
+    #region Diffusion Scaling
+
+    /// <summary>
+    /// Shifts the codes to mean zero and divides them by one number, so that their standard deviation is
+    /// <see cref="SigmaData"/>.
+    /// </summary>
+    /// <remarks>
+    /// The reference code trains on (z - mean) / 2 and undoes it after sampling (amazon-science/tabsyn, tabsyn/main.py and
+    /// tabsyn/sample.py), which gives 0.5 for codes with a standard deviation of 1. Here that deviation is measured, because
+    /// it is far below 1 after a short training.
+    /// </remarks>
+    private Matrix<T> StandardizeLatents(Matrix<T> codes)
+    {
+        var sum = new Vector<T>(codes.Columns);
+        for (int i = 0; i < codes.Rows; i++) sum = Combine(sum, 1, GetRow(codes, i), 1);
+        var means = Combine(sum, 1.0 / codes.Rows, sum, 0);
+
+        double squares = 0;
+        for (int i = 0; i < codes.Rows; i++) squares += SumOfSquares(Combine(GetRow(codes, i), 1, means, -1));
+        double deviation = Math.Sqrt(squares / ((double)codes.Rows * codes.Columns));
+        // Codes that are all alike have nothing to scale.
+        _latentScale = deviation > 1e-12 ? deviation / SigmaData : 1.0;
+        _latentMeans = means.ToArray().Select(value => NumOps.ToDouble(value)).ToArray();
+
+        var scaled = new Matrix<T>(codes.Rows, codes.Columns);
+        for (int i = 0; i < codes.Rows; i++) scaled.SetRow(i, Combine(GetRow(codes, i), 1 / _latentScale, means, -1 / _latentScale));
+        return scaled;
+    }
+
+    // The preconditioning of Karras et al. 2022 (arXiv:2206.00364, Table 1 and Eq. 7), which the reference code uses
+    // (tabsyn/model.py, Precond): D(x, s) = c_skip x + c_out F(c_in x). At step t the code y and the noise e give
+    // z = a y + b e, so x = z / a and s = b / a. With v = a^2 sigma_data^2 + b^2 this becomes
+    //   the input of F:       c_in x = z / sqrt(v)
+    //   the target of F:      (y - c_skip x) / c_out = (b y - a sigma_data^2 e) / (sigma_data sqrt(v))
+    //   the noise from F:     e = (z b - a sigma_data sqrt(v) F) / v
+    // The loss weight of the paper, 1 / c_out^2, makes the loss on F a plain squared error. F has unit variance at every
+    // step, and an F that has learned nothing still leads to codes near the data. Predicting the noise itself did not: over
+    // 1000 steps the codes of a barely trained network grew about a thousandfold, and the decoder's tanh gave one value.
+    private double Variance(int t)
+    {
+        var (data, noise) = Levels(t);
+        return data * data * SigmaData * SigmaData + noise * noise;
+    }
+
+    private (double Data, double Noise) Levels(int t)
+        => (_latentDiffusion ?? throw new InvalidOperationException("The latent diffusion has not been built. Call Fit() first.")).Levels(t);
+
+    private Vector<T> NetworkInput(Vector<T> noisy, int t) => Combine(noisy, 1 / Math.Sqrt(Variance(t)), noisy, 0);
+
+    private Vector<T> NetworkTarget(Vector<T> clean, Vector<T> noise, int t)
+    {
+        var (dataLevel, noiseLevel) = Levels(t);
+        double spread = SigmaData * Math.Sqrt(Variance(t));
+        return Combine(clean, noiseLevel / spread, noise, -dataLevel * SigmaData * SigmaData / spread);
+    }
+
+    private Vector<T> NoiseFromAnswer(Vector<T> noisy, Vector<T> answer, int t)
+    {
+        var (dataLevel, noiseLevel) = Levels(t);
+        double variance = Variance(t);
+        return Combine(noisy, noiseLevel / variance, answer, -dataLevel * SigmaData / Math.Sqrt(variance));
+    }
+
+    /// <summary><paramref name="x"/> * <paramref name="xFactor"/> + <paramref name="y"/> * <paramref name="yFactor"/>.</summary>
+    private Vector<T> Combine(Vector<T> x, double xFactor, Vector<T> y, double yFactor)
+        => Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(VectorToTensor(x), NumOps.FromDouble(xFactor)),
+            Engine.TensorMultiplyScalar(VectorToTensor(y), NumOps.FromDouble(yFactor))).ToVector();
+
+    private double SumOfSquares(Vector<T> x) => NumOps.ToDouble(TensorReductionHelper.SumOfSquares(Engine, VectorToTensor(x)));
+
+    private Vector<T> ToVector(double[] values) => new(values.Select(value => NumOps.FromDouble(value)).ToArray());
+
+    #endregion
+
     #region Diffusion Training
 
     /// <summary>
@@ -938,25 +1037,27 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         {
             int t = _latentDiffusion.SampleTimestep();
             var clean = GetRow(latentCodes, row);
-            var (noisy, actualNoise) = _latentDiffusion.AddNoise(clean, t);
+            var (noisyCode, noise) = _latentDiffusion.AddNoise(clean, t);
+            var networkInput = NetworkInput(noisyCode, t);
+            var target = NetworkTarget(clean, noise, t);
             var timeEmbed = CreateTimestepEmbedding(t);
 
             if (fusedEligible)
             {
-                // Slots: [noisyLatent, actualNoise, projectedTimeEmbed].
+                // Slots: [networkInput, target, projectedTimeEmbed].
                 // _timestepProjection is NOT in _diffMLPLayers (parity with the
                 // eager path — it's detached there too), so we precompute the
                 // projected embedding host-side and pass it as slot data.
                 var slots = new[]
                 {
-                    VectorToTensor(noisy),
-                    VectorToTensor(actualNoise),
+                    VectorToTensor(networkInput),
+                    VectorToTensor(target),
                     VectorToTensor(timeEmbed),
                 };
                 multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
                 Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s)
                 {
-                    // s[0] noisyLatent, s[1] actualNoise (unused here — read
+                    // s[0] networkInput, s[1] target (unused here — read
                     // in Loss), s[2] projectedTimeEmbed. Concat + MLP forward.
                     var input = Engine.TensorConcatenate(new[] { s[0], s[2] }, axis: 0);
                     var current = input;
@@ -981,15 +1082,15 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 }
             }
 
-            // ε-prediction MSE (Ho et al. 2020) on the VAE latent codes (Zhang et al. 2024 TabSyn).
-            var noiseTarget = VectorToTensor(actualNoise);
+            // Preconditioned denoising loss (Karras et al. 2022) on the VAE latent codes (Zhang et al. 2024, TabSyn).
+            var targetTensor = VectorToTensor(target);
             EagerStepOver(
-                () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DiffusionMLPForwardOnTape(noisy, timeEmbed), noiseTarget))),
+                () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DiffusionMLPForwardOnTape(networkInput, timeEmbed), targetTensor))),
                 _diffMLPLayers);
         }
     }
 
-    /// <summary>Tape-connected latent-diffusion denoiser forward returning the predicted noise tensor.</summary>
+    /// <summary>Tape-connected forward of the latent-diffusion network.</summary>
     private Tensor<T> DiffusionMLPForwardOnTape(Vector<T> latent, Vector<T> timeEmbed)
     {
         int totalLen = latent.Length + timeEmbed.Length;
