@@ -56,13 +56,8 @@ public class TabPFNOptions<T> : RiskModelOptions<T>
     /// other. A null source stays null rather than becoming an empty collection.
     /// </para>
     /// </remarks>
-    public TabPFNOptions(TabPFNOptions<T> other)
+    public TabPFNOptions(TabPFNOptions<T> other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         EmbeddingDimension = other.EmbeddingDimension;
         NumLayers = other.NumLayers;

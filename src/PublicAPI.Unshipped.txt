@@ -36802,3 +36802,9 @@ override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBa
 AiDotNet.Video.Options.VideoHyperparameterOptions.VideoHyperparameterOptions(AiDotNet.Video.Options.VideoHyperparameterOptions! other) -> void
 override AiDotNet.Finance.Forecasting.Neural.TCN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
 override AiDotNet.Finance.Forecasting.Neural.MQCNN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
+AiDotNet.Models.Options.PhysicsInformedOptions.PhysicsInformedOptions(AiDotNet.Models.Options.PhysicsInformedOptions! other) -> void
+AiDotNet.Models.Options.VoxelModelOptions.VoxelModelOptions(AiDotNet.Models.Options.VoxelModelOptions! other) -> void
+AiDotNet.NeuralNetworks.Options.GanOptions.GanOptions(AiDotNet.NeuralNetworks.Options.GanOptions! other) -> void
+AiDotNet.Models.Options.AudioNeuralNetworkOptions.AudioNeuralNetworkOptions(AiDotNet.Models.Options.AudioNeuralNetworkOptions! other) -> void
+AiDotNet.Models.Options.PanopticSegmentationOptions.PanopticSegmentationOptions(AiDotNet.Models.Options.PanopticSegmentationOptions! other) -> void
+AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomBackboneSegmentationOptions(AiDotNet.Models.Options.CustomBackboneSegmentationOptions! other) -> void

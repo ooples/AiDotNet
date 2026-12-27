@@ -70,11 +70,8 @@ public class CNNBiLSTMCRFOptions : NeuralNetworkOptions
     /// Changing the copy won't affect the original, and vice versa.
     /// </para>
     /// </remarks>
-    public CNNBiLSTMCRFOptions(CNNBiLSTMCRFOptions other)
+    public CNNBiLSTMCRFOptions(CNNBiLSTMCRFOptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         EmbeddingDimension = other.EmbeddingDimension;
         HiddenDimension = other.HiddenDimension;

@@ -51,11 +51,8 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// </summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public TransformerNEROptions(TransformerNEROptions other)
+    public TransformerNEROptions(TransformerNEROptions other) : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         HiddenDimension = other.HiddenDimension;
         NumAttentionHeads = other.NumAttentionHeads;

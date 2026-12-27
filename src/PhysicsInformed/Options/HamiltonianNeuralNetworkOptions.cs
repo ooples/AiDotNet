@@ -14,12 +14,8 @@ public class HamiltonianNeuralNetworkOptions : PhysicsInformedOptions
 
     /// <summary>Initializes a value copy of an existing HNN configuration.</summary>
     /// <param name="other">The configuration to copy.</param>
-    public HamiltonianNeuralNetworkOptions(HamiltonianNeuralNetworkOptions other)
+    public HamiltonianNeuralNetworkOptions(HamiltonianNeuralNetworkOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
         HiddenLayerCount = other.HiddenLayerCount;
         HiddenDimension = other.HiddenDimension;
         LearningRate = other.LearningRate;

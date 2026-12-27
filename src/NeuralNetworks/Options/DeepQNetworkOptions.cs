@@ -17,14 +17,10 @@ public class DeepQNetworkOptions : ModelHyperparameterOptions
     /// <summary>Initializes a new instance by copying from another instance.</summary>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
-    public DeepQNetworkOptions(DeepQNetworkOptions other)
+    public DeepQNetworkOptions(DeepQNetworkOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
         // Inherited from ModelOptions: a clone that drops it initializes and trains differently
         // from the configuration it was copied from.
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         GradientMomentum = other.GradientMomentum;
         SquaredGradientMomentum = other.SquaredGradientMomentum;
