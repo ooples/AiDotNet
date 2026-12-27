@@ -16851,9 +16851,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         RequireArchitectureAgreesWithInput();
         // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
         // matches the loss actually optimized.
+        BuildCancellation.ThrowIfRequested();
         _hasBeenTrained = true;
         for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
         {
+            BuildCancellation.ThrowIfRequested();
             RunWithTrainingStepHooks(input, expectedOutput, () =>
             {
                 if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
