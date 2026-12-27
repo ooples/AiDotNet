@@ -660,7 +660,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// <summary>
     /// Computes the kernel between the training points at one lengthscale into <paramref name="values"/>.
     /// </summary>
-    [ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
+    [AiDotNet.Attributes.ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
     private void FillBaseKernel(double[,] values, double lengthscale)
     {
         int n = values.GetLength(0);
@@ -702,7 +702,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// <summary>
     /// The exponents <c>|x - x'|^2 / (2 sigma^2)</c> of the training pairs when the kernel is a Gaussian one, else null.
     /// </summary>
-    [ScalarKernel("Pairwise distances in double for the sampler, computed once per fit.")]
+    [AiDotNet.Attributes.ScalarKernel("Pairwise distances in double for the sampler, computed once per fit.")]
     private double[,]? GaussianExponents(Matrix<T> X)
     {
         if (OnSelection(_kernel) is not Kernels.GaussianKernel<T> gaussian || gaussian.GetType() != typeof(Kernels.GaussianKernel<T>))

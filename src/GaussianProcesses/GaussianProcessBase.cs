@@ -89,7 +89,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     }
 
     /// <summary>The kernel value of every row of <paramref name="first"/> with every row of <paramref name="second"/>.</summary>
-    [ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
+    [AiDotNet.Attributes.ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
     private protected Matrix<T> KernelMatrix(IKernelFunction<T> kernel, Matrix<T> first, Matrix<T> second)
     {
         var selectedKernel = OnSelection(kernel);
