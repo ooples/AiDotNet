@@ -530,8 +530,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void RejectOptionsThatNeedLabels()
     {
         var backend = ResolveConfiguredBackend();
-        if (backend is { IsInitialized: false }) backend.Initialize();
-        RejectSelfSupervisedTrainingOnSeveralRanks(backend);
+        // Some backends know their number of ranks only once they are started.
+        bool started = backend is { IsInitialized: false };
+        if (started) backend?.Initialize();
+        try
+        {
+            RejectSelfSupervisedTrainingOnSeveralRanks(backend);
+        }
+        finally
+        {
+            if (started) backend?.Shutdown();
+        }
 
         var refused = new List<string>();
         if (_hyperparameterOptimizer is not null && _hyperparameterSearchSpace is not null)
