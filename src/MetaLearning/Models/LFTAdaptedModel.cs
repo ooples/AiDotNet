@@ -48,6 +48,7 @@ public partial class LFTAdaptedModel<T, TInput, TOutput> : MetaLearningModelBase
     /// non-trainable state here, exactly as it is on the learner.
     /// </remarks>
     [AiDotNet.Attributes.Buffer]
+    [AiDotNet.Attributes.RequiredState]
     private Vector<T> _metricHead;
 
     private readonly int _featureDimension;
