@@ -658,7 +658,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             var forecast = Forecast(currentInput);
             // The network can forecast more or fewer steps than the horizon: only those the window moves on by count.
             int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
-            forecast = ForecastWindowOps.LeadingSteps(forecast, ref stepsToUse, _numFeatures);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, currentInput, ref stepsToUse, _numFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 
@@ -1001,11 +1001,7 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
     {
         // Each batch row moves on by its own predictions; [steps, features] is one row.
-        if (input.Rank == 3) return ForecastWindowOps.ShiftWindow(input, Rows(predictions), _sequenceLength, stepsToShift);
-        var shifted = ForecastWindowOps.ShiftWindow(Rows(input), Rows(predictions), _sequenceLength, stepsToShift);
-        return Engine.Reshape(shifted, new[] { _sequenceLength, _numFeatures });
-
-        Tensor<T> Rows(Tensor<T> steps) => steps.Rank == 3 ? steps : Engine.Reshape(steps, new[] { 1, steps.Shape[0], _numFeatures });
+        return ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, stepsToShift, _numFeatures);
     }
 
     /// <summary>

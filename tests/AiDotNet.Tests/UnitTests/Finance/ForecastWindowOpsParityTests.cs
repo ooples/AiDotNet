@@ -212,6 +212,34 @@ public class ForecastWindowOpsParityTests
         Assert.Equal(before, chunk.ToArray());
     }
 
+    [Theory]
+    [InlineData(1, new[] { 1, 8 })]
+    [InlineData(1, new[] { 8 })]
+    [InlineData(1, new[] { 4, 2 })]
+    [InlineData(2, new[] { 2, 8 })]
+    [InlineData(2, new[] { 2, 4, 2 })]
+    public void A_window_moves_on_by_the_newest_steps_of_any_forecast_layout(int batch, int[] shape)
+    {
+        const int features = 2;
+        int perRow = shape.Aggregate(1, (a, b) => a * b) / batch;
+        var forecast = new Tensor<double>(Enumerable.Range(100, batch * perRow).Select(v => (double)v).ToArray(), shape);
+        foreach (int length in new[] { 3, 4, 6 })
+        {
+            var window = new Tensor<double>(
+                Enumerable.Range(0, batch * length * features).Select(v => (double)v).ToArray(), new[] { batch, length, features });
+            int steps = 5;
+            var leading = ForecastWindowOps.LeadingSteps(forecast, window, ref steps, features);
+            Assert.Equal(4, steps);
+            Assert.Equal(new[] { batch, 4, features }, leading.Shape.ToArray());
+
+            double[] moved = ForecastWindowOps.MoveWindow(window, forecast, length, steps, features).ToArray();
+            double[] expected = Enumerable.Range(0, batch).SelectMany(row =>
+                window.ToArray().Skip(row * length * features).Take(length * features)
+                    .Concat(forecast.ToArray().Skip(row * perRow).Take(perRow)).Skip(perRow)).ToArray();
+            Assert.Equal(expected, moved);
+        }
+    }
+
     /// <summary>
     /// A row of a batch is forecast as if it were alone, with and without instance normalization, and also when the
     /// network forecasts more or fewer steps than the horizon by which the window moves on.
@@ -229,17 +257,23 @@ public class ForecastWindowOpsParityTests
     [InlineData("PatchTST", 9, 4, true)]
     [InlineData("PatchTST", 9, 6, false)]
     [InlineData("PatchTST", 9, 3, true)]
-    public void Every_row_of_a_batch_is_forecast_further_by_itself(string name, int steps, int forecastSteps, bool normalize)
+    [InlineData("FEDformer", 9, 6, false, 4, true)]
+    [InlineData("FEDformer", 9, 4, false, 4, true)]
+    [InlineData("FEDformer", 45, 20, true, 20)]
+    [InlineData("ITransformer", 45, 20, true, 20)]
+    [InlineData("PatchTST", 45, 20, true, 20)]
+    public void Every_row_of_a_batch_is_forecast_further_by_itself(
+        string name, int steps, int forecastSteps, bool normalize, int horizon = 4, bool flat = false)
     {
-        const int length = 16, horizon = 4, features = 2;
+        const int length = 16, features = 2;
         var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
             inputHeight: length, inputWidth: features, outputSize: forecastSteps == horizon ? horizon * features : forecastSteps,
             // FEDformer's own network always forecasts the horizon; custom layers need not.
-            layers: name == "FEDformer" && forecastSteps != horizon
+            layers: name == "FEDformer" && (flat || forecastSteps != horizon)
                 ? new List<ILayer<double>>
                 {
                     new FlattenLayer<double>(), new DenseLayer<double>(8), new DenseLayer<double>(forecastSteps * features),
-                    new ReshapeLayer<double>(new[] { forecastSteps, features }),
+                    flat ? new DenseLayer<double>(forecastSteps * features) : new ReshapeLayer<double>(new[] { forecastSteps, features }),
                 }
                 : null);
         using ForecastingModelBase<double> model = name switch
@@ -275,7 +309,7 @@ public class ForecastWindowOpsParityTests
         // The steps after the first piece come from the window that the piece has moved on, not from the piece itself.
         int first = Math.Min(steps, Math.Min(horizon, forecastSteps));
         if (first == steps) return;
-        double[] window = Row(input, 0).ToArray().Skip(first * features).Concat(apart.Take(first * features)).ToArray();
+        double[] window = Row(input, 0).ToArray().Concat(apart.Take(first * features)).Skip(first * features).ToArray();
         double[] next = model.Forecast(new Tensor<double>(window, new[] { 1, length, features })).ToArray();
         for (int i = 0; i < Math.Min(first, steps - first) * features; i++) Assert.Equal(next[i], apart[(first * features) + i], 9);
     }

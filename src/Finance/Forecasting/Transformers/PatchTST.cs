@@ -694,7 +694,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
             var forecast = Forecast(currentInput);
             // The network can forecast more or fewer steps than the horizon: only those the window moves on by count.
             int stepsToUse = Math.Min(stepsRemaining, PredictionHorizon);
-            forecast = ForecastWindowOps.LeadingSteps(forecast, ref stepsToUse, NumFeatures);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, currentInput, ref stepsToUse, NumFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 
@@ -1328,10 +1328,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int stepsToShift)
     {
         // Each batch row moves on by its own predictions; [steps, features] is one row.
-        if (input.Rank == 3) return ForecastWindowOps.ShiftWindow(input, predictions, SequenceLength, stepsToShift);
-        var shifted = ForecastWindowOps.ShiftWindow(
-            Engine.Reshape(input, new[] { 1, SequenceLength, NumFeatures }), predictions, SequenceLength, stepsToShift);
-        return Engine.Reshape(shifted, new[] { SequenceLength, NumFeatures });
+        return ForecastWindowOps.MoveWindow(input, predictions, SequenceLength, stepsToShift, NumFeatures);
     }
 
     /// <summary>

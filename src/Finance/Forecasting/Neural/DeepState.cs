@@ -1024,7 +1024,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         int length = rows.Shape[1];
         var window = Engine.TensorPermute(Engine.Reshape(rows, new[] { batch, _numFeatures, length }), new[] { 0, 2, 1 });
         var forecast = Engine.Reshape(predictions, new[] { batch, predictions.Length / (batch * _numFeatures), _numFeatures });
-        var shifted = ForecastWindowOps.ShiftWindow(window.Contiguous(), forecast, length, Math.Min(stepsUsed, length));
+        var shifted = ForecastWindowOps.MoveWindow(window.Contiguous(), forecast, length, stepsUsed, _numFeatures);
         return rank == 3 ? shifted : Engine.Reshape(shifted, input._shape);
     }
 
