@@ -735,23 +735,73 @@ namespace AiDotNet.PhysicsInformed.ScientificML
 
         // === ModelBase abstract implementations ===
 
+        private int _trainedFeatureCount;
+
         /// <summary>
         /// Trains the symbolic physics learner by discovering an equation from the data.
         /// </summary>
         public override void Train(Matrix<T> input, Vector<T> expectedOutput)
         {
+            if (input is null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            if (expectedOutput is null)
+            {
+                throw new ArgumentNullException(nameof(expectedOutput));
+            }
+
             if (input.Rows != expectedOutput.Length)
             {
                 throw new ArgumentException("Input and output sample counts must match.");
             }
 
-            if (input.Columns == 0)
+            if (input.Rows == 0)
             {
-                throw new ArgumentException("Inputs must have at least one feature.");
+                throw new ArgumentException("Inputs must have at least one sample row.", nameof(input));
             }
 
+            if (input.Columns == 0)
+            {
+                throw new ArgumentException("Inputs must have at least one feature.", nameof(input));
+            }
+
+            if (HasNonFinite(expectedOutput.AsSpan()))
+            {
+                throw new ArgumentException("Target values must all be finite.", nameof(expectedOutput));
+            }
+
+            if (HasNonFinite(input.AsSpan()))
+            {
+                throw new ArgumentException("Input feature values must all be finite.", nameof(input));
+            }
+
+            _trainedFeatureCount = input.Columns;
             _discoveredEquation = DiscoverEquation(
                 Tensor<T>.FromMatrix(input), Tensor<T>.FromVector(expectedOutput), maxComplexity: 10, numGenerations: 100);
+        }
+
+        private static bool HasNonFinite(ReadOnlySpan<T> values)
+        {
+            for (int i = 0; i < values.Length; i++)
+            {
+                T v = values[i];
+                if (v is double d)
+                {
+                    if (double.IsNaN(d) || double.IsInfinity(d)) return true;
+                }
+                else if (v is float f)
+                {
+                    if (float.IsNaN(f) || float.IsInfinity(f)) return true;
+                }
+                else if (v is not null)
+                {
+                    double dv = Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture);
+                    if (double.IsNaN(dv) || double.IsInfinity(dv)) return true;
+                }
+            }
+            return false;
         }
 
         /// <summary>
@@ -759,8 +809,20 @@ namespace AiDotNet.PhysicsInformed.ScientificML
         /// </summary>
         public override Vector<T> Predict(Matrix<T> input)
         {
+            if (input is null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
             if (_discoveredEquation is null)
                 throw new InvalidOperationException("Model has not been trained. Call Train() first.");
+
+            if (_trainedFeatureCount > 0 && input.Columns != _trainedFeatureCount)
+            {
+                throw new ArgumentException(
+                    $"Expected {_trainedFeatureCount} input feature column(s), but received {input.Columns}.",
+                    nameof(input));
+            }
 
             return _discoveredEquation.Evaluate(Tensor<T>.FromMatrix(input), Engine).ToVector();
         }
@@ -779,6 +841,7 @@ namespace AiDotNet.PhysicsInformed.ScientificML
         protected override void RegisterState(ModelStateRegistry<T> state)
         {
             base.RegisterState(state);
+            state.DeclareInt32("SymbolicPhysicsLearner.TrainedFeatureCount", () => _trainedFeatureCount, v => _trainedFeatureCount = v);
             state.DeclareObject<string[]>(
                 "SymbolicPhysicsLearner.DiscoveredEquation",
                 () => _discoveredEquation is null ? null : EncodeEquation(_discoveredEquation.Root),
