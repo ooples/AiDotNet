@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -227,6 +228,7 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
 
         for (int count = 0; count < n; count++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Find minimum distance node not in tree
             if (!TryAddNearestNode(state, mrdMatrix, mst))
             {

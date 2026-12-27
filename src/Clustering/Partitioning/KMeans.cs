@@ -126,6 +126,7 @@ public partial class KMeans<T> : ClusteringBase<T>
         var runs = new List<(Matrix<T> Centers, Vector<T> Labels, T Inertia, int Iterations)>(numInits);
         for (int init = 0; init < numInits; init++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             runs.Add(FitSingle(data));
         }
 

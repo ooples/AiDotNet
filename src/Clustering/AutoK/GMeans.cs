@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -99,6 +100,7 @@ public partial class GMeans<T> : ClusteringBase<T>
         var (current, currentLabels) = FitKMeans(x, currentK, null);
         while (currentK < _options.MaxClusters)
         {
+            BuildCancellation.ThrowIfRequested();
             var next = new List<Vector<T>>(currentK + 1);
             for (int c = 0; c < currentK; c++)
             {
@@ -202,6 +204,7 @@ public partial class GMeans<T> : ClusteringBase<T>
         double variance = 0;
         for (int iteration = 0; iteration < 1000; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var image = Engine.TensorDivideScalar(
                 Engine.TensorMatMul(transposed, Engine.TensorMatMul(centered, component)), NumOps.FromDouble(n));
             T norm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(image)));
