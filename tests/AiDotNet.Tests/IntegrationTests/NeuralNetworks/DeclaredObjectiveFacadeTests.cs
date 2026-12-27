@@ -62,7 +62,7 @@ public class DeclaredObjectiveFacadeTests
 
     private static readonly string[] Names =
     {
-        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
+        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT", "LSTNet",
         "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
     };
 
@@ -128,6 +128,11 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             IntermediateSize = 16, MaskRatio = 0.5, Task = TimeSeriesFoundationModelTask.Imputation, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 16, 1 }),
+        "LSTNet" => (new LSTNet<double>(Series(1, 4), new LSTNetOptions<double>
+        {
+            LookbackWindow = 16, ForecastHorizon = 4, HiddenRecurrentSize = 8, HiddenSkipSize = 2, ConvolutionKernelSize = 3,
+            ConvolutionFilters = 8, SkipPeriod = 4, AutoregressiveWindow = 4, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
         "ChronosBolt" => (new ChronosBolt<double>(Series(16, 4), new ChronosBoltOptions<double>
         {
             ContextLength = 16, ForecastHorizon = 4, PatchLength = 4, EncoderHiddenDim = 16, DecoderHiddenDim = 16,
@@ -441,7 +446,7 @@ public class DeclaredObjectiveFacadeTests
                     LabelNames = new[] { "O", "B-PER", "I-PER", "B-LOC" }, DropoutRate = 0.0,
                 }), new[] { 6, 8 }, new[] { 6 });
             case "MGTSD":
-                return (new MGTSD<double>(Seeded(Series(168, 24))), new[] { 168, 1 }, new[] { 24 });
+                return (new MGTSD<double>(Seeded(Series(168, 24)), new MGTSDOptions<double> { DropoutRate = 0.0, Seed = 42 }), new[] { 168, 1 }, new[] { 24 });
             case "DCRNN":
                 return (new DCRNN<double>(Seeded(Series(4, 6)), new DCRNNOptions<double>
                 {
