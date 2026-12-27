@@ -150,7 +150,7 @@ public partial class TabularActorCriticAgent<T> : ReinforcementLearningAgentBase
         return RLTensorOps.StableSoftmax(RLTensorOps.Row(preferences, preferences.Count));
     }
 
-    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
+    private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4", System.Globalization.CultureInfo.InvariantCulture)));
     private int ArgMax(Vector<T> values) { int maxIndex = RLTensorOps.ArgMax(values); return maxIndex; }
 
     /// <inheritdoc />

@@ -1,5 +1,6 @@
 using System;
 using AiDotNet.Models.Options;
+using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.AdvancedRL;
 using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
@@ -160,5 +161,72 @@ public class TabularAgentInputTests
         Assert.Throws<ArgumentException>(() => watkins.StoreExperience(narrow, action, 1.0, narrow, true));
         Assert.Equal(2, sarsa.SelectAction(new Vector<double>(3)).Length);
         Assert.Equal(2, watkins.SelectAction(new Vector<double>(3)).Length);
+    }
+
+    /// <summary>The least-squares agents start with zero weights, so without random moves they would only ever play action 0.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [Trait("category", "unit")]
+    public void Least_squares_agents_explore_in_training_only(bool lspi)
+    {
+        ReinforcementLearningAgentBase<double> Create(double epsilon) => lspi
+            ? new LSPIAgent<double>(new LSPIOptions<double> { FeatureSize = 2, ActionSize = 3, EpsilonStart = epsilon, EpsilonEnd = 0, EpsilonDecay = 0, Seed = 1 })
+            : new LSTDAgent<double>(new LSTDOptions<double> { FeatureSize = 2, ActionSize = 3, EpsilonStart = epsilon, EpsilonEnd = 0, EpsilonDecay = 0, Seed = 1 });
+        static int Played(ReinforcementLearningAgentBase<double> agent, bool training)
+        {
+            var seen = new System.Collections.Generic.HashSet<int>();
+            for (int i = 0; i < 200; i++) seen.Add(Array.IndexOf(agent.SelectAction(V(1, 0), training).ToArray(), 1.0));
+            return seen.Count;
+        }
+
+        var agent = Create(epsilon: 1);
+        Assert.Equal(3, Played(agent, training: true));
+        Assert.Equal(1, Played(agent, training: false));
+        Assert.Equal(1, Played(Create(epsilon: 0), training: true));
+
+        // The share of random moves falls when an episode ends, also at a time limit.
+        agent.StoreExperience(V(1, 0), V(0, 1, 0), 1.0, V(0, 1), terminated: false, truncated: false);
+        Assert.Equal(3, Played(agent, training: true));
+        agent.StoreExperience(V(0, 1), V(0, 1, 0), 1.0, V(0, 1), terminated: false, truncated: true);
+        Assert.Equal(1, Played(agent, training: true));
+    }
+
+    /// <summary>A table saved on a machine that writes 0.5000 must be found again on one that writes 0,5000.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Every_table_names_its_states_alike_in_every_culture()
+    {
+        var comma = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        comma.NumberFormat.NumberDecimalSeparator = ",";
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        int checkedAgents = 0;
+        try
+        {
+            foreach (var definition in typeof(LSTDAgent<double>).Assembly.GetTypes())
+            {
+                if (!definition.IsGenericTypeDefinition || definition.IsAbstract || definition.GetGenericArguments().Length != 1
+                    || definition.Namespace is not { } space || !space.StartsWith("AiDotNet.ReinforcementLearning.Agents", StringComparison.Ordinal))
+                    continue;
+                const System.Reflection.BindingFlags own = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                var type = definition.MakeGenericType(typeof(double));
+                var name = type.GetMethod("GetStateKey", own) ?? type.GetMethod("VectorToStateKey", own);
+                if (name is null) continue;
+
+                var agent = Activator.CreateInstance(type);
+                var state = new object[] { Vector<double>.CreateDefault(4, 0.5) };
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+                var point = name.Invoke(agent, state);
+                System.Globalization.CultureInfo.CurrentCulture = comma;
+                Assert.True(Equals(point, name.Invoke(agent, state)), type.Name);
+                checkedAgents++;
+            }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = before;
+        }
+
+        Assert.True(checkedAgents >= 21, $"{checkedAgents} agents with a table");
     }
 }

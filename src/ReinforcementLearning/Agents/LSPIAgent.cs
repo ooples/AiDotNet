@@ -59,6 +59,7 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
     private Matrix<T> _weights;  // Weight matrix: [ActionSize x FeatureSize]
     private List<(Vector<T> state, int action, T reward, Vector<T> nextState, bool done)> _samples;
     private int _iterations;
+    private double _epsilon;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -80,19 +81,26 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
         Options = _options;
         _samples = new List<(Vector<T>, int, T, Vector<T>, bool)>();
         _iterations = 0;
+        _epsilon = options.EpsilonStart;
 
         // Initialize weights to zero
         _weights = Matrix<T>.CreateDefault(_options.ActionSize, _options.FeatureSize, NumOps.Zero);
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// In training a share of the moves is random, from <c>EpsilonStart</c> down to <c>EpsilonEnd</c> by <c>EpsilonDecay</c> per
+    /// episode. Both papers leave the samples to the caller; without random moves the zero weights would play action 0 only,
+    /// and no sample would ever show what the others do.
+    /// </remarks>
     public override Vector<T> SelectAction(Vector<T> state, bool training = true)
     {
-        // Greedy action selection based on current Q-values
-        int bestAction = GetGreedyAction(state);
+        int selectedAction = training && Random.NextDouble() < _epsilon
+            ? Random.Next(_options.ActionSize)
+            : GetGreedyAction(state);
 
         var result = new Vector<T>(_options.ActionSize);
-        result[bestAction] = NumOps.One;
+        result[selectedAction] = NumOps.One;
         return result;
     }
 
@@ -103,14 +111,22 @@ public partial class LSPIAgent<T> : ReinforcementLearningAgentBase<T>
     /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
         bool terminated, bool truncated)
-        => StoreExperience(state, action, reward, nextState, terminated);
+    {
+        StoreExperience(state, action, reward, nextState, terminated);
+        // A time limit ends the episode too.
+        if (truncated && !terminated) DecayExploration();
+    }
 
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         int actionIndex = ArgMax(action);
-        _samples.Add((state, actionIndex, reward, nextState, done));
+        // Copies: the samples are kept for every later Train, and the caller may reuse its vectors.
+        _samples.Add((state.Clone(), actionIndex, reward, nextState.Clone(), done));
+        if (done) DecayExploration();
     }
+
+    private void DecayExploration() => _epsilon = Math.Max(_options.EpsilonEnd, _epsilon * _options.EpsilonDecay);
 
     /// <inheritdoc />
     /// <remarks>LSPI is a batch method (Lagoudakis &amp; Parr 2003, Figure 8): it collects samples and then iterates over all of
