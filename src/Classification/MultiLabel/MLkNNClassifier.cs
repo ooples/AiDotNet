@@ -105,8 +105,9 @@ public partial class MLkNNClassifier<T> : MultiLabelClassifierBase<T>
     /// <inheritdoc />
     protected override void TrainMultiLabelCore(Matrix<T> features, Matrix<T> labels)
     {
-        _trainFeatures = features;
-        _trainLabels = labels;
+        // Copies: changing the caller's matrices afterwards must not change the fitted model
+        _trainFeatures = features.Clone();
+        _trainLabels = labels.Clone();
 
         var engine = Engine;
         int n = features.Rows;
@@ -267,6 +268,7 @@ public partial class MLkNNClassifier<T> : MultiLabelClassifierBase<T>
 
         for (int start = 0; start < queries; start += batch)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int rows = Math.Min(batch, queries - start);
             var block = queryTensor.Slice(0, start, start + rows).Reshape(rows, 1, d);
 

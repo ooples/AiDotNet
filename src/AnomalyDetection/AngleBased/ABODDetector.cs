@@ -124,8 +124,21 @@ public partial class ABODDetector<T> : AnomalyDetectorBase<T>
         int d = rows.Columns;
         var training = rows.Fitted.Values;
         var scores = new double[query.Count];
-        CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * rows.Count * d * d, i =>
-            scores[i] = -AngleVariance.Compute(training, null, 0, rows.Count, d, query.Values, i * d, _distanceWeighted));
+        var token = AiDotNet.Helpers.BuildCancellation.Token;
+        try
+        {
+            CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * rows.Count * d * d, i =>
+            {
+                token.ThrowIfCancellationRequested();
+                scores[i] = -AngleVariance.Compute(training, null, 0, rows.Count, d, query.Values, i * d, _distanceWeighted);
+            });
+        }
+        catch (AggregateException error) when (AiDotNet.Helpers.BuildCancellation.Caused(error, token))
+        {
+            // The parallel loop wraps it, and callers that let a cancellation through look for the bare exception
+            throw new OperationCanceledException("The scoring was cancelled.", error, token);
+        }
+
         return RowDistances.ToVector<T>(scores);
     }
 }

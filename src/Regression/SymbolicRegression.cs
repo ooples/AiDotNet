@@ -447,7 +447,6 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         var target = DecisionTreeRegression<T>.ToDoubles(y);
         int features = x.Columns;
         var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
         double meanY = target.Average();
         double varianceY = target.Sum(v => (v - meanY) * (v - meanY)) / target.Length;
 
@@ -523,6 +522,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             }
         };
 
+        // Kept together: a fit that is stopped leaves the earlier expression with the seed it came from
+        UsedSeed = usedSeed;
         _expressionCode = Encode(scaled);
         _bestModel = Decode(_expressionCode);
     }
@@ -629,6 +630,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// </summary>
     private static (double Mse, double Intercept, double Slope) Fitness(GpNode tree, double[][] columns, double[] y)
     {
+        // Every generation spends its time here, on one expression after another
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         int n = y.Length;
         var f = Evaluate(tree, columns, n);
         double meanF = 0.0, meanY = 0.0;

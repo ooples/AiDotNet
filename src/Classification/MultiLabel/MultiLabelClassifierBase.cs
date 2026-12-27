@@ -246,10 +246,42 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     public void Train(Matrix<T> features, Matrix<T> labels)
     {
         ThrowIfDisposed();
+        if (features is null)
+        {
+            throw new ArgumentNullException(nameof(features));
+        }
+
+        if (labels is null)
+        {
+            throw new ArgumentNullException(nameof(labels));
+        }
+
+        if (features.Rows != labels.Rows)
+        {
+            throw new ArgumentException(
+                $"Features row count ({features.Rows}) must match labels row count ({labels.Rows}).",
+                nameof(labels));
+        }
+
         NumFeatures = features.Columns;
         NumLabels = labels.Columns;
         NumClasses = 2; // Binary classification per label
-        TrainMultiLabelCore(features, labels);
+        try
+        {
+            TrainMultiLabelCore(features, labels);
+        }
+        catch
+        {
+            // A stopped or failed fit has overwritten part of the earlier one: without labels the model counts as untrained
+            NumLabels = 0;
+            throw;
+        }
+        finally
+        {
+            // Training replaces the fitted parts. Parameters read earlier would otherwise keep pointing at the old ones,
+            // and a copy or a saved model would get the parameters of the fit before.
+            InvalidateParameterComponents();
+        }
     }
 
     /// <summary>
@@ -430,7 +462,8 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     /// <inheritdoc />
     public virtual IFullModel<T, Matrix<T>, Matrix<T>> WithParameters(Vector<T> parameters)
     {
-        var clone = CreateNewInstance();
+        // A full copy: a new instance has no fitted parts yet for the parameters to go into
+        var clone = DeepCopy();
         ((IParameterizable<T, Matrix<T>, Matrix<T>>)clone).SetParameters(parameters);
         return clone;
     }
@@ -544,6 +577,8 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         TaskType = (ClassificationTaskType)(modelDataObj["TaskType"]?.ToObject<int>() ?? 0);
         LabelNames = modelDataObj["LabelNames"]?.ToObject<string[]>();
 
+        // The declared state restored before this may have replaced the parts the parameters live in
+        InvalidateParameterComponents();
         var parameterValues = modelDataObj["Parameters"]?.ToObject<T[]>() ?? Array.Empty<T>();
         if (parameterValues.Length > 0)
         {
@@ -692,10 +727,13 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = SerializeInternalUnchecked();
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
+                DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is MultiLabelClassifierBase<T> copyBase)
             {
+                serialized = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(
+                    copyBase.DeclaredState, serialized);
                 copyBase.DeserializeInternalUnchecked(serialized);
             }
             else

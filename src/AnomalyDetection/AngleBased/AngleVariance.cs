@@ -70,6 +70,8 @@ internal static class AngleVariance
         double sum = 0.0;
         for (int a = 0; a < m; a++)
         {
+            // Not for every a: with the few neighbors of FastABOD the check would cost more than the pairs
+            if ((a & 255) == 255) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int b = a + 1; b < m; b++)
             {
                 double value = 0.0;
