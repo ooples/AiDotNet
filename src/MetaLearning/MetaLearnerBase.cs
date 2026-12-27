@@ -872,7 +872,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     }
 
     /// <summary>The entropies of the meta-model's predictions for a number of examples, read as its loss reads them.</summary>
-    private protected Algorithms.PredictionEntropyLoss<T> PredictionEntropy(int rows, double conditionalWeight, double marginalWeight)
+    private protected Algorithms.WeightedEntropyLoss<T> PredictionEntropy(int rows, double conditionalWeight, double marginalWeight)
         => new(rows, LossFunction is CategoricalCrossEntropyLoss<T> or BinaryCrossEntropyLoss<T>, conditionalWeight, marginalWeight);
 
     /// <summary>
