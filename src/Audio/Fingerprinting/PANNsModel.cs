@@ -135,6 +135,7 @@ public partial class PANNsModel<T> : AudioNeuralNetworkBase<T>, IAudioFingerprin
                     EnableGradientClipping = _options.EnableGradientClipping,
                     MaxGradientNorm = _options.MaxGradientNorm
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         SampleRate = _options.SampleRate;
         NumMels = _options.NumMelBands;
         _useNativeMode = true;

@@ -113,6 +113,7 @@ public partial class TitaNet<T> : SpeakerRecognitionBase<T>, ISpeakerVerifier<T>
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         EmbeddingDimension = _options.EmbeddingDim;
         DefaultThreshold = NumOps.FromDouble(_options.DefaultThreshold);

@@ -156,6 +156,7 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }

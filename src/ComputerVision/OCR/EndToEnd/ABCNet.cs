@@ -165,6 +165,7 @@ public partial class ABCNet<T> : NeuralNetworkBase<T>, ICompositeLoss<T>
                 InitialLearningRate = _options.LearningRate,
                 InitialMomentum = _options.Momentum,
             });
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

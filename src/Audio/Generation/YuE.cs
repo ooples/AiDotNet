@@ -150,6 +150,7 @@ public partial class YuE<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
                     EnableGradientClipping = true,
                     MaxGradientNorm = 1.0
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }

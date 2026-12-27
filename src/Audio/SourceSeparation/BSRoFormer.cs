@@ -100,6 +100,7 @@ public partial class BSRoFormer<T> : AudioNeuralNetworkBase<T>, IMusicSourceSepa
                 learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         _separation = CreateSeparation();
         InitializeLayers();

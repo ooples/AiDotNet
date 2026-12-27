@@ -278,7 +278,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer`1::ChannelDimensions", OptionSensitivityOutcome.NoValidPerturbation },
-            { "AiDotNet.ComputerVision.Segmentation.Foundation.OneFormer`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Foundation.SAM21`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQ`1::DropRate", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQ`1::EncoderLayerCount", OptionSensitivityOutcome.Insensitive },
