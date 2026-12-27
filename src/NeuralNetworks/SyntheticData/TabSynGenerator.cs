@@ -963,7 +963,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
         double deviation = Math.Sqrt(squares / ((double)codes.Rows * codes.Columns));
         // Codes that are all alike have nothing to scale.
         _latentScale = deviation > 1e-12 ? deviation / SigmaData : 1.0;
-        _latentMeans = means.ToArray().Select(value => NumOps.ToDouble(value)).ToArray();
+        _latentMeans = ConversionsHelper.ToDoubles<T>(means.AsSpan());
 
         var scaled = new Matrix<T>(codes.Rows, codes.Columns);
         for (int i = 0; i < codes.Rows; i++) scaled.SetRow(i, Combine(GetRow(codes, i), 1 / _latentScale, means, -1 / _latentScale));
@@ -1012,7 +1012,7 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
     private double SumOfSquares(Vector<T> x) => NumOps.ToDouble(TensorReductionHelper.SumOfSquares(Engine, VectorToTensor(x)));
 
-    private Vector<T> ToVector(double[] values) => new(values.Select(value => NumOps.FromDouble(value)).ToArray());
+    private static Vector<T> ToVector(double[] values) => new(ConversionsHelper.FromDoubles<T>(values));
 
     #endregion
 

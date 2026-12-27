@@ -402,11 +402,13 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             var row = GetRow(transformedData, order[i]);
             var hidden = ChooseColumns(_random.Next(1, mostMasked + 1));
             var predicted = TensorToVector(RunForward(VectorToTensor(Mask(row, hidden))), _dataWidth);
+            var actualValues = ConversionsHelper.ToDoubles<T>(row.AsSpan());
+            var predictedValues = ConversionsHelper.ToDoubles<T>(predicted.AsSpan());
             foreach (int c in hidden)
             {
                 if (_transformer is null || !_transformer.GetTransformInfo(c).IsContinuous) continue;
                 int offset = GetColumnOffset(c);
-                double error = NumOps.ToDouble(row[offset]) - NumOps.ToDouble(predicted[offset]);
+                double error = actualValues[offset] - predictedValues[offset];
                 if (double.IsNaN(error) || double.IsInfinity(error)) continue;
                 squares[c] += error * error;
                 counts[c]++;
@@ -434,10 +436,8 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         foreach (int c in columns)
         {
             int offset = GetColumnOffset(c);
-            for (int j = 0; j < _colWidths[c] && (offset + j) < masked.Length; j++)
-            {
-                masked[offset + j] = NumOps.Zero;
-            }
+            int width = Math.Min(_colWidths[c], masked.Length - offset);
+            if (width > 0) masked.AsWritableSpan().Slice(offset, width).Fill(NumOps.Zero);
         }
 
         return masked;
@@ -516,11 +516,11 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     /// </summary>
     private int DrawIndicator(Vector<T> predicted, int offset, int count)
     {
-        var weights = new double[count];
+        var weights = ConversionsHelper.ToDoubles<T>(predicted.AsSpan().Slice(offset, count));
         double total = 0;
         for (int j = 0; j < count; j++)
         {
-            double weight = NumOps.ToDouble(predicted[offset + j]);
+            double weight = weights[j];
             weights[j] = double.IsNaN(weight) || double.IsInfinity(weight) ? 0 : Math.Max(0, weight);
             total += weights[j];
         }
