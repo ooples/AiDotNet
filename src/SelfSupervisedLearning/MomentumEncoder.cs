@@ -96,6 +96,61 @@ public class MomentumEncoder<T> : IMomentumEncoder<T>
         return _encoder.Predict(input);
     }
 
+    /// <summary>
+    /// The encoder's output inside a training step: dropout stays off, and batch normalization uses the statistics of
+    /// this batch and moves its own running averages.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// That is what the authors' code does for every method with such an encoder. BYOL runs its target with
+    /// <c>is_training=True</c> on a state of its own (byol_experiment.py, <c>target_state</c>); MoCo v3
+    /// (moco/builder.py), DINO (main_dino.py) and iBOT (main_ibot.py) average <c>parameters()</c> only and never put the
+    /// momentum network in evaluation mode, and MoCo (arXiv:1911.05722, Sec. 3.3) normalizes the keys with their own
+    /// batches. None of them averages the running mean and variance of the online encoder.
+    /// </para>
+    /// <para>
+    /// The running averages of this copy used to stay at their initial 0 and 1, so <see cref="Encode"/> compared the
+    /// online encoder with a target that did not normalize at all.
+    /// </para>
+    /// </remarks>
+    internal Tensor<T> EncodeForTrainingStep(Tensor<T> input)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (_encoder is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> network) return Encode(input);
+
+        var norms = new List<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>>();
+        CollectBatchNorms(network.LayersReadOnly, norms);
+        if (norms.Count == 0) return Encode(input);
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        network.SetTrainingMode(false);
+        foreach (var norm in norms) norm.SetTrainingMode(true);
+        try
+        {
+            return network.ForwardForTraining(input);
+        }
+        finally
+        {
+            network.SetTrainingMode(false);
+        }
+    }
+
+    private static void CollectBatchNorms(
+        IReadOnlyList<ILayer<T>> layers, List<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>> found)
+    {
+        foreach (var layer in layers)
+        {
+            if (layer is AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T> norm)
+            {
+                if (!found.Contains(norm)) found.Add(norm);
+            }
+            else
+            {
+                CollectBatchNorms(layer.GetSubLayers(), found);
+            }
+        }
+    }
+
     /// <inheritdoc />
     public void UpdateFromMainEncoder(INeuralNetwork<T> mainEncoder)
     {

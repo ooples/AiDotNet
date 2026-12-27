@@ -372,11 +372,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         int batchSize = Math.Max(1, config.BatchSize ?? own?.BatchSize ?? defaultBatchSize);
         if (rows is { } available) batchSize = Math.Min(batchSize, Math.Max(1, available));
 
-        // The papers warm up for 10 of 100 epochs or more. A warm-up as long as a short run would never reach the rate.
+        // Each method has its paper's warm-up (none for MoCo, 40 epochs for MoCo v3 and MAE). A warm-up as long as a short run would never reach the rate.
         int? warmup = config.WarmupEpochs;
         if (warmup is null)
         {
-            int planned = own?.WarmupEpochs ?? 10;
+            int planned = (method as SelfSupervisedLearningMethodBase<T>)?.PlannedWarmupEpochs ?? 10;
             warmup = planned < epochs ? planned : Math.Max(1, epochs / 10);
             if (warmup != planned && own is not null)
             {

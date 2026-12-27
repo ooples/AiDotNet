@@ -59,10 +59,20 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
     private readonly Tensor<T> _projBias1;
     private readonly Tensor<T> _projBn1Gamma;
     private readonly Tensor<T> _projBn1Beta;
+
+    // The second hidden layer of a three-layer projector (optional).
+    private readonly Tensor<T>? _projMiddleWeight;
+    private readonly Tensor<T>? _projMiddleBias;
+    private readonly Tensor<T>? _projMiddleBnGamma;
+    private readonly Tensor<T>? _projMiddleBnBeta;
+    private readonly Tensor<T>? _projMiddleBnMean;
+    private readonly Tensor<T>? _projMiddleBnVar;
+
     private readonly Tensor<T> _projWeight2;
     private readonly Tensor<T> _projBias2;
     private readonly Tensor<T> _projBn2Gamma;
     private readonly Tensor<T> _projBn2Beta;
+    private readonly ProjectionNormalization _outputNormalization;
 
     // Predictor parameters (optional)
     private readonly Tensor<T>? _predWeight1;
@@ -132,7 +142,39 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
         int projectionDim = 256,
         int predictorHiddenDim = 4096,
         int? seed = null)
+        : this(inputDim, hiddenDim, projectionDim, predictorHiddenDim, seed, hiddenLayers: 1, ProjectionNormalization.Learned)
     {
+    }
+
+    /// <summary>What happens to the projector's last linear layer.</summary>
+    internal enum ProjectionNormalization
+    {
+        /// <summary>Nothing: the projector ends with the linear layer.</summary>
+        None,
+
+        /// <summary>Batch normalization without a learned scale and shift.</summary>
+        Fixed,
+
+        /// <summary>Batch normalization with a learned scale and shift.</summary>
+        Learned,
+    }
+
+    /// <summary>
+    /// Creates the projector of a paper's recipe, whose depth (one or two hidden layers) and last layer differ per method.
+    /// </summary>
+    internal SymmetricProjector(
+        int inputDim,
+        int hiddenDim,
+        int projectionDim,
+        int predictorHiddenDim,
+        int? seed,
+        int hiddenLayers,
+        ProjectionNormalization outputNormalization)
+    {
+        if (hiddenLayers is < 1 or > 2)
+            throw new ArgumentOutOfRangeException(nameof(hiddenLayers), hiddenLayers, "The projector has one or two hidden layers.");
+
+        _outputNormalization = outputNormalization;
         _inputDim = inputDim;
         _hiddenDim = hiddenDim;
         _projectionDim = projectionDim;
@@ -146,6 +188,16 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
         _projBias1 = new Tensor<T>(new[] { hiddenDim });
         _projBn1Gamma = InitializeOnes(hiddenDim);
         _projBn1Beta = new Tensor<T>(new[] { hiddenDim });
+        if (hiddenLayers == 2)
+        {
+            _projMiddleWeight = InitializeWeight(hiddenDim, hiddenDim, rng);
+            _projMiddleBias = new Tensor<T>(new[] { hiddenDim });
+            _projMiddleBnGamma = InitializeOnes(hiddenDim);
+            _projMiddleBnBeta = new Tensor<T>(new[] { hiddenDim });
+            _projMiddleBnMean = new Tensor<T>(new[] { hiddenDim });
+            _projMiddleBnVar = InitializeOnes(hiddenDim);
+        }
+
         _projWeight2 = InitializeWeight(hiddenDim, projectionDim, rng);
         _projBias2 = new Tensor<T>(new[] { projectionDim });
         _projBn2Gamma = InitializeOnes(projectionDim);
@@ -173,9 +225,19 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
 
-        // Projector: Linear -> BN -> ReLU -> Linear -> BN
+        // Projector: Linear -> BN -> ReLU (-> Linear -> BN -> ReLU) -> Linear (-> BN)
         var h = Engine.ReLU(BatchNorm(Linear(input, _projWeight1, _projBias1), _projBn1Gamma, _projBn1Beta, _projBn1Mean, _projBn1Var));
-        return BatchNorm(Linear(h, _projWeight2, _projBias2), _projBn2Gamma, _projBn2Beta, _projBn2Mean, _projBn2Var);
+        if (_projMiddleWeight is { } weight && _projMiddleBias is { } bias
+            && _projMiddleBnGamma is { } gamma && _projMiddleBnBeta is { } beta
+            && _projMiddleBnMean is { } mean && _projMiddleBnVar is { } variance)
+        {
+            h = Engine.ReLU(BatchNorm(Linear(h, weight, bias), gamma, beta, mean, variance));
+        }
+
+        var z = Linear(h, _projWeight2, _projBias2);
+        return _outputNormalization == ProjectionNormalization.None
+            ? z
+            : BatchNorm(z, _projBn2Gamma, _projBn2Beta, _projBn2Mean, _projBn2Var);
     }
 
     /// <summary>
@@ -255,8 +317,21 @@ public class SymmetricProjector<T> : IProjectorHead<T>, AiDotNet.Models.Paramete
         var tensors = new List<Tensor<T>>
         {
             _projWeight1, _projBias1, _projBn1Gamma, _projBn1Beta,
-            _projWeight2, _projBias2, _projBn2Gamma, _projBn2Beta,
         };
+        if (_projMiddleWeight is { } weight && _projMiddleBias is { } bias
+            && _projMiddleBnGamma is { } gamma && _projMiddleBnBeta is { } beta)
+        {
+            tensors.AddRange(new[] { weight, bias, gamma, beta });
+        }
+
+        tensors.Add(_projWeight2);
+        tensors.Add(_projBias2);
+        if (_outputNormalization == ProjectionNormalization.Learned)
+        {
+            tensors.Add(_projBn2Gamma);
+            tensors.Add(_projBn2Beta);
+        }
+
         if (_hasPredictor)
         {
             tensors.Add(PredWeight1);

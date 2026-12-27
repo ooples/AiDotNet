@@ -30,7 +30,7 @@ public class DINOConfig
     /// Gets or sets the final teacher temperature.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>0.07</c></para>
+    /// <para>Default: <c>0.07</c>; for the class token of iBOT the start temperature.</para>
     /// </remarks>
     public double? TeacherTemperatureEnd { get; set; }
 

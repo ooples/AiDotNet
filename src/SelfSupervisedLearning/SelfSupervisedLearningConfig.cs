@@ -92,7 +92,8 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the base learning rate.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>0.3</c> (with linear scaling rule)</para>
+    /// <para>Default: the method's paper value for its own optimizer, for example <c>0.2</c> for BYOL and <c>1.5e-4</c> for
+    /// MAE; <c>1e-3</c> with another optimizer.</para>
     /// <para>The effective learning rate is: base_lr * batch_size / 256</para>
     /// </remarks>
     public double? LearningRate { get; set; }
@@ -101,7 +102,7 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets whether to use cosine learning rate decay.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>true</c></para>
+    /// <para>Default: the method's own schedule: cosine, except for MoCo (v1), which steps down twice.</para>
     /// <para>Cosine decay is standard for SSL pretraining.</para>
     /// </remarks>
     public bool? UseCosineDecay { get; set; }
@@ -110,7 +111,8 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the number of warmup epochs.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>10</c></para>
+    /// <para>Default: the method's paper value: <c>10</c>, <c>40</c> for MoCo v3 and MAE, none for MoCo, MoCo v2 and
+    /// SimSiam.</para>
     /// <para>Linear warmup helps stabilize early training.</para>
     /// </remarks>
     public int? WarmupEpochs { get; set; }
@@ -119,7 +121,8 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the weight decay (L2 regularization).
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>1e-4</c></para>
+    /// <para>Default: the method's paper value for its own optimizer, for example <c>1e-4</c> for MoCo and <c>0.05</c> for
+    /// MAE; none with another optimizer.</para>
     /// </remarks>
     public double? WeightDecay { get; set; }
 
@@ -157,7 +160,7 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the temperature parameter for contrastive loss.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>0.07</c></para>
+    /// <para>Default: the method's paper value: <c>0.07</c> for MoCo, <c>0.1</c> for SimCLR, <c>0.2</c> for MoCo v2 and v3.</para>
     /// <para>Lower temperature makes the distribution sharper (harder negatives).</para>
     /// <para>Common values: 0.07 (MoCo), 0.1 (SimCLR), 0.5 (some variants).</para>
     /// </remarks>
@@ -275,7 +278,7 @@ public class SelfSupervisedLearningConfig<T>
     /// Gets or sets the optimizer type for SSL training.
     /// </summary>
     /// <remarks>
-    /// <para>Default: <c>SelfSupervisedLearningOptimizerType.LARS</c></para>
+    /// <para>Default: the optimizer of the method's paper.</para>
     /// <para>LARS is recommended for large batch SSL training. LAMB is better for transformer-based encoders.</para>
     /// </remarks>
     public SelfSupervisedLearningOptimizerType? OptimizerType { get; set; }

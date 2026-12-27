@@ -121,9 +121,29 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     /// <remarks>The encoder reads patches, so pictures [batch, channels, height, width] are cut up first: all patches,
-    /// none masked, as the paper encodes after pretraining.</remarks>
+    /// none masked, as the paper encodes after pretraining. Anything else is taken as the encoder's own input: patches
+    /// that already carry their positions.</remarks>
     private protected override Tensor<T> ToEncoderInput(Tensor<T> input) =>
-        input.Rank == 4 ? SplitIntoPatches(input, _patchSize) : input;
+        input.Rank == 4 ? PatchesWithPositions(input, _patchSize) : input;
+
+    /// <inheritdoc />
+    /// <remarks>1.5e-4 per 256 pictures (arXiv:2111.06377, Appendix A.1, Table 8).</remarks>
+    protected override double DefaultLearningRate => 1.5e-4;
+
+    /// <inheritdoc />
+    /// <remarks>0.05, not on biases and normalization weights (arXiv:2111.06377, Table 8; the authors' main_pretrain.py).</remarks>
+    private protected override double DefaultWeightDecay => 0.05;
+
+    /// <inheritdoc />
+    private protected override bool ExcludesBiasAndNormFromWeightDecay => true;
+
+    /// <inheritdoc />
+    /// <remarks>AdamW with betas 0.9 and 0.95 (arXiv:2111.06377, Appendix A.1, Table 8).</remarks>
+    private protected override double DefaultAdamWBeta2 => 0.95;
+
+    /// <inheritdoc />
+    /// <remarks>40 epochs (arXiv:2111.06377, Appendix A.1, Table 8).</remarks>
+    private protected override int DefaultWarmupEpochs => 40;
 
     /// <inheritdoc />
     /// <remarks>MAE learns from one view: reconstruction, not a comparison of two views.</remarks>
@@ -133,7 +153,8 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     /// <remarks>
     /// He et al. 2022, Sec. 3: a random maskRatio of the patches is removed, the encoder sees only the visible ones,
-    /// the decoder receives the encoded patches at their positions (mask tokens elsewhere), and the loss is the mean
+    /// each with its position added; the decoder receives the encoded patches at their positions (mask tokens elsewhere),
+    /// again with the positions added, and the loss is the mean
     /// squared error between the reconstruction and the per-patch-normalized pixels, on the masked patches only.
     /// Without a decoder, the encoder's output must already be a patch (its width equal to the patch size).
     /// </remarks>
@@ -159,10 +180,16 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
             visibleIndex[b] = order.Take(numVisible).OrderBy(i => i).ToArray();
         }
 
+        // The encoder has to know where each visible patch sits (Sec. 3, "MAE encoder"); the targets stay plain pixels.
+        int columns = (view1.Rank > 3 ? view1.Shape[3] : view1.Rank > 2 ? view1.Shape[2]
+            : (int)Math.Sqrt(_numPatches) * _patchSize) / _patchSize;
+        int gridRows = numPatches / columns;
+        var positioned = AddPositions(patches, gridRows, columns);
+
         // Visible patches gathered by flat (sample, patch) row: [B, V, P]
         var flatVisible = visibleIndex.SelectMany((indices, b) => indices.Select(i => b * numPatches + i)).ToArray();
         var visible = Engine.TensorIndexSelect(
-                patches.Reshape(batch * numPatches, patchDim),
+                positioned.Reshape(batch * numPatches, patchDim),
                 new Tensor<int>(flatVisible, new[] { flatVisible.Length }), 0)
             .Reshape(batch, numVisible, patchDim);
 
@@ -204,7 +231,7 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
 
         Tensor<T> reconstruction;
         if (_decoder is not null)
-            reconstruction = EncodeForTraining(_decoder, decoderInput);
+            reconstruction = EncodeForTraining(_decoder, AddPositions(decoderInput, gridRows, columns));
         else if (embed == patchDim)
             reconstruction = decoderInput;
         else
@@ -306,6 +333,51 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
         }
 
         return SplitIntoPatches(grid, _patchSize);
+    }
+
+    /// <summary>
+    /// The encoder's input for whole pictures: their patches (see <see cref="SplitIntoPatches"/>) with the positions added.
+    /// </summary>
+    internal static Tensor<T> PatchesWithPositions(Tensor<T> pictures, int patchSize) =>
+        AddPositions(SplitIntoPatches(pictures, patchSize), pictures.Shape[2] / patchSize, pictures.Shape[3] / patchSize);
+
+    /// <summary>Adds the fixed position vectors of a grid to [batch, rows x columns, width] tokens.</summary>
+    /// <remarks>
+    /// The paper adds them after the linear patch embedding. The embedding is the first layer of the encoder here, so they
+    /// go in before it: W(x + p) = Wx + Wp, the same sum with positions the embedding maps along.
+    /// </remarks>
+    private static Tensor<T> AddPositions(Tensor<T> tokens, int rows, int columns)
+    {
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        return engine.TensorAdd(
+            tokens, engine.TensorBroadcastTo(GridPositions(rows, columns, tokens.Shape[2]), tokens._shape));
+    }
+
+    /// <summary>
+    /// [1, rows x columns, width] sine-cosine vectors of the patches' places, row by row: a quarter of the width each for
+    /// the sine and cosine of the column and the sine and cosine of the row.
+    /// </summary>
+    /// <remarks>
+    /// <c>get_2d_sincos_pos_embed</c> in the authors' util/pos_embed.py (arXiv:2111.06377, Appendix A.1), whose frequencies
+    /// are 1 / 10000^(i / quarter). A width that is not a multiple of four drops the last values, so patches of one or two
+    /// values know only their column.
+    /// </remarks>
+    private static Tensor<T> GridPositions(int rows, int columns, int width)
+    {
+        int quarter = (width + 3) / 4;
+        var values = new double[checked(rows * columns * width)];
+        for (int d = 0; d < width; d++)
+        {
+            int part = d / quarter;
+            double frequency = Math.Pow(10000.0, -(double)(d % quarter) / quarter);
+            for (int patch = 0; patch < rows * columns; patch++)
+            {
+                double angle = (part < 2 ? patch % columns : patch / columns) * frequency;
+                values[patch * width + d] = part % 2 == 0 ? Math.Sin(angle) : Math.Cos(angle);
+            }
+        }
+
+        return new Tensor<double>(values, new[] { 1, rows * columns, width }).Cast<T>();
     }
 
     /// <summary>

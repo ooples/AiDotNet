@@ -177,6 +177,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
             },
             optimizer);
         AfterOptimizerStep();
+        ForgetStepTargets();
         // The reported loss is the method's objective, without the weight-decay term.
         return CreateStepResult(NumOps.Subtract(loss, penalty));
     }
@@ -184,7 +185,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     // The weight decay the objective carries: the configured decay for SGD and Adam, which have no decay of their own.
     private double CoupledWeightDecay()
     {
-        double wd = _config.WeightDecay ?? 0.0;
+        double wd = EffectiveWeightDecay;
         if (wd < 0 || double.IsNaN(wd)) throw new InvalidOperationException($"Weight decay must be non-negative; got {wd}.");
         var type = _config.OptimizerType ?? DefaultOptimizerType;
         return type == SelfSupervisedLearningOptimizerType.SGD || type == SelfSupervisedLearningOptimizerType.Adam ? wd : 0.0;
@@ -294,7 +295,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         // options' default norm clip is turned off so the step is the recipe's. Adam and AdamW keep the clip they
         // have always applied.
         double lr = GetEffectiveLearningRate();
-        double wd = _config.WeightDecay ?? 0.0;
+        double wd = EffectiveWeightDecay;
         switch (_config.OptimizerType ?? DefaultOptimizerType)
         {
             case SelfSupervisedLearningOptimizerType.SGD:
@@ -311,7 +312,11 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
                     new AiDotNet.Models.Options.LAMBOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, WeightDecay = wd, EnableGradientClipping = false });
             default:
                 return new AiDotNet.Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>>(null,
-                    new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = lr, WeightDecay = wd });
+                    new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                    {
+                        InitialLearningRate = lr, WeightDecay = wd, Beta2 = DefaultAdamWBeta2,
+                        ExcludeBiasAndNormFromWeightDecay = ExcludesBiasAndNormFromWeightDecay,
+                    });
         }
     }
 
@@ -395,7 +400,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     /// <returns>The current temperature value.</returns>
     protected virtual double GetEffectiveTemperature()
     {
-        return _config.Temperature ?? 0.07;
+        return _config.Temperature ?? DefaultTemperature;
     }
 
     /// <summary>
@@ -405,18 +410,22 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     public virtual double GetEffectiveLearningRate()
     {
         // The base rate is per 256 samples (the linear scaling rule of the papers: SimCLR's 0.3, MoCo v3's 1.5e-4).
-        double baseLr = _config.LearningRate ?? DefaultLearningRate;
+        double baseLr = _config.LearningRate ?? (UsesPaperOptimizer ? DefaultLearningRate : 1e-3);
         int batchSize = _config.BatchSize ?? 256;
         double effectiveLr = baseLr * batchSize / 256.0;
 
         // Linear warmup over the first WarmupEpochs, by epoch: epoch k of W runs at (k + 1) / W of the rate, so no
         // epoch trains at zero.
-        int warmupEpochs = Math.Max(0, _config.WarmupEpochs ?? 10);
+        int warmupEpochs = Math.Max(0, PlannedWarmupEpochs);
         if (_currentEpoch < warmupEpochs)
             return effectiveLr * (_currentEpoch + 1) / warmupEpochs;
 
-        // Then cosine decay to zero over the remaining epochs (MoCo v3's schedule).
-        if (_config.UseCosineDecay ?? true)
+        // Then the method's own decay: cosine to zero over the remaining epochs, except for MoCo (v1).
+        if (_config.UseCosineDecay is null && StepDecayFactor(_currentEpoch) is { } factor)
+        {
+            effectiveLr *= factor;
+        }
+        else if (_config.UseCosineDecay ?? true)
         {
             int totalEpochs = _config.PretrainingEpochs ?? 100;
             int decayEpochs = Math.Max(1, totalEpochs - warmupEpochs);

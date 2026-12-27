@@ -45,7 +45,7 @@ public class DINOLoss<T> : ContrastiveLossBase<T>
     // members rather than adding anything.
 
     private readonly double _studentTemperature;
-    private readonly double _teacherTemperature;
+    private double _teacherTemperature;
     private readonly int _outputDim;
     private T[] _center;
     private readonly double _centerMomentum;
@@ -59,6 +59,14 @@ public class DINOLoss<T> : ContrastiveLossBase<T>
     /// Gets the teacher temperature parameter.
     /// </summary>
     public double TeacherTemperature => _teacherTemperature;
+
+    /// <summary>Sets the teacher's temperature for the coming steps; the methods raise it during their first epochs.</summary>
+    internal void SetTeacherTemperature(double temperature)
+    {
+        if (double.IsNaN(temperature) || temperature <= 0)
+            throw new ArgumentOutOfRangeException(nameof(temperature), temperature, "The teacher temperature must be positive.");
+        _teacherTemperature = temperature;
+    }
 
     /// <summary>
     /// Initializes a new instance of the DINOLoss class.

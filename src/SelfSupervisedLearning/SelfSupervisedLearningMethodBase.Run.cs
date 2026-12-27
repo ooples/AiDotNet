@@ -40,11 +40,39 @@ public abstract partial class SelfSupervisedLearningMethodBase<T>
         to.Seed = from.Seed;
     }
 
+    // The papers tuned rate and weight decay for their optimizer. BYOL's 0.2 is a LARS rate, and AdamW's decoupled decay
+    // of 0.1 is no L2 penalty for Adam, so neither is a default for another optimizer.
+    private bool UsesPaperOptimizer => _config.OptimizerType is null || _config.OptimizerType == DefaultOptimizerType;
+
+    private double EffectiveWeightDecay => _config.WeightDecay ?? (UsesPaperOptimizer ? DefaultWeightDecay : 0.0);
+
+    /// <summary>The weight decay when the configuration sets neither one nor another optimizer: the paper's.</summary>
+    private protected virtual double DefaultWeightDecay => 0.0;
+
+    /// <summary>The warm-up epochs when the configuration sets none: the paper's.</summary>
+    private protected virtual int DefaultWarmupEpochs => 10;
+
+    /// <summary>The loss temperature when the configuration sets none: the paper's.</summary>
+    private protected virtual double DefaultTemperature => 0.07;
+
+    /// <summary>AdamW's second beta in the paper's recipe.</summary>
+    private protected virtual double DefaultAdamWBeta2 => 0.999;
+
+    /// <summary>Whether the paper's AdamW recipe leaves biases and normalization weights out of the weight decay.</summary>
+    private protected virtual bool ExcludesBiasAndNormFromWeightDecay => false;
+
+    /// <summary>What a stepped schedule multiplies the rate by in an epoch, or null when the method decays by cosine.</summary>
+    private protected virtual double? StepDecayFactor(int epoch) => null;
+
+    /// <summary>The epochs the learning rate warms up for, unless the run is too short for them.</summary>
+    internal int PlannedWarmupEpochs => _config.WarmupEpochs ?? DefaultWarmupEpochs;
+
     /// <summary>Drops what a former run left behind: its optimizer and its random draws.</summary>
     private protected virtual void RestartRun()
     {
         _viewPolicies = null;
         _trainingOptimizer = null;
+        ForgetStepTargets();
     }
 
     /// <summary>The views as the encoder gets them.</summary>
@@ -60,14 +88,65 @@ public abstract partial class SelfSupervisedLearningMethodBase<T>
     /// <summary>The momentum copy of the encoder, when the method has one.</summary>
     private protected virtual IMomentumEncoder<T>? GetTargetEncoder() => null;
 
+    // The target network's outputs for the views of the step in flight.
+    [Scratch]
+    private List<(Tensor<T> View, Tensor<T> Output)>? _stepTargets;
+
+    private void ForgetStepTargets() => _stepTargets = null;
+
+    /// <summary>What the target network (momentum encoder and its head) makes of a view.</summary>
+    private protected virtual Tensor<T> ForwardTarget(Tensor<T> view) =>
+        throw new NotSupportedException($"{Name} has no target network.");
+
+    /// <summary>Whether the objective compares with the target's output for the first view too.</summary>
+    private protected virtual bool TargetSeesFirstView => true;
+
     /// <summary>
-    /// Runs before the step's objective is recorded. An encoder that sizes its layers on the first input had no weights
-    /// yet when its momentum copy was made, so the two would start apart; the papers start them equal.
+    /// The target's output for a view, without a gradient. A training step computes it once, before its objective is
+    /// recorded: the objective may run more than once, and the target's batch normalization must see each view once.
     /// </summary>
+    private protected Tensor<T> TargetOf(Tensor<T> view)
+    {
+        if (_stepTargets is { } targets)
+        {
+            foreach (var (seen, output) in targets)
+                if (ReferenceEquals(seen, view)) return output;
+        }
+
+        return ComputeTarget(view);
+    }
+
+    private Tensor<T> ComputeTarget(Tensor<T> view)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        return Engine.StopGradient(ForwardTarget(view));
+    }
+
+    /// <summary>
+    /// The momentum encoder's output in a training step. As in the authors' code, its batch normalization uses the
+    /// statistics of the batch; see <see cref="MomentumEncoder{T}.EncodeForTrainingStep"/>.
+    /// </summary>
+    private protected static Tensor<T> EncodeTarget(IMomentumEncoder<T> target, Tensor<T> view) =>
+        target is MomentumEncoder<T> own ? own.EncodeForTrainingStep(view) : target.Encode(view);
+
+    /// <summary>Runs before the step's objective is recorded.</summary>
     private protected virtual void PrepareStep(Tensor<T> view1, Tensor<T> view2)
     {
-        if (GetTargetEncoder() is not { } target
-            || _encoder is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> online
+        ForgetStepTargets();
+        if (GetTargetEncoder() is not { } target) return;
+        StartTargetEqual(target, view1);
+
+        var targets = new List<(Tensor<T> View, Tensor<T> Output)>();
+        if (TargetSeesFirstView) targets.Add((view1, ComputeTarget(view1)));
+        targets.Add((view2, ComputeTarget(view2)));
+        _stepTargets = targets;
+    }
+
+    // An encoder that sizes its layers on the first input had no weights yet when its momentum copy was made, so the two
+    // would start apart; the papers start them equal.
+    private void StartTargetEqual(IMomentumEncoder<T> target, Tensor<T> view1)
+    {
+        if ( _encoder is not AiDotNet.NeuralNetworks.NeuralNetworkBase<T> online
             || !online.HasLazyUninitializedLayers())
         {
             return;

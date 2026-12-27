@@ -108,6 +108,18 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     private protected override IMomentumEncoder<T>? GetTargetEncoder() => _targetEncoder;
 
+    /// <inheritdoc />
+    private protected override Tensor<T> ForwardTarget(Tensor<T> view) =>
+        _targetProjector.Project(EncodeTarget(_targetEncoder, view));
+
+    /// <inheritdoc />
+    /// <remarks>0.2 per 256 pictures (arXiv:2006.07733, Sec. 3.3).</remarks>
+    protected override double DefaultLearningRate => 0.2;
+
+    /// <inheritdoc />
+    /// <remarks>1.5e-6, not on biases and batch normalization (arXiv:2006.07733, Sec. 3.3).</remarks>
+    private protected override double DefaultWeightDecay => 1.5e-6;
+
     private void UpdateTargetProjector()
     {
         // The online head also contains a predictor; only its leading projector tensors belong to the target.
@@ -125,8 +137,8 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
     {
         var p1 = _onlineProjector.Predict(_onlineProjector.Project(EncodeForTraining(view1)));
         var p2 = _onlineProjector.Predict(_onlineProjector.Project(EncodeForTraining(view2)));
-        var t1 = Engine.StopGradient(_targetProjector.Project(_targetEncoder.Encode(view1)));
-        var t2 = Engine.StopGradient(_targetProjector.Project(_targetEncoder.Encode(view2)));
+        var t1 = TargetOf(view1);
+        var t2 = TargetOf(view2);
         return Engine.TensorAdd(_loss.ComputeLoss(p1, t2), _loss.ComputeLoss(p2, t1));
     }
 
@@ -177,11 +189,13 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
         int projectionDim = 256,
         int hiddenDim = 4096)
     {
-        // Create projectors
+        // The output of the projector is not batch normalized (arXiv:2006.07733, Sec. 3.3).
         var onlineProjector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: hiddenDim, seed: HeadSeed(encoder));
+            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: hiddenDim, HeadSeed(encoder),
+            hiddenLayers: 1, SymmetricProjector<T>.ProjectionNormalization.None);
         var targetProjector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0);
+            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0, seed: null,
+            hiddenLayers: 1, SymmetricProjector<T>.ProjectionNormalization.None);
 
         // Copy projector parameters (without predictor)
         CopyProjectorToTarget(onlineProjector, targetProjector);

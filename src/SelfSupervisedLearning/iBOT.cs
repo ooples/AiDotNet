@@ -76,7 +76,7 @@ public class iBOT<T> : TeacherStudentSSL<T>
     /// <param name="teacherProjector">Projection head for teacher.</param>
     /// <param name="outputDim">Output dimension of the projection heads.</param>
     /// <param name="mimWeight">Weight for masked image modeling loss (default: 1.0).</param>
-    /// <param name="maskRatio">Ratio of patches to mask (default: 0.4).</param>
+    /// <param name="maskRatio">Ratio of patches to mask (default: 0.3, --pred_ratio of the authors' main_ibot.py).</param>
     /// <param name="config">Optional SSL configuration.</param>
     public iBOT(
         INeuralNetwork<T> studentEncoder,
@@ -85,7 +85,7 @@ public class iBOT<T> : TeacherStudentSSL<T>
         IProjectorHead<T> teacherProjector,
         int outputDim = 8192,
         double mimWeight = 1.0,
-        double maskRatio = 0.4,
+        double maskRatio = 0.3,
         SelfSupervisedLearningConfig<T>? config = null)
         : base(studentEncoder, teacherEncoder, studentProjector, teacherProjector,
                outputDim, config ?? new SelfSupervisedLearningConfig<T>())
@@ -105,6 +105,21 @@ public class iBOT<T> : TeacherStudentSSL<T>
 
         NumGlobalCrops = 2;
         NumLocalCrops = 0;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The defaults of the authors' main_ibot.py: the class token's temperature stays at 0.04 and the patches' rises from
+    /// 0.04 to 0.07 during the first 30 epochs (--teacher_temp, --teacher_patch_temp, --warmup_teacher_temp_epochs).
+    /// </remarks>
+    private protected override void SetTeacherTemperatures(int epoch)
+    {
+        var dino = _config.DINO ?? new DINOConfig();
+        double start = dino.TeacherTemperatureStart ?? 0.04;
+        int warmup = dino.TeacherTemperatureWarmupEpochs ?? 30;
+        _clsLoss.SetTeacherTemperature(TeacherTemperature(start, dino.TeacherTemperatureEnd ?? start, warmup, epoch));
+        _patchLoss.SetTeacherTemperature(TeacherTemperature(
+            start, dino.TeacherTemperatureEnd ?? Math.Max(start, 0.07), warmup, epoch));
     }
 
     private sealed record StepMaskState(
@@ -190,8 +205,8 @@ public class iBOT<T> : TeacherStudentSSL<T>
 
         var s1 = ForwardStudent(state.Keep1 is null ? view1 : Engine.TensorMultiply(view1, Engine.TensorBroadcastTo(state.Keep1, view1._shape)));
         var s2 = ForwardStudent(state.Keep2 is null ? view2 : Engine.TensorMultiply(view2, Engine.TensorBroadcastTo(state.Keep2, view2._shape)));
-        var t1 = ForwardTeacher(view1);
-        var t2 = ForwardTeacher(view2);
+        var t1 = TargetOf(view1);
+        var t2 = TargetOf(view2);
 
         var s1Cls = ClassToken(s1);
         var s2Cls = ClassToken(s2);
@@ -222,8 +237,9 @@ public class iBOT<T> : TeacherStudentSSL<T>
         if (state is not null)
         {
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-            var t1 = ForwardTeacher(state.View1);
-            var t2 = ForwardTeacher(state.View2);
+            // The outputs this step's loss used, before the teacher moves (iBOTLoss in the authors' main_ibot.py).
+            var t1 = TargetOf(state.View1);
+            var t2 = TargetOf(state.View2);
             _clsLoss.UpdateCenter(Engine.Concat(new[] { ClassToken(t1), ClassToken(t2) }, 0));
             if (state.Rows1 is not null && state.Rows2 is not null && t1.Rank == 3 && t2.Rank == 3)
             {
@@ -328,12 +344,14 @@ public class iBOT<T> : TeacherStudentSSL<T>
         int outputDim = 8192,
         int hiddenDim = 2048,
         double mimWeight = 1.0,
-        double maskRatio = 0.4)
+        double maskRatio = 0.3)
     {
-        var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
-        var teacherProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
+        // The DINO head with its bottleneck of 256, shared by the class token and the patches (arXiv:2111.07832, Sec. 3.3;
+        // iBOTHead in the authors' models/head.py)
+        var studentProjector = UnnormalizedProjector<T>.Dino(
+            encoderOutputDim, hiddenDim, bottleneckDim: 256, outputDim, HeadSeed(encoder));
+        var teacherProjector = UnnormalizedProjector<T>.Dino(
+            encoderOutputDim, hiddenDim, bottleneckDim: 256, outputDim, seed: null);
 
         ProjectorParameterTransfer<T>.Copy(studentProjector, teacherProjector);
 

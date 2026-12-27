@@ -107,6 +107,28 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     private protected override IMomentumEncoder<T>? GetTargetEncoder() => TeacherEncoder;
 
     /// <inheritdoc />
+    private protected override Tensor<T> ForwardTarget(Tensor<T> view) => ForwardTeacher(view);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// 0.04, not on biases and normalization weights (DINO, main_dino.py, --weight_decay and get_params_groups; iBOT,
+    /// main_ibot.py, the same). The authors raise it to 0.4 by cosine during the run; here it stays at its start.
+    /// </remarks>
+    private protected override double DefaultWeightDecay => 0.04;
+
+    /// <inheritdoc />
+    private protected override bool ExcludesBiasAndNormFromWeightDecay => true;
+
+    /// <summary>
+    /// The teacher's temperature in an epoch: from <paramref name="start"/> linearly to <paramref name="end"/> over the
+    /// warm-up epochs, then constant (<c>teacher_temp_schedule</c> in the authors' main_dino.py).
+    /// </summary>
+    private protected static double TeacherTemperature(double start, double end, int warmupEpochs, int epoch) =>
+        epoch >= warmupEpochs ? end
+        : warmupEpochs == 1 ? start
+        : start + (end - start) * epoch / (warmupEpochs - 1);
+
+    /// <inheritdoc />
     private protected override (Tensor<T> View1, Tensor<T> View2) PrepareViews(Tensor<T> view1, Tensor<T> view2)
     {
         if (LocalViews.Count > 0) LocalViews = LocalViews.Select(PrepareView).ToArray();
@@ -166,7 +188,7 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     /// </summary>
     protected virtual Tensor<T> ForwardTeacher(Tensor<T> view)
     {
-        var h = TeacherEncoder.Encode(view);
+        var h = EncodeTarget(TeacherEncoder, view);
         var z = ProjectRows(TeacherProjector, h);
         return StopGradient<T>.Detach(z);
     }
@@ -195,6 +217,12 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
             BaseMomentum, 1.0, epochNumber, totalEpochs);
 
         TeacherEncoder.SetMomentum(newMomentum);
+        SetTeacherTemperatures(epochNumber);
+    }
+
+    /// <summary>Sets the teacher temperatures of the method's losses for an epoch.</summary>
+    private protected virtual void SetTeacherTemperatures(int epoch)
+    {
     }
 
 }

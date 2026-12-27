@@ -73,7 +73,7 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
         SelfSupervisedLearningConfig<T>? config = null)
         : base(encoder, projector, config ?? new SelfSupervisedLearningConfig<T>())
     {
-        var temperature = _config.Temperature ?? 0.1;
+        var temperature = _config.Temperature ?? DefaultTemperature;
         _loss = new NTXentLoss<T>(temperature);
     }
 
@@ -92,6 +92,9 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     /// <remarks>The paper trains with LARS (Sec. 2.2).</remarks>
     protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
+
+    /// <inheritdoc />
+    private protected override double DefaultTemperature => 0.1;
 
     /// <summary>
     /// Creates a SimCLR instance with default configuration.

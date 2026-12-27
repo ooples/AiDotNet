@@ -94,7 +94,6 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
     {
         return new SelfSupervisedLearningConfig<T>
         {
-            LearningRate = 0.05, // SGD with base LR
             UseCosineDecay = true,
             BatchSize = 512 // Works with smaller batches than SimCLR
         };
@@ -126,6 +125,18 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
     /// <remarks>The paper trains with SGD (momentum 0.9, Sec. 4).</remarks>
     protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.SGD;
 
+    /// <inheritdoc />
+    /// <remarks>0.05 per 256 pictures (arXiv:2011.10566, Sec. 3, "Baseline settings").</remarks>
+    protected override double DefaultLearningRate => 0.05;
+
+    /// <inheritdoc />
+    /// <remarks>1e-4 (arXiv:2011.10566, Sec. 3, "Baseline settings").</remarks>
+    private protected override double DefaultWeightDecay => 1e-4;
+
+    /// <inheritdoc />
+    /// <remarks>The authors' main_simsiam.py decays by cosine from the first epoch, without a warm-up.</remarks>
+    private protected override int DefaultWarmupEpochs => 0;
+
     /// <summary>
     /// Creates a SimSiam instance with default configuration.
     /// </summary>
@@ -142,8 +153,10 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
         int hiddenDim = 2048,
         int predictorHiddenDim = 512)
     {
+        // Three layers, the last batch normalized without learned scale and shift (the authors' simsiam/builder.py).
         var projector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim, HeadSeed(encoder));
+            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim, HeadSeed(encoder),
+            hiddenLayers: 2, SymmetricProjector<T>.ProjectionNormalization.Fixed);
 
         return new SimSiam<T>(encoder, projector);
     

@@ -99,7 +99,7 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
                 $"The momentum projector has {momentumProjector.ParameterCount} parameters; the projector it tracks has {projector.ParameterCount}.",
                 nameof(momentumProjector));
 
-        var temperature = _config.Temperature ?? 0.2; // MoCo v3 uses higher temperature
+        var temperature = _config.Temperature ?? DefaultTemperature;
         _temperature = temperature;
         _loss = new InfoNCELoss<T>(temperature);
     }
@@ -124,11 +124,16 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
         Guard.NotNull(createEncoderCopy);
 
         int? seed = HeadSeed(encoder);
-        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim, seed: seed);
-        var momentumProjector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
+        // The authors' ViT recipe (moco/builder.py, _build_mlp): a three-layer projector and a two-layer predictor, both
+        // with hidden layers of the same width and a last batch normalization without learned scale and shift.
+        var projector = new SymmetricProjector<T>(encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0, seed,
+            hiddenLayers: 2, SymmetricProjector<T>.ProjectionNormalization.Fixed);
+        var momentumProjector = new SymmetricProjector<T>(encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0,
+            seed: null, hiddenLayers: 2, SymmetricProjector<T>.ProjectionNormalization.Fixed);
         ProjectorParameterTransfer<T>.Copy(projector, momentumProjector);
 
-        var predictor = new MLPProjector<T>(projectionDim, hiddenDim / 4, projectionDim, seed: unchecked(seed + 1));
+        var predictor = new SymmetricProjector<T>(projectionDim, hiddenDim, projectionDim, predictorHiddenDim: 0,
+            unchecked(seed + 1), hiddenLayers: 1, SymmetricProjector<T>.ProjectionNormalization.Fixed);
 
         var encoderCopy = createEncoderCopy(encoder);
         var momentumEncoder = new MomentumEncoder<T>(encoderCopy, 0.99);
@@ -140,9 +145,6 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
     {
         return new SelfSupervisedLearningConfig<T>
         {
-            Temperature = 0.2,
-            LearningRate = 1.5e-4, // Lower LR for ViT
-            WarmupEpochs = 40,
             UseCosineDecay = true,
             MoCo = new MoCoConfig
             {
@@ -162,14 +164,33 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
     {
         var q1 = Query(view1);
         var q2 = Query(view2);
-        var k1 = Engine.StopGradient(Key(view1));
-        var k2 = Engine.StopGradient(Key(view2));
+        var k1 = TargetOf(view1);
+        var k2 = TargetOf(view2);
         var total = Engine.TensorAdd(_loss.ComputeLoss(q1, k2), _loss.ComputeLoss(q2, k1));
         return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(2 * _temperature));
     }
 
     /// <inheritdoc />
     private protected override IMomentumEncoder<T>? GetTargetEncoder() => _momentumEncoder;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> ForwardTarget(Tensor<T> view) => Key(view);
+
+    /// <inheritdoc />
+    /// <remarks>0.2 for ViT backbones (the authors' CONFIG.md, --moco-t=.2).</remarks>
+    private protected override double DefaultTemperature => 0.2;
+
+    /// <inheritdoc />
+    /// <remarks>The ViT recipe of the authors' CONFIG.md: --lr=1.5e-4, per 256 pictures.</remarks>
+    protected override double DefaultLearningRate => 1.5e-4;
+
+    /// <inheritdoc />
+    /// <remarks>The ViT recipe of the authors' CONFIG.md: --weight-decay=.1.</remarks>
+    private protected override double DefaultWeightDecay => 0.1;
+
+    /// <inheritdoc />
+    /// <remarks>The ViT recipe of the authors' CONFIG.md: --warmup-epochs=40.</remarks>
+    private protected override int DefaultWarmupEpochs => 40;
 
     private Tensor<T> Query(Tensor<T> view)
     {
@@ -180,7 +201,7 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
 
     private Tensor<T> Key(Tensor<T> view)
     {
-        var k = _momentumEncoder.Encode(view);
+        var k = EncodeTarget(_momentumEncoder, view);
         return _momentumProjector is null ? k : _momentumProjector.Project(k);
     }
 

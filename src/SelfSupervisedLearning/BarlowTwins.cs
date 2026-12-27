@@ -105,6 +105,17 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
     /// <remarks>The paper trains with LARS (Sec. 4).</remarks>
     protected override SelfSupervisedLearningOptimizerType DefaultOptimizerType => SelfSupervisedLearningOptimizerType.LARS;
 
+    /// <inheritdoc />
+    /// <remarks>
+    /// 0.2 per 256 pictures (arXiv:2103.03230, Sec. 2.2). The authors step biases and batch normalization at 0.0048; the
+    /// optimizer has one rate, so here they follow this one too.
+    /// </remarks>
+    protected override double DefaultLearningRate => 0.2;
+
+    /// <inheritdoc />
+    /// <remarks>1e-6 (the authors' main.py, --weight-decay).</remarks>
+    private protected override double DefaultWeightDecay => 1e-6;
+
     /// <summary>
     /// Creates a Barlow Twins instance with default configuration.
     /// </summary>
@@ -121,9 +132,9 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
         int hiddenDim = 8192,
         double lambda = 0.0051)
     {
-        // Barlow Twins uses a 3-layer projector with large dimensions
-        var projector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
+        // Three layers, then a batch normalization without learned scale and shift (the authors' main.py).
+        var projector = new SymmetricProjector<T>(encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0,
+            HeadSeed(encoder), hiddenLayers: 2, SymmetricProjector<T>.ProjectionNormalization.Fixed);
 
         var config = new SelfSupervisedLearningConfig<T>
         {

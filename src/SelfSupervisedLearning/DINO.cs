@@ -60,8 +60,8 @@ public class DINO<T> : TeacherStudentSSL<T>
     {
         var s1 = ForwardStudent(view1);
         var s2 = ForwardStudent(view2);
-        var t1 = ForwardTeacher(view1);
-        var t2 = ForwardTeacher(view2);
+        var t1 = TargetOf(view1);
+        var t2 = TargetOf(view2);
         var loss = Engine.TensorAdd(
             _loss.ComputeDifferentiableLoss(s1, t2, updateCenter: false),
             _loss.ComputeDifferentiableLoss(s2, t1, updateCenter: false));
@@ -78,20 +78,30 @@ public class DINO<T> : TeacherStudentSSL<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>From 0.04 to 0.07 during the first 30 epochs (arXiv:2104.14294, Sec. 3.2).</remarks>
+    private protected override void SetTeacherTemperatures(int epoch)
+    {
+        var dino = _config.DINO ?? new DINOConfig();
+        double start = dino.TeacherTemperatureStart ?? 0.04;
+        _loss.SetTeacherTemperature(TeacherTemperature(
+            start, dino.TeacherTemperatureEnd ?? Math.Max(start, 0.07), dino.TeacherTemperatureWarmupEpochs ?? 30, epoch));
+    }
+
+    /// <inheritdoc />
     protected override void AfterOptimizerStep()
     {
-        base.AfterOptimizerStep();
+        // The center follows the teacher outputs this step's loss used, so before the teacher moves (DINOLoss in the
+        // authors' main_dino.py).
         if (_lastStepView1 is { } v1 && _lastStepView2 is { } v2)
         {
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
-                var t1 = ForwardTeacher(v1);
-                var t2 = ForwardTeacher(v2);
-                _loss.UpdateCenter(Engine.Concat(new[] { t1, t2 }, 0));
+                _loss.UpdateCenter(Engine.Concat(new[] { TargetOf(v1), TargetOf(v2) }, 0));
             }
             _lastStepView1 = null;
             _lastStepView2 = null;
         }
+        base.AfterOptimizerStep();
     }
 
     /// <inheritdoc />
@@ -144,7 +154,7 @@ public class DINO<T> : TeacherStudentSSL<T>
     /// <param name="encoder">The backbone encoder (ViT recommended).</param>
     /// <param name="createEncoderCopy">Function to create a copy of the encoder for teacher.</param>
     /// <param name="encoderOutputDim">Output dimension of the encoder.</param>
-    /// <param name="projectionDim">Dimension of the projection space (default: 256).</param>
+    /// <param name="projectionDim">Width of the head's normalized bottleneck (default: 256).</param>
     /// <param name="hiddenDim">Hidden dimension of the projector MLP (default: 2048).</param>
     /// <param name="outputDim">Output dimension for softmax (default: 65536).</param>
     /// <returns>A configured DINO instance.</returns>
@@ -156,11 +166,12 @@ public class DINO<T> : TeacherStudentSSL<T>
         int hiddenDim = 2048,
         int outputDim = 65536)
     {
-        // Create projectors with DINO-specific output dimension
-        var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
-        var teacherProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
+        // The DINO head: three layers with GELU, an L2-normalized bottleneck of projectionDim and a weight-normalized
+        // output layer (arXiv:2104.14294, Sec. 3.1; DINOHead in the authors' vision_transformer.py)
+        var studentProjector = UnnormalizedProjector<T>.Dino(
+            encoderOutputDim, hiddenDim, projectionDim, outputDim, HeadSeed(encoder));
+        var teacherProjector = UnnormalizedProjector<T>.Dino(
+            encoderOutputDim, hiddenDim, projectionDim, outputDim, seed: null);
 
         // Copy projector parameters
         ProjectorParameterTransfer<T>.Copy(studentProjector, teacherProjector);

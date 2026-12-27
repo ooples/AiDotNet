@@ -111,7 +111,7 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
 
         _memoryBank = new MemoryBank<T>(queueSize, embeddingDim, _config.Seed);
 
-        var temperature = _config.Temperature ?? 0.07;
+        var temperature = _config.Temperature ?? DefaultTemperature;
         _temperature = temperature;
         _loss = new InfoNCELoss<T>(temperature);
     }
@@ -160,7 +160,7 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
     protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
     {
         var queries = ObjectiveOps.L2NormalizeRows(ProjectOnline(EncodeForTraining(view1)));
-        var keys = Engine.StopGradient(ObjectiveOps.L2NormalizeRows(EncodeKeys(view2)));
+        var keys = TargetOf(view2);
         _pendingKeys = keys;
 
         if (_memoryBank.CurrentSize == 0)
@@ -179,12 +179,37 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     private protected override IMomentumEncoder<T>? GetTargetEncoder() => _momentumEncoder;
 
+    /// <inheritdoc />
+    private protected override bool TargetSeesFirstView => false;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> ForwardTarget(Tensor<T> view) => ObjectiveOps.L2NormalizeRows(EncodeKeys(view));
+
+    /// <inheritdoc />
+    /// <remarks>1e-4 for the ImageNet runs (arXiv:1911.05722, Sec. 4, "Training").</remarks>
+    private protected override double DefaultWeightDecay => 1e-4;
+
+    /// <inheritdoc />
+    /// <remarks>The paper trains without a warm-up (arXiv:1911.05722, Sec. 4, "Training").</remarks>
+    private protected override int DefaultWarmupEpochs => 0;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// The rate is multiplied by 0.1 at epochs 120 and 160 of 200 (arXiv:1911.05722, Sec. 4, "Training"), here at
+    /// the same shares of the run.
+    /// </remarks>
+    private protected override double? StepDecayFactor(int epoch)
+    {
+        double progress = (double)epoch / Math.Max(1, _config.PretrainingEpochs ?? 200);
+        return progress >= 0.8 ? 0.01 : progress >= 0.6 ? 0.1 : 1.0;
+    }
+
     private Tensor<T> ProjectOnline(Tensor<T> features) => _projector is null ? features : _projector.Project(features);
 
     /// <summary>The momentum branch's keys for a view: its encoder, then its projector when it has one.</summary>
     protected Tensor<T> EncodeKeys(Tensor<T> view)
     {
-        var features = _momentumEncoder.Encode(view);
+        var features = EncodeTarget(_momentumEncoder, view);
         return _momentumProjector is null ? features : _momentumProjector.Project(features);
     }
 

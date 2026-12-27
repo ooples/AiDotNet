@@ -7,7 +7,7 @@ namespace AiDotNet.SelfSupervisedLearning;
 
 /// <summary>
 /// Cuts pictures [batch, channels, height, width], or one picture [channels, height, width], into the patches
-/// [batch, patches, values] a masked autoencoder's encoder was trained on. It is saved with the model, so the model
+/// [batch, patches, values] a masked autoencoder's encoder was trained on, with their positions added. It is saved with the model, so the model
 /// takes pictures.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -44,6 +44,6 @@ internal sealed class PicturePatchTransformer<T> : TransformerBase<T, Tensor<T>,
                 $"Expected pictures [batch, channels, height, width]; got a tensor with {data.Rank} dimensions.", nameof(data));
         }
 
-        return MAE<T>.SplitIntoPatches(pictures, _patchSize);
+        return MAE<T>.PatchesWithPositions(pictures, _patchSize);
     }
 }

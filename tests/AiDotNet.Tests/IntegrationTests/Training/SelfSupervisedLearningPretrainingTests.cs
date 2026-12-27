@@ -243,6 +243,157 @@ public class SelfSupervisedLearningPretrainingTests
         };
     }
 
+    /// <summary>
+    /// A batch that holds one picture several times does not get one view for all of them, nor the same views on both
+    /// sides; the same seed gives the same views.
+    /// </summary>
+    [Theory]
+    [InlineData("SimCLR")]
+    [InlineData("BYOL")]
+    [InlineData("MoCoV2")]
+    [InlineData("DINO")]
+    public void EveryPictureOfABatch_GetsItsOwnViews(string recipe)
+    {
+        const int Copies = 4;
+        var one = Pictures(1, seed: 1).ToArray();
+        var batch = new Tensor<double>(
+            Enumerable.Range(0, Copies).SelectMany(_ => one).ToArray(), new[] { Copies, PictureChannels, PictureSize, PictureSize });
+
+        double[][] Views(int seed)
+        {
+            var policies = new SelfSupervisedLearningAugmentationPolicies<double>(seed);
+            Tensor<double>[] sides;
+            if (recipe == "DINO")
+            {
+                var (globalViews, localViews) = policies.ApplyDINO(batch, 2, 2);
+                sides = globalViews.Concat(localViews).ToArray();
+            }
+            else
+            {
+                var (first, second) = recipe switch
+                {
+                    "SimCLR" => policies.ApplySimCLR(batch),
+                    "BYOL" => policies.ApplyBYOL(batch),
+                    _ => policies.ApplyMoCoV2(batch),
+                };
+                sides = new[] { first, second };
+            }
+
+            Assert.All(sides, side => Assert.Equal(batch.Shape.ToArray(), side.Shape.ToArray()));
+            return sides.SelectMany(side => Enumerable.Range(0, Copies)
+                .Select(i => side.ToArray().Skip(i * one.Length).Take(one.Length).ToArray())).ToArray();
+        }
+
+        var views = Views(5);
+        bool Differ(double[] a, double[] b) => a.Zip(b, (p, q) => Math.Abs(p - q)).Max() > 1e-6;
+        for (int side = 0; side < views.Length; side += Copies)
+        {
+            Assert.True(Enumerable.Range(1, Copies - 1).Any(copy => Differ(views[side], views[side + copy])),
+                $"{recipe}: view {side / Copies} is the same for every picture of the batch.");
+            Assert.True(side == 0 || Enumerable.Range(0, Copies).Any(copy => Differ(views[copy], views[side + copy])),
+                $"{recipe}: view {side / Copies} equals the first one.");
+        }
+
+        Assert.Equal(views, Views(5));
+        Assert.NotEqual(views, Views(6));
+    }
+
+    /// <summary>
+    /// MAE's encoder reads each patch together with its place: the encoder here treats every patch alike, so without the
+    /// places two patches that swap would only swap their answers.
+    /// </summary>
+    [Fact]
+    public void MAE_AnswersDifferently_WhenPatchesSwapPlaces()
+    {
+        var method = Method("MAE");
+        var picture = Pictures(1, seed: 1);
+        var swapped = new Tensor<double>(picture.ToArray(), picture.Shape.ToArray());
+        // The first patch and the one two patches down and one to the right (patch 9 of a 4 x 4 grid).
+        for (int channel = 0; channel < PictureChannels; channel++)
+            for (int y = 0; y < PatchSize; y++)
+                for (int x = 0; x < PatchSize; x++)
+                {
+                    swapped[0, channel, y, x] = picture[0, channel, 2 * PatchSize + y, PatchSize + x];
+                    swapped[0, channel, 2 * PatchSize + y, PatchSize + x] = picture[0, channel, y, x];
+                }
+
+        var before = method.Encode(picture).ToArray();
+        var after = method.Encode(swapped).ToArray();
+
+        double[] Answer(double[] values, int patch) => values.Skip(patch * PatchValues).Take(PatchValues).ToArray();
+        double Distance(double[] a, double[] b) => a.Zip(b, (p, q) => Math.Abs(p - q)).Max();
+        Assert.True(Distance(Answer(before, 0), Answer(after, 9)) > 1e-6, "the first patch gives the same answer at its new place");
+        Assert.True(Distance(Answer(before, 9), Answer(after, 0)) > 1e-6, "the other patch gives the same answer at its new place");
+        // A patch that stayed keeps its answer: this encoder looks at one patch at a time.
+        Assert.True(Distance(Answer(before, 5), Answer(after, 5)) < 1e-12);
+    }
+
+    /// <summary>
+    /// A momentum encoder normalizes each training batch with that batch's statistics and keeps running averages of its
+    /// own; it neither stays at the initial 0 and 1 nor takes the online encoder's.
+    /// </summary>
+    [Fact]
+    public void AMomentumEncoder_KeepsItsOwnBatchNormAverages()
+    {
+        static (NeuralNetwork<double> Encoder, BatchNormalizationLayer<double> Norm) WithNorm()
+        {
+            var norm = new BatchNormalizationLayer<double>(12);
+            var encoder = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+                InputType.ThreeDimensional, NeuralNetworkTaskType.Regression, inputHeight: PictureSize, inputWidth: PictureSize,
+                inputDepth: PictureChannels, outputSize: EncoderOutputs,
+                layers: new List<ILayer<double>>
+                {
+                    new FlattenLayer<double>(),
+                    new DenseLayer<double>(12, activationFunction: new IdentityActivation<double>()),
+                    norm,
+                    new DenseLayer<double>(EncoderOutputs, activationFunction: new IdentityActivation<double>()),
+                }) { RandomSeed = 7 });
+            _ = encoder.Predict(new Tensor<double>(new[] { 1, PictureChannels, PictureSize, PictureSize }));
+            return (encoder, norm);
+        }
+
+        var online = WithNorm();
+        var target = WithNorm();
+        var method = MoCo<double>.Create(online.Encoder, _ => target.Encoder, EncoderOutputs, projectionDim: 8, queueSize: 16);
+
+        method.TrainStep(Pictures(8, seed: 1));
+
+        var own = target.Norm.GetRunningMean().ToArray();
+        Assert.Contains(own, mean => Math.Abs(mean) > 1e-6);
+        Assert.Contains(target.Norm.GetRunningVariance().ToArray(), variance => Math.Abs(variance - 1) > 1e-6);
+        // The query and the key encoder saw different views, so their averages differ.
+        Assert.Contains(own.Zip(online.Norm.GetRunningMean().ToArray(), (a, b) => Math.Abs(a - b)), gap => gap > 1e-9);
+
+        // Encoding outside a training step reads the averages and leaves them alone.
+        _ = new MomentumEncoder<double>(target.Encoder).Encode(Pictures(8, seed: 2));
+        Assert.Equal(own, target.Norm.GetRunningMean().ToArray());
+    }
+
+    /// <summary>The rates a method made by Create trains at without any setting: its paper's, per 256 pictures.</summary>
+    [Theory]
+    [InlineData("BYOL", 0, 0.2 / 10)]
+    [InlineData("BYOL", 9, 0.2)]
+    [InlineData("BarlowTwins", 9, 0.2)]
+    [InlineData("DINO", 9, 5e-4)]
+    [InlineData("iBOT", 9, 5e-4)]
+    [InlineData("MAE", 0, 1.5e-4 / 40)]
+    [InlineData("MAE", 39, 1.5e-4)]
+    [InlineData("MoCoV3", 39, 1.5e-4)]
+    [InlineData("SimSiam", 0, 0.05 * 2)] // its default batch is 512
+    [InlineData("MoCoV2", 0, 0.03)]
+    [InlineData("MoCo", 0, 0.03)]
+    [InlineData("MoCo", 119, 0.03)]
+    [InlineData("MoCo", 120, 0.003)]
+    [InlineData("MoCo", 160, 0.0003)]
+    public void WithoutSettings_AMethodTrainsAtItsPapersRate(string name, int epoch, double rate)
+    {
+        var method = (SelfSupervisedLearningMethodBase<double>)Method(name);
+
+        method.OnEpochStart(epoch);
+
+        Assert.Equal(rate, method.GetEffectiveLearningRate(), 12);
+    }
+
     private static InMemoryDataLoader<double, Tensor<double>, Tensor<double>> InMemory(Tensor<double> pictures) =>
         new(pictures, new Tensor<double>(new[] { pictures.Shape[0], 1 }));
 

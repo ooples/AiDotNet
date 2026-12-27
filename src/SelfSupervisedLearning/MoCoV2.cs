@@ -63,6 +63,14 @@ public class MoCoV2<T> : MoCo<T>
     {
     }
 
+    /// <inheritdoc />
+    /// <remarks>0.2, the best of the paper's temperatures with the MLP head (arXiv:2003.04297, Sec. 3).</remarks>
+    private protected override double DefaultTemperature => 0.2;
+
+    /// <inheritdoc />
+    /// <remarks>MoCo v2 decays by cosine (arXiv:2003.04297, Sec. 3), not in MoCo's steps.</remarks>
+    private protected override double? StepDecayFactor(int epoch) => null;
+
     private static SelfSupervisedLearningConfig<T> CreateMoCoV2Config()
     {
         return new SelfSupervisedLearningConfig<T>
@@ -91,8 +99,9 @@ public class MoCoV2<T> : MoCo<T>
         int queueSize = 65536)
     {
         // Create projectors
-        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim, seed: HeadSeed(encoder));
-        var momentumProjector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
+        // A two-layer head with ReLU and no batch normalization (arXiv:2003.04297, Sec. 3).
+        var projector = UnnormalizedProjector<T>.MoCoV2(encoderOutputDim, hiddenDim, projectionDim, HeadSeed(encoder));
+        var momentumProjector = UnnormalizedProjector<T>.MoCoV2(encoderOutputDim, hiddenDim, projectionDim, seed: null);
 
         // Copy projector parameters
         ProjectorParameterTransfer<T>.Copy(projector, momentumProjector);

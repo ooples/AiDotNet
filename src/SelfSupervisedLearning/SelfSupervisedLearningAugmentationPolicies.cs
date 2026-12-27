@@ -65,8 +65,8 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
 
-        var view1 = ApplySimCLRPipeline(image);
-        var view2 = ApplySimCLRPipeline(image);
+        var view1 = ForEachPicture(image, ApplySimCLRPipeline);
+        var view2 = ForEachPicture(image, ApplySimCLRPipeline);
 
         return (view1, view2);
     }
@@ -86,10 +86,10 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
 
         // View 1: Full augmentation (stronger)
-        var view1 = ApplyBYOLView1Pipeline(image);
+        var view1 = ForEachPicture(image, ApplyBYOLView1Pipeline);
 
         // View 2: Lighter augmentation
-        var view2 = ApplyBYOLView2Pipeline(image);
+        var view2 = ForEachPicture(image, ApplyBYOLView2Pipeline);
 
         return (view1, view2);
     }
@@ -122,13 +122,13 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
         // Generate global crops (larger, 224x224)
         for (int i = 0; i < numGlobalCrops; i++)
         {
-            globalViews[i] = ApplyGlobalCrop(image, scaleMin: 0.5, scaleMax: 1.0);
+            globalViews[i] = ForEachPicture(image, picture => ApplyGlobalCrop(picture, scaleMin: 0.5, scaleMax: 1.0));
         }
 
         // Generate local crops (smaller, 96x96)
         for (int i = 0; i < numLocalCrops; i++)
         {
-            localViews[i] = ApplyLocalCrop(image, scaleMin: 0.05, scaleMax: 0.5);
+            localViews[i] = ForEachPicture(image, picture => ApplyLocalCrop(picture, scaleMin: 0.05, scaleMax: 0.5));
         }
 
         return (globalViews, localViews);
@@ -144,13 +144,43 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
         if (image is null) throw new ArgumentNullException(nameof(image));
 
         // MoCo v2 uses similar augmentation to SimCLR
-        var query = ApplySimCLRPipeline(image);
-        var key = ApplySimCLRPipeline(image);
+        var query = ForEachPicture(image, ApplySimCLRPipeline);
+        var key = ForEachPicture(image, ApplySimCLRPipeline);
 
         return (query, key);
     }
 
     #region Pipeline Implementations
+
+    /// <summary>
+    /// Runs a recipe on each picture of a [batch, channels, height, width] input (or on each row of a [batch, features]
+    /// one) by itself, so that every picture gets its own random draws.
+    /// </summary>
+    /// <remarks>
+    /// The papers transform each picture on its own, in the data loader (SimCLR, arXiv:2002.05709, Algorithm 1 draws the
+    /// two augmentations for every picture of the batch). One draw for the whole batch lets a contrastive method tell the
+    /// two views apart by the crop and colours they share instead of by what the picture shows. A three-dimensional input
+    /// is one picture and gets one draw.
+    /// </remarks>
+    private static Tensor<T> ForEachPicture(Tensor<T> images, Func<Tensor<T>, Tensor<T>> recipe)
+    {
+        int rank = images.Shape.Length;
+        if ((rank != 2 && rank != 4) || images.Length == 0 || images.Shape[0] == 1) return recipe(images);
+
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var start = new int[rank];
+        var size = images.Shape.ToArray();
+        int batch = size[0];
+        size[0] = 1;
+        var views = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+        {
+            start[0] = i;
+            views[i] = recipe(Engine.TensorSlice(images, (int[])start.Clone(), (int[])size.Clone()).Contiguous());
+        }
+
+        return Engine.Concat(views, 0);
+    }
 
     private Tensor<T> ApplySimCLRPipeline(Tensor<T> image)
     {
@@ -650,14 +680,7 @@ public class SelfSupervisedLearningAugmentationPolicies<T>
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
 
-        var result = image;
-
         // Random horizontal flip with probability 0.5
-        if (_random.NextDouble() < 0.5)
-        {
-            result = HorizontalFlip(result);
-        }
-
-        return result;
+        return ForEachPicture(image, picture => _random.NextDouble() < 0.5 ? HorizontalFlip(picture) : picture);
     }
 }
