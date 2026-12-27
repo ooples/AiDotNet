@@ -163,6 +163,7 @@ public partial class ProtoNetsAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         var losses = new List<T>(taskBatch.Tasks.Length);
         foreach (var task in taskBatch.Tasks)
         {
+            BuildCancellation.ThrowIfRequested();
             var (loss, taskBody, attention, mahalanobis, classes) = EpisodeGradient(task);
             losses.Add(loss);
             bodyGradient = Accumulate(bodyGradient, taskBody);

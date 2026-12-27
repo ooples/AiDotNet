@@ -513,6 +513,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         for (int iter = 0; iter < _options.NumMetaIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var stepResult = MetaTrainStep(_options.MetaBatchSize);
             lossHistory.Add(stepResult.MetaLoss);
             accuracyHistory.Add(stepResult.Accuracy);
