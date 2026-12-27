@@ -460,6 +460,7 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Set all layers to training mode
             foreach (var layer in Layers)
             {
