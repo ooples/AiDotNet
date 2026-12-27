@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AiDotNet.Data.Structures;
 using AiDotNet.Interfaces;
 using AiDotNet.MetaLearning.Algorithms;
 using AiDotNet.MetaLearning.Data;
