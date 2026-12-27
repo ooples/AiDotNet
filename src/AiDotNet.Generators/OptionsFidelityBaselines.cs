@@ -225,7 +225,6 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Models.Options.NGBoostRegressionOptions<T>.VerboseEval",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>.LossFunction",
             "AiDotNet.Models.Options.NonStationaryTransformerOptions<T>.UseInstanceNormalization",
-            "AiDotNet.Models.Options.OffPolicyMonteCarloOptions<T>.StateSize",
             "AiDotNet.Models.Options.OnlineClassifierOptions<T>.InitialNumClasses",
             "AiDotNet.Models.Options.OrdinalRegressionOptions<T>.FitIntercept",
             "AiDotNet.Models.Options.OrthogonalRegressionOptions<T>.DecompositionType",
