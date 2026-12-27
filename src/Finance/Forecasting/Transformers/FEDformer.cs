@@ -616,7 +616,9 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         while (stepsRemaining > 0)
         {
             var forecast = Forecast(currentInput);
+            // Custom layers or an ONNX model can forecast more or fewer steps than the horizon.
             int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, ref stepsToUse, _numFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 
@@ -882,7 +884,7 @@ public partial class FEDformer<T> : ForecastingModelBase<T>
         foreach (var pred in predictions)
         {
             int stepsToCopy = Math.Min(_predictionHorizon, totalSteps - currentIdx / _numFeatures);
-            int elementsToCopy = stepsToCopy * _numFeatures;
+            int elementsToCopy = Math.Min(stepsToCopy * _numFeatures, pred.Length);
 
             Array.Copy(pred.Contiguous().Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;

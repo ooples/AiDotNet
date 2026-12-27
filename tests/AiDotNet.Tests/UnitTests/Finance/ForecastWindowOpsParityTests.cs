@@ -4,8 +4,10 @@ using System.Linq;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -218,6 +220,8 @@ public class ForecastWindowOpsParityTests
     [InlineData("FEDformer", 3, 4, false)]
     [InlineData("FEDformer", 9, 4, false)]
     [InlineData("FEDformer", 9, 4, true)]
+    [InlineData("FEDformer", 9, 6, false)]
+    [InlineData("FEDformer", 9, 3, true)]
     [InlineData("ITransformer", 3, 4, false)]
     [InlineData("ITransformer", 9, 4, true)]
     [InlineData("ITransformer", 9, 6, false)]
@@ -229,7 +233,15 @@ public class ForecastWindowOpsParityTests
     {
         const int length = 16, horizon = 4, features = 2;
         var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
-            inputHeight: length, inputWidth: features, outputSize: forecastSteps == horizon ? horizon * features : forecastSteps);
+            inputHeight: length, inputWidth: features, outputSize: forecastSteps == horizon ? horizon * features : forecastSteps,
+            // FEDformer's own network always forecasts the horizon; custom layers need not.
+            layers: name == "FEDformer" && forecastSteps != horizon
+                ? new List<ILayer<double>>
+                {
+                    new FlattenLayer<double>(), new DenseLayer<double>(8), new DenseLayer<double>(forecastSteps * features),
+                    new ReshapeLayer<double>(new[] { forecastSteps, features }),
+                }
+                : null);
         using ForecastingModelBase<double> model = name switch
         {
             "FEDformer" => new FEDformer<double>(architecture, options: new FEDformerOptions<double>

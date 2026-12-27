@@ -160,6 +160,7 @@ internal static class ForecastWindowOps
         if (forecast.Rank < 2 || forecast.Shape[forecast.Rank - 1] != features) return forecast;
         int time = forecast.Rank - 2;
         steps = Math.Min(steps, forecast.Shape[time]);
+        if (steps < 1) throw new InvalidOperationException("The forecast has no steps.");
         return steps == forecast.Shape[time] ? forecast : AiDotNetEngine.Current.TensorNarrow(forecast, time, 0, steps).Contiguous();
     }
 
