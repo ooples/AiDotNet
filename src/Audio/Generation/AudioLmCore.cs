@@ -220,6 +220,7 @@ internal sealed class AudioLmCore<T>
         CheckCodes(codes, 0, coarse);
         for (int start = from; start < frames; start += chunkFrames)
         {
+            BuildCancellation.ThrowIfRequested();
             int end = Math.Min(frames, start + chunkFrames);
             var prefix = FineSequence(codes, start, end, withFine: false);
             var tokens = Fine.Generate(prefix, temperature, (end - start) * fine, (step, v) =>

@@ -202,6 +202,7 @@ public partial class ACEStep<T> : AudioNeuralNetworkBase<T>, IAudioGenerator<T>
         // Consistency sampling
         for (int s = 0; s < steps; s++)
         {
+            BuildCancellation.ThrowIfRequested();
             var conditioned = ApplyGuidance(latent, textEmbedding, guidanceScale);
             latent = IsOnnxMode && OnnxEncoder is not null ? OnnxEncoder.Run(conditioned) : Predict(conditioned);
         }
