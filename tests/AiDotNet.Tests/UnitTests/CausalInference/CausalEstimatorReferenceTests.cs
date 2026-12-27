@@ -622,6 +622,7 @@ public class CausalEstimatorReferenceTests
         Assert.Equal(expected.EstimateTreatmentEffect(x), actual.EstimateTreatmentEffect(x));
         Assert.Equal(expected.PredictTreated(x), actual.PredictTreated(x));
         Assert.Equal(expected.PredictControl(x), actual.PredictControl(x));
+        Assert.Equal(expected.EstimatePropensityScores(x), actual.EstimatePropensityScores(x));
     }
 
     [Theory]

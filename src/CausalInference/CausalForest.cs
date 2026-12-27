@@ -1050,7 +1050,10 @@ public partial class CausalForest<T> : CausalModelBase<T>
     {
         if (_propensityCoefficients is null)
         {
-            throw new InvalidOperationException("Propensity model not fitted.");
+            throw new InvalidOperationException(IsFitted
+                ? "The forest has no propensity model: it was loaded from a file of an earlier version, which left it " +
+                  "out. Fit the forest again and save it."
+                : "Propensity model not fitted.");
         }
 
         return PredictPropensityWithCoefficients(x, _propensityCoefficients);
@@ -1071,7 +1074,8 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// <inheritdoc />
     /// <remarks>
     /// The configuration and seed: the bootstrap standard errors refit copies of this forest, so a forest loaded into
-    /// a default-constructed instance must refit with the settings and resamples it was saved with.
+    /// a default-constructed instance must refit with the settings and resamples it was saved with. The propensity
+    /// coefficients: this class registers them as parameters itself, which leaves them out of the generated state.
     /// </remarks>
     protected override Dictionary<string, object> GetAdditionalModelData()
     {
@@ -1085,6 +1089,11 @@ public partial class CausalForest<T> : CausalModelBase<T>
         data["HonestFraction"] = _honestFraction;
         data["SampleFraction"] = _sampleFraction;
         data["RandomSeed"] = RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty;
+        if (_propensityCoefficients is not null)
+        {
+            data["PropensityCoefficients"] = _propensityCoefficients.ToArray();
+        }
+
         return data;
     }
 
@@ -1094,6 +1103,10 @@ public partial class CausalForest<T> : CausalModelBase<T>
     {
         base.LoadAdditionalModelData(modelDataObj);
         _bootstrapErrors = null;
+        // A file of an earlier version has no coefficients: those of an earlier fit of this instance must not stand in.
+        _propensityCoefficients = modelDataObj["PropensityCoefficients"]?.ToObject<T[]>() is { Length: > 0 } coefficients
+            ? new Vector<T>(coefficients)
+            : null;
         if (modelDataObj["NumTrees"] is { } numTrees) _numTrees = numTrees.ToObject<int>();
         if (modelDataObj["MaxDepth"] is { } maxDepth) _maxDepth = maxDepth.ToObject<int>();
         if (modelDataObj["MinSamplesLeaf"] is { } minSamplesLeaf) _minSamplesLeaf = minSamplesLeaf.ToObject<int>();
