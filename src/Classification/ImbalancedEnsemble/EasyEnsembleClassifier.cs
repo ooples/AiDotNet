@@ -287,6 +287,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
         // Train subclassifiers
         for (int s = 0; s < _nSubsets; s++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Create balanced subset
             var subsetIndices = CreateBalancedSubset(classSamples, minoritySize, minorityClass);
 
