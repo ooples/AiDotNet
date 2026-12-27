@@ -247,6 +247,7 @@ public partial class TrOCR<T> : OCRBase<T>
         var steps = new List<Tensor<T>>();
         for (int step = 0; step < maxSteps; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             var x = EmbedTokens(current.Select(t => new[] { t }).ToArray(), step);
             for (int l = 0; l < _decoderLayers.Length; l++)
             {

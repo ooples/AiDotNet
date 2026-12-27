@@ -280,6 +280,7 @@ public sealed partial class ResidualVectorQuantizerLayer<T> : LayerBase<T>, IRes
         var counts = new Tensor<T>(new[] { _bins });
         for (int it = 0; it < _kmeansIterations; it++)
         {
+            BuildCancellation.ThrowIfRequested();
             var onehot = OneHot(Nearest(rows, means));
             counts = Engine.ReduceSum(onehot, new[] { 0 }, keepDims: false);
             var sums = Engine.TensorMatMul(Engine.TensorTranspose(onehot), rows);                                      // [bins, dim]

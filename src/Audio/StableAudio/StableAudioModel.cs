@@ -622,6 +622,7 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
 
         foreach (var t in timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var timestepTensor = CreateTimestepTensor(t);
             var ditInput = PrepareDiTInput(currentLatents, textConditioning, timingConditioning, timestepTensor);
 
