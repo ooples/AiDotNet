@@ -359,6 +359,12 @@ public class ConformerFamilyPaperTests
             for (int b = 0; b < changed.GetLength(1); b++) changed[t, b] += 2.0;
         var a = network.Encode(features, training: false);
         var c = network.Encode(changed, training: false);
+        // torchaudio's feature extractor adds the look-ahead as empty frames, so that every frame of the recording is transcribed.
+        int frames = features.GetLength(0) - 4;
+        Assert.All(Enumerable.Range(0, 16), k => Assert.Equal((0.0, 0.0), (features[frames, k], features[frames + 3, k])));
+        Assert.Contains(Enumerable.Range(0, 16), k => features[frames - 1, k] != 0.0);
+        Assert.Equal(frames / 4, a.Shape[0]);
+        Assert.Equal(new[] { frames + 4, 16 }, network.FeatureTensor(Voice(8000, 180)).Shape.ToArray());
         for (int t = 0; t < 4; t++)
             for (int k = 0; k < 16; k++) Assert.Equal(a[t, k], c[t, k], 10);
         var labels = new[] { 3, 5, 2 };

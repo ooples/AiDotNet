@@ -128,11 +128,16 @@ internal sealed class EmformerRnntNetwork<T>
 
     public EmformerRnntConfiguration Configuration => _o;
 
-    /// <summary>Log-mel features from a waveform tensor, each bin normalized over the utterance.</summary>
+    /// <summary>
+    /// Log-mel features from a waveform tensor, each bin normalized over the utterance. As in torchaudio's feature extractor,
+    /// empty frames follow the recording: the encoder only looks ahead at its last right context, and would not read them.
+    /// </summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {
         var mel = _mel.Forward(waveform);
-        return ConformerAsrNetwork<T>.NormalizePerBin(_engine, mel);
+        var features = ConformerAsrNetwork<T>.NormalizePerBin(_engine, mel);
+        if (_o.RightContextLength == 0) return features;
+        return _engine.TensorConcatenate(new[] { features, new Tensor<T>(new[] { _o.RightContextLength, features.Shape[1] }) }, 0);
     }
 
     /// <summary>SpecAugment for tensor features: frequency and time masks set to zero.</summary>
@@ -175,7 +180,7 @@ internal sealed class EmformerRnntNetwork<T>
         return _engine.TensorMultiply(features, mask);
     }
 
-    /// <summary>Log-mel features <c>[frames, bins]</c>, each bin normalized over the utterance.</summary>
+    /// <summary>Log-mel features <c>[frames, bins]</c>, each bin normalized over the utterance, followed by the empty right context.</summary>
     public double[,] Features(IReadOnlyList<double> waveform)
     {
         var waveformValues = new double[waveform.Count];
@@ -184,7 +189,7 @@ internal sealed class EmformerRnntNetwork<T>
         var mel = _mel.Forward(samples);
         int frames = mel.Shape[0], bins = mel.Shape[1];
         var melValues = ConversionsHelper.ToDoubles<T>(mel.ToArray().AsSpan(0, frames * bins));
-        var features = new double[frames, bins];
+        var features = new double[frames + _o.RightContextLength, bins];
         for (int b = 0; b < bins; b++)
         {
             double mean = 0, square = 0;
