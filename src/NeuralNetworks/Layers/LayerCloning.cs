@@ -131,8 +131,21 @@ public static class LayerCloning
         // LAST: reconstruction and any shape-resolution probe may consume stochastic counters or
         // Random instances. Apply the requested stream semantics only after that work is finished.
         CopyRandomState(source, clone, settings.ShareRandomState);
+        CopyWeightsInUse(source, clone, settings.IncludeParameters);
 
         return clone;
+    }
+
+    // Copied weights are as much in use as the originals, and a fresh draw is not, whatever probed the clone's shapes.
+    private static void CopyWeightsInUse<T>(LayerBase<T> source, LayerBase<T> clone, bool includesParameters)
+    {
+        clone.WeightsInUse = includesParameters && source.WeightsInUse;
+        var children = source.GetSubLayers();
+        var copies = clone.GetSubLayers();
+        for (int i = 0; i < Math.Min(children?.Count ?? 0, copies?.Count ?? 0); i++)
+        {
+            if (children![i] is LayerBase<T> child && copies![i] is LayerBase<T> copy) CopyWeightsInUse(child, copy, includesParameters);
+        }
     }
 
     // Bidirectional layers configure both direction cells after construction. Pair registered

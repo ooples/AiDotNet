@@ -761,6 +761,29 @@ public static partial class CompiledTapeTrainingStep<T>
                 && (!compareParameters || FusedParameterGroups.SamePartition(Groups, other.Groups))
                 && (!compareParameters || (Parameters.Length == other.Parameters.Length
                     && Parameters.Zip(other.Parameters, (left, right) => ReferenceEquals(left, right)).All(equal => equal)));
+
+        /// <summary>Which of the compared settings <paramref name="other"/> changes, for the message of a refused step.</summary>
+        internal string ChangedSettings(OptimizerContract other, bool compareParameters = true)
+        {
+            var changed = new List<string>();
+            void Add(bool same, string name) { if (!same) changed.Add(name); }
+            var (type, rate, beta1, beta2, epsilon, decay) = Configuration;
+            var (otherType, otherRate, otherBeta1, otherBeta2, otherEpsilon, otherDecay) = other.Configuration;
+            Add(type == otherType, "optimizer type");
+            Add(ReferenceEquals(Optimizer, other.Optimizer), "optimizer instance");
+            Add(rate.Equals(otherRate), "learning rate");
+            Add(beta1.Equals(otherBeta1) && beta2.Equals(otherBeta2) && epsilon.Equals(otherEpsilon) && decay.Equals(otherDecay),
+                "optimizer coefficients");
+            Add(ReferenceEquals(Scheduler, other.Scheduler) && Scheduled == other.Scheduled, "learning-rate schedule");
+            Add(Equals(SchedulerMode, other.SchedulerMode), "schedule step mode");
+            Add(Bf16 == other.Bf16 && Int8Block == other.Int8Block && Int8Minimum == other.Int8Minimum, "optimizer state storage");
+            Add(L2.Equals(other.L2) && L2AfterClip == other.L2AfterClip, "L2 regularization");
+            Add(Extras.SequenceEqual(other.Extras), "optimizer extras");
+            Add(!compareParameters || FusedParameterGroups.SamePartition(Groups, other.Groups), "parameter groups");
+            Add(!compareParameters || (Parameters.Length == other.Parameters.Length
+                && Parameters.Zip(other.Parameters, (left, right) => ReferenceEquals(left, right)).All(equal => equal)), "parameters");
+            return string.Join(", ", changed);
+        }
     }
 
     private static readonly System.Reflection.PropertyInfo[] ExtraProperties =
@@ -940,7 +963,8 @@ public static partial class CompiledTapeTrainingStep<T>
         if (CurrentState.optimizerContract is not { } configured || !configured.Matches(current, compareParameters: !newSelectionLifecycle))
         {
             _lastFallbackException = new InvalidOperationException(
-                "Configured optimizer, parameters, schedule, storage, or hyperparameters changed between steps.");
+                "Configured optimizer, parameters, schedule, storage, or hyperparameters changed between steps: "
+                + (CurrentState.optimizerContract?.ChangedSettings(current, compareParameters: !newSelectionLifecycle) ?? "no settings recorded") + ".");
             return false;
         }
         if (updateClip && !_configuredMaxGradNorm.Equals(clip))
@@ -2392,6 +2416,8 @@ public static partial class CompiledTapeTrainingStep<T>
         ClosureObjectiveState<T>.Entry? reboundClosureEntry = null;
         OptimizerContract? requestedContract = null;
         bool reboundLayerSlots = false;
+        (Tensor<T>? Input, Tensor<T>? Target) beforeSwitch = default;
+        List<(Tensor<T> Input, Tensor<T> Target)>? shapesBeforeSwitch = null;
         if (_configuredPlan is not null)
         {
             if (closureObjective is null
@@ -2475,6 +2501,8 @@ public static partial class CompiledTapeTrainingStep<T>
                     // A batch-shape change on a configured lifecycle - typically the short last batch of an epoch.
                     // Switch to this shape's plan and let it continue the optimizer (moments, step count) from the
                     // configured one; invalidating here restarted fused Adam from zero moments twice an epoch.
+                    beforeSwitch = (_persistentInput, _persistentTarget);
+                    shapesBeforeSwitch = _persistentByShape is null ? null : new List<(Tensor<T>, Tensor<T>)>(_persistentByShape);
                     SwitchPersistentShape(input._shape, target._shape);
                     cache = _cache ??= new CompiledModelCache<T>();
                 }
@@ -2844,6 +2872,25 @@ public static partial class CompiledTapeTrainingStep<T>
             // fallback refuses to run rather than silently restart the optimizer.
             restoredStateAwaitingStep?.MarkPendingFusedOptimizerStateInstalled();
             return true;
+        }
+        catch (Exceptions.TensorShapeMismatchException ex)
+            when (_shapeSwitchFrom is not null && ReferenceEquals(_shapeSwitchFrom, _configuredPlan))
+        {
+            // The model refused a batch of another shape while it was traced. The configured plan has not run: it keeps the
+            // optimizer's moments and step count for the next batch, and the refused shape is forgotten.
+            _lastFallbackException = ex;
+            _shapeSwitchFrom = null;
+            (_persistentInput, _persistentTarget) = beforeSwitch;
+            _persistentByShape = shapesBeforeSwitch;
+            if (_retiringCache is not null)
+            {
+                // The switch had put the configured plan's cache aside.
+                _cache?.Invalidate();
+                _cache = _retiringCache;
+                _retiringCache = null;
+            }
+
+            return false;
         }
         catch (Exception ex)
         {
@@ -3237,6 +3284,10 @@ public static partial class CompiledTapeTrainingStep<T>
             var gradSpan = gradients[i].AsSpan();
             // p <- p + g * (-lr), one vectorized pass.
             numOps.MultiplyAdd(paramSpan, gradSpan.Slice(0, paramSpan.Length), numOps.Negate(learningRate), paramSpan);
+            // The span writes the host copy only. Without a new version a GPU plan keeps stepping on the weights it
+            // uploaded first, so every step repeats the first loss and gradient.
+            parameters[i].IncrementVersion();
+            AiDotNetEngine.Current.InvalidatePersistentTensor(parameters[i]);
         }
     }
 

@@ -191,8 +191,9 @@ public class TimeSeriesEarlyStoppingTests
 
         // Before the fix this saw exactly one epoch, reported after training had finished — so a
         // caller could neither watch progress nor implement early stopping through the facade. The model is
-        // configured for exactly 10 epochs with early stopping off, so the facade must observe all 10.
-        Assert.Equal(10, losses.Count);
+        // configured for exactly 10 epochs with early stopping off, so the facade must observe all 10, of both fits: the
+        // one that is scored on later rows and the final one on all rows.
+        Assert.Equal(20, losses.Count);
     }
 
     [Fact(Timeout = 120000)]

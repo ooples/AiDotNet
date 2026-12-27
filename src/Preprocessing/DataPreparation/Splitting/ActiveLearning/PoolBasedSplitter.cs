@@ -84,6 +84,9 @@ public class PoolBasedSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => _strategy == SelectionStrategy.Diverse;
+
+    /// <inheritdoc/>
     public override string Description => $"Pool-Based Active Learning ({_strategy}, {_initialLabeledRatio * 100:F0}% initial)";
 
     /// <inheritdoc/>

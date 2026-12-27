@@ -306,6 +306,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
             {
                 NumClusters = k,
                 MaxIterations = Options.MaxIterations,
+                NumInitializations = 10, // scikit-learn's SpectralClustering
                 Seed = Options.Seed
             });
             kmeans.Train(embedding);

@@ -30,7 +30,7 @@ public class StreamDiffVSRPaperTests
         DecoderBlocks = new[] { 1, 1, 1 }, FlowIterations = 1, WarmupSteps = 0,
     };
 
-    private static StreamDiffVSR<double> Small() =>
+    internal static StreamDiffVSR<double> Small() =>
         new(new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
                 inputFrames: 2, inputDepth: 3, inputHeight: Low, inputWidth: Low, outputSize: 3 * 16 * Low * Low),
             SmallOptions());

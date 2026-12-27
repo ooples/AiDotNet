@@ -217,13 +217,19 @@ public class GpuPredictTransferAndLaunchTests
 
     private static VisionTransformer<float> BuildVisionTransformer()
     {
-        var arch = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.MultiClassClassification,
-            inputHeight: 32, inputWidth: 32, inputDepth: 3,
-            outputSize: 10);
-        return new VisionTransformer<float>(arch, 32, 32, 3, patchSize: 4, numClasses: 10,
-            lossFunction: new CrossEntropyWithLogitsLoss<float>(),
-            options: new VisionTransformerOptions { HiddenDim = 192, NumLayers = 6, NumHeads = 3, MlpDim = 768 });
+        return new VisionTransformer<float>(
+            new VisionTransformerOptions
+            {
+                ImageHeight = 32,
+                ImageWidth = 32,
+                InputChannels = 3,
+                PatchSize = 4,
+                NumClasses = 10,
+                HiddenDim = 192,
+                NumLayers = 6,
+                NumHeads = 3,
+                MlpDim = 768
+            },
+            lossFunction: new CrossEntropyWithLogitsLoss<float>());
     }
 }

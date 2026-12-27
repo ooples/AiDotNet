@@ -66,6 +66,9 @@ public class SimilarityBasedSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Similarity-Based split ({(_testSimilar ? "similar" : "dissimilar")} test, {_testSize * 100:F0}%)";
 
     /// <inheritdoc/>

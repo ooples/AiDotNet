@@ -60,7 +60,7 @@ public class SpectralAnalysisIssue2841Tests
         {
             var x = new Matrix<double>(airline.Length, 1);
             for (int t = 0; t < airline.Length; t++) x[t, 0] = t;
-            var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double>());
+            var model = new SpectralAnalysisModel<double>(new SpectralAnalysisOptions<double> { NFFT = 512, UseWindowFunction = true });
             model.Train(x, new Vector<double>(airline.Select(f).ToArray()));
             return model.Forecast(new Vector<double>(airline.Select(f).ToArray()), 24);
         }
@@ -158,10 +158,10 @@ public class SpectralAnalysisIssue2841Tests
     // spectrum is finite: X_k = 1 - exp(-2 pi i k / 512), P_k = 2 |X_k|^2 / 2 = 2 - 2 cos(2 pi k / 512) inside the
     // band and |X_256|^2 / 2 = 2 at Nyquist.
     [Fact(Timeout = 120000)]
-    public async System.Threading.Tasks.Task Two_samples_with_the_default_Hann_window_give_a_finite_spectrum()
+    public async System.Threading.Tasks.Task Two_samples_with_a_Hann_window_give_a_finite_spectrum()
     {
         await System.Threading.Tasks.Task.Yield();
-        var model = Alternating(2, new SpectralAnalysisOptions<double> { LagOrder = 0, SeasonalPeriod = 0 });
+        var model = Alternating(2, new SpectralAnalysisOptions<double> { NFFT = 512, UseWindowFunction = true, LagOrder = 0, SeasonalPeriod = 0 });
         var power = model.GetPeriodogram();
         Assert.Equal(257, power.Length);
         Assert.Equal(0.0, power[0], 1e-12);

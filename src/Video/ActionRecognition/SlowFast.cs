@@ -516,38 +516,23 @@ public partial class SlowFast<T> : NeuralNetworkBase<T>
 
         // Assume input is [batch, channels * frames, height, width] or [batch, channels, frames, height, width]
         // For simplicity, if channels are flattened with frames, subsample along channel dimension
-        int batch = input.Shape[0];
         int totalChannels = input.Shape[1];
-        int h = input.Shape[2];
-        int w = input.Shape[3];
 
         // Calculate subsampled channels using actual input depth from architecture (supports RGB, grayscale, RGBA, etc.)
         int channelsPerFrame = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
         int framesInInput = totalChannels / channelsPerFrame;
         int subsampledFrames = (framesInInput + subsampleRate - 1) / subsampleRate;
-        int subsampledChannels = subsampledFrames * channelsPerFrame;
 
         if (subsampledFrames == framesInInput || subsampleRate == 1)
             return input;
 
-        var result = new Tensor<T>([batch, subsampledChannels, h, w]);
-        int srcFrameSize = channelsPerFrame * h * w;
-        int dstFrameSize = channelsPerFrame * h * w;
+        // Engine operations only: compiled training replays the recorded forward, and a copy made outside the engine
+        // is a constant to that replay, so the slow pathway would see the first clip's frames in every later step.
+        var kept = new Tensor<T>[subsampledFrames];
+        for (int i = 0; i < subsampledFrames; i++)
+            kept[i] = Engine.TensorNarrow(input, 1, i * subsampleRate * channelsPerFrame, channelsPerFrame);
 
-        for (int b = 0; b < batch; b++)
-        {
-            int dstFrame = 0;
-            for (int srcFrame = 0; srcFrame < framesInInput && dstFrame < subsampledFrames; srcFrame += subsampleRate)
-            {
-                int srcOffset = b * totalChannels * h * w + srcFrame * channelsPerFrame * h * w;
-                int dstOffset = b * subsampledChannels * h * w + dstFrame * channelsPerFrame * h * w;
-                int copyLen = Math.Min(srcFrameSize, dstFrameSize);
-                input.Data.Span.Slice(srcOffset, copyLen).CopyTo(result.Data.Span.Slice(dstOffset, copyLen));
-                dstFrame++;
-            }
-        }
-
-        return result;
+        return subsampledFrames == 1 ? kept[0] : Engine.TensorConcatenate(kept, axis: 1);
     }
 
     /// <summary>

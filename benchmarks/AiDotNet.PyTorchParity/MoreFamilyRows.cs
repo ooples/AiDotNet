@@ -35,8 +35,15 @@ internal sealed class AiDotNetEfficientNetB0Model(int seed) : AiDotNetBenchmarkM
             outputSize: Classes);
         // The model's own loss: categorical cross-entropy on its softmax head, the same function as PyTorch's
         // CrossEntropyLoss on logits.
-        return new EfficientNetNetwork<float>(arch, new EfficientNetConfiguration(EfficientNetVariant.Custom, Classes,
-            inputChannels: 3, customInputHeight: ImageSize, customWidthMultiplier: 1.0, customDepthMultiplier: 1.0));
+        return new EfficientNetNetwork<float>(arch, options: new EfficientNetOptions
+        {
+            Variant = EfficientNetVariant.Custom,
+            NumClasses = Classes,
+            InputChannels = 3,
+            CustomInputHeight = ImageSize,
+            CustomWidthMultiplier = 1.0,
+            CustomDepthMultiplier = 1.0
+        });
     }
 }
 

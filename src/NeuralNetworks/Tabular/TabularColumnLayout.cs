@@ -63,6 +63,9 @@ internal sealed class TabularColumnLayout<T>
     internal Tensor<T>? Numerical(IEngine engine, Tensor<T> rows)
         => NumericalColumns.Length == 0 ? null : Select(engine, rows, NumericalColumns);
 
+    /// <summary>The categorical columns of <paramref name="rows"/> as they are.</summary>
+    internal Tensor<T> Categorical(IEngine engine, Tensor<T> rows) => Select(engine, rows, CategoricalColumns);
+
     /// <summary>
     /// The category codes of <paramref name="rows"/>, each shifted by the number of categories in the columns before it, so
     /// one table can hold the entries of all columns. Null when there are no categorical columns.

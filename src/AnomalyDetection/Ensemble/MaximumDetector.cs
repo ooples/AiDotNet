@@ -43,8 +43,11 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>
+    /// Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.
+    /// Version 2: the scores are standardized instead of divided by their range in training.
+    /// </remarks>
+    private protected override int ScoringVersion => 2;
 
     private protected override bool ReadsOldFilesByName => true;
 
@@ -52,10 +55,25 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
     private protected override bool CanLoad(int savedVersion) => true;
 
     /// <inheritdoc/>
-    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (savedVersion == 0) AllowForRounding();
+    }
+
+    // Files up to scoring version 1 hold the range of each detector's training scores instead of its mean and deviation. They
+    // keep the scores their threshold was set for: each score as a share of that range.
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        state.ResetWhenAbsent("MaximumDetector._scoreLimits", () => _scoreLimits = null);
+        state.ResetWhenAbsent("MaximumDetector._scoreMeans", () => _scoreMeans = null);
+        state.ResetWhenAbsent("MaximumDetector._scoreDeviations", () => _scoreDeviations = null);
+    };
 
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<(T Min, T Max)>? _trainingScoreRanges;
+    private Vector<T>? _scoreLimits;
+    private Vector<T>? _scoreMeans;
+    private Vector<T>? _scoreDeviations;
 
     /// <summary>
     /// Creates a new Maximum ensemble anomaly detector.
@@ -110,20 +128,13 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
             detector.Fit(X);
         }
 
-        // Learn one normalization range per detector from the FIT data. Normalizing each query
-        // batch against itself makes a point's score depend on whatever unrelated rows happen to
-        // be queried alongside it and makes separately scored normal/outlier batches incomparable.
-        _trainingScoreRanges = new List<(T Min, T Max)>(_baseDetectors.Count);
-        foreach (var detector in _baseDetectors)
-        {
-            var scores = DetectorScores.Finite(detector.ScoreAnomalies(X));
-            _trainingScoreRanges.Add(ScoreRange(scores));
-        }
+        // The scores the detectors gave their own training rows, on one scale (PyOD's standardizer). A share of the range, as in
+        // earlier versions, let the largest training score of a detector decide how much its other scores count.
+        var training = DetectorScores.FitStandardization(DetectorScores.Stack(_baseDetectors.Select(DetectorScores.OfTraining)),
+            out _scoreLimits, out _scoreMeans, out _scoreDeviations);
+        _trainingScoreRanges = null;
 
-        // Calculate scores for training data to set threshold.
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        SetThresholdFromContamination(Engine.ReduceMax(training, new[] { 1 }, false).ToVector());
         _isFitted = true;
     }
 
@@ -138,10 +149,16 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
-        var baseDetectors = _baseDetectors;
+        var baseDetectors = _baseDetectors ?? throw new InvalidOperationException("Model not properly fitted.");
+        if (_scoreLimits is { } limits && _scoreMeans is { } means && _scoreDeviations is { } deviations)
+        {
+            var standardized = DetectorScores.Standardize(DetectorScores.Stack(baseDetectors.Select(detector => detector.ScoreAnomalies(X))),
+                limits, means, deviations, out var beyond);
+            return DetectorScores.Raise(Engine.ReduceMax(standardized, new[] { 1 }, false), beyond).ToVector();
+        }
+
         var scoreRanges = _trainingScoreRanges;
-        if (baseDetectors == null || scoreRanges == null ||
-            scoreRanges.Count != baseDetectors.Count)
+        if (scoreRanges == null || scoreRanges.Count != baseDetectors.Count)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
@@ -159,11 +176,6 @@ public partial class MaximumDetector<T> : AnomalyDetectorBase<T>
 
         // Take maximum of normalized scores
         return AnomalyTensorOps.ElementwiseMaxIgnoringNaN(allScores, X.Rows);
-    }
-
-    private (T Min, T Max) ScoreRange(Vector<T> scores)
-    {
-        return AnomalyTensorOps.MinMaxIgnoringNaN(scores);
     }
 
     private Vector<T> NormalizeScores(Vector<T> scores, T min, T max)

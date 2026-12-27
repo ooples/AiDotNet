@@ -18,6 +18,8 @@ public class HamiltonianNeuralNetworkOptions : PhysicsInformedOptions
     {
         if (other is null)
             throw new ArgumentNullException(nameof(other));
+        MaxGradNorm = other.MaxGradNorm;
+        MaxGradNormWasSet = other.MaxGradNormWasSet;
         HiddenLayerCount = other.HiddenLayerCount;
         HiddenDimension = other.HiddenDimension;
         LearningRate = other.LearningRate;

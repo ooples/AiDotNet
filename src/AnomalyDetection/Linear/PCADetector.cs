@@ -59,9 +59,48 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
     [Buffer]
     private Vector<T>? _weights;
 
+    // What a file of version 0 holds besides the mean, null otherwise. With them the detector scores as that version did.
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Matrix<T>? _components;
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Vector<T>? _explainedVariance;
+    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    private Vector<T>? _statisticScales;
+
     /// <inheritdoc/>
     /// <remarks>Version 1: squared projections over the axis variances (was T^2 plus the residual, each over its median).</remarks>
     private protected override int ScoringVersion => 1;
+
+    /// <inheritdoc/>
+    private protected override bool ReadsOldFilesByName => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Files saved after release 0.237.1 keep their score: the squared distance along the axes and the squared residual, each over
+    /// its size in training.
+    /// </remarks>
+    private protected override bool CanLoad(int savedVersion) => !LoadedFromRelease;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (_mean is not { } mean || _components is not { } components || _explainedVariance is not { } explained
+            || _statisticScales is not { Length: 2 } || components.Columns != mean.Length || components.Rows != explained.Length)
+        {
+            _isFitted = false;
+            throw new System.IO.InvalidDataException("PCADetector: the file has no complete set of axes.");
+        }
+
+        // Not used by that score, but a fitted detector has them
+        _axes = components;
+        _weights = explained;
+        _scale = RowDistances.ToVector<T>(Enumerable.Repeat(1.0, mean.Length).ToArray());
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("PCADetector._statisticScales", () => _statisticScales = null);
 
     /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
@@ -175,6 +214,7 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
         _axes = AnomalyTensorOps.SelectRows(vectors, kept).Cast<T>().ToMatrix();
         _weights = RowDistances.ToVector<T>(weights);
 
+        (_components, _explainedVariance, _statisticScales) = (null, null, null);
         SetThresholdFromContamination(Score(X));
         _isFitted = true;
     }
@@ -186,9 +226,43 @@ public partial class PCADetector<T> : AnomalyDetectorBase<T>
         return Score(X);
     }
 
+    // Hotelling's T^2 along the axes plus the squared residual, each over its size in training. In the precision of the file,
+    // because a residual that is only rounding counts too.
+    private Vector<T> ScoreVersion0(Matrix<T> X)
+    {
+        if (_mean is not { } mean || _components is not { } components || _explainedVariance is not { } variances
+            || _statisticScales is not { } scales)
+        {
+            throw new InvalidOperationException("Model not properly fitted.");
+        }
+
+        if (X.Columns != mean.Length)
+        {
+            throw new ArgumentException(
+                $"Input has {X.Columns} features, but model was fitted with {mean.Length} features.", nameof(X));
+        }
+
+        var engine = Engine;
+        var axes = AnomalyTensorOps.ToTensor(components);
+        var explained = variances.AsTensor();
+        var centered = AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), mean.AsTensor());
+        var projected = engine.TensorMatMul(centered, engine.TensorTranspose(axes));
+        var significant = engine.TensorGreaterThan(explained, NumOps.FromDouble(1e-10));
+        var reconstructed = engine.TensorMatMul(AnomalyTensorOps.MultiplyRow(projected, significant), axes);
+        var residual = engine.ReduceSum(
+            engine.TensorSquare(engine.TensorSubtract(centered, reconstructed)), new[] { 1 }, false);
+        var inverse = engine.TensorWhere(significant,
+            engine.TensorReciprocal(engine.TensorWhere(significant, explained, Tensor<T>.CreateOnes(new[] { variances.Length }))),
+            Tensor<T>.CreateZeros(new[] { variances.Length }));
+        var along = engine.ReduceSum(
+            AnomalyTensorOps.MultiplyRow(engine.TensorSquare(projected), inverse), new[] { 1 }, false);
+        return engine.TensorAdd(engine.TensorDivideScalar(along, scales[0]), engine.TensorDivideScalar(residual, scales[1])).ToVector();
+    }
+
     private Vector<T> Score(Matrix<T> X)
     {
         ValidateInput(X);
+        if (_statisticScales is not null) return ScoreVersion0(X);
         if (_mean is not { } mean || _scale is not { } scale || _axes is not { } axes || _weights is not { } weights)
         {
             throw new InvalidOperationException("Model not properly fitted.");

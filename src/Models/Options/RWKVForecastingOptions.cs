@@ -52,6 +52,7 @@ public class RWKVForecastingOptions<T> : TimeSeriesRegressionOptions<T>
         // written from the local declarations alone misses it. Losing it on a clone silently
         // changes deterministic initialization.
         Seed = other.Seed;
+        ConfiguredTarget = other.ConfiguredTarget;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         ModelDimension = other.ModelDimension;

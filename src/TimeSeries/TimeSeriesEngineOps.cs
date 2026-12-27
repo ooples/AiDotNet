@@ -927,6 +927,17 @@ internal static class TimeSeriesEngineOps<T>
         return (mean, Math.Sqrt(variance));
     }
 
+    /// <summary>
+    /// <c>(v[i] - mean) / scale</c> in double, rounded to T once: at a level far above the changes, T (Half most of all)
+    /// has no digits left for the changes, so rounding before the level is taken out would lose them.
+    /// </summary>
+    public static Vector<T> StandardizeInDouble(double[] v, double mean, double scale)
+        => ArimaEstimation.ToVector<T>(Array.ConvertAll(v, value => (value - mean) / scale));
+
+    /// <summary><c>v[i] · scale + mean</c> in double, the inverse of <see cref="StandardizeInDouble"/>.</summary>
+    public static double[] DestandardizeInDouble(Vector<T> v, double scale, double mean)
+        => Array.ConvertAll(ArimaEstimation.ToDoubles(v), value => value * scale + mean);
+
     /// <summary>Element-wise <c>(v[i] - mean) / scale</c>.</summary>
     public static Vector<T> Standardize(Vector<T> v, T mean, T scale)
     {
@@ -1015,49 +1026,6 @@ internal static class TimeSeriesEngineOps<T>
         }
 
         return Vector<T>.Concatenate(new Vector<T>(length - available), y.GetSubVector(end - available, available));
-    }
-
-    /// <summary>
-    /// A copy of <paramref name="target"/> with <c>result[positions[k]] = values[k]</c> for every k
-    /// (positions must be distinct and in range).
-    /// </summary>
-    public static Vector<T> Scatter(Vector<T> target, int[] positions, Vector<T> values)
-    {
-        if (IsDirectCpu() && positions.Length <= values.Length)
-        {
-            int tLen = target.Length;
-            bool valid = true;
-            for (int k = 0; k < positions.Length; k++)
-            {
-                if ((uint)positions[k] >= (uint)tLen)
-                {
-                    valid = false;
-                    break;
-                }
-            }
-
-            if (valid)
-            {
-                var copy = target.Clone();
-                if (positions.Length > 0)
-                {
-                    ref T dst = ref MemoryMarshal.GetReference(copy.AsWritableSpan());
-                    ref T src = ref MemoryMarshal.GetReference(values.AsSpan());
-                    for (int k = 0; k < positions.Length; k++)
-                        Unsafe.Add(ref dst, positions[k]) = Unsafe.Add(ref src, k);
-                }
-                return copy;
-            }
-        }
-
-        var result = Tensor<T>.FromVector(target.Clone());
-        if (positions.Length > 0)
-        {
-            var index = new Tensor<int>(new[] { positions.Length }, new Vector<int>(positions));
-            Engine.TensorIndexPutInPlace(result, new[] { index }, Tensor<T>.FromVector(values.GetSubVector(0, positions.Length)));
-        }
-
-        return result.ToVector();
     }
 
     /// <summary>

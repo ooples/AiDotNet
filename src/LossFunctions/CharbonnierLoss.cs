@@ -61,6 +61,9 @@ public class CharbonnierLoss<T> : LossFunctionBase<T>
     /// </summary>
     private readonly T _epsilonSquared;
 
+    // Half has no positive value below 6e-8, so there the released 1e-12 would be zero and the loss a plain L1.
+    private readonly float _epsilonSquaredForHalf;
+
     /// <summary>
     /// Initializes a new instance of the CharbonnierLoss class.
     /// </summary>
@@ -79,6 +82,7 @@ public class CharbonnierLoss<T> : LossFunctionBase<T>
     {
         _epsilon = NumOps.FromDouble(epsilon);
         _epsilonSquared = NumOps.FromDouble(epsilon * epsilon);
+        _epsilonSquaredForHalf = (float)(epsilon * epsilon);
     }
 
     /// <summary>
@@ -100,6 +104,11 @@ public class CharbonnierLoss<T> : LossFunctionBase<T>
         if (predicted.Length > 0 && CanUseDirectCpu())
         {
             return ComputeMeanDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumOps.ToDouble(_epsilonSquared));
+        }
+
+        if (typeof(T) == typeof(Half) && predicted.Length > 0)
+        {
+            return ComputeForHalf(predicted.AsTensor(), actual.AsTensor())[0];
         }
 
         var diff = Engine.TensorSubtract(predicted.AsTensor(), actual.AsTensor());
@@ -143,6 +152,11 @@ public class CharbonnierLoss<T> : LossFunctionBase<T>
             return scalar;
         }
 
+        if (typeof(T) == typeof(Half) && predicted.Length > 0)
+        {
+            return ComputeForHalf(predicted, target);
+        }
+
         // Charbonnier = mean(sqrt((pred - target)² + ε²))
         var diff = Engine.TensorSubtract(predicted, target);
         var squared = Engine.TensorMultiply(diff, diff);
@@ -152,6 +166,31 @@ public class CharbonnierLoss<T> : LossFunctionBase<T>
         var result = Engine.TensorSqrt(sum);
         var allAxes = Enumerable.Range(0, result.Shape.Length).ToArray();
         return Engine.ReduceMean(result, allAxes, keepDims: false);
+    }
+
+    /// <summary>
+    /// The loss of <c>Half</c> values, calculated in float and rounded once. Its gradient d / sqrt(d² + ε²) / n goes on the
+    /// tape as one step.
+    /// </summary>
+    private Tensor<T> ComputeForHalf(Tensor<T> predicted, Tensor<T> target)
+    {
+        var diff = Engine.TensorSubtract(predicted.Cast<float>(), target.Cast<float>());
+        var root = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorMultiply(diff, diff), _epsilonSquaredForHalf));
+        var allAxes = Enumerable.Range(0, root.Shape.Length).ToArray();
+        var loss = Engine.ReduceMean(root, allAxes, keepDims: false).Cast<T>();
+
+        if (!NoGradScope<T>.IsSuppressed && DifferentiableOps.IsRecording<T>())
+        {
+            var slope = Engine.TensorMultiplyScalar(Engine.TensorDivide(diff, root), 1f / predicted.Length);
+            DifferentiableOps.RecordBinary("CharbonnierForHalf", loss, predicted, target, (gradOutput, inputs, _, _, engine, grads) =>
+            {
+                float upstream = gradOutput.Cast<float>()[0];
+                DifferentiableOps.AccumulateGrad(grads, inputs[0], engine.TensorMultiplyScalar(slope, upstream).Cast<T>(), engine);
+                DifferentiableOps.AccumulateGrad(grads, inputs[1], engine.TensorMultiplyScalar(slope, -upstream).Cast<T>(), engine);
+            });
+        }
+
+        return loss;
     }
 
     private bool CanUseDirectCpu()

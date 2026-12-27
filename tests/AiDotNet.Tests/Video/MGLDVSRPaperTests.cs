@@ -22,7 +22,8 @@ public class MGLDVSRPaperTests
 {
     private const int Low = 8;
 
-    private static MGLDVSR<double> Small(int diffusionIterations = 100000, int discriminatorStart = 501, double learningRate = 5e-5) =>
+    internal static MGLDVSR<double> Small(int diffusionIterations = 100000, int discriminatorStart = 501, double learningRate = 5e-5,
+        double perceptual = 0) =>
         new(new NeuralNetworkArchitecture<double>(inputType: InputType.FourDimensional, taskType: NeuralNetworkTaskType.Regression,
                 inputFrames: 2, inputDepth: 3, inputHeight: Low, inputWidth: Low, outputSize: 3 * 16 * Low * Low),
             new MGLDVSROptions
@@ -30,7 +31,7 @@ public class MGLDVSRPaperTests
                 Seed = 1, UNetChannels = 32, UNetMultipliers = new[] { 1, 1 }, UNetResBlocks = 1, AttentionLevels = 1, HeadChannels = 32,
                 ContextDim = 8, ContextLength = 4, NumFrames = 2, StructureChannels = 32, StructureMultipliers = new[] { 1, 1 },
                 StructureResBlocks = 1, StructureHeads = 1, VaeChannels = 32, VaeMultipliers = new[] { 1, 1, 1 }, VaeResBlocks = 1,
-                FuseBlocks = 1, SamplingSteps = 2, MinimumSide = 0, PerceptualWeight = 0.0, ScaleFactor = 4,
+                FuseBlocks = 1, SamplingSteps = 2, MinimumSide = 0, PerceptualWeight = perceptual, ScaleFactor = 4,
                 DiffusionIterations = diffusionIterations, DiscriminatorStart = discriminatorStart, LearningRate = learningRate,
                 DecoderLearningRate = learningRate,
             });

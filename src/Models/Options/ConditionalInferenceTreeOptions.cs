@@ -21,9 +21,9 @@ public class ConditionalInferenceTreeOptions : DecisionTreeOptions
     /// <summary>Creates options with the default values.</summary>
     public ConditionalInferenceTreeOptions()
     {
-        // Per Hothorn et al. 2006: conditional inference trees need a higher MinSamplesLeaf
-        // to prevent degenerate single-sample splits that exhaust tree depth on the strongest feature.
-        MinSamplesLeaf = 5;
+        // The authors' partykit: ctree_control(minsplit = 20, minbucket = 7, maxdepth = Inf, alpha = 0.05).
+        MinSamplesSplit = 20;
+        MinSamplesLeaf = 7;
     }
 
     /// <summary>Creates a copy of another options instance.</summary>

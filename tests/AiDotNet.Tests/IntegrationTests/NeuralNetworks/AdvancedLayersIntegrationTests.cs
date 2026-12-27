@@ -2959,6 +2959,45 @@ public class AdvancedLayersIntegrationTests
         Assert.Equal(originalOutput.Shape.ToArray(), cloneOutput.Shape.ToArray());
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task MeanLayer_OutputShape_PreservesRemainingDimensions_UnderTapeTraining()
+    {
+        // Reproduce sample-shape probe with 1D input followed by batched 3D forward [batch, seq, emb]
+        var meanAxis1 = new MeanLayer<float>(axis: 1);
+        meanAxis1.ResolveShapesOnlyFromSampleShape([1]);
+
+        var batchedInput = Tensor<float>.CreateRandom([4, 6, 12]);
+        var batchedOutput = meanAxis1.Forward(batchedInput);
+        Assert.Equal(new[] { 4, 12 }, batchedOutput.Shape.ToArray());
+        Assert.Equal(new[] { 12 }, meanAxis1.GetOutputShape());
+
+        // End-to-end tape training through FastTextEmbeddingLayer (uses MeanLayer(axis: 1))
+        var embedding = new FastTextEmbeddingLayer<float>(vocabularySize: 32, bucketSize: 64, embeddingDimension: 8);
+        var dense = new DenseLayer<float>(outputSize: 2);
+        var arch = new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<float>(
+            inputType: AiDotNet.Enums.InputType.OneDimensional,
+            taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 4,
+            outputSize: 2,
+            layers: [embedding, dense]);
+        var net = new AiDotNet.NeuralNetworks.FeedForwardNeuralNetwork<float>(arch);
+
+        var x = new Tensor<float>([3, 4]);
+        for (int b = 0; b < 3; b++)
+            for (int t = 0; t < 4; t++)
+                x[b, t] = (b * 4 + t) % 30 + 1;
+        var y = new Tensor<float>([3, 2]);
+        y[0, 0] = 1f; y[1, 1] = 1f; y[2, 0] = 1f;
+
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(net)
+            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromTensors(x, y))
+            .BuildAsync();
+
+        var pred = result.Predict(x);
+        Assert.Equal(new[] { 3, 2 }, pred.Shape.ToArray());
+    }
+
     #endregion
 
     #region LambdaLayer Tests

@@ -755,15 +755,16 @@ public static partial class LayerHelper<T>
     /// <summary>Creates a convolutional network using the configured image and dense layers.</summary>
     /// <param name="architecture">The input image dimensions, task and output size.</param>
     /// <param name="options">Filter, kernel, dense layer and dropout settings.</param>
+    /// <param name="loss">The loss the network trains with; the output activation fits it.</param>
     /// <returns>The image feature extractor and prediction layers in execution order.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> A convolution applies the same filter across the image, so it can recognize a feature at different positions.</para>
     /// </remarks>
     internal static IEnumerable<ILayer<T>> CreateDefaultCNNLayers(
-        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options)
+        NeuralNetworkArchitecture<T> architecture, ConvolutionalNeuralNetworkOptions options, ILossFunction<T> loss)
         => CreateDefaultCNNLayers(
             architecture, options.ConvolutionLayerCount, options.FilterCount, options.KernelSize, options.KernelSize / 2,
-            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize);
+            options.DenseLayerCount, options.DenseLayerSize, options.DropoutRate, architecture.OutputSize, loss);
 
     /// <summary>Builds a convolutional network from explicit dimensions.</summary>
     /// <param name="architecture">The input image dimensions, task and output size.</param>
@@ -775,6 +776,7 @@ public static partial class LayerHelper<T>
     /// <param name="denseLayerSize">Output width of each hidden dense layer.</param>
     /// <param name="dropoutRate">Probability of dropping a hidden dense output during training.</param>
     /// <param name="outputSize">Number of output values per example.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
     /// <returns>The convolution and pooling pairs, flattening layer, dense stack and prediction head.</returns>
     /// <remarks>
     /// <para><b>For Beginners:</b> Filters find small patterns in an image. Pooling shrinks the maps, then dense layers combine the patterns into predictions.</para>
@@ -788,7 +790,8 @@ public static partial class LayerHelper<T>
         int denseLayerCount,
         int denseLayerSize,
         double dropoutRate,
-        int outputSize)
+        int outputSize,
+        ILossFunction<T>? loss = null)
     {
         ValidateLayerParameters(convLayerCount, filterCount, kernelSize);
         ValidateLayerParameters(denseLayerCount, denseLayerSize, outputSize);
@@ -838,21 +841,16 @@ public static partial class LayerHelper<T>
             if (dropoutRate > 0) yield return new DropoutLayer<T>(dropoutRate);
         }
 
-        // Output layer. Softmax is a CLASSIFICATION head — it normalizes the outputs to sum to one —
-        // so it must not be used for a regression stack. It was emitted unconditionally, which made
-        // every regression CNN produce a probability vector instead of values, and at outputSize 1 it
-        // is degenerate: softmax over a single element is exactly 1.0 for every input. That is what
-        // made WGAN-GP's critic score real and fake batches identically (1.000000E+000 either way),
-        // giving E[D(fake)] - E[D(real)] = 0, zero gradients and a critic that never moved.
-        bool classificationHead = architecture.TaskType
+        // Output layer: the activation the loss reads. A regression stack (a WGAN critic among them) stays linear, since
+        // a softmax over one output is the constant 1.
+        IActivationFunction<T> usual = architecture.TaskType
             is NeuralNetworkTaskType.MultiClassClassification
             or NeuralNetworkTaskType.MultiLabelClassification
             or NeuralNetworkTaskType.SequenceClassification
-            or NeuralNetworkTaskType.ImageClassification;
-
-        yield return classificationHead
-            ? new DenseLayer<T>(outputSize, new SoftmaxActivation<T>() as IActivationFunction<T>)
-            : new DenseLayer<T>(outputSize, new IdentityActivation<T>() as IActivationFunction<T>);
+            or NeuralNetworkTaskType.ImageClassification
+            ? new SoftmaxActivation<T>()
+            : new IdentityActivation<T>();
+        yield return new DenseLayer<T>(outputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
@@ -918,7 +916,7 @@ public static partial class LayerHelper<T>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultVGGLayers(
         NeuralNetworkArchitecture<T> architecture,
-        Configuration.VGGConfiguration configuration)
+        NeuralNetworks.Options.VGGOptions configuration)
     {
         if (configuration == null)
         {
@@ -1248,6 +1246,16 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultResNetLayers(NeuralNetworkArchitecture<T> architecture, int blockCount = 3, int blockSize = 2)
+        => CreateDefaultResNetLayers(architecture, blockCount, blockSize, loss: null);
+
+    /// <summary>Creates the default ResNet layers with the output layer that a loss function reads.</summary>
+    /// <param name="architecture">The neural network architecture configuration.</param>
+    /// <param name="blockCount">Number of residual blocks.</param>
+    /// <param name="blockSize">Number of layers in each block.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default. A loss that takes raw scores gets
+    /// an output layer without softmax or sigmoid.</param>
+    /// <returns>A collection of layers forming a ResNet.</returns>
+    internal static IEnumerable<ILayer<T>> CreateDefaultResNetLayers(NeuralNetworkArchitecture<T> architecture, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         ValidateLayerParameters(blockCount, blockSize, architecture.OutputSize);
 
@@ -1257,7 +1265,7 @@ public static partial class LayerHelper<T>
         if (inputShape.Length == 1)
         {
             // 1D input: Use Dense layers with residual connections (MLP-style ResNet)
-            foreach (var layer in CreateDefaultResNet1DLayers(architecture, inputShape[0], blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet1DLayers(architecture, inputShape[0], blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1265,7 +1273,7 @@ public static partial class LayerHelper<T>
         else if (inputShape.Length == 2)
         {
             // 2D input: Treat as single-channel image [1, height, width]
-            foreach (var layer in CreateDefaultResNet2DLayers(architecture, inputShape, blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet2DLayers(architecture, inputShape, blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1273,7 +1281,7 @@ public static partial class LayerHelper<T>
         else
         {
             // 3D input: Standard CNN-based ResNet
-            foreach (var layer in CreateDefaultResNet3DLayers(architecture, inputShape, blockCount, blockSize))
+            foreach (var layer in CreateDefaultResNet3DLayers(architecture, inputShape, blockCount, blockSize, loss))
             {
                 yield return layer;
             }
@@ -1283,7 +1291,7 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates ResNet layers for 1D (flat vector) input using Dense layers with residual connections.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet1DLayers(NeuralNetworkArchitecture<T> architecture, int inputSize, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet1DLayers(NeuralNetworkArchitecture<T> architecture, int inputSize, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         int hiddenSize = Math.Max(64, inputSize);
         int currentSize = inputSize;
@@ -1321,24 +1329,23 @@ public static partial class LayerHelper<T>
             }
         }
 
-        // Final output layer — use softmax for classification, identity for regression
-        IActivationFunction<T> finalActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
+        // Final output layer: the activation the loss reads
+        IActivationFunction<T> usual = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
             ? new SoftmaxActivation<T>()
             : new IdentityActivation<T>();
-        yield return new DenseLayer<T>(architecture.OutputSize, finalActivation);
+        yield return new DenseLayer<T>(architecture.OutputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
     /// Creates ResNet layers for 2D input by treating it as a single-channel image.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet2DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet2DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
         // For 2D input [height, width], treat as single-channel image [1, height, width]
-        int inputDepth = 1;
         int inputHeight = inputShape[0];
         int inputWidth = inputShape[1];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputDepth, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize, loss))
         {
             yield return layer;
         }
@@ -1347,160 +1354,67 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates ResNet layers for 3D input (standard CNN-based ResNet).
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateDefaultResNet3DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize)
+    private static IEnumerable<ILayer<T>> CreateDefaultResNet3DLayers(NeuralNetworkArchitecture<T> architecture, int[] inputShape, int blockCount, int blockSize, ILossFunction<T>? loss)
     {
-        int inputDepth = inputShape[0];
         int inputHeight = inputShape[1];
         int inputWidth = inputShape[2];
 
-        foreach (var layer in CreateResNetConvLayers(architecture, inputDepth, inputHeight, inputWidth, blockCount, blockSize))
+        foreach (var layer in CreateResNetConvLayers(architecture, inputHeight, inputWidth, blockCount, blockSize, loss))
         {
             yield return layer;
         }
     }
 
     /// <summary>
-    /// Creates convolutional ResNet layers for 2D/3D image-like input.
+    /// Creates the convolutional ResNet of He et al. 2016 for pictures: a first convolution, <paramref name="stageCount"/>
+    /// stages of <paramref name="blocksPerStage"/> basic blocks (two 3x3 convolutions, each with batch normalization, and
+    /// a shortcut around them), global average pooling and one dense layer.
     /// </summary>
-    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputDepth, int inputHeight, int inputWidth, int blockCount, int blockSize)
+    /// <remarks>
+    /// Every stage after the first halves the picture and doubles the channels, with a 1x1 convolution on the shortcut
+    /// (Sec. 3.3, option B). The start follows the paper's two designs: for ImageNet a 7x7 convolution of stride 2 with 64
+    /// channels and a 3x3 max pooling of stride 2 (Table 1), and for CIFAR's 32x32 pictures a single 3x3 convolution with 16
+    /// channels (Sec. 4.2). The paper has nothing between those sizes; pictures with a side under 64 take the second.
+    /// </remarks>
+    private static IEnumerable<ILayer<T>> CreateResNetConvLayers(NeuralNetworkArchitecture<T> architecture, int inputHeight, int inputWidth, int stageCount, int blocksPerStage, ILossFunction<T>? loss)
     {
-        int ConvolutionOutputSize(int inputSize, int kernelSize, int stride, int padding)
-        {
-            if (inputSize + 2 * padding < kernelSize)
-                throw new ArgumentException("Input dimensions with padding must be at least kernel size.");
+        const int smallPicture = 64;
+        const int widestStage = 512;
+        bool small = Math.Min(inputHeight, inputWidth) < smallPicture;
+        int channels = small ? 16 : 64;
 
-            return (inputSize - kernelSize + 2 * padding) / stride + 1;
-        }
-
-        int PoolingOutputSize(int inputSize, int poolSize, int stride)
-        {
-            return (inputSize - poolSize) / stride + 1;
-        }
-
-        const int initialKernelSize = 7;
-        const int initialStride = 2;
-        const int initialPadding = 3;
-
-        int convOutputHeight = ConvolutionOutputSize(inputHeight, initialKernelSize, initialStride, initialPadding);
-        int convOutputWidth = ConvolutionOutputSize(inputWidth, initialKernelSize, initialStride, initialPadding);
-
-        const int initialPoolSize = 3;
-        const int initialPoolStride = 2;
-
-        int pooledHeight = PoolingOutputSize(convOutputHeight, initialPoolSize, initialPoolStride);
-        int pooledWidth = PoolingOutputSize(convOutputWidth, initialPoolSize, initialPoolStride);
-        // Initial convolutional layer
         yield return new ConvolutionalLayer<T>(
-            outputDepth: 64,
-            kernelSize: initialKernelSize,
-            stride: initialStride,
-            padding: initialPadding,
-            activationFunction: new ReLUActivation<T>()
-        );
+            outputDepth: channels,
+            kernelSize: small ? 3 : 7,
+            stride: small ? 1 : 2,
+            padding: small ? 1 : 3,
+            activationFunction: new IdentityActivation<T>());
+        yield return new BatchNormalizationLayer<T>();
+        yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
+        if (!small)
+            yield return new MaxPoolingLayer<T>(poolSize: 3, stride: 2, padding: 1);
 
-        yield return new MaxPoolingLayer<T>(
-            poolSize: initialPoolSize,
-            stride: initialPoolStride
-        );
-
-        // Residual blocks
-        int currentDepth = 64;
-        int currentHeight = pooledHeight;
-        int currentWidth = pooledWidth;
-
-        for (int i = 0; i < blockCount; i++)
+        for (int stage = 0; stage < stageCount; stage++)
         {
-            int outputDepth = currentDepth * 2;
-            for (int j = 0; j < blockSize; j++)
-            {
-                foreach (var layer in CreateResidualBlock(currentDepth, outputDepth, currentHeight, currentWidth, j == 0))
-                {
-                    yield return layer;
-                }
-                currentDepth = outputDepth;
-            }
-            if (i < blockCount - 1)
-            {
-                int nextHeight = PoolingOutputSize(currentHeight, 2, 2);
-                int nextWidth = PoolingOutputSize(currentWidth, 2, 2);
-
-                yield return new MaxPoolingLayer<T>(
-                    poolSize: 2,
-                    stride: 2
-                );
-                currentHeight = nextHeight;
-                currentWidth = nextWidth;
-            }
+            if (stage > 0) channels = Math.Min(channels * 2, widestStage);
+            for (int block = 0; block < blocksPerStage; block++)
+                yield return new BasicBlock<T>(channels, stride: stage > 0 && block == 0 ? 2 : 1, zeroInitResidual: false);
         }
 
-        // Global average pooling
         yield return new GlobalPoolingLayer<T>(
             poolingType: PoolingType.Average,
             activationFunction: new IdentityActivation<T>()
         );
+        yield return new FlattenLayer<T>();
 
-        // Final dense layer
-        yield return new DenseLayer<T>(architecture.OutputSize, new SoftmaxActivation<T>() as IActivationFunction<T>);
-    }
-
-    /// <summary>
-    /// Creates a residual block for ResNet-style architectures.
-    /// </summary>
-    /// <param name="inputDepth">The number of input channels.</param>
-    /// <param name="outputDepth">The number of output channels.</param>
-    /// <param name="height">The height of the input feature map.</param>
-    /// <param name="width">The width of the input feature map.</param>
-    /// <param name="isFirstInBlock">Whether this is the first residual block in a series.</param>
-    /// <returns>A collection of layers that form a residual block.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> A residual block is a special structure in neural networks that allows information to 
-    /// "skip" over some layers. This helps solve the "vanishing gradient problem" in deep networks, making 
-    /// them easier to train. Think of it like a highway bypass that lets some traffic go directly from 
-    /// point A to point C without going through point B.
-    /// </para>
-    /// </remarks>
-    private static IEnumerable<ILayer<T>> CreateResidualBlock(int inputDepth, int outputDepth, int height, int width, bool isFirstInBlock)
-    {
-        // Create the skip connection with the appropriate inner layer
-        ILayer<T>? innerLayer = null;
-        if (isFirstInBlock && inputDepth != outputDepth)
+        // The output has the form the loss reads.
+        IActivationFunction<T> usual = NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType) switch
         {
-            innerLayer = new ConvolutionalLayer<T>(
-                outputDepth: outputDepth,
-                kernelSize: 1,
-                stride: 1,
-                padding: 0,
-                activationFunction: new IdentityActivation<T>()
-            );
-        }
-
-        yield return new ResidualLayer<T>(
-             innerLayer: innerLayer,
-             activationFunction: new IdentityActivation<T>()
-         );
-
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: outputDepth,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new ReLUActivation<T>()
-        );
-
-        yield return new ConvolutionalLayer<T>(
-            outputDepth: outputDepth,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: new ReLUActivation<T>()
-        );
-
-        // Use IdentityActivation for the AddLayer
-        yield return new AddLayer<T>([[outputDepth, height, width]], new IdentityActivation<T>() as IActivationFunction<T>);
-
-        // Keep ReLU activation after addition
-        yield return new ActivationLayer<T>(new ReLUActivation<T>() as IActivationFunction<T>);
+            CategoricalCrossEntropyLoss<T> => new SoftmaxActivation<T>(),
+            BinaryCrossEntropyLoss<T> or DiceLoss<T> => new SigmoidActivation<T>(),
+            _ => new IdentityActivation<T>(),
+        };
+        yield return new DenseLayer<T>(architecture.OutputSize, NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
@@ -2419,6 +2333,10 @@ public static partial class LayerHelper<T>
         // (neuronType / tau / refractoryPeriod / useLayerNormalization no longer
         // apply to the surrogate-gradient formulation and are ignored; the
         // membrane decay/threshold are the core's LIF parameters.)
+        // The core reads rows, so a picture is flattened to one row of pixels first.
+        if (architecture.InputType == InputType.ThreeDimensional)
+            yield return new FlattenLayer<T>();
+
         yield return new SpikingNetworkCore<T>(
             inputSize: inputSize,
             hiddenSizes: hiddenSizes,
@@ -2433,7 +2351,7 @@ public static partial class LayerHelper<T>
             {
                 yield return new ActivationLayer<T>(new SigmoidActivation<T>() as IActivationFunction<T>);
             }
-            else if (architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification)
+            else if (architecture.TaskType is NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.ImageClassification)
             {
                 yield return new ActivationLayer<T>(new SoftmaxActivation<T>() as IActivationFunction<T>);
             }
@@ -3932,6 +3850,27 @@ public static partial class LayerHelper<T>
     public static IEnumerable<ILayer<T>> CreateDefaultFeedForwardLayers(
         NeuralNetworkArchitecture<T> architecture,
         IReadOnlyList<int> hiddenLayerSizes)
+        => CreateDefaultFeedForwardLayers(architecture, hiddenLayerSizes, loss: null);
+
+    /// <summary>
+    /// Creates default layers for a feed-forward neural network with the output layer that a loss function reads.
+    /// </summary>
+    /// <param name="architecture">The neural network architecture configuration that defines input and output shapes.</param>
+    /// <param name="hiddenLayerSizes">The width of each hidden layer, input side first. Each must be positive.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
+    /// <returns>A collection of layers forming a feed-forward neural network.</returns>
+    /// <remarks>
+    /// <para>
+    /// A loss over probabilities gets a softmax or sigmoid output. A loss that applies them itself, such as
+    /// <see cref="CrossEntropyWithLogitsLoss{T}"/>, gets raw scores, and the network then predicts raw scores.
+    /// </para>
+    /// <para><b>For Beginners:</b> A classifier can end in probabilities that add up to one, or in plain scores where the
+    /// largest wins. Training only works when the loss function expects the kind the last layer produces.</para>
+    /// </remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultFeedForwardLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        IReadOnlyList<int> hiddenLayerSizes,
+        ILossFunction<T>? loss)
     {
         if (hiddenLayerSizes is null || hiddenLayerSizes.Count == 0)
             throw new ArgumentException("A feed-forward network needs at least one hidden layer.", nameof(hiddenLayerSizes));
@@ -3955,8 +3894,9 @@ public static partial class LayerHelper<T>
         {
             layers.Add(new DenseLayer<T>(width, new ReLUActivation<T>() as IActivationFunction<T>));
         }
-        // Output layer: OutputSize units with the task's default activation.
-        var outputActivation = NeuralNetworkHelper<T>.GetDefaultActivationFunction(architecture.TaskType);
+        // Output layer: OutputSize units with the task's default activation, none under a loss that reads raw scores.
+        var outputActivation = NeuralNetworkHelper<T>.GetHeadActivation(
+            architecture.TaskType, loss, NeuralNetworkHelper<T>.GetDefaultActivationFunction(architecture.TaskType));
         layers.Add(new DenseLayer<T>(architecture.OutputSize, outputActivation));
 
         ChainResolveLazyLayers(layers, inputShape);
@@ -4651,8 +4591,8 @@ public static partial class LayerHelper<T>
     /// </summary>
     /// <param name="architecture">The neural network architecture specification.</param>
     /// <param name="voxelResolution">The resolution of the voxel grid (e.g., 32 for 32x32x32). Default is 32.</param>
-    /// <param name="numConvBlocks">The number of convolutional blocks (each block has Conv3D + MaxPool3D). Default is 3.</param>
-    /// <param name="baseFilters">The number of filters in the first convolutional layer. Doubles with each block. Default is 32.</param>
+    /// <param name="numConvBlocks">The number of 3D convolutions. Default is 3, the paper's; a further one repeats the third.</param>
+    /// <param name="baseFilters">The number of filters in the first convolutional layer. The others keep the paper's proportions 48:160:512. Default is 48.</param>
     /// <returns>A collection of layers configured for voxel-based 3D classification.</returns>
     /// <remarks>
     /// <para>
@@ -4663,9 +4603,8 @@ public static partial class LayerHelper<T>
     /// </para>
     /// <para>
     /// The architecture follows a standard pattern:
-    /// - Multiple Conv3D + MaxPool3D blocks to extract hierarchical 3D features
-    /// - Each block doubles the number of filters while halving the spatial resolution
-    /// - Global average pooling to aggregate spatial information
+    /// - Three strided 3D convolutions without pooling (3D ShapeNets, Wu et al. 2015)
+    /// - A fully connected layer of 1200 units
     /// - Dense output layer for classification
     /// </para>
     /// <para>
@@ -4680,7 +4619,33 @@ public static partial class LayerHelper<T>
         NeuralNetworkArchitecture<T> architecture,
         int voxelResolution = 32,
         int numConvBlocks = 3,
-        int baseFilters = 32)
+        int baseFilters = 48)
+        => CreateDefaultVoxelCNNLayers(architecture, voxelResolution, numConvBlocks, baseFilters, loss: null);
+
+    /// <summary>
+    /// Creates default VoxelCNN layers with the output layer that a loss function reads.
+    /// </summary>
+    /// <param name="architecture">The neural network architecture configuration.</param>
+    /// <param name="voxelResolution">The number of voxels along each side of the grid.</param>
+    /// <param name="numConvBlocks">The number of 3D convolutions.</param>
+    /// <param name="baseFilters">The number of filters of the first convolution.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
+    /// <returns>A collection of layers forming a VoxelCNN.</returns>
+    /// <remarks>
+    /// <para>
+    /// A loss over probabilities gets a softmax or sigmoid output. A loss that applies them itself, such as
+    /// <see cref="CrossEntropyWithLogitsLoss{T}"/>, gets raw scores, and the network then predicts raw scores.
+    /// </para>
+    /// <para><b>For Beginners:</b> The last layer can give probabilities or plain scores. This picks the kind that the
+    /// loss function expects, because training doesn't work with the other one.</para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">Thrown when the architecture has invalid input or output dimensions.</exception>
+    internal static IEnumerable<ILayer<T>> CreateDefaultVoxelCNNLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int voxelResolution,
+        int numConvBlocks,
+        int baseFilters,
+        ILossFunction<T>? loss)
     {
         if (architecture.OutputSize <= 0)
         {
@@ -4719,9 +4684,9 @@ public static partial class LayerHelper<T>
         // 32 → 14 (conv1) → 5 (conv2) → 2 (conv3), i.e. every layer keeps a
         // strictly positive volume. Conv3DLayer infers its input-channel count
         // lazily on the first forward pass, so no channel counts are threaded
-        // here. numConvBlocks / baseFilters are retained on the signature for
-        // API and serialization compatibility; the paper architecture is fixed
-        // at three convolutional layers with the filter counts above.
+        // here. numConvBlocks says how many of these layers are built (a further one repeats
+        // conv3) and baseFilters is conv1's filter count, which the others follow in the
+        // paper's proportions; 3 and 48 give the paper's network.
         //
         // voxelResolution is what makes those three kernels fit. The kernels
         // used to be hard-coded at the paper's sizes and the resolution
@@ -4738,36 +4703,23 @@ public static partial class LayerHelper<T>
         // extent is (in - kernel)/stride + 1, so a kernel of at most `in` keeps
         // that at 1 or more however aggressive the stride. At 32³ nothing is
         // capped and the layer sizes are exactly the paper's.
+        if (numConvBlocks <= 0) throw new ArgumentOutOfRangeException(nameof(numConvBlocks));
+        if (baseFilters <= 0) throw new ArgumentOutOfRangeException(nameof(baseFilters));
+
         int extent = voxelResolution;
-
-        // conv1: 48 filters, 6³ kernel, stride 2, no padding.
-        int kernel1 = Math.Min(6, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 48,
-            kernelSize: kernel1,
-            stride: 2,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
-        extent = (extent - kernel1) / 2 + 1;
-
-        // conv2: 160 filters, 5³ kernel, stride 2, no padding.
-        int kernel2 = Math.Min(5, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 160,
-            kernelSize: kernel2,
-            stride: 2,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
-        extent = (extent - kernel2) / 2 + 1;
-
-        // conv3: 512 filters, 4³ kernel, stride 1, no padding.
-        int kernel3 = Math.Min(4, extent);
-        yield return new Conv3DLayer<T>(
-            outputChannels: 512,
-            kernelSize: kernel3,
-            stride: 1,
-            padding: 0,
-            activationFunction: new ReLUActivation<T>());
+        var blocks = new[] { (Filters: 48, Kernel: 6, Stride: 2), (Filters: 160, Kernel: 5, Stride: 2), (Filters: 512, Kernel: 4, Stride: 1) };
+        for (int i = 0; i < numConvBlocks; i++)
+        {
+            var (filters, paperKernel, stride) = blocks[Math.Min(i, blocks.Length - 1)];
+            int kernel = Math.Min(paperKernel, extent);
+            yield return new Conv3DLayer<T>(
+                outputChannels: Math.Max(1, (int)Math.Round(filters * (double)baseFilters / blocks[0].Filters)),
+                kernelSize: kernel,
+                stride: stride,
+                padding: 0,
+                activationFunction: new ReLUActivation<T>());
+            extent = (extent - kernel) / stride + 1;
+        }
 
         // Flatten the [512, d, h, w] conv volume for the fully-connected head.
         yield return new FlattenLayer<T>();
@@ -4777,17 +4729,16 @@ public static partial class LayerHelper<T>
             outputSize: 1200,
             activationFunction: new ReLUActivation<T>());
 
-        // Output head. The paper's top layer classifies over object categories;
-        // task type selects the matching output activation.
-        IActivationFunction<T> outputActivation = architecture.TaskType == NeuralNetworkTaskType.MultiClassClassification
-            ? new SoftmaxActivation<T>()
-            : architecture.TaskType == NeuralNetworkTaskType.BinaryClassification
-                ? new SigmoidActivation<T>()
-                : new IdentityActivation<T>();
-
+        // Output head: the activation the loss reads.
+        IActivationFunction<T> usual = architecture.TaskType switch
+        {
+            NeuralNetworkTaskType.MultiClassClassification => new SoftmaxActivation<T>(),
+            NeuralNetworkTaskType.BinaryClassification => new SigmoidActivation<T>(),
+            _ => new IdentityActivation<T>(),
+        };
         yield return new DenseLayer<T>(
             outputSize: numClasses,
-            activationFunction: outputActivation);
+            activationFunction: NeuralNetworkHelper<T>.GetHeadActivation(architecture.TaskType, loss, usual));
     }
 
     /// <summary>
@@ -5231,7 +5182,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        Configuration.DenseNetConfiguration configuration)
+        NeuralNetworks.Options.DenseNetOptions configuration)
     {
         if (configuration == null)
         {
@@ -5350,18 +5301,10 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultDenseNetLayers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.DenseNetConfiguration configuration)
-        => CreateDefaultDenseNetLayers(configuration: configuration);
-
     /// <summary>
-    /// Creates default layers for a MobileNetV2 network based on the specified configuration.
+    /// Creates default layers for a MobileNetV2 network based on the specified options.
     /// </summary>
-    /// <param name="configuration">The MobileNetV2-specific configuration.</param>
+    /// <param name="configuration">The MobileNetV2-specific options.</param>
     /// <returns>A collection of layers forming a MobileNetV2 network.</returns>
     /// <remarks>
     /// <para>
@@ -5371,7 +5314,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        Configuration.MobileNetV2Configuration configuration)
+        NeuralNetworks.Options.MobileNetV2Options configuration)
     {
         if (configuration == null)
         {
@@ -5473,18 +5416,10 @@ public static partial class LayerHelper<T>
             activationFunction: new IdentityActivation<T>());
     }
 
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV2Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV2Configuration configuration)
-        => CreateDefaultMobileNetV2Layers(configuration: configuration);
-
     /// <summary>
-    /// Creates default layers for a MobileNetV3 network based on the specified configuration.
+    /// Creates default layers for a MobileNetV3 network based on the specified options.
     /// </summary>
-    /// <param name="configuration">The MobileNetV3-specific configuration.</param>
+    /// <param name="configuration">The MobileNetV3-specific options.</param>
     /// <returns>A collection of layers forming a MobileNetV3 network.</returns>
     /// <remarks>
     /// <para>
@@ -5494,7 +5429,7 @@ public static partial class LayerHelper<T>
     /// </para>
     /// </remarks>
     public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        Configuration.MobileNetV3Configuration configuration)
+        NeuralNetworks.Options.MobileNetV3Options configuration)
     {
         if (configuration == null)
         {
@@ -5584,14 +5519,6 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(configuration.NumClasses,
             activationFunction: new IdentityActivation<T>());
     }
-
-    /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
-    /// factory never read: the layers are sized from the other arguments (#2147).</summary>
-    [Obsolete("The architecture is not read: the layers are sized from the other arguments. Call the overload without it (#2147).")]
-    public static IEnumerable<ILayer<T>> CreateDefaultMobileNetV3Layers(
-        NeuralNetworkArchitecture<T> architecture,
-        Configuration.MobileNetV3Configuration configuration)
-        => CreateDefaultMobileNetV3Layers(configuration: configuration);
 
     /// <summary>
     /// Gets MobileNetV3-Large block configurations.
@@ -13358,7 +13285,8 @@ public static partial class LayerHelper<T>
             outputChannels: convolutionFilters,
             kernelSize: convolutionKernelSize,
             padding: 0,
-            activation: new ReLUActivation<T>());
+            activation: new ReLUActivation<T>(),
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         if (dropout > 0)
         {
@@ -13397,15 +13325,18 @@ public static partial class LayerHelper<T>
 
         // === Component 4: Autoregressive (highway) component (Sec. 3.6) ===
         // A linear map from each series' last autoregressive-window values to its horizon, shared across series.
+        // Like the convolution and the output, it starts from the defaults of nn.Conv2d and nn.Linear, as the reference does.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
 
         // === Component 5: Output (Sec. 3.5) ===
         // A linear map of [h_R, h_S of every phase] to the horizon of every series; the model adds the highway.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon * numFeatures,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.TorchDefaultInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -13499,58 +13430,34 @@ public static partial class LayerHelper<T>
         if (dropout < 0 || dropout >= 1)
             throw new ArgumentOutOfRangeException(nameof(dropout), "Dropout must be between 0 and 1.");
 
-        // === Input Projection ===
-        // A linear 1x1 projection of the input features to the channel width: the reference's 1x1 "downsample"
-        // convolution that matches the residual's width. A ReLU here would zero every negative input value.
-        yield return new DenseLayer<T>(
-            outputSize: numChannels,
-            activationFunction: null);
-
-        // === Dilated Causal Convolution Blocks (Bai et al. 2018, Fig. 1b) ===
-        // Block i holds two dilated convolutions with dilation 2^i, each followed by ReLU and dropout. They are
-        // built with zero padding: the model prepends (kernelSize - 1) * dilation zeros on the time axis
-        // (FinancialModelBase.CausalConv1D), which gives the reference's outputs (symmetric padding, then
-        // Chomp1d) so step t sees only steps t, t - d, ..., t - (k - 1)d.
+        // The network of github.com/locuslab/TCN (TCN/tcn.py, adding_problem/model.py; Bai et al. 2018, Fig. 1b). Block i
+        // has two weight-normalized convolutions with dilation 2^i, each followed by ReLU and dropout; TCN prepends
+        // (kernelSize - 1) * 2^i zeros on the time axis, which is the reference's symmetric padding and Chomp1d.
+        // The reference redraws conv.weight with a standard deviation of 0.01, but weight_norm recomputes that weight from
+        // its two factors before every forward, so the convolutions start from PyTorch's default, as here.
         for (int layer = 0; layer < numLayers; layer++)
         {
-            int dilation = 1 << layer; // 2^layer
-
-            // First convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
+            int inputs = layer == 0 ? numFeatures : numChannels;
+            for (int step = 0; step < 2; step++)
             {
-                yield return new DropoutLayer<T>(dropout);
+                yield return new WeightNormConv1DLayer<T>(
+                    inChannels: step == 0 ? inputs : numChannels, outChannels: numChannels, kernelSize: kernelSize,
+                    dilation: 1 << layer, padding: 0);
+                if (dropout > 0) yield return new DropoutLayer<T>(dropout);
             }
 
-            // Second convolution in the block
-            yield return new Conv1DLayer<T>(
-                inputChannels: numChannels,
-                outputChannels: numChannels,
-                kernelSize: kernelSize,
-                dilation: dilation,
-                padding: 0,
-                activation: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
-
-            // The residual connection, relu(block(x) + x), is applied in the model's forward.
+            // "downsample": a 1x1 convolution of the residual when its width changes.
+            if (useResidualConnections && inputs != numChannels)
+                yield return new Conv1DLayer<T>(
+                    inputChannels: inputs, outputChannels: numChannels, kernelSize: 1, padding: 0,
+                    initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
         }
 
-        // === Output Projection ===
-        // Project from channels to forecast horizon
+        // The last step's channels to the horizon.
         yield return new DenseLayer<T>(
             outputSize: forecastHorizon,
-            activationFunction: null);
+            activationFunction: null,
+            initializationStrategy: new Initialization.NormalTorchBiasInitializationStrategy<T>(0.01));
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -13786,62 +13693,46 @@ public static partial class LayerHelper<T>
         if (kernelSize < 1)
             throw new ArgumentOutOfRangeException(nameof(kernelSize), "Kernel size must be at least 1.");
 
-        // === Encoder: Input Projection ===
-        // Project input sequence to encoder channels
-        yield return new DenseLayer<T>(
-            outputSize: encoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Encoder: Dilated Causal Convolution Layers (Wen et al. 2017, MQ-CNN; van den Oord et al. 2016) ===
-        // Layer i is a convolution with dilation 2^i built with zero padding; MQCNN prepends (kernelSize - 1) * 2^i
-        // zeros on the time axis (FinancialModelBase.CausalConv1D), so step t sees only steps t, t - d, ...
-        // The encoder used to be per-step dense layers followed by average pooling, which made the forecast
-        // invariant to the order of the history (#2999).
-        for (int layer = 0; layer < numEncoderLayers; layer++)
+        // The network of MQCNNEstimator in GluonTS 0.14.4 (mx/block/encoder.py, decoder.py, quantile_output.py). MQCNN runs it:
+        // layer i of the encoder has dilation 3^i and is left-padded with (kernel - 1) * 3^i zeros, the decoder reads the last
+        // encoder state and the last observed value, and the quantiles are running sums of the last two layers. The defaults
+        // give the estimator's: kernels 7, 3, 3 (the first is 2 * kernelSize + 1) with dilations 1, 3, 9.
+        // Every layer starts from MXNet's "xavier": uniform in +-sqrt(6 / (fan in + fan out)), biases at zero.
+        int dilation = 1;
+        for (int layer = 0; layer < numEncoderLayers; layer++, dilation *= 3)
         {
+            int inputs = layer == 0 ? numFeatures : encoderChannels, kernel = layer == 0 ? 2 * kernelSize + 1 : kernelSize;
             yield return new Conv1DLayer<T>(
-                inputChannels: encoderChannels,
+                inputChannels: inputs,
                 outputChannels: encoderChannels,
-                kernelSize: kernelSize,
-                dilation: 1 << layer,
+                kernelSize: kernel,
+                dilation: dilation,
                 padding: 0,
-                activation: new ReLUActivation<T>());
+                activation: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.UniformInitializationStrategy<T>(
+                    Math.Sqrt(6.0 / ((inputs + encoderChannels) * (double)kernel))));
 
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+            if (dropout > 0) yield return new DropoutLayer<T>(dropout);
         }
 
-        // The context is the encoder state at the LAST input step (the forking point of MQ-CNN's decoder), which
-        // after the causal stack has seen the whole receptive field. MQCNN reads it in its forward pass.
-
-        // === Context Layer ===
-        // Compress encoder output to context representation
-        yield return new DenseLayer<T>(
-            outputSize: decoderChannels,
-            activationFunction: new ReLUActivation<T>());
-
-        // === Decoder: Quantile Prediction Layers ===
-        // Process context for quantile predictions
+        // ForkingMLPDecoder: a code of decoderChannels values per forecast step. MQCNN applies the last layer's softplus.
         for (int layer = 0; layer < numDecoderLayers; layer++)
         {
+            bool last = layer == numDecoderLayers - 1;
             yield return new DenseLayer<T>(
-                outputSize: decoderChannels,
-                activationFunction: new ReLUActivation<T>());
-
-            if (dropout > 0)
-            {
-                yield return new DropoutLayer<T>(dropout);
-            }
+                outputSize: forecastHorizon * decoderChannels,
+                activationFunction: last ? null : new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
+            if (dropout > 0 && !last) yield return new DropoutLayer<T>(dropout);
         }
 
-        // === Output Layer ===
-        // Output: forecastHorizon * numQuantiles
-        // Each time step has predictions for all quantiles
-        yield return new DenseLayer<T>(
-            outputSize: forecastHorizon * numQuantiles,
-            activationFunction: null);
+        // IncrementalDenseLayerProjection: the lowest quantile, then the non-negative increments to the next ones.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null, new Initialization.GlorotUniformInitializationStrategy<T>());
+        if (numQuantiles > 1)
+            yield return new DenseLayer<T>(
+                outputSize: numQuantiles - 1,
+                activationFunction: new ReLUActivation<T>(),
+                initializationStrategy: new Initialization.GlorotUniformInitializationStrategy<T>());
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -17233,47 +17124,69 @@ public static partial class LayerHelper<T>
     /// <summary>
     /// Creates default layers for a SAINT model.
     /// </summary>
+    /// <param name="architecture">The network architecture, whose task sets the last activation.</param>
+    /// <param name="numFeatures">The number of columns of the table, all numeric.</param>
+    /// <param name="hiddenDimension">The width of a token.</param>
+    /// <param name="numHeads">The number of attention heads.</param>
+    /// <param name="numLayers">The number of stages, each of attention between columns and then between rows.</param>
+    /// <param name="sequenceLength">Not used: the rows that attend to each other are those of a batch, however many it has.</param>
+    /// <param name="numClasses">The number of outputs.</param>
+    /// <param name="dropoutRate">Dropout in the feed-forward networks.</param>
+    /// <param name="feedForwardDimension">
+    /// The width of the feed-forward networks between columns, a multiple of <paramref name="hiddenDimension"/>; four times it
+    /// by default.
+    /// </param>
+    /// <param name="hiddenVectorActivation">The activation of the prediction head's hidden layer, or null for ReLU.</param>
+    /// <returns>The layers in order.</returns>
+    /// <remarks>
+    /// Attention between rows works on whole rows, so its weights grow with the square of
+    /// <paramref name="numFeatures"/> times <paramref name="hiddenDimension"/>. The defaults, those of the authors' code, make
+    /// about 34 million weights; a token width of 128 would make 520 million in each stage.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The feed-forward width is not a multiple of the token's.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultSAINTLayers(
         NeuralNetworkArchitecture<T> architecture,
         int numFeatures = 50,
-        int hiddenDimension = 128,
+        int hiddenDimension = 32,
         int numHeads = 4,
-        int numLayers = 2,
+        int numLayers = 1,
         int sequenceLength = 1,
         int numClasses = 2,
         double dropoutRate = 0.1,
         int? feedForwardDimension = null,
         IVectorActivationFunction<T>? hiddenVectorActivation = null)
     {
-        // Feature tokenization: embed each feature into its OWN learnable token, producing a real
-        // [features, embedding] sequence. SAINT (Somepalli et al. 2021, "SAINT: Improved Neural
-        // Networks for Tabular Data via Row Attention and Contrastive Pre-Training") operates on
-        // per-feature tokens — the prior single-Dense projection collapsed all features into one
-        // vector (length-1 self-attention, no real column attention) and trained unstably
-        // (MoreData_ShouldNotDegrade diverged with more iterations).
-        yield return new FeatureTokenizerLayer<T>(numFeatures, hiddenDimension);
-
-        // SAINT appends a learnable [CLS] token to every row and predicts from its final representation
-        // (Somepalli et al. 2021, section 3); the head then runs once per row, not once per feature token.
-        yield return new PrependCLSTokenLayer<T>(hiddenDimension);
-
-        // SAINT alternates two attention types per stage:
-        //   1. Self-attention ACROSS features within each sample (column attention) — the standard
-        //      transformer encoder block (residual + layer norm built in).
-        //   2. Intersample attention ACROSS samples for each feature (row attention) — SAINT's
-        //      defining contribution, letting a sample attend to other rows in the batch.
-        for (int i = 0; i < numLayers; i++)
+        int feedForward = feedForwardDimension ?? hiddenDimension * 4;
+        if (hiddenDimension <= 0 || feedForward <= 0 || feedForward % hiddenDimension != 0)
+            throw new ArgumentException(
+                $"The feed-forward width ({feedForward}) must be a multiple of the token width ({hiddenDimension}).",
+                nameof(feedForwardDimension));
+        // The embedding, the attention blocks and the prediction head, as SAINTNetwork builds them.
+        foreach (var layer in CreateSAINTLayers(architecture, numFeatures, numClasses, new AiDotNet.Models.Options.SAINTOptions<T>
         {
-            yield return new TransformerEncoderLayer<T>(numHeads, feedForwardDimension ?? (hiddenDimension * 4));
-            yield return new IntersampleAttentionLayer<T>(hiddenDimension, numHeads, dropoutRate);
-        }
+            EmbeddingDimension = hiddenDimension,
+            NumHeads = numHeads,
+            NumLayers = numLayers,
+            DropoutRate = dropoutRate,
+            FeedForwardMultiplier = feedForward / hiddenDimension,
+            HiddenVectorActivation = hiddenVectorActivation,
+        })) yield return layer;
+    }
 
+    /// <summary>
+    /// SAINT as in the authors' code (github.com/somepago/saint): the embedding, the attention blocks, and a head on the
+    /// [CLS] token, whose last activation follows the task.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateSAINTLayers(
+        NeuralNetworkArchitecture<T> architecture, int columns, int outputs, AiDotNet.Models.Options.SAINTOptions<T> options)
+    {
+        // The embedding of each column and the attention between columns and between rows.
+        foreach (var layer in AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.Backbone(columns, options)) yield return layer;
+        // The [CLS] token stands for the row.
         yield return new SequenceTokenSliceLayer<T>(SequenceTokenSliceLayer<T>.Position.First);
-
-        // GELU readout head (ViT/BERT-style; a ReLU head drives the output projection dead during
-        // training). Final activation is task-dependent (GetTabularOutputActivation).
-        yield return TabularHiddenDense(hiddenDimension / 2, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        // The prediction head.
+        foreach (var layer in AiDotNet.NeuralNetworks.Tabular.SaintArchitecture.Head(outputs, options, GetTabularOutputActivation(architecture)))
+            yield return layer;
     }
 
     /// <summary>
@@ -18725,64 +18638,56 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates default GNN encoder layers for GOGGLE graph-based generation.
+    /// Creates GOGGLE's encoder: one hidden layer, then the mean and the log-variance of the latent values.
     /// </summary>
+    /// <param name="numFeatures">The number of columns of the encoded table; the first layer sizes itself on them.</param>
+    /// <param name="latentDim">The number of latent values of a row; the authors' code has one per column.</param>
+    /// <param name="hiddenDim">The width of the hidden layer.</param>
+    /// <param name="numGCNLayers">Not used: the graph is in the decoder.</param>
+    /// <returns>The hidden layer, the mean and the log-variance. The last two both read the hidden layer.</returns>
     /// <remarks>
-    /// <para>
-    /// The encoder uses graph convolutional layers to learn feature dependencies,
-    /// followed by a projection to latent space (mean and log-variance).
-    /// Architecture: GCN → GCN → Dense(Identity, 2*latentDim)
-    /// </para>
-    /// <para>
-    /// Reference: "GOGGLE: Generative Modelling for Tabular Data by Learning Relational Structure" (ICLR 2023)
-    /// </para>
+    /// The encoder of the authors' code (github.com/vanderschaarlab/GOGGLE, Encoder.py) for "GOGGLE: Generative Modelling
+    /// for Tabular Data by Learning Relational Structure" (ICLR 2023).
     /// </remarks>
-    /// <param name="numFeatures">Number of input features (graph nodes).</param>
-    /// <param name="latentDim">Latent space dimension.</param>
-    /// <param name="hiddenDim">Hidden dimension for GCN layers.</param>
-    /// <param name="numGCNLayers">Number of graph convolutional layers.</param>
-    /// <returns>A collection of layers forming the GNN encoder.</returns>
     public static IEnumerable<ILayer<T>> CreateDefaultGOGGLEEncoderLayers(
         int numFeatures,
         int latentDim,
         int hiddenDim,
         int numGCNLayers = 2)
     {
-        var silu = (IActivationFunction<T>)new SiLUActivation<T>();
-        int prevDim = numFeatures;
+        // What the latent values are computed from.
+        yield return new DenseLayer<T>(hiddenDim, (IActivationFunction<T>)new ReLUActivation<T>(), new TorchDefaultInitializationStrategy<T>());
 
-        for (int i = 0; i < numGCNLayers; i++)
-        {
-            yield return new GraphConvolutionalLayer<T>(prevDim, hiddenDim, silu);
-            prevDim = hiddenDim;
-        }
-
-        // Project to latent space (mean + log-variance)
-        yield return new DenseLayer<T>(latentDim * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        // The mean and the log-variance.
+        yield return new DenseLayer<T>(latentDim, (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>());
+        yield return new DenseLayer<T>(latentDim, (IActivationFunction<T>)new IdentityActivation<T>(), new TorchDefaultInitializationStrategy<T>());
     }
 
     /// <summary>
-    /// Creates default decoder layers for GOGGLE graph-based generation.
+    /// Creates GOGGLE's decoder: graph convolutions over the learned graph between the columns.
     /// </summary>
-    /// <param name="latentDim">Latent space dimension.</param>
-    /// <param name="outputDim">Output dimension (number of features).</param>
-    /// <param name="hiddenDims">Hidden layer dimensions.</param>
-    /// <returns>A collection of layers forming the decoder MLP.</returns>
+    /// <param name="latentDim">The number of latent values of a row, a multiple of <paramref name="outputDim"/>.</param>
+    /// <param name="outputDim">The number of columns, which are the nodes of the graph.</param>
+    /// <param name="hiddenDims">
+    /// The width of the nodes' inputs, then that of each graph convolution but the last. Each is half the one before.
+    /// </param>
+    /// <returns>The decoder, one layer that holds the graph and all convolutions.</returns>
+    /// <exception cref="ArgumentException">The latent values do not spread evenly over the columns, or the widths do not halve.</exception>
     public static IEnumerable<ILayer<T>> CreateDefaultGOGGLEDecoderLayers(
         int latentDim,
         int outputDim,
         int[] hiddenDims)
     {
-        var silu = (IActivationFunction<T>)new SiLUActivation<T>();
-        int prevDim = latentDim;
+        if (outputDim <= 0 || latentDim <= 0 || latentDim % outputDim != 0)
+            throw new ArgumentException($"The {latentDim} latent values must be a multiple of the {outputDim} columns.", nameof(latentDim));
+        if (hiddenDims is null || hiddenDims.Length == 0) throw new ArgumentException("The nodes' inputs need a width.", nameof(hiddenDims));
+        for (int i = 1; i < hiddenDims.Length; i++)
+            if (hiddenDims[i] != Math.Max(1, hiddenDims[i - 1] / 2))
+                throw new ArgumentException($"Each width must be half the one before: {string.Join(", ", hiddenDims)}.", nameof(hiddenDims));
 
-        for (int i = 0; i < hiddenDims.Length; i++)
-        {
-            yield return new DenseLayer<T>(hiddenDims[i], silu);
-            prevDim = hiddenDims[i];
-        }
-
-        yield return new DenseLayer<T>(outputDim, (IActivationFunction<T>)new IdentityActivation<T>());
+        // The learned graph, the nodes' inputs and the graph convolutions.
+        yield return new AiDotNet.NeuralNetworks.SyntheticData.GoggleGraphDecoderLayer<T>(
+            outputDim, latentDim / outputDim, hiddenDims[0], hiddenDims.Length);
     }
 
     /// <summary>
@@ -28046,6 +27951,16 @@ public static partial class LayerHelper<T>
         int temporalFfnDim = visionHiddenDim * 4;
         int textFfnDim = textHiddenDim * 4;
 
+        // numHeads describes the ViT towers (12 heads at width 768). The text tower is CLIP's, whose head count is its
+        // width / 64 (8 heads at width 512), so it falls back to that when numHeads does not divide the text width.
+        if (numHeads <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numHeads), numHeads, "numHeads must be positive.");
+        int textHeads = textHiddenDim % numHeads == 0 ? numHeads : textHiddenDim % 64 == 0 ? textHiddenDim / 64 : 0;
+        if (textHeads == 0 && numTextLayers > 0)
+            throw new ArgumentException(
+                $"textHiddenDim ({textHiddenDim}) must be divisible by numHeads ({numHeads}) or by 64, CLIP's head width.",
+                nameof(textHiddenDim));
+
         // Vision frame encoder. PatchEmbedding stays lazy — its cached spatial
         // dims (_imageHeight, _numPatches) derive from the actual frame shape on
         // first forward, so eager-resolving at the option default (224x224) would
@@ -28091,7 +28006,7 @@ public static partial class LayerHelper<T>
         int[] textTokenShape = new[] { 1, textHiddenDim };
         for (int i = 0; i < numTextLayers; i++)
         {
-            var enc = new TransformerEncoderLayer<T>(numHeads, textFfnDim);
+            var enc = new TransformerEncoderLayer<T>(textHeads, textFfnDim);
             enc.ResolveFromShape(textTokenShape);
             yield return enc;
         }

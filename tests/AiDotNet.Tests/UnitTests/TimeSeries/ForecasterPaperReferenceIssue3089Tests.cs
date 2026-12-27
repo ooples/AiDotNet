@@ -35,6 +35,9 @@ public class ForecasterPaperReferenceIssue3089Tests
     private static Tensor<double> Series() => new(new[] { 3, 8, 1 },
         new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
 
+    private static int Size(PatchTST<double> model, string name) => Assert.Single(
+        Assert.IsType<PatchTransformerNetwork<double>>(Assert.Single(model.Layers)).NamedTensors, entry => entry.Name == name).Tensor.Length;
+
     [Fact]
     public void PatchTST_HeadIsTheFlattenHead()
     {
@@ -42,18 +45,19 @@ public class ForecasterPaperReferenceIssue3089Tests
         model.SetTrainingMode(false);
         model.Predict(Series());
 
-        // N = (8 - 4) / 2 + 1 = 3 patches: Linear(3 * 4, 2) has 3 * 4 * 2 + 2 = 26 parameters (the per-patch head had 10).
-        Assert.Equal(26, model.Layers[^1].ParameterCount);
-        Assert.IsType<FlattenLayer<double>>(model.Layers[^2]);
+        // N = (8 - 4) / 2 + 2 = 4 patches, the last of the repeated last value: Linear(4 * 4, 2) has 4 * 4 * 2 weights
+        // and 2 biases (the per-patch head had 10 parameters).
+        Assert.Equal(32, Size(model, "head.linear.weight"));
+        Assert.Equal(2, Size(model, "head.linear.bias"));
     }
 
     [Fact]
     public void PatchTST_HeadIsSizedForEveryPatchAtConstruction()
     {
         // The construction-time shape walk used to drop the patch axis at the patch embedding, so the head exposed
-        // Linear(4, 2) = 10 parameters until the first forecast widened it to 26 with randomly drawn rows.
+        // Linear(4, 2) = 10 parameters until the first forecast widened it with randomly drawn rows.
         var model = CreatePatchTst();
-        Assert.Equal(26, model.Layers[^1].ParameterCount);
+        Assert.Equal(32, Size(model, "head.linear.weight"));
         long total = model.ParameterCount;
         var parameters = model.GetParameters().ToArray();
         model.SetTrainingMode(false);
@@ -78,10 +82,9 @@ public class ForecasterPaperReferenceIssue3089Tests
         });
         model.SetTrainingMode(false);
 
-        // W_P maps a 4 x 3 = 12-value token to 4: 12 * 4 + 4 = 52 parameters. The head maps the 3 x 4 flattened
-        // encoding to 2 x 3 forecasts: 12 * 6 + 6 = 78.
-        Assert.Equal(52, model.Layers[0].ParameterCount);
-        Assert.Equal(78, model.Layers[^1].ParameterCount);
+        // W_P maps a 4 x 3 = 12-value token to 4. The head maps the 4 x 4 flattened encoding to 2 x 3 forecasts.
+        Assert.Equal(48, Size(model, "backbone.W_P.weight"));
+        Assert.Equal(96, Size(model, "head.linear.weight"));
 
         var window = new Tensor<double>(new[] { 1, 8, 3 },
             new Vector<double>(Enumerable.Range(0, 24).Select(i => Math.Sin(0.3 + (0.75 * i))).ToArray()));
@@ -155,9 +158,12 @@ public class ForecasterPaperReferenceIssue3089Tests
         var x = Series();
         var before = model.Predict(x).ToArray();
 
-        var position = Assert.IsType<LearnedPositionalEmbeddingLayer<double>>(model.Layers[1]);
-        int n = (int)position.ParameterCount;
-        position.SetParameters(new Vector<double>(Enumerable.Range(0, n).Select(i => 0.5 * Math.Cos(i)).ToArray()));
+        // W_pos is the first tensor of the parameter vector.
+        int n = Size(model, "backbone.W_pos");
+        Assert.Equal(16, n);
+        var parameters = model.GetParameters().ToArray();
+        for (int i = 0; i < n; i++) parameters[i] = 0.5 * Math.Cos(i);
+        model.SetParameters(new Vector<double>(parameters));
         var after = model.Predict(x).ToArray();
 
         Assert.True(before.Zip(after, (a, b) => Math.Abs(a - b)).Max() > 1e-6);

@@ -51,6 +51,9 @@ public class AntiClusteringSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Anti-Clustering split ({_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

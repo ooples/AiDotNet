@@ -145,6 +145,19 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     /// </summary>
 
     /// <summary>
+    /// True for a model from a file saved when the covariance was divided by n minus the number of classes and always inverted directly. It keeps
+    /// that rule when it is trained again.
+    /// </summary>
+    private bool _keepsEarlierCovariance;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.ResetWhenAbsent("LinearDiscriminantAnalysis._keepsEarlierCovariance", () => _keepsEarlierCovariance = true);
+    }
+
+    /// <summary>
     /// Trains the LDA classifier on the provided data.
     /// </summary>
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -174,8 +187,12 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
             _pooledCovariance = AddRegularization(_pooledCovariance);
         }
 
-        // Compute inverse of covariance
-        _covarianceInverse = ComputeInverse(_pooledCovariance);
+        // Without regularization: scikit-learn's default solver, which answers with constant and collinear columns too.
+        // With no more rows than classes the rows have no spread, and the tiny ridge of the pooled covariance decides.
+        var within = _keepsEarlierCovariance || Options.RegularizationParam > 0 || x.Rows <= NumClasses ? null : WithinClasses(x, y);
+        _covarianceInverse = within is { Rank: > 0 }
+            ? new Tensor<double>(within.Inverse(), new[] { NumFeatures, NumFeatures }).Cast<T>().ToMatrix()
+            : ComputeInverse(_pooledCovariance);
     }
 
     /// <summary>
@@ -213,6 +230,28 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         return n == 0 ? new Vector<T>(NumClasses) : CountFractions(CountClasses(y), n).ToVector();
     }
 
+    /// <summary>The spread of the rows around their class means.</summary>
+    private WithinClassCovariance WithinClasses(Matrix<T> x, Vector<T> y)
+    {
+        int[] classes = GetClassIndexTensor(y).ToArray();
+        int columns = NumFeatures;
+        var means = new double[NumClasses * columns];
+        var counts = new int[NumClasses];
+        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
+        for (int r = 0; r < x.Rows; r++)
+        {
+            int count = ++counts[classes[r]];
+            for (int c = 0; c < columns; c++)
+            {
+                double value = values[r * columns + c];
+                means[classes[r] * columns + c] += (value - means[classes[r] * columns + c]) / count;
+            }
+        }
+
+        for (int i = 0; i < values.Length; i++) values[i] -= means[classes[i / columns] * columns + i % columns];
+        return new WithinClassCovariance(values, columns);
+    }
+
     /// <summary>
     /// Computes the pooled within-class covariance matrix.
     /// </summary>
@@ -233,12 +272,13 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         var centered = engine.TensorMultiply(
             engine.TensorSubtract(Tensor<T>.FromMatrix(x), classMeanPerSample), known);
 
-        // Sum of (x - mean)(x - mean)^T divided by (n - k) where k is number of classes
+        // Sum of (x - mean)(x - mean)^T divided by n, as every solver of scikit-learn's LinearDiscriminantAnalysis does
         // When totalCount <= NumClasses, covariance may be rank-deficient
         bool insufficientSamples = totalCount <= NumClasses;
         // (the deviations are scaled by 1 / sqrt(denominator) before the products, so the sums only
         // overflow Half when the covariance itself does)
-        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, totalCount - NumClasses))));
+        int divisor = _keepsEarlierCovariance ? totalCount - NumClasses : totalCount;
+        var scaled = engine.TensorMultiplyScalar(centered, NumOps.FromDouble(1.0 / Math.Sqrt(Math.Max(1, divisor))));
         var covariance = engine.TensorMatMul(engine.TensorTranspose(scaled), scaled);
 
         // Add automatic regularization when samples are insufficient to ensure positive definiteness
@@ -416,7 +456,16 @@ public class DiscriminantAnalysisOptions<T> : ClassifierOptions<T>
     /// Gets or sets the regularization parameter.
     /// </summary>
     /// <value>
-    /// Value added to diagonal of covariance matrix for stability. Default is 0.0001.
+    /// Value added to the diagonal of the covariance matrix. Default is 0, as in scikit-learn, whose
+    /// LinearDiscriminantAnalysis has no shrinkage and whose QuadraticDiscriminantAnalysis has reg_param = 0.
     /// </value>
-    public double RegularizationParam { get; set; } = 0.0001;
+    /// <remarks>
+    /// <para>
+    /// Linear discriminant analysis answers with constant and collinear columns without it. Quadratic discriminant analysis
+    /// refuses a class whose own rows leave its covariance singular; a small value such as 0.0001 then helps.
+    /// </para>
+    /// <para><b>For Beginners:</b> Leave this at 0 unless training reports that a class has too few rows or columns that
+    /// repeat each other.</para>
+    /// </remarks>
+    public double RegularizationParam { get; set; }
 }

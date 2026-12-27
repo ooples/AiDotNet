@@ -79,6 +79,10 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// </summary>
     private readonly PreprocessingPipeline<T, Matrix<T>, Matrix<T>>? _preprocessingPipeline;
 
+    // The pipeline as the last fit left it. The coefficients belong to its output, so it is saved with them, and Predict
+    // sends every row through it. The configured pipeline itself stays unfitted, because copies of the model may share it.
+    private string? _fittedPipelineJson;
+
     /// <summary>
     /// The best model found by the genetic algorithm.
     /// </summary>
@@ -202,12 +206,18 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        TrainingFeatureCount = x.Columns;
+        // A loaded model may know its pipeline only as JSON; training on refits those steps, as in the saved model.
+        var configured = _preprocessingPipeline ?? (_fittedPipelineJson is { Length: > 0 } saved
+            ? PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(saved) : null);
+
+        // A configured pipeline may fill in missing features, so only the rows the search itself sees must be complete.
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y, missingFeaturesAllowed: configured is not null);
 
         // Preprocess the data if pipeline is configured
-        var preprocessedX = _preprocessingPipeline is not null
-            ? _preprocessingPipeline.FitTransform(x)
-            : x;
+        var pipeline = configured?.CopyToFit();
+        var preprocessedX = pipeline is null ? x : pipeline.FitTransform(x);
+        string? pipelineJson = pipeline?.ToJson();
+        if (pipeline is not null) AiDotNet.Helpers.RegressionTrainingRows.Validate(preprocessedX, y);
         var preprocessedY = y;
 
         int totalSamples = preprocessedX.Rows;
@@ -301,6 +311,10 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
         }
 
         mapped[columns] = intercept;
+
+        // Kept only together: training that is refused above must leave the fitted model as it was.
+        TrainingFeatureCount = x.Columns;
+        _fittedPipelineJson = pipelineJson;
         _bestModel = new VectorModel<T>(new Vector<T>(columns))
             .WithParameters(new Vector<double>(mapped).AsTensor().Cast<T>().ToVector());
         UpdateCoefficientsAndIntercept();
@@ -401,11 +415,14 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> x)
     {
-        if (_bestModel == null)
-            return Vector<T>.Empty();
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(x, _bestModel is not null, TrainingFeatureCount, missingFeaturesAllowed: true);
+        if (_bestModel is null) throw new InvalidOperationException("Model must be trained before making predictions.");
 
-        // The model holds the caller-unit coefficients and intercept (zero without one)
-        return _bestModel.Predict(x);
+        // The coefficients are in the units of the rows the fit saw, which are the pipeline's output if there is one
+        var rows = _fittedPipelineJson is { Length: > 0 } json
+            ? PreprocessingPipeline<T, Matrix<T>, Matrix<T>>.FromJson(json).Transform(x)
+            : x;
+        return _bestModel.Predict(rows);
     }
 
     /// <summary>

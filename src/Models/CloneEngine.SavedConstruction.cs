@@ -133,7 +133,8 @@ public static partial class CloneEngine
         for (int i = 0; i < parameters.Length; i++)
         {
             writer.Write(parameters[i].Name ?? string.Empty);
-            var part = members[i] == UseDefault ? PartOf(type, parameters[i], source) : null;
+            var part = members[i] == UseDefault ? PartOf(type, parameters[i], source)
+                : arguments[i] is null ? ConfiguredOptimizerField(type, parameters[i], source) : null;
             writer.Write(part is null ? members[i] : part.Name);
             object? value = part is null ? arguments[i] : part.GetValue(source);
             if (part is not null && part.IsDefined(typeof(AiDotNet.Attributes.ExternalStateAttribute), inherit: false))
@@ -158,7 +159,15 @@ public static partial class CloneEngine
             || typeof(Delegate).IsAssignableFrom(parameter.ParameterType)
             ? null
             : InstanceFields(type).FirstOrDefault(field => NamesTheSameValue(parameter.Name, field.Name)
-                && parameter.ParameterType.IsAssignableFrom(field.FieldType) && field.GetValue(source) is not null);
+                && parameter.ParameterType.IsAssignableFrom(field.FieldType) && field.GetValue(source) is not null)
+                ?? ConfiguredOptimizerField(type, parameter, source);
+
+    // A model that hands its constructor's optimizer to the base training step may keep it in no field of its own, or
+    // have one that stays empty then: optical flow's field is for the family's default.
+    private static FieldInfo? ConfiguredOptimizerField(Type type, ParameterInfo parameter, object source)
+        => source is IConfiguredStepOptimizer { ConfiguredOptimizerField: { } name } && IsOptimizer(parameter.ParameterType)
+            ? InstanceFields(type).FirstOrDefault(field => field.Name == name && parameter.ParameterType.IsAssignableFrom(field.FieldType))
+            : null;
 
     /// <summary>Picks the recorded constructor this instance satisfies, by the rules <see cref="Construct"/> applies.</summary>
     private static (ConstructorInfo Constructor, IReadOnlyList<string> Members, object?[] Arguments)? SelectConstructor(
@@ -515,6 +524,7 @@ public static partial class CloneEngine
     private static IEnumerable<PropertyInfo> HiddenSettings(Type type)
         => type.GetProperties(BindingFlags.Instance | BindingFlags.NonPublic)
             .Where(property => property.CanRead && property.CanWrite && property.GetIndexParameters().Length == 0
+                && property.Name != CacheOwnership
                 && (!property.PropertyType.IsValueType || IsSavedElement(property.PropertyType)));
 
     private static IEnumerable<FieldInfo> InstanceFields(Type type)
@@ -1036,14 +1046,21 @@ public static partial class CloneEngine
         var type = ResolveSavedType(saved, target, path);
         object options = CreateWithDefaults(type) ?? CreateWithSavedValues(type, saved, path)
             ?? throw new InvalidOperationException($"{path} is a {type.Name}, which cannot be created without arguments.");
-        foreach (var hidden in saved.Hidden)
+        void RestoreHidden()
         {
-            if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
-            object? current = property.GetValue(options);
-            // A constructor that sets it again leaves nothing missing.
-            if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
-            property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            foreach (var hidden in saved.Hidden)
+            {
+                // Older files hold it.
+                if (hidden.Key == CacheOwnership) continue;
+                if (type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { CanWrite: true } property) continue;
+                object? current = property.GetValue(options);
+                // A constructor that sets it again leaves nothing missing.
+                if (Matches(hidden.Value, current) || (current is not null && hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved })) continue;
+                property.SetValue(options, Restore(hidden.Value, property.PropertyType, $"{path}.{hidden.Key}"));
+            }
         }
+
+        RestoreHidden();
 
         var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
         var pending = new List<(ClonePlanEntry Entry, object? Value)>();
@@ -1067,6 +1084,13 @@ public static partial class CloneEngine
         }
 
         Assign(type, options, pending);
+        // A public setter can change a hidden setting, such as whether the caller chose the value.
+        RestoreHidden();
+        // Files from before this setting was saved hold SAC agents that ignored the interval and moved their targets on
+        // every update; they go on doing so.
+        const string intervalIsSet = nameof(TradingAgentOptions<double>.TargetUpdateFrequencyIsSet);
+        if (saved.Hidden.All(hidden => hidden.Key != intervalIsSet))
+            type.GetProperty(intervalIsSet, BindingFlags.Instance | BindingFlags.NonPublic)?.SetValue(options, false);
         return options;
     }
 
@@ -1097,7 +1121,7 @@ public static partial class CloneEngine
                     var entries = CloneRegistry.GetPlan(type).Entries.ToDictionary(entry => entry.Property.Name, StringComparer.Ordinal);
                     return reference.Properties.All(property => !entries.TryGetValue(property.Key, out var entry)
                         || Matches(property.Value, entry.Property.GetValue(current)))
-                        && reference.Hidden.All(hidden => type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
+                        && reference.Hidden.All(hidden => hidden.Key == CacheOwnership || type.GetProperty(hidden.Key, BindingFlags.Instance | BindingFlags.NonPublic) is not { } own
                             || (hidden.Value is SavedReference { Kind: SavedValueKind.Unsaved } ? own.GetValue(current) is not null
                                 : Matches(hidden.Value, own.GetValue(current))));
                 }

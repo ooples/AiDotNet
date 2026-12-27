@@ -44,7 +44,7 @@ public class FittedStateParameterTests
         "NeuralNetworkARIMA" => new NeuralNetworkARIMAModel<double>(new NeuralNetworkARIMAOptions<double> { TrainingEpochs = 2 }),
         "STL" => new STLDecomposition<double>(new STLDecompositionOptions<double> { SeasonalPeriod = 7 }),
         "StateSpace" => new StateSpaceModel<double>(new StateSpaceModelOptions<double> { MaxIterations = 20 }),
-        "TBATS" => new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 7 }, MaxIterations = 50 }),
+        "TBATS" => new TBATSModel<double>(new TBATSModelOptions<double> { SeasonalPeriods = new[] { 7 }, ARMAOrder = 1, MaxIterations = 50 }),
         "TransferFunction" => new TransferFunctionModel<double>(),
         "UnobservedComponents" => new UnobservedComponentsModel<double, Matrix<double>, Vector<double>>(
             new UnobservedComponentsOptions<double, Matrix<double>, Vector<double>> { SeasonalPeriod = 7 }),

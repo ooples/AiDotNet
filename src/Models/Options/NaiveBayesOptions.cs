@@ -122,23 +122,24 @@ public class NaiveBayesOptions<T> : ClassifierOptions<T>
     public double[]? ClassPriors { get; set; }
 
     /// <summary>
-    /// Gets or sets the minimum variance for Gaussian Naive Bayes.
+    /// Gets or sets the variance smoothing for Gaussian Naive Bayes.
     /// </summary>
     /// <value>
     /// A small positive value, defaulting to 1e-9.
     /// </value>
     /// <remarks>
     /// <para>
-    /// For Gaussian Naive Bayes, this sets a floor on the variance of each feature
-    /// to prevent division by zero and numerical instability when a feature has
-    /// very low variance (nearly constant values).
+    /// This share of the largest variance among the features is added to every variance, as scikit-learn's
+    /// GaussianNB does with var_smoothing. It prevents division by zero and numerical instability when a
+    /// feature has very low variance (nearly constant values). If all features are constant, the value itself
+    /// is the variance.
     /// </para>
     /// <para><b>For Beginners:</b> This prevents math problems when features barely change.
     ///
     /// If a feature is almost constant (like height in cm for adult males might be 175 ± 0.001),
     /// dividing by such a tiny variance can cause calculation problems.
     ///
-    /// The minimum variance sets a floor to prevent these issues.
+    /// Adding a tiny variance, sized to the spread of your data, prevents these issues.
     /// The default of 1e-9 is usually fine; you shouldn't need to change this unless
     /// you're seeing numerical errors or warnings.
     /// </para>

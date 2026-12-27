@@ -127,7 +127,8 @@ public partial class DCGAN<T> : GenerativeAdversarialNetwork<T>
         var layer = new BatchNormalizationLayer<T>(epsilon: 1e-8, momentum: 0.9);
         layer.ResolveFromShape(height > 0 ? [features, height, width] : [features]);
         InitializationStrategyBase<T> scale = new NormalInitializationStrategy<T>(1.0, options.InitializationDeviation);
-        var strategy = options.Seed is { } seed
+        // Without a seed of its own the model follows the process-wide one, as its other layers do.
+        var strategy = (options.Seed ?? NeuralNetworkArchitecture<T>.DefaultRandomSeedOverride) is { } seed
             ? scale.WithSeededRandom(RandomHelper.CreateSeededRandom(unchecked(seed * 31 + position)))
             : scale;
         strategy.InitializeWeights(layer.GetGamma(), features, features);

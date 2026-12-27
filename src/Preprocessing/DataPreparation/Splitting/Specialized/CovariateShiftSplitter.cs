@@ -70,6 +70,9 @@ public class CovariateShiftSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Covariate Shift split (strength={_shiftStrength:F2}, {_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

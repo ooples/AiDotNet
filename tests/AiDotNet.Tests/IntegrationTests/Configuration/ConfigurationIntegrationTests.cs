@@ -489,12 +489,12 @@ public class ConfigurationIntegrationTests
 
     #endregion
 
-    #region ResNetConfiguration Tests
+    #region ResNetOptions Tests
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_DefaultParameters_AreCorrect()
+    public async Task ResNetOptions_DefaultParameters_AreCorrect()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 1000);
+        var config = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 1000 };
 
         Assert.Equal(ResNetVariant.ResNet50, config.Variant);
         Assert.Equal(1000, config.NumClasses);
@@ -503,14 +503,19 @@ public class ConfigurationIntegrationTests
         Assert.Equal(3, config.InputChannels);
         Assert.True(config.IncludeClassifier);
         Assert.False(config.ZeroInitResidual); // off in the paper and torchvision
-        Assert.False(config.UseAutodiff);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_InputShape_ComputedCorrectly()
+    public async Task ResNetOptions_InputShape_ComputedCorrectly()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10,
-            inputHeight: 32, inputWidth: 32, inputChannels: 3);
+        var config = new AiDotNet.NeuralNetworks.Options.ResNetOptions
+        {
+            Variant = ResNetVariant.ResNet50,
+            NumClasses = 10,
+            InputHeight = 32,
+            InputWidth = 32,
+            InputChannels = 3
+        };
 
         var shape = config.InputShape;
         Assert.Equal(3, shape.Length);
@@ -522,75 +527,75 @@ public class ConfigurationIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_UsesBottleneck_CorrectForVariants()
+    public async Task ResNetOptions_UsesBottleneck_CorrectForVariants()
     {
         // BasicBlock variants (no bottleneck)
-        Assert.False(new ResNetConfiguration(ResNetVariant.ResNet18, 10).UsesBottleneck);
-        Assert.False(new ResNetConfiguration(ResNetVariant.ResNet34, 10).UsesBottleneck);
+        Assert.False(new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10 }.UsesBottleneck);
+        Assert.False(new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 10 }.UsesBottleneck);
 
         // BottleneckBlock variants
-        Assert.True(new ResNetConfiguration(ResNetVariant.ResNet50, 10).UsesBottleneck);
-        Assert.True(new ResNetConfiguration(ResNetVariant.ResNet101, 10).UsesBottleneck);
-        Assert.True(new ResNetConfiguration(ResNetVariant.ResNet152, 10).UsesBottleneck);
+        Assert.True(new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 }.UsesBottleneck);
+        Assert.True(new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 10 }.UsesBottleneck);
+        Assert.True(new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 10 }.UsesBottleneck);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_BlockCounts_CorrectForAllVariants()
+    public async Task ResNetOptions_BlockCounts_CorrectForAllVariants()
     {
         // ResNet18: [2, 2, 2, 2]
-        var config18 = new ResNetConfiguration(ResNetVariant.ResNet18, 10);
+        var config18 = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10 };
         Assert.Equal(new[] { 2, 2, 2, 2 }, config18.BlockCounts);
 
         // ResNet34: [3, 4, 6, 3]
-        var config34 = new ResNetConfiguration(ResNetVariant.ResNet34, 10);
+        var config34 = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 10 };
         Assert.Equal(new[] { 3, 4, 6, 3 }, config34.BlockCounts);
 
         // ResNet50: [3, 4, 6, 3]
-        var config50 = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config50 = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
         Assert.Equal(new[] { 3, 4, 6, 3 }, config50.BlockCounts);
 
         // ResNet101: [3, 4, 23, 3]
-        var config101 = new ResNetConfiguration(ResNetVariant.ResNet101, 10);
+        var config101 = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 10 };
         Assert.Equal(new[] { 3, 4, 23, 3 }, config101.BlockCounts);
 
         // ResNet152: [3, 8, 36, 3]
-        var config152 = new ResNetConfiguration(ResNetVariant.ResNet152, 10);
+        var config152 = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 10 };
         Assert.Equal(new[] { 3, 8, 36, 3 }, config152.BlockCounts);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_Expansion_CorrectForVariants()
+    public async Task ResNetOptions_Expansion_CorrectForVariants()
     {
         // BasicBlock expansion = 1
-        Assert.Equal(1, new ResNetConfiguration(ResNetVariant.ResNet18, 10).Expansion);
-        Assert.Equal(1, new ResNetConfiguration(ResNetVariant.ResNet34, 10).Expansion);
+        Assert.Equal(1, new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet18, NumClasses = 10 }.Expansion);
+        Assert.Equal(1, new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet34, NumClasses = 10 }.Expansion);
 
         // BottleneckBlock expansion = 4
-        Assert.Equal(4, new ResNetConfiguration(ResNetVariant.ResNet50, 10).Expansion);
-        Assert.Equal(4, new ResNetConfiguration(ResNetVariant.ResNet101, 10).Expansion);
-        Assert.Equal(4, new ResNetConfiguration(ResNetVariant.ResNet152, 10).Expansion);
+        Assert.Equal(4, new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 }.Expansion);
+        Assert.Equal(4, new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet101, NumClasses = 10 }.Expansion);
+        Assert.Equal(4, new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet152, NumClasses = 10 }.Expansion);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_BaseChannels_AreCorrect()
+    public async Task ResNetOptions_BaseChannels_AreCorrect()
     {
-        var config = new ResNetConfiguration(ResNetVariant.ResNet50, 10);
+        var config = new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10 };
         Assert.Equal(new[] { 64, 128, 256, 512 }, config.BaseChannels);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateResNet50_CreatesCorrectConfig()
+    public async Task ResNetOptions_CreateResNet50_CreatesCorrectConfig()
     {
-        var config = ResNetConfiguration.CreateResNet50(1000);
+        var config = AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateResNet50(1000);
 
         Assert.Equal(ResNetVariant.ResNet50, config.Variant);
         Assert.Equal(1000, config.NumClasses);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateForCIFAR_CreatesCorrectConfig()
+    public async Task ResNetOptions_CreateForCIFAR_CreatesCorrectConfig()
     {
-        var config = ResNetConfiguration.CreateForCIFAR(ResNetVariant.ResNet18, 10);
+        var config = AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateForCIFAR(ResNetVariant.ResNet18, 10);
 
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
         Assert.Equal(10, config.NumClasses);
@@ -599,20 +604,19 @@ public class ConfigurationIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateLightweight_CreatesCorrectConfig()
+    public async Task ResNetOptions_CreateLightweight_CreatesCorrectConfig()
     {
-        var config = ResNetConfiguration.CreateLightweight(100);
+        var config = AiDotNet.NeuralNetworks.Options.ResNetOptions.CreateLightweight(100);
 
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
         Assert.Equal(100, config.NumClasses);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_CreateForTesting_CreatesMinimalConfig()
+    public async Task ResNetOptions_CreateForTesting_CreatesMinimalConfig()
     {
-        var config = (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(typeof(ResNetConfiguration),
-            new Dictionary<string, int> { ["numClasses"] = 10 }) as ResNetConfiguration
-            ?? throw new InvalidOperationException("no generated bound for ResNetConfiguration"));
+        var net = AiDotNet.NeuralNetworks.ResNetNetwork<float>.ForTesting(numClasses: 10);
+        var config = Assert.IsType<AiDotNet.NeuralNetworks.Options.ResNetOptions>(net.GetOptions());
 
         Assert.Equal(ResNetVariant.ResNet18, config.Variant);
         Assert.Equal(10, config.NumClasses);
@@ -621,50 +625,50 @@ public class ConfigurationIntegrationTests
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsInvalidNumClasses()
+    public async Task ResNetOptions_RejectsInvalidNumClasses()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 0));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 0 }.Validate());
         Assert.Contains("Number of classes must be greater than 0", ex.Message);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsInvalidInputHeight()
+    public async Task ResNetOptions_RejectsInvalidInputHeight()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputHeight: 0));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 0 }.Validate());
         Assert.Contains("Input height must be greater than 0", ex.Message);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsInvalidInputWidth()
+    public async Task ResNetOptions_RejectsInvalidInputWidth()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputWidth: 0));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputWidth = 0 }.Validate());
         Assert.Contains("Input width must be greater than 0", ex.Message);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsInvalidInputChannels()
+    public async Task ResNetOptions_RejectsInvalidInputChannels()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputChannels: 0));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputChannels = 0 }.Validate());
         Assert.Contains("Input channels must be greater than 0", ex.Message);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsTooSmallInputHeight()
+    public async Task ResNetOptions_RejectsTooSmallInputHeight()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputHeight: 16));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputHeight = 16 }.Validate());
         Assert.Contains("at least 32x32 pixels", ex.Message);
     }
 
     [Fact(Timeout = 120000)]
-    public async Task ResNetConfiguration_RejectsTooSmallInputWidth()
+    public async Task ResNetOptions_RejectsTooSmallInputWidth()
     {
         var ex = Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new ResNetConfiguration(ResNetVariant.ResNet50, numClasses: 10, inputWidth: 16));
+            new AiDotNet.NeuralNetworks.Options.ResNetOptions { Variant = ResNetVariant.ResNet50, NumClasses = 10, InputWidth = 16 }.Validate());
         Assert.Contains("at least 32x32 pixels", ex.Message);
     }
 

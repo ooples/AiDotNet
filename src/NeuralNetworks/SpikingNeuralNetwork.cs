@@ -384,6 +384,8 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.
+    private protected override bool PromotesSinglePictures => Architecture.InputType == InputType.ThreeDimensional;
+
     /// <summary>
     /// Makes a prediction using the spiking neural network.
     /// </summary>
@@ -425,10 +427,12 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // One pass is the forward Train evaluates through the tape.
         if (!HasStatefulSpikingLayers())
         {
-            Tensor<T> output = input;
-            foreach (var layer in Layers)
-                output = layer.Forward(output);
-            return output;
+            return ForwardPictures(input, output =>
+            {
+                foreach (var layer in Layers)
+                    output = layer.Forward(output);
+                return output;
+            });
         }
 
         // SpikingLayers handle their own LIF dynamics (membrane, spikes, refractory).
@@ -558,8 +562,10 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
         // "parameters did not change"). Route the composite topology through
         // TrainWithTape; the legacy loop remains for custom SpikingLayer
         // stacks supplied via Architecture.Layers.
-        if (LastTrainableLayer() == 0)
+        // A picture is flattened before the core, which is then the second layer and still the only one with weights.
+        if (LastTrainableLayer() is var last && (last == 0 || (last == 1 && Layers[0] is FlattenLayer<T>)))
         {
+            if (PromotesSinglePictures) (input, expectedOutput) = NormalizeBatchDim(input, expectedOutput);
             SetTrainingMode(true);
             try
             {
@@ -968,20 +974,23 @@ public partial class SpikingNeuralNetwork<T> : SequenceModelLayoutBase<T>
             surrogateSums = Engine.TensorFullLike(new Tensor<double>(new[] { postSize }), stepCount);
         }
 
-        // grad[post, pre] = -error[post] * surrogateSum[post] * preCount[pre] / steps^2.
+        // grad[pre, post] = -error[post] * surrogateSum[post] * preCount[pre] / steps^2, in the [inputs, outputs] order in
+        // which layers store their weights. An output without a target has no error.
         // This retains the existing first-moment approximation: sum surrogate and spike counts separately;
         // it is not the full per-timestep adjoint recurrence through hidden spiking layers.
         int errorPosts = Math.Min(postSize, outputError.Length);
-        int updated = Math.Min(errorPosts * preSize, parameterUpdates.Length);
-        if (updated == 0) return;
+        int updated = Math.Min(preSize * postSize, parameterUpdates.Length);
+        if (errorPosts == 0 || updated == 0) return;
         var preCount = Engine.ReduceSum(Engine.TensorStack(preSynapticSpikes
             .Select(v => Tensor<T>.FromVector(v.GetSubVector(0, preSize)).Cast<double>()).ToArray(), 0), new[] { 0 }, false);
         var postFactor = Engine.TensorMultiply(
             Tensor<T>.FromVector(outputError.GetSubVector(0, errorPosts)).Cast<double>(),
             Engine.TensorSlice(surrogateSums, new[] { 0 }, new[] { errorPosts }));
-        var gradMatrix = Engine.TensorMatMul(postFactor.Reshape(new[] { errorPosts, 1 }), preCount.Reshape(new[] { 1, preSize }));
+        if (errorPosts < postSize)
+            postFactor = Engine.TensorConcatenate(new[] { postFactor, new Tensor<double>(new[] { postSize - errorPosts }) }, 0);
+        var gradMatrix = Engine.TensorMatMul(preCount.Reshape(new[] { preSize, 1 }), postFactor.Reshape(new[] { 1, postSize }));
         var grad = Engine.TensorSlice(Engine.TensorDivideScalar(
-            Engine.TensorNegate(gradMatrix.Reshape(new[] { errorPosts * preSize })), stepCount * stepCount),
+            Engine.TensorNegate(gradMatrix.Reshape(new[] { preSize * postSize })), stepCount * stepCount),
             new[] { 0 }, new[] { updated });
 
         var mHead = new Tensor<double>(mVec.AsSpan(0, updated).ToArray(), new[] { updated });
