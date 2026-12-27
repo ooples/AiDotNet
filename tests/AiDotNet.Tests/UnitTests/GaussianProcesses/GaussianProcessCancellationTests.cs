@@ -79,12 +79,12 @@ public class GaussianProcessCancellationTests
     [Fact]
     public void HeteroscedasticGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
     {
-        var (x, y) = CreateDataset(120);
+        var (x, y) = CreateDataset(250);
         var gp = new HeteroscedasticGaussianProcess<double>(
             new GaussianKernel<double>(1.0),
             maxIterations: 200);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
         using var scope = BuildCancellation.Enter(cts.Token);
 
         AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
@@ -123,5 +123,163 @@ public class GaussianProcessCancellationTests
         using var scope = BuildCancellation.Enter(cts.Token);
 
         AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void SparseGaussianProcess_CancelsPromptly_WhenCancelled()
+    {
+        var (x, y) = CreateDataset(400);
+        var gp = new SparseGaussianProcess<double>(new GaussianKernel<double>(1.0));
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void SparseVariationalGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, y) = CreateDataset(120);
+        var gp = new SparseVariationalGaussianProcess<double>(
+            new GaussianKernel<double>(1.0),
+            numInducingPoints: 30,
+            maxIterations: 1000);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void GaussianProcessClassifier_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, rawY) = CreateDataset(300);
+        var y = new Vector<double>(rawY.Length);
+        for (int i = 0; i < rawY.Length; i++)
+        {
+            y[i] = rawY[i] > 0 ? 1.0 : 0.0;
+        }
+
+        var gpc = new GaussianProcessClassifier<double>(
+            new GaussianKernel<double>(1.0),
+            maxIterations: 500);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gpc.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void MultiOutputGaussianProcess_CancelsPromptly_WhenCancelled()
+    {
+        var (x, y) = CreateDataset(200);
+        var Y = new Matrix<double>(y.Length, 2);
+        for (int i = 0; i < y.Length; i++)
+        {
+            Y[i, 0] = y[i];
+            Y[i, 1] = -y[i];
+        }
+
+        var gp = new MultiOutputGaussianProcess<double>(new GaussianKernel<double>(1.0));
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.FitMultiOutput(x, Y), cts.Token);
+    }
+
+    [Fact]
+    public void MultiTaskGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, y) = CreateDataset(80);
+        var Y = new Matrix<double>(y.Length, 2);
+        for (int i = 0; i < y.Length; i++)
+        {
+            Y[i, 0] = y[i];
+            Y[i, 1] = y[i] * 0.5;
+        }
+
+        var gp = new MultiTaskGaussianProcess<double>(
+            new GaussianKernel<double>(1.0),
+            numTasks: 2,
+            hyperparameterOptimizationSteps: 500);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.Fit(x, Y), cts.Token);
+    }
+
+    [Fact]
+    public void DeepGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, y) = CreateDataset(100);
+        var gp = new DeepGaussianProcess<double>(
+            new GaussianKernel<double>(1.0),
+            numLayers: 2,
+            hiddenWidth: 3,
+            numInducingPoints: 20);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void GPWithMCMC_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, y) = CreateDataset(60);
+        var gp = new GPWithMCMC<double>(
+            new GaussianKernel<double>(1.0),
+            numSamples: 500,
+            burnIn: 200,
+            thinning: 2,
+            seed: 42);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+    }
+
+    [Fact]
+    public void BayesianGPLVM_CancelsPromptly_WhenCancelledMidFit()
+    {
+        var (x, _) = CreateDataset(80, cols: 5);
+        var gplvm = new BayesianGPLVM<double>(
+            new GaussianKernel<double>(1.0),
+            latentDimensions: 2,
+            numInducingPoints: 15,
+            maxIterations: 500);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(() => gplvm.Fit(x), cts.Token);
+    }
+
+    [Fact]
+    public void HyperparameterOptimizer_GridSearch_CancelsPromptly_WhenCancelled()
+    {
+        var optimizer = new HyperparameterOptimizer<double>(maxIterations: 1000);
+        var grid = new Dictionary<string, double[]>
+        {
+            ["lengthScale"] = new[] { 0.1, 0.5, 1.0, 2.0, 5.0 },
+            ["noise"] = new[] { 0.01, 0.1, 1.0 }
+        };
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        AssertCancelsPromptly(
+            () => optimizer.GridSearch(grid, _ => 0.0),
+            cts.Token);
     }
 }
