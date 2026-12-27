@@ -86,9 +86,8 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
 
     /// <inheritdoc/>
     /// <remarks>
-    /// One score row per example, <c>[rows, NumClasses]</c>: <c>softmax_k(-||s (q - c_k)||^2 / temperature)</c> over the
-    /// stored prototypes, with <c>s</c> the task's per-dimension scale when one is supplied for every feature. A class
-    /// with no prototype gets probability 0 (it used to be scored at distance 0, the most probable of all).
+    /// One score row per example, <c>[rows, ways]</c>: <c>softmax_k(-||s (q - c_k)||^2 / temperature)</c> over the
+    /// stored prototypes, with <c>s</c> the task's per-dimension scale when one is supplied for every feature.
     /// </remarks>
     public TOutput Predict(TInput input)
     {
@@ -96,9 +95,13 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
             ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input)), _options.NormalizeEmbeddings);
         int count = rows.Shape[0], width = rows.Shape[1];
 
-        var slots = _prototypes.Keys.Where(k => k >= 0 && k < _options.NumClasses).OrderBy(k => k).ToArray();
+        var slots = _prototypes.Keys.OrderBy(k => k).ToArray();
         if (slots.Length == 0)
-            return ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { count, _options.NumClasses }));
+        {
+            if (typeof(TOutput) == typeof(Vector<T>))
+                return (TOutput)(object)new Vector<T>(0);
+            return ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { count, 0 }));
+        }
 
         var prototypes = Engine.TensorConcatenate(
             slots.Select(k => _prototypes[k].Reshape(new[] { 1, width })).ToArray(), 0);
@@ -119,9 +122,15 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
             temperature < 1e-10 ? 1.0 : temperature);
         var probabilities = Engine.TensorSoftmax(logits, 1);
 
-        // Spread the present classes' columns over all NumClasses columns.
-        var placement = Engine.TensorOneHot<T>(new Tensor<int>(slots, new[] { slots.Length }), _options.NumClasses);
-        return ClassifierOutputs<T>.ToOutput<TOutput>(Engine.TensorMatMul(probabilities, placement));
+        if (typeof(TOutput) == typeof(Vector<T>))
+        {
+            if (count == 0) return (TOutput)(object)new Vector<T>(0);
+            var best = Engine.TensorArgMax(probabilities, 1);
+            var slotTensor = PrototypeEpisode<T>.IndexTensor(slots).Cast<T>();
+            return (TOutput)(object)Engine.TensorIndexSelect(slotTensor, best, 0).ToVector();
+        }
+
+        return ClassifierOutputs<T>.ToOutput<TOutput>(probabilities);
     }
 
     /// <inheritdoc/>

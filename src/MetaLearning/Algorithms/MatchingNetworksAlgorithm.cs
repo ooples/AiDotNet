@@ -331,7 +331,7 @@ public partial class MatchingNetworksAlgorithm<T, TInput, TOutput> : MetaLearner
 
     private int[] ReadLabels(TOutput labels)
     {
-        var tensor = ClassifierOutputs<T>.Labels(labels, _matchingOptions.NumClasses);
+        var tensor = ClassifierOutputs<T>.Labels(labels, int.MaxValue);
         return Engine.TensorRound(tensor).Cast<int>().ToArray();
     }
 
@@ -609,9 +609,8 @@ internal sealed class MatchingMetric<T>
 /// <para>
 /// The adapted state of Matching Networks for one task: its own copy of the embedding network, the support set's
 /// (context) embeddings and labels, and the learned matching function. <see cref="Predict"/> returns
-/// <c>P(y | x, S)</c> per example, <c>[rows, NumClasses]</c>, for Tensor and Matrix outputs - a class with no
-/// support example gets probability zero, exactly as eq. 1 gives it - and the most probable class of each example
-/// for a Vector output.
+/// <c>P(y | x, S)</c> per example, <c>[rows, ways]</c>, for Tensor and Matrix outputs (one column per support class)
+/// and the most probable class of each example for a Vector output.
 /// </para>
 /// </remarks>
 public class MatchingNetworksModel<T, TInput, TOutput> : IModel<TInput, TOutput, ModelMetadata<T>>
@@ -621,7 +620,6 @@ public class MatchingNetworksModel<T, TInput, TOutput> : IModel<TInput, TOutput,
     private readonly MatchingMetric<T> _metric;
     private readonly Tensor<T> _support;
     private readonly Tensor<T> _membership;
-    private readonly Tensor<T> _classColumns;
     private readonly int[] _classSlots;
 
     /// <summary>
@@ -670,7 +668,7 @@ public class MatchingNetworksModel<T, TInput, TOutput> : IModel<TInput, TOutput,
         }
 
         var engine = AiDotNetEngine.Current;
-        var labels = ClassifierOutputs<T>.Labels(supportLabels, options.NumClasses);
+        var labels = ClassifierOutputs<T>.Labels(supportLabels, int.MaxValue);
         var supportLabelIndices = engine.TensorRound(labels).Cast<int>().ToArray();
         if (supportLabelIndices.Length == 0)
             throw new ArgumentException("The support set is empty, so there is nothing to match against.", nameof(supportLabels));
@@ -678,7 +676,6 @@ public class MatchingNetworksModel<T, TInput, TOutput> : IModel<TInput, TOutput,
         var episode = PrototypeEpisode<T>.Build(supportLabelIndices, Array.Empty<int>());
         _membership = episode.Membership;
         _classSlots = episode.ClassSlots;
-        _classColumns = engine.TensorOneHot<T>(new Tensor<int>(_classSlots, new[] { _classSlots.Length }), options.NumClasses);
 
         using var noGrad = new NoGradScope<T>();
         var rows = ClassifierOutputs<T>.AsRows(_encoder.Predict(supportInputs));
@@ -726,7 +723,7 @@ public class MatchingNetworksModel<T, TInput, TOutput> : IModel<TInput, TOutput,
             return (TOutput)(object)predicted;
         }
 
-        return ClassifierOutputs<T>.ToOutput<TOutput>(engine.TensorMatMul(probabilities, _classColumns));
+        return ClassifierOutputs<T>.ToOutput<TOutput>(probabilities);
     }
 
     /// <summary>
