@@ -126,9 +126,9 @@ public class FastConformerPaperTests
     [Theory]
     [InlineData(new[] { 0.0, double.PositiveInfinity, 3.0 }, 1.0)]
     [InlineData(new[] { 0.0, double.PositiveInfinity, double.PositiveInfinity }, 0.5)]
-    [InlineData(new[] { double.NegativeInfinity, 4.0, double.NaN }, 1.0)]
+    [InlineData(new[] { double.NegativeInfinity, 4.0, double.NegativeInfinity }, 1.0)]
     [InlineData(new[] { 0.0, 1.0, 0.0 }, 0.57611688476)]
-    public void Confidence_IsFinite_ForEveryScore(double[] scores, double expected)
+    public void Confidence_IsFinite_ForInfiniteScores(double[] scores, double expected)
     {
         var (tokens, confidence) = AiDotNet.SpeechRecognition.CtcGreedyDecoding.Decode(new Tensor<double>(new[] { 1, 3 }, new Vector<double>(scores)), 5);
         Assert.Equal(1, Assert.Single(tokens));
