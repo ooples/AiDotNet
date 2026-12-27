@@ -1,6 +1,7 @@
 using AiDotNet.AnomalyDetection;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.TransferLearning.DomainAdaptation;
@@ -325,6 +326,7 @@ public partial class DeepAdaptationNetwork<T> : DomainAdaptationClassifierBase<T
         var gradient = new double[a];
         for (int iteration = 0; iteration < 2000; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < a; i++)
             {
                 double sum = 0;

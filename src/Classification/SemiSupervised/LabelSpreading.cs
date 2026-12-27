@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LinearAlgebra;
@@ -450,6 +451,7 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var previous = Tensor<T>.FromMatrix(_labelDistributions);
 
             // Spread: F = alpha * S @ F + (1 - alpha) * Y_0
