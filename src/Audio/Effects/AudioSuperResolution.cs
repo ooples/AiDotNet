@@ -117,6 +117,7 @@ public partial class AudioSuperResolution<T> : AudioNeuralNetworkBase<T>, IAudio
         Options = _options;
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor(this, learningRateOverride: _options.LearningRate);
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.OutputSampleRate;
         InitializeLayers();
     }

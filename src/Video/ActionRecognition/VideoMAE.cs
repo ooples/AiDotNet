@@ -222,6 +222,7 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         _useNativeMode = true;
         _onnxModelPath = null;
         _optimizer = optimizer;
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }
@@ -271,6 +272,7 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         _useNativeMode = false;
         _onnxModelPath = onnxModelPath;
         _optimizer = null;
+        SetBaseTrainOptimizer(_optimizer);
 
         try { _onnxSession = new InferenceSession(onnxModelPath); }
         catch (Exception ex) { throw new InvalidOperationException($"Failed to load ONNX model: {ex.Message}", ex); }

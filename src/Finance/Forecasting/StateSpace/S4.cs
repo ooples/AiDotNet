@@ -254,6 +254,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate, _options.WarmupSteps);
+        SetBaseTrainOptimizer(_optimizer);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -292,6 +293,7 @@ public partial class S4<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate, _options.WarmupSteps);
+        SetBaseTrainOptimizer(_optimizer);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;

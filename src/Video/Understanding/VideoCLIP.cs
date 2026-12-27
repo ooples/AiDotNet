@@ -354,6 +354,7 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
                         : new PolynomialLRScheduler(_options.LearningRate, decaySteps, _options.DecayPower),
                     SchedulerStepMode = SchedulerStepMode.StepPerBatch
                 }));
+        SetBaseTrainOptimizer(_optimizer);
     }
 
     #endregion

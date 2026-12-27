@@ -201,6 +201,7 @@ public partial class AudioEventDetector<T> : AudioClassifierBase<T>, IAudioEvent
         _useNativeMode = true;
         // Section 3.1: trained with Adam (learning rate by grid search), no dropout or weight decay.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         base.SampleRate = _options.SampleRate;
 

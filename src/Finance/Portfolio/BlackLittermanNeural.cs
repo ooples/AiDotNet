@@ -90,6 +90,7 @@ public partial class BlackLittermanNeural<T> : PortfolioOptimizerBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         _hiddenDimension = _options.HiddenDimension;
         _dropout = _options.DropoutRate;
@@ -117,6 +118,7 @@ public partial class BlackLittermanNeural<T> : PortfolioOptimizerBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         _hiddenDimension = _options.HiddenDimension;
         _dropout = _options.DropoutRate;

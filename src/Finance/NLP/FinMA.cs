@@ -76,6 +76,7 @@ public partial class FinMA<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 
@@ -99,6 +100,7 @@ public partial class FinMA<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 

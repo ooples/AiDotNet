@@ -242,6 +242,7 @@ public partial class VoxLingua107Identifier<T> : AudioNeuralNetworkBase<T>, ILan
                 EnableGradientClipping = true,
                 MaxGradientNorm = 1.0
             });
+        SetBaseTrainOptimizer(_optimizer);
 
         // Initialize MFCC extractor
         _mfccExtractor = new MfccExtractor<T>(new MfccOptions

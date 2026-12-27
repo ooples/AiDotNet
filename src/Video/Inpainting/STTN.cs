@@ -101,6 +101,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
+        SetBaseTrainOptimizer(_optimizer);
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }

@@ -99,6 +99,7 @@ public partial class UPRNet<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }

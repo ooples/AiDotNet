@@ -94,6 +94,7 @@ public partial class GaVS<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        SetBaseTrainOptimizer(_optimizer);
         SmoothingWindowSize = _options.SmoothingWindow;
         InitializeLayers();
     }

@@ -116,6 +116,7 @@ public partial class FinBERT<T> : FinancialBertModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 
@@ -139,6 +140,7 @@ public partial class FinBERT<T> : FinancialBertModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 

@@ -244,6 +244,7 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

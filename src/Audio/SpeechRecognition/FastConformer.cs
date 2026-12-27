@@ -111,6 +111,7 @@ public partial class FastConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
             {
                 InitialLearningRate = _options.LearningRate
             });
+        SetBaseTrainOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         SupportedLanguages = new[] { _options.Language };
         InitializeLayers();

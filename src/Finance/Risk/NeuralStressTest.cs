@@ -98,6 +98,7 @@ public partial class NeuralStressTest<T> : RiskModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }
@@ -133,6 +134,7 @@ public partial class NeuralStressTest<T> : RiskModelBase<T>
         Options = _options;
         _lossFunction = lossFunction ?? _options.LossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

@@ -142,6 +142,7 @@ public partial class AudioFlamingo2<T> : AudioNeuralNetworkBase<T>, IAudioLangua
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        SetBaseTrainOptimizer(_optimizer);
         _tokenizer = LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.LLaMA);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();

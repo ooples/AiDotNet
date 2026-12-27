@@ -131,6 +131,7 @@ public partial class EDVR<T> : VideoSuperResolutionBase<T>
 
         _lossFunction = lossFunction ?? new CharbonnierLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

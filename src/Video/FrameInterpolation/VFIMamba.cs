@@ -122,6 +122,7 @@ public partial class VFIMamba<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }

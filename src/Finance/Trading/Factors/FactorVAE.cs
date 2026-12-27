@@ -290,6 +290,7 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _usesDefaultOptimizer = optimizer is null;
         _optimizer = optimizer ?? CreateDefaultOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
         InstallFactorVAEObjective();
@@ -340,6 +341,7 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _usesDefaultOptimizer = optimizer is null;
         _optimizer = optimizer ?? CreateDefaultOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
         InstallFactorVAEObjective();

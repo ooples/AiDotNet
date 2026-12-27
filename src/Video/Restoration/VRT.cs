@@ -224,6 +224,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
             {
                 InitialLearningRate = _options.LearningRate,
             });
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

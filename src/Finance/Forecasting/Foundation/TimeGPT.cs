@@ -306,6 +306,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
@@ -350,6 +351,7 @@ public partial class TimeGPT<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
