@@ -199,6 +199,7 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Flatten [A; B] into a single parameter vector
             var initialParams = FlattenABToVector(A, B, d, rank);
 

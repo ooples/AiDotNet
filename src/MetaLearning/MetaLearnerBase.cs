@@ -410,6 +410,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         foreach (var task in taskBatch.Tasks)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Adapt to the task using support set
             var adaptedModel = Adapt(task);
 
@@ -435,6 +437,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         {
             throw new InvalidOperationException("Cannot perform MetaTrainStep without an episodic data loader.");
         }
+
+        BuildCancellation.ThrowIfRequested();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -477,6 +481,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (batchSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(batchSize), batchSize, "Batch size must be a positive integer.");
 
+        BuildCancellation.ThrowIfRequested();
+
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
         var taskBatch = sampler.SampleBatch(batchSize);
@@ -513,6 +519,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         for (int iter = 0; iter < _options.NumMetaIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             var stepResult = MetaTrainStep(_options.MetaBatchSize);
             lossHistory.Add(stepResult.MetaLoss);
             accuracyHistory.Add(stepResult.Accuracy);
@@ -555,6 +563,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
 
         for (int i = 0; i < numTasks; i++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             var task = DataLoader.GetNextTask();
 
             // Adapt to task
@@ -828,6 +838,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         TOutput expectedOutput,
         ILossFunction<T>? lossOverride)
     {
+        BuildCancellation.ThrowIfRequested();
+
         // PRODUCTION PATH: Use model's built-in gradient computation (IGradientComputable)
         // This is the preferred method as it uses proper backpropagation with GPU acceleration
         if (model is IGradientComputable<T, TInput, TOutput> gradientModel)
@@ -2508,6 +2520,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var adaptedParams = initParams;
         for (int step = 0; step < steps; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             ParamModel.SetParameters(adaptedParams);
             var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
             adaptedParams = ApplyInnerGradients(adaptedParams, grad, innerLR, step == 0);
@@ -2524,6 +2537,7 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         var losses = new List<T>(taskBatch.Tasks.Length);
         foreach (var t in taskBatch.Tasks)
         {
+            BuildCancellation.ThrowIfRequested();
             ParamModel.SetParameters(ip);
             losses.Add(ComputeLossFromOutput(MetaModel.Predict(t.QueryInput), t.QueryOutput));
         }

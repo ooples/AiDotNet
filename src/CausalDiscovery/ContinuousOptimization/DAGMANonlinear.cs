@@ -173,6 +173,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
         _lastIterations = 0;
         for (int stage = 0; stage < STAGES; stage++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int iterations = stage < STAGES - 1 ? WARM_ITERATIONS : FINAL_ITERATIONS;
             if (_iterationCap is int cap) iterations = Math.Min(iterations, cap);
 

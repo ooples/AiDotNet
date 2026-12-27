@@ -88,6 +88,7 @@ internal sealed class DagmaLinearSolver
         double mu = 1;
         for (int stage = 0; stage < Stages; stage++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int iterations = stage < Stages - 1 ? WarmIterations : FinalIterations;
             if (MaxIterations is { } cap) iterations = Math.Min(iterations, cap);
             double s = 1 - (0.1 * stage), rate = LearningRate;

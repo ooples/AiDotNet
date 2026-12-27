@@ -214,7 +214,10 @@ public class CGNNAlgorithm<T> : DeepCausalBase<T>
         var targetColumn = Engine.GetColumn(data, target).AsTensor().Reshape(new[] { n, 1 });
 
         for (int step = 0; step < MaxEpochs; step++)
+        {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             (wh, wo) = MmdTrainingStep(sourceColumn, targetColumn, wh, wo, n, rng);
+        }
 
         // Compute distribution distance: ||mean(predicted) - mean(actual)||^2 + |var(predicted) - var(actual)|
         var (predictions, _) = ForwardMLP(WithNoise(sourceColumn, n, rng), wh, wo);

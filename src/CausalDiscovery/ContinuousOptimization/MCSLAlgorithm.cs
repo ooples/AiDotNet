@@ -114,6 +114,7 @@ public class MCSLAlgorithm<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int innerIter = 0; innerIter < _innerIterations; innerIter++)
             {
                 adamT++;

@@ -162,6 +162,7 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
         double[] mode;
         for (int round = 1; ; round++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             Optimize(samples, d, network, posterior, alpha, rho, random, _innerSteps, movePosterior: true);
             double after = ExpectedCyclicity(posterior, d);
             bool isLast = round >= MaxEpochs || alpha >= _maxPenalty || rho >= _maxPenalty;
@@ -237,6 +238,7 @@ public class DECIAlgorithm<T> : DeepCausalBase<T>
         var cyclicityGradient = new double[d * d];
         for (int step = 1; step <= steps; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var graphs = Enumerable.Range(0, groups).Select(_ => posterior.Sample()).ToArray();
             double loss = network.Step(RandomBatch(samples, d, order, groups, groupSize, random),
                 graphs.SelectMany(graph => graph.Edges).ToArray(), groups, rate, out double[] toGraphs);
