@@ -107,4 +107,15 @@ public class MemoryWriteAddressingTests
         NetworkFaultChecks.AssertBatchEqualsRows(network.Predict, Questions());
         NetworkFaultChecks.AssertReopensIdentically(network, NewNetwork(), Questions());
     }
+
+    /// <summary>Its write layer holds weights that never trained and never reached an answer.</summary>
+    [Fact]
+    public void AFileFromBeforeTheRepairIsRefused()
+    {
+        var network = NewNetwork();
+        network.Predict(Questions());
+        var fresh = NewNetwork();
+        fresh.Predict(Questions());
+        NetworkFaultChecks.AssertRefusesAFileWithout("MemoryNetwork.$memoryWrite", network, fresh);
+    }
 }

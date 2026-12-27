@@ -362,6 +362,20 @@ public partial class MemoryNetwork<T> : SequenceModelLayoutBase<T>
         return current;
     }
 
+    // 1: the write layer reads the written memory back into its output. 0: it dropped that memory, and its query and key
+    // weights never trained.
+    private const int MemoryWriteVersion = 1;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("MemoryNetwork.$memoryWrite", MemoryWriteVersion, _ => { });
+        state.RefuseLayoutsBelow("MemoryNetwork.$memoryWrite", MemoryWriteVersion, _ =>
+            "This MemoryNetwork was saved by an older version, in which the memory did not reach the output of the write layer and "
+            + "part of that layer never trained. The same weights would give other answers now. Train the model again.");
+    }
+
     /// <summary>
     /// The index of the first memory read or write layer, or -1 when the architecture has none.
     /// </summary>
