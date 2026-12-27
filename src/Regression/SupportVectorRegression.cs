@@ -234,6 +234,10 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
         // gamma <= 0 asks for scikit-learn's 'scale': 1 / (n_features * Var(X)), the variance taken over every entry
         // of X (1 when that variance is zero). The resolved value is stored in the options, which the prediction
         // kernel reads.
+        // Canonicalize training row order so the SMO working-set sequence, floating-point summation,
+        // and final support-vector model are strictly invariant to input row permutations.
+        (x, y) = CanonicalizeRowOrder(x, y);
+
         if (_scaleGamma || Options.Gamma <= 0.0)
         {
             _scaleGamma = true;
@@ -242,6 +246,84 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
 
         SequentialMinimalOptimization(x, y);
     }
+
+    [AiDotNet.Attributes.ScalarKernel("Lexicographic row canonicalization for SVR permutation invariance.")]
+    private (Matrix<T> X, Vector<T> Y) CanonicalizeRowOrder(Matrix<T> x, Vector<T> y)
+    {
+        int m = x.Rows;
+        if (m <= 1)
+        {
+            return (x, y);
+        }
+
+        int d = x.Columns;
+        T[] xData = x.AsSpan().ToArray();
+        T[] yData = y.AsSpan().ToArray();
+        var xKeys = new double[xData.Length];
+        for (int idx = 0; idx < xData.Length; idx++)
+        {
+            xKeys[idx] = NormalizeZero(NumOps.ToDouble(xData[idx]));
+        }
+
+        var yKeys = new double[m];
+        for (int i = 0; i < m; i++)
+        {
+            yKeys[i] = NormalizeZero(NumOps.ToDouble(yData[i]));
+        }
+
+        var order = new int[m];
+        for (int i = 0; i < m; i++)
+        {
+            order[i] = i;
+        }
+
+        Array.Sort(order, (a, b) =>
+        {
+            int rowA = a * d;
+            int rowB = b * d;
+            for (int col = 0; col < d; col++)
+            {
+                int cmp = xKeys[rowA + col].CompareTo(xKeys[rowB + col]);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+            }
+
+            return yKeys[a].CompareTo(yKeys[b]);
+        });
+
+        bool alreadySorted = true;
+        for (int i = 0; i < m; i++)
+        {
+            if (order[i] != i)
+            {
+                alreadySorted = false;
+                break;
+            }
+        }
+
+        if (alreadySorted)
+        {
+            return (x, y);
+        }
+
+        var sortedX = new Matrix<T>(m, d);
+        var sortedY = new Vector<T>(m);
+        Span<T> destX = sortedX.AsWritableSpan();
+        Span<T> destY = sortedY.AsWritableSpan();
+        ReadOnlySpan<T> srcX = xData;
+        for (int i = 0; i < m; i++)
+        {
+            int src = order[i];
+            srcX.Slice(src * d, d).CopyTo(destX.Slice(i * d, d));
+            destY[i] = yData[src];
+        }
+
+        return (sortedX, sortedY);
+    }
+
+    private static double NormalizeZero(double value) => value == 0.0 ? 0.0 : value;
 
     /// <summary>
     /// Predicts target values for a matrix of input features.
