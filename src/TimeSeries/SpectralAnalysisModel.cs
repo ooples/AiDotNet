@@ -82,6 +82,10 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
     /// </summary>
     private double[] _timeAxis = Array.Empty<double>();
 
+    // The points transformed: the configured number, or without one the length of the training series.
+    private int TransformLength =>
+        _spectralOptions.NFFT > 0 ? _spectralOptions.NFFT : _timeAxis.Length == 4 ? (int)_timeAxis[3] : 0;
+
     /// <summary>
     /// Initializes a new instance of the SpectralAnalysisModel class with optional configuration options.
     /// </summary>
@@ -320,18 +324,10 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         }
 
         int n = y.Length;
-        int nfft = _spectralOptions.NFFT;
 
-        // If NFFT wasn't specified or is invalid, use the next power of 2 >= n
-        if (nfft <= 0)
-        {
-            nfft = 1;
-            while (nfft < n)
-            {
-                nfft *= 2;
-            }
-            _spectralOptions.NFFT = nfft;
-        }
+        // Without a number of points the series itself is transformed, as scipy.signal.periodogram(nfft=None) does. The
+        // option is left as it is, so that training again on another series uses that series' length.
+        int nfft = _spectralOptions.NFFT > 0 ? _spectralOptions.NFFT : n;
 
         // The analysed samples: the first nfft when the series is longer (scipy.signal.periodogram truncates it),
         // all of them otherwise (zero-padded to nfft). The mean, the window and its energy are those of the
@@ -574,7 +570,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
         };
 
         // Add configuration parameters
-        metadata.AdditionalInfo["NFFT"] = _spectralOptions.NFFT;
+        metadata.AdditionalInfo["NFFT"] = TransformLength;
         metadata.AdditionalInfo["UseWindowFunction"] = _spectralOptions.UseWindowFunction;
         metadata.AdditionalInfo["WindowFunctionType"] = _spectralOptions.WindowFunction?.GetWindowFunctionType().ToString() ?? "None";
         metadata.AdditionalInfo["OverlapPercentage"] = _spectralOptions.OverlapPercentage;
@@ -612,7 +608,7 @@ public partial class SpectralAnalysisModel<T> : TimeSeriesModelBase<T>
             T totalPower = Engine.Sum(_periodogram);
             double binWidth = _frequencies.Length > 1
                 ? Convert.ToDouble(_frequencies[1]) - Convert.ToDouble(_frequencies[0])
-                : (_spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0) / Math.Max(1, _spectralOptions.NFFT);
+                : (_spectralOptions.SamplingRate > 0 ? _spectralOptions.SamplingRate : 1.0) / Math.Max(1, TransformLength);
             metadata.AdditionalInfo["TotalPower"] = Convert.ToDouble(totalPower) * binWidth;
 
             // Calculate the spectral entropy as a measure of randomness: -Σ_{p > 0} q log q with q = p / total

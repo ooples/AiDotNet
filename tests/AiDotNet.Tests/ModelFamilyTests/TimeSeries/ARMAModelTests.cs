@@ -10,15 +10,16 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 public class ARMAModelTests : TimeSeriesModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new ARMAModel<double>();
+        // The family's series rise and repeat, which the default constant alone does not describe.
+        => new ARMAModel<double>(new ARMAOptions<double> { Trend = AiDotNet.Enums.AutoRegressiveTrend.Auto });
 
     public override string? Reference => "statsmodels.tsa.arima.model.ARIMA(order=(1,0,1), trend='c')";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(TimeSeriesReferenceFixture.ReferenceCase reference)
         => new ARMAModel<double>(new ARMAOptions<double>
         {
-            // statsmodels fits a constant level; the model's default lets the data choose a trend too.
-            AROrder = 1, MAOrder = 1, Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant,
+            // The constant level is the default, as in statsmodels.
+            AROrder = 1, MAOrder = 1,
         });
 
     protected override IReadOnlyDictionary<string, double> FittedParameters(IFullModel<double, Matrix<double>, Vector<double>> model)

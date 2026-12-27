@@ -45,7 +45,7 @@ public class WindowForecastConsistencyIssue2915Tests
     {
         "DLinear" => new DLinearModel<double>(new DLinearOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, Epochs = 20, Seed = 42 }),
         "NLinear" => new NLinearModel<double>(new NLinearOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, Epochs = 20, Seed = 42 }),
-        "TiDE" => new TiDEModel<double>(new TiDEOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 16, Epochs = 10, Seed = 42 }),
+        "TiDE" => new TiDEModel<double>(new TiDEOptions<double> { LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 16, DecoderOutputDim = 16, TemporalDecoderHiddenSize = 32, DropoutRate = 0.1, LearningRate = 1e-3, BatchSize = 32, Epochs = 10, Seed = 42 }),
         "TFT" => new TemporalFusionTransformer<double>(new TemporalFusionTransformerOptions<double>
         {
             LookbackWindow = Lookback, ForecastHorizon = Horizon, HiddenSize = 16, NumAttentionHeads = 2, NumLayers = 1, Epochs = 5, Seed = 42,

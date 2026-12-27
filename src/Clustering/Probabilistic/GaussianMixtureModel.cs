@@ -122,6 +122,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumComponents;
@@ -647,6 +648,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public Matrix<T> Sample(int numSamples)
     {
         ValidateIsTrained();
+        ApplyChangedSeed();
 
         var rand = Random ?? RandomHelper.CreateSecureRandom();
         int k = NumClusters;
