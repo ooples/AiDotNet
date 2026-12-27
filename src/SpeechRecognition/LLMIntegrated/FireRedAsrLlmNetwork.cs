@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -19,7 +20,6 @@ internal sealed class FireRedAsrLlmNetwork<T> : ILayerAliasOwner<T>
     public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     // Qwen2-7B-Instruct's tokenizer with the release's added <speech> token (id 151646).
     private static readonly Lazy<QwenTokenizer> QwenText = new(() => QwenTokenizer.Qwen2(new[] { SpeechToken }));
     private const string SpeechToken = "<speech>";
@@ -155,11 +155,11 @@ internal sealed class FireRedAsrLlmNetwork<T> : ILayerAliasOwner<T>
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], _llmWidth }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < _vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            var scores = _engine.TensorSlice(row, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabulary });
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, scores);
             if (best == EndToken) break;
             answer.Add(best);
-            choices.Add(_engine.TensorLogSoftmax(_engine.TensorSlice(row, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabulary }), axis: -1));
+            choices.Add(_engine.TensorLogSoftmax(scores, axis: -1));
             input = TokenEmbeddings(new[] { best });
         }
         confidence = ConformerAsrNetwork<T>.MeanProbability(_engine, choices);
