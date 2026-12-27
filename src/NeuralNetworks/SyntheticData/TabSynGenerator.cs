@@ -412,7 +412,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
 
         // Step 3: Train VAE
         int vaeBatchSize = Math.Min(_options.BatchSize, data.Rows);
-        int vaeNumBatches = Math.Max(1, data.Rows / vaeBatchSize);
         T vaeLr = NumOps.FromDouble(_options.VAELearningRate / vaeBatchSize);
 
         // epochCount already resolves to VAEEpochs when the caller passes nothing, so the old
@@ -426,11 +425,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             for (int epoch = 0; epoch < vaeEpochs; epoch++)
             {
                 if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
-                for (int batch = 0; batch < vaeNumBatches; batch++)
+                var mixed = MixRows(transformedData, _random);
+                for (int startRow = 0; startRow < data.Rows; startRow += vaeBatchSize)
                 {
-                    int startRow = batch * vaeBatchSize;
                     int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
-                    TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
+                    TrainVAEBatch(mixed, startRow, endRow, vaeLr);
                 }
                 EndFitEpoch(trainsRowMaker: false);
             }
@@ -445,7 +444,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             _options.DiffusionSteps, _options.BetaStart, _options.BetaEnd, "linear", _random);
 
         int diffBatchSize = Math.Min(_options.BatchSize, data.Rows);
-        int diffNumBatches = Math.Max(1, data.Rows / diffBatchSize);
         T diffLr = NumOps.FromDouble(_options.DiffusionLearningRate / diffBatchSize);
 
         SetTrainingMode(true);
@@ -454,11 +452,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             for (int epoch = 0; epoch < _options.DiffusionEpochs; epoch++)
             {
                 if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
-                for (int batch = 0; batch < diffNumBatches; batch++)
+                var mixed = MixRows(latentCodes, _random);
+                for (int startRow = 0; startRow < data.Rows; startRow += diffBatchSize)
                 {
-                    int startRow = batch * diffBatchSize;
                     int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
-                    TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
+                    TrainDiffusionBatch(mixed, startRow, endRow, diffLr);
                 }
                 EndFitEpoch();
             }
@@ -490,7 +488,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions(_dataWidth));
 
             int vaeBatchSize = Math.Min(_options.BatchSize, data.Rows);
-            int vaeNumBatches = Math.Max(1, data.Rows / vaeBatchSize);
             T vaeLr = NumOps.FromDouble(_options.VAELearningRate / vaeBatchSize);
 
             // epochCount already resolves to VAEEpochs when the caller passes nothing, so the old
@@ -505,11 +502,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 {
                     if (!BeginFitEpoch(epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < vaeNumBatches; batch++)
+                    var mixed = MixRows(transformedData, _random);
+                    for (int startRow = 0; startRow < data.Rows; startRow += vaeBatchSize)
                     {
-                        int startRow = batch * vaeBatchSize;
                         int endRow = Math.Min(startRow + vaeBatchSize, data.Rows);
-                        TrainVAEBatch(transformedData, startRow, endRow, vaeLr);
+                        TrainVAEBatch(mixed, startRow, endRow, vaeLr);
                     }
                     EndFitEpoch(trainsRowMaker: false);
                 }
@@ -522,7 +519,6 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 _options.DiffusionSteps, _options.BetaStart, _options.BetaEnd, "linear", _random);
 
             int diffBatchSize = Math.Min(_options.BatchSize, data.Rows);
-            int diffNumBatches = Math.Max(1, data.Rows / diffBatchSize);
             T diffLr = NumOps.FromDouble(_options.DiffusionLearningRate / diffBatchSize);
 
             SetTrainingMode(true);
@@ -532,11 +528,11 @@ public partial class TabSynGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>
                 {
                     if (!BeginFitEpoch(vaeEpochs + epoch, vaeEpochs + _options.DiffusionEpochs)) break;
                     ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < diffNumBatches; batch++)
+                    var mixed = MixRows(latentCodes, _random);
+                    for (int startRow = 0; startRow < data.Rows; startRow += diffBatchSize)
                     {
-                        int startRow = batch * diffBatchSize;
                         int endRow = Math.Min(startRow + diffBatchSize, data.Rows);
-                        TrainDiffusionBatch(latentCodes, startRow, endRow, diffLr);
+                        TrainDiffusionBatch(mixed, startRow, endRow, diffLr);
                     }
                     EndFitEpoch();
                 }

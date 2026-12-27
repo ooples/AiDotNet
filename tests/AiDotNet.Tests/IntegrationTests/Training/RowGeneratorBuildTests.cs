@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet;
@@ -369,6 +370,118 @@ public class RowGeneratorBuildTests
 
         generator.Fit(table, Columns());
         Assert.True(generator.IsFitted);
+    }
+
+    private static object Call(object target, string method, params object[] arguments)
+        => (target.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"{target.GetType().Name} has no method '{method}'."))
+            .Invoke(target, arguments) ?? throw new InvalidOperationException($"{method} returned nothing.");
+
+    private static T Field<T>(object target, string name)
+        => (target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"{target.GetType().Name} has no field '{name}'."))
+            .GetValue(target) is T value ? value : throw new InvalidOperationException($"'{name}' is no {typeof(T).Name}.");
+
+    /// <summary>
+    /// The search compares its trials by their mean loss over the rows. It read the loss of the last eager step, which a
+    /// compiled step does not set, so every trial after such a step had the same loss and the first one won.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheSearchOfAutoDiffTab_ComparesTheMeanLossOfItsTrials()
+    {
+        await Task.Yield();
+        var table = Table().ToMatrix();
+        var generator = (AutoDiffTabGenerator<double>)Small("AutoDiffTab");
+        generator.Fit(table, Columns());
+        var encoded = Field<TabularDataTransformer<double>>(generator, "_transformer").Transform(table);
+
+        object best = Call(generator, "SearchConfigurations", encoded);
+        double loss = best.GetType().GetProperty("Loss")?.GetValue(best) is double value ? value : double.NaN;
+        Assert.InRange(loss, 1e-6, 1e6);
+        // One trial of one epoch: the last row's loss alone is not the mean of all sixty.
+        Assert.NotEqual(generator.GetLastLoss(), loss);
+    }
+
+    /// <summary>
+    /// With every weight zero the answers are the biases of the last layers, so the made-up rows have to follow exactly
+    /// those probabilities: three quarters of the first kind. Taking the likeliest kind made every row the same.
+    /// </summary>
+    [Fact(Timeout = 240000)]
+    public async Task TabTransformerGen_DrawsFromWhatItPredicts()
+    {
+        await Task.Yield();
+        var generator = (TabTransformerGenGenerator<double>)Small("TabTransformerGen");
+        generator.Fit(Table().ToMatrix(), Columns(), 1);
+        foreach (var layer in generator.Layers) layer.SetParameters(new Vector<double>(layer.GetParameters().Length));
+        var kindDecoder = generator.Layers[generator.Layers.Count - 1];
+        var weights = new Vector<double>(kindDecoder.GetParameters().Length);
+        weights[weights.Length - 2] = 0.75;
+        weights[weights.Length - 1] = 0.25;
+        kindDecoder.SetParameters(weights);
+
+        const int made = 2000;
+        var rows = generator.Generate(made);
+        double first = Enumerable.Range(0, made).Count(i => rows[i, 1] == 0) / (double)made;
+        // Five standard deviations of a share of 0.75 in 2000 draws.
+        Assert.InRange(first, 0.70, 0.80);
+        // Numbers spread around the prediction as far as the training values did.
+        Assert.True(Enumerable.Range(0, made).Select(i => Math.Round(rows[i, 0], 6)).Distinct().Count() > made / 2);
+    }
+
+    /// <summary>Two columns that always agree in the data agree in the made-up rows, and both values keep occurring.</summary>
+    [Fact(Timeout = 240000)]
+    public async Task TabTransformerGen_KeepsColumnsThatBelongTogether()
+    {
+        await Task.Yield();
+        var table = new Matrix<double>(100, 2);
+        for (int i = 0; i < table.Rows; i++) table[i, 0] = table[i, 1] = i % 2;
+        var columns = new[]
+        {
+            new ColumnMetadata("left", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 0),
+            new ColumnMetadata("right", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 1),
+        };
+        var generator = (TabTransformerGenGenerator<double>)Small("TabTransformerGen");
+        generator.Fit(table, columns, 40);
+
+        const int made = 400;
+        var rows = generator.Generate(made);
+        Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == rows[i, 1]) / (double)made, 0.8, 1);
+        Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == 1) / (double)made, 0.25, 0.75);
+    }
+
+    /// <summary>
+    /// EnforcePositive keeps a column that is never below zero that way, and nothing else. It mirrored the encoded values,
+    /// which are distances to a mean, so no made-up number was ever below average.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task EnforcePositive_OnlyRaisesValuesBelowZero()
+    {
+        await Task.Yield();
+        var table = new Matrix<double>(Rows, 2);
+        for (int i = 0; i < Rows; i++)
+        {
+            table[i, 0] = i % 20;
+            table[i, 1] = i % 20 - 100;
+        }
+        var generator = new FinDiffGenerator<double>(
+            new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2),
+            new FinDiffOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, NumTimesteps = 10, TimestepEmbeddingDimension = 8, BatchSize = 30,
+                VGMModes = 1, EnforcePositive = true,
+            });
+        generator.Fit(table, new[]
+        {
+            new ColumnMetadata("price", ColumnDataType.Continuous, columnIndex: 0),
+            new ColumnMetadata("change", ColumnDataType.Continuous, columnIndex: 1),
+        }, 2);
+
+        var rows = generator.Generate(200);
+        var prices = Enumerable.Range(0, rows.Rows).Select(i => rows[i, 0]).ToArray();
+        Assert.All(prices, price => Assert.True(price >= 0, $"price {price}"));
+        Assert.Contains(prices, price => price < 9);
+        Assert.Contains(Enumerable.Range(0, rows.Rows), i => rows[i, 1] < -91);
     }
 
     [Theory(Timeout = 120000)]

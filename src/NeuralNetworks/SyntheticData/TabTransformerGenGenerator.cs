@@ -29,7 +29,12 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// </code>
 ///
 /// <b>Training</b>: Mask random columns, predict their values from the unmasked context.
-/// <b>Generation</b>: Start with all columns masked, iteratively unmask (predict) columns.
+/// <b>Generation</b>: Start with all columns masked, then draw one column after another, in a random order, from what the
+/// network predicts for it given the columns drawn before.
+///
+/// TabTransformer itself makes no rows. Masking and generation follow TabMT (Gulati and Roysdon 2023, arXiv 2312.06089,
+/// Sec. 3): a different share of the columns is hidden in every row, so the network has learned each number of known
+/// columns it meets while a row is filled in.
 ///
 /// This implementation follows the standard neural network architecture pattern with:
 /// - Proper inheritance from NeuralNetworkBase
@@ -96,6 +101,8 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
     private int _dataWidth;
     private int _numColumns;
     private readonly List<int> _colWidths = new();
+    // Per column, the standard deviation of a hidden number around its prediction, measured after training.
+    private double[] _valueSpread = Array.Empty<double>();
     private Random _random;
 
     // Column embeddings: one projection per column to embed each column's value(s)
@@ -338,33 +345,31 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         BuildFromConstructionSequence(() => BuildLayers());
 
         // Masked-prediction training (the TabTransformer-Gen objective): for each
-        // row, randomly mask a fraction of columns (zero their values) and train
+        // row, randomly mask some columns (zero their values) and train
         // the network to reconstruct the FULL row from the unmasked context. The
         // tape-based base.Train computes the gradient through the column-token
         // transformer and updates every registered layer via the optimizer.
-        int maskedCols = Math.Max(1, (int)Math.Round(_options.MaskRatio * _numColumns));
-        var rowOrder = new int[data.Rows];
-        for (int i = 0; i < data.Rows; i++) rowOrder[i] = i;
+        // Every number of masked columns up to all of them is equally likely, because Generate starts with all columns
+        // masked and unmasks them step by step. TabMT, Sec. 3: "if we sample our masking probability p_m for each row"
+        // from U(0, 1) "we will train uniformly across subset sizes".
+        int mostMasked = Math.Min(_numColumns, Math.Max(1, (int)Math.Round(_options.MaskRatio * _numColumns)));
 
         // BatchSize bounds how many rows one batch covers, as it does in every other
-        // generator in this folder. The order was already reshuffled per epoch, so each
-        // batch is a fresh random sample rather than a fixed slice.
-        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, rowOrder.Length));
-        int numBatches = Math.Max(1, rowOrder.Length / batchSize);
+        // generator in this folder. The last batch is smaller when the rows do not divide evenly.
+        int batchSize = Math.Max(1, Math.Min(_options.BatchSize, data.Rows));
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
             if (!BeginFitEpoch(epoch, epochCount)) break;
-            ShuffleInPlace(rowOrder);
-            for (int batch = 0; batch < numBatches; batch++)
+            var rowOrder = MixedOrder(data.Rows, _random);
+            for (int start = 0; start < rowOrder.Length; start += batchSize)
             {
-                int start = batch * batchSize;
                 int end = Math.Min(start + batchSize, rowOrder.Length);
                 for (int oi = start; oi < end; oi++)
                 {
                     int r = rowOrder[oi];
                     var fullRow = GetRow(transformedData, r);
-                    var maskedRow = ApplyColumnMask(fullRow, maskedCols);
+                    var maskedRow = ApplyColumnMask(fullRow, _random.Next(1, mostMasked + 1));
 
                     var inputTensor = VectorToTensor(maskedRow);
                     var targetTensor = VectorToTensor(fullRow);
@@ -375,44 +380,67 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
             EndFitEpoch();
         }
 
+        MeasureValueSpread(transformedData, mostMasked);
         IsFitted = true;
+    }
+
+    /// <summary>
+    /// How far the predictions of hidden numbers are from the training values, per column. The network answers with the
+    /// average number the known columns allow; without this spread every made-up number would sit on that average.
+    /// </summary>
+    private void MeasureValueSpread(Matrix<T> transformedData, int mostMasked)
+    {
+        // This many rows give a standard deviation within a few percent.
+        const int mostRows = 1000;
+        var squares = new double[_numColumns];
+        var counts = new int[_numColumns];
+        SetTrainingMode(false);
+        var order = MixedOrder(transformedData.Rows, _random);
+        for (int i = 0; i < Math.Min(mostRows, order.Length); i++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            var row = GetRow(transformedData, order[i]);
+            var hidden = ChooseColumns(_random.Next(1, mostMasked + 1));
+            var predicted = TensorToVector(RunForward(VectorToTensor(Mask(row, hidden))), _dataWidth);
+            foreach (int c in hidden)
+            {
+                if (_transformer is null || !_transformer.GetTransformInfo(c).IsContinuous) continue;
+                int offset = GetColumnOffset(c);
+                double error = NumOps.ToDouble(row[offset]) - NumOps.ToDouble(predicted[offset]);
+                if (double.IsNaN(error) || double.IsInfinity(error)) continue;
+                squares[c] += error * error;
+                counts[c]++;
+            }
+        }
+
+        _valueSpread = new double[_numColumns];
+        for (int c = 0; c < _numColumns; c++)
+            _valueSpread[c] = counts[c] == 0 ? 0 : Math.Sqrt(squares[c] / counts[c]);
     }
 
     /// <summary>
     /// Returns a copy of <paramref name="row"/> with <paramref name="numMasked"/>
     /// randomly chosen columns zeroed out (the masked-prediction corruption).
     /// </summary>
-    private Vector<T> ApplyColumnMask(Vector<T> row, int numMasked)
+    private Vector<T> ApplyColumnMask(Vector<T> row, int numMasked) => Mask(row, ChooseColumns(numMasked));
+
+    /// <summary>Chooses <paramref name="count"/> different columns at random.</summary>
+    private int[] ChooseColumns(int count)
+        => MixedOrder(_numColumns, _random).Take(count).ToArray();
+
+    private Vector<T> Mask(Vector<T> row, int[] columns)
     {
         var masked = row.Clone();
-        if (_numColumns == 0) return masked;
-
-        var colIdx = new int[_numColumns];
-        for (int c = 0; c < _numColumns; c++) colIdx[c] = c;
-        ShuffleInPlace(colIdx);
-
-        for (int m = 0; m < numMasked && m < _numColumns; m++)
+        foreach (int c in columns)
         {
-            int c = colIdx[m];
             int offset = GetColumnOffset(c);
-            int width = _colWidths[c];
-            for (int j = 0; j < width && (offset + j) < masked.Length; j++)
+            for (int j = 0; j < _colWidths[c] && (offset + j) < masked.Length; j++)
             {
                 masked[offset + j] = NumOps.Zero;
             }
         }
 
         return masked;
-    }
-
-    /// <summary>Fisher-Yates shuffle using the generator's seeded RNG.</summary>
-    private void ShuffleInPlace(int[] array)
-    {
-        for (int i = array.Length - 1; i > 0; i--)
-        {
-            int j = _random.Next(i + 1);
-            (array[i], array[j]) = (array[j], array[i]);
-        }
     }
 
     /// <inheritdoc />
@@ -436,31 +464,79 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
         }
 
         var result = new Matrix<T>(numSamples, _dataWidth);
+        // Passes over one row: one per column, or fewer that each fill in several columns.
+        int steps = _options.GenerationSteps > 0 ? Math.Min(_options.GenerationSteps, _numColumns) : _numColumns;
 
         for (int i = 0; i < numSamples; i++)
         {
-            // Start from a random noise row in the transformed space, then
-            // iteratively reconstruct it through the trained transformer — the
-            // generation-as-iterative-masked-prediction loop. LayerNorm inside
-            // the forward keeps each refinement step numerically bounded.
-            var row = CreateStandardNormalVector(_dataWidth);
-            Tensor<T> output = VectorToTensor(row);
-
-            for (int step = 0; step < Math.Max(1, _options.GenerationSteps); step++)
+            // Every column starts out hidden, which training showed the network as zeros, and is drawn in a random order
+            // from the prediction given the columns drawn before it (TabMT, Sec. 3: "predict masked values in a random
+            // order during generation"). Zeros never stand for a known column: each one has a 1 among its indicators.
+            var row = new Vector<T>(_dataWidth);
+            var order = MixedOrder(_numColumns, _random);
+            for (int step = 0; step < steps; step++)
             {
-                output = RunForward(output);
+                var predicted = TensorToVector(RunForward(VectorToTensor(row)), _dataWidth);
+                int end = (int)((long)(step + 1) * _numColumns / steps);
+                for (int k = (int)((long)step * _numColumns / steps); k < end; k++)
+                {
+                    DrawColumn(_transformer.GetTransformInfo(order[k]), order[k], predicted, row);
+                }
             }
 
-            var finalRow = TensorToVector(output, _dataWidth);
-            for (int j = 0; j < _dataWidth; j++)
-            {
-                T v = j < finalRow.Length ? finalRow[j] : NumOps.Zero;
-                double dv = NumOps.ToDouble(v);
-                result[i, j] = (double.IsNaN(dv) || double.IsInfinity(dv)) ? NumOps.Zero : v;
-            }
+            result.SetRow(i, row);
         }
 
         return _transformer.InverseTransform(result);
+    }
+
+    /// <summary>
+    /// Draws column <paramref name="c"/> from its prediction and writes it into <paramref name="row"/> as the encoder
+    /// writes a real value: a 1 at the drawn category or mode, and for a number its place within that mode.
+    /// </summary>
+    private void DrawColumn(ColumnTransformInfo info, int c, Vector<T> predicted, Vector<T> row)
+    {
+        int offset = GetColumnOffset(c);
+        int indicators = info.IsContinuous ? offset + 1 : offset;
+        int count = info.IsContinuous ? info.Width - 1 : info.Width;
+        if (count > 0) row[indicators + DrawIndicator(predicted, indicators, count)] = NumOps.One;
+        if (!info.IsContinuous) return;
+
+        double value = NumOps.ToDouble(predicted[offset]);
+        if (double.IsNaN(value) || double.IsInfinity(value)) value = 0;
+        // A file saved before the spread was measured has none.
+        if (c < _valueSpread.Length) value += _valueSpread[c] * NumOps.ToDouble(CreateStandardNormalVector(1)[0]);
+        // The encoder's own range.
+        row[offset] = NumOps.FromDouble(Math.Min(0.99, Math.Max(-0.99, value)));
+    }
+
+    /// <summary>
+    /// Draws one of <paramref name="count"/> indicators with the predicted probabilities. Trained on the squared error of
+    /// zeros and ones, the network's answer is the probability itself, apart from what it misses below zero.
+    /// </summary>
+    private int DrawIndicator(Vector<T> predicted, int offset, int count)
+    {
+        var weights = new double[count];
+        double total = 0;
+        for (int j = 0; j < count; j++)
+        {
+            double weight = NumOps.ToDouble(predicted[offset + j]);
+            weights[j] = double.IsNaN(weight) || double.IsInfinity(weight) ? 0 : Math.Max(0, weight);
+            total += weights[j];
+        }
+
+        if (!(total > 0)) return _random.Next(count);
+        double draw = _random.NextDouble() * total;
+        int last = 0;
+        for (int j = 0; j < count; j++)
+        {
+            if (weights[j] <= 0) continue;
+            last = j;
+            draw -= weights[j];
+            if (draw < 0) break;
+        }
+
+        return last;
     }
 
     #endregion

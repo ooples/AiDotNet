@@ -305,16 +305,15 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         // Step 2: Training loop
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
             if (!BeginFitEpoch(epoch, epochCount)) break;
-            for (int batch = 0; batch < numBatches; batch++)
+            var mixed = MixRows(transformedData, _random);
+            for (int startRow = 0; startRow < data.Rows; startRow += batchSize)
             {
-                int startRow = batch * batchSize;
                 int endRow = Math.Min(startRow + batchSize, data.Rows);
-                TrainBatch(transformedData, startRow, endRow);
+                TrainBatch(mixed, startRow, endRow);
             }
             EndFitEpoch();
         }
@@ -343,17 +342,16 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             var transformedData = _transformer.Transform(data);
 
             int batchSize = Math.Min(_options.BatchSize, data.Rows);
-            int numBatches = Math.Max(1, data.Rows / batchSize);
 
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
                 if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
-                for (int batch = 0; batch < numBatches; batch++)
+                var mixed = MixRows(transformedData, _random);
+                for (int startRow = 0; startRow < data.Rows; startRow += batchSize)
                 {
-                    int startRow = batch * batchSize;
                     int endRow = Math.Min(startRow + batchSize, data.Rows);
-                    TrainBatch(transformedData, startRow, endRow);
+                    TrainBatch(mixed, startRow, endRow);
                 }
                 EndFitEpoch();
             }

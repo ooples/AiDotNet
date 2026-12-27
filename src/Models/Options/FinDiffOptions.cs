@@ -2,38 +2,31 @@ namespace AiDotNet.Models.Options;
 
 /// <summary>
 /// Configuration options for FinDiff, a diffusion model specialized for generating
-/// realistic financial tabular data with temporal correlation preservation.
+/// realistic financial tabular data.
 /// </summary>
 /// <typeparam name="T">The numeric type.</typeparam>
 /// <remarks>
 /// <para>
-/// FinDiff extends standard diffusion models with financial domain knowledge:
-/// - <b>Temporal correlation loss</b>: Preserves autocorrelation and cross-correlation
-/// - <b>Volatility-aware noise</b>: Adapts noise schedule to financial volatility patterns
-/// - <b>Financial constraints</b>: Enforces domain rules (positive prices, valid ranges)
+/// FinDiff trains on the noise-prediction loss alone (Sattarov et al. 2023, Eq. 4). Every row is learned and made on
+/// its own, so the order of the rows in time is not reproduced.
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> FinDiff generates realistic financial data (stocks, portfolios, etc.)
-/// by understanding that financial data has special properties:
-///
-/// 1. Values change gradually over time (temporal correlation)
-/// 2. Some values must always be positive (stock prices)
-/// 3. Volatility clusters (periods of high/low market turbulence)
+/// <b>For Beginners:</b> FinDiff generates realistic financial rows, such as bookings or loans, by learning how the
+/// columns of a row belong together.
 ///
 /// Example:
 /// <code>
 /// var options = new FinDiffOptions&lt;double&gt;
 /// {
 ///     NumTimesteps = 500,
-///     TemporalWeight = 5.0,     // How much to preserve time patterns
-///     EnforcePositive = true,   // All values must be positive
+///     EnforcePositive = true,   // Amounts that are never below zero stay that way
 ///     Epochs = 300
 /// };
 /// var findiff = new FinDiffGenerator&lt;double&gt;(options);
 /// </code>
 /// </para>
 /// <para>
-/// Reference: "Diffusion Models for Financial Tabular Data" (2024)
+/// Reference: "FinDiff: Diffusion Models for Financial Tabular Data Generation" (Sattarov et al., 2023)
 /// </para>
 /// </remarks>
 public class FinDiffOptions<T> : SyntheticDataGeneratorOptions<T>
@@ -45,15 +38,9 @@ public class FinDiffOptions<T> : SyntheticDataGeneratorOptions<T>
     public int NumTimesteps { get; set; } = 500;
 
     /// <summary>
-    /// Gets or sets the weight for the temporal correlation loss.
+    /// Gets or sets whether number columns without a value below zero in the training data get none in generated data.
     /// </summary>
-    /// <value>Temporal loss weight, defaulting to 5.0.</value>
-    public double TemporalWeight { get; set; } = 5.0;
-
-    /// <summary>
-    /// Gets or sets whether to enforce positive values in generated data.
-    /// </summary>
-    /// <value>True to enforce positive values; defaults to false.</value>
+    /// <value>True to raise such values to zero; defaults to false, since the paper has no such step.</value>
     public bool EnforcePositive { get; set; } = false;
 
     /// <summary>

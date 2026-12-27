@@ -72,23 +72,29 @@ public class TabTransformerGenOptions<T> : SyntheticDataGeneratorOptions<T>
     public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>
-    /// Gets or sets the fraction of columns to mask during training.
+    /// Gets or sets the largest fraction of columns to mask in a row during training.
     /// </summary>
-    /// <value>Mask ratio, defaulting to 0.3.</value>
+    /// <value>
+    /// Defaults to 1: each row hides between one and all of its columns, every number equally likely (TabMT, Gulati and
+    /// Roysdon 2023, arXiv 2312.06089, Sec. 3: the masking probability of each row is drawn from U(0, 1)).
+    /// </value>
     /// <remarks>
     /// <para>
-    /// <b>For Beginners:</b> During training, this fraction of columns are randomly hidden
-    /// and the model learns to predict them. 0.3 means 30% of columns are masked.
-    /// Higher values make training harder but can improve generation quality.
+    /// <b>For Beginners:</b> During training some columns are randomly hidden and the model learns to predict them.
+    /// A new row is made from nothing, so the model must also have practised with every column hidden. With a value
+    /// below 1 it has not, and the first columns of a new row are then guesses.
     /// </para>
     /// </remarks>
-    public double MaskRatio { get; set; } = 0.3;
+    public double MaskRatio { get; set; } = 1.0;
 
     /// <summary>
-    /// Gets or sets the number of iterative refinement steps during generation.
+    /// Gets or sets in how many passes the columns of a new row are filled in.
     /// </summary>
-    /// <value>Number of generation steps, defaulting to 10.</value>
-    public int GenerationSteps { get; set; } = 10;
+    /// <value>
+    /// Defaults to 0: one pass per column, as TabMT generates (Gulati and Roysdon 2023, Sec. 3: one field at a time, in a
+    /// random order). A smaller number than the columns is faster, but columns filled in together don't see each other.
+    /// </value>
+    public int GenerationSteps { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the training batch size.
