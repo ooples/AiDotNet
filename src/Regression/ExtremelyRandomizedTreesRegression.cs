@@ -227,6 +227,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
 
         var treeTasks = treeSeeds.Select(treeSeed => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
             // Extremely randomized trees: random thresholds, grown on the whole training set. This used to grow
             // ordinary best-split trees on bootstrap samples -- a random forest under another name.

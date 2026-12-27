@@ -250,6 +250,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             // Every inherited tree option reaches the trees (MinImpurityDecrease was dropped)
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
 
@@ -259,7 +260,11 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         }));
 
         _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-        var leafTasks = _trees.Select(tree => new Func<int[]>(() => tree.ApplyLeaves(x, tree.NumberLeaves())));
+        var leafTasks = _trees.Select(tree => new Func<int[]>(() =>
+        {
+            BuildCancellation.ThrowIfRequested();
+            return tree.ApplyLeaves(x, tree.NumberLeaves());
+        }));
         var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
         _trainLeaves = leaves.SelectMany(tree => tree).ToArray();
         _trainY = y.Clone();
