@@ -211,6 +211,81 @@ public sealed class ReverseTunnelAndServingCompatibilityTests
         Assert.Equal("text/event-stream", httpContext.Response.ContentType);
         Assert.Equal("no-cache, no-transform", httpContext.Response.Headers["Cache-Control"].ToString());
         Assert.Equal("no", httpContext.Response.Headers["X-Accel-Buffering"].ToString());
+
+        httpContext.Response.Body.Position = 0;
+        using var reader = new StreamReader(httpContext.Response.Body, Encoding.UTF8);
+        string sseBody = await reader.ReadToEndAsync();
+        Assert.Contains("data: {", sseBody, StringComparison.Ordinal);
+        Assert.Contains("\"finish_reason\":", sseBody, StringComparison.Ordinal);
+        Assert.EndsWith("data: [DONE]\n\n", sseBody, StringComparison.Ordinal);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task OpenAiStreaming_EndToEndHttp_EmitsDoneSentinelAndUnbufferingHeaders()
+    {
+        var (apiKey, entry) = StaticApiKeys.Generate(ServingTier.Enterprise, pbkdf2Iterations: 1_000);
+        const string modelName = "sse-http-model";
+        var tokenizer = new AsciiTestTokenizer();
+
+        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Prefix", entry.Prefix);
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Pbkdf2SaltBase64", entry.Pbkdf2SaltBase64);
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Pbkdf2HashBase64", entry.Pbkdf2HashBase64);
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Pbkdf2Iterations", entry.Pbkdf2Iterations.ToString());
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Tier", entry.Tier.ToString());
+            builder.UseSetting("ServingSecurity:ApiKeys:StaticApiKeys:0:Scopes", "Inference");
+
+            builder.ConfigureServices(services =>
+            {
+                var repo = new ModelRepository();
+                repo.LoadModel<float>(modelName, new StubPluggableGenerativeModel(modelName, tokenizer, "streamed reply"));
+                services.AddSingleton<IModelRepository>(repo);
+
+                var templates = new ChatTemplateRegistry();
+                templates.Register(modelName, ChatMlChatTemplate.Instance);
+                services.AddSingleton<IChatTemplateRegistry>(templates);
+
+                var tokenizers = new TokenizerRegistry(templates);
+                tokenizers.Register(modelName, tokenizer);
+                services.AddSingleton<ITokenizerRegistry>(tokenizers);
+            });
+        });
+
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+        var payload = new
+        {
+            model = modelName,
+            stream = true,
+            max_tokens = 32,
+            messages = new[] { new { role = "user", content = "Say hello" } }
+        };
+
+        using var content = new StringContent(JsonConvert.SerializeObject(payload), Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync("/v1/chat/completions", content);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+        Assert.True(response.Headers.CacheControl?.NoCache);
+        Assert.True(response.Headers.CacheControl?.NoTransform);
+        Assert.True(response.Headers.TryGetValues("X-Accel-Buffering", out var accelValues));
+        Assert.Equal("no", Assert.Single(accelValues));
+
+        string body = await response.Content.ReadAsStringAsync();
+        Assert.EndsWith("data: [DONE]\n\n", body, StringComparison.Ordinal);
+
+        var reassembled = new StringBuilder();
+        foreach (string line in body.Split('\n'))
+        {
+            if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
+            string payloadLine = line.Substring("data: ".Length).Trim();
+            if (payloadLine == "[DONE]") continue;
+            var chunk = JObject.Parse(payloadLine);
+            reassembled.Append(chunk["choices"]?[0]?["delta"]?["content"]?.ToString());
+        }
+        Assert.Equal("streamed reply", reassembled.ToString());
     }
 
     [Fact]

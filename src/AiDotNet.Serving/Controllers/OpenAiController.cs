@@ -941,6 +941,7 @@ public sealed class OpenAiController : ControllerBase
     {
         await Response.WriteAsync("data: [DONE]\n\n", ct);
         await Response.Body.FlushAsync(ct);
+        await Response.CompleteAsync();
     }
 
     private ObjectResult OpenAiError(int status, string message, string type = "invalid_request_error", string? code = null)
