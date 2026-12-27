@@ -154,6 +154,7 @@ public class NestedCrossValidator<T, TInput, TOutput> : CrossValidatorBase<T, TI
 
         foreach (var outerFoldResult in outerResults.FoldResults)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             _runningOuterFold = outerFoldIndex + 1;
 
             // Extract training data for this outer fold using indices from FoldResult
