@@ -71,6 +71,11 @@ public class RecurrentGemmaOptions : SequenceModelOptions
         VocabSize = 256000;
         ModelDimension = 256;
         NumLayers = 4;
+        // Botev et al. 2024, Table 1: 10 heads at width 2560 and 16 at 4096, which is 256 features per head. The
+        // default width here is 256, so one head.
+        NumHeads = 1;
+        // De et al. 2024 (Griffin), Sec. 3: two recurrent blocks, then one local-attention block.
+        AttentionInterval = 3;
         MaxSequenceLength = 512;
     }
 
@@ -98,7 +103,12 @@ public class RecurrentGemmaOptions : SequenceModelOptions
     /// </exception>
     internal void Validate()
     {
-        ValidateCore(requiresHeads: false, requiresState: false);
+        RequireNonNegative(AttentionInterval, nameof(AttentionInterval));
+        // Settings saved before the model had attention blocks carry interval 0 and no heads, and stay valid.
+        ValidateCore(requiresHeads: AttentionInterval > 0, requiresState: false);
+        if (AttentionInterval > 0 && ModelDimension % NumHeads != 0)
+            throw new ArgumentException(
+                $"ModelDimension ({ModelDimension}) must be divisible by NumHeads ({NumHeads}).", nameof(NumHeads));
         Require(LearningRate, nameof(LearningRate));
         RequireNonNegative(WeightDecay, nameof(WeightDecay));
         RequireDecayCoefficient(Beta1, nameof(Beta1));

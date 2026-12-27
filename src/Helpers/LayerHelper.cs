@@ -28786,19 +28786,22 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
-    /// Creates layers for the RecurrentGemma language model architecture.
-    /// Architecture: EmbeddingLayer + N x RealGatedLinearRecurrenceLayer + LayerNormalization + DenseLayer (LM head).
+    /// Creates layers for the RecurrentGemma language model architecture: Griffin's stack
+    /// (<see cref="CreateGriffinLayers"/>), in which every third block is causal local multi-query attention and the
+    /// others are RealGatedLinearRecurrenceLayer (RG-LRU) blocks.
     /// </summary>
+    /// <remarks>
+    /// Botev et al. 2024 (arXiv 2404.07839), "Model architecture": "We make only a single modification to the Griffin
+    /// architecture", the scaling of the input embeddings, which the model sets on the embedding layer. De et al. 2024
+    /// (arXiv 2402.19427), Sec. 3: "alternating two residual blocks with a recurrent block followed by one residual
+    /// block which uses the local (MQA) attention block".
+    /// </remarks>
     public static IEnumerable<ILayer<T>> CreateRecurrentGemmaLayers(
         int vocabSize = 256000,
         int modelDimension = 256,
         int numLayers = 4,
         int maxSeqLength = 512)
     {
-        yield return new EmbeddingLayer<T>(vocabSize, modelDimension);
-        for (int i = 0; i < numLayers; i++)
-            yield return new RealGatedLinearRecurrenceLayer<T>(maxSeqLength, modelDimension);
-        yield return new LayerNormalizationLayer<T>();
         // RAW LOGITS (no output activation), matching the Griffin/Hawk heads above and this model's
         // CrossEntropyWithLogitsLoss (whose ctor comment states "The recurrent Gemma LM head emits raw
         // logits"). The previous SoftmaxActivation head dated from when the model used
@@ -28810,7 +28813,14 @@ public static partial class LayerHelper<T>
         // inner softmax squashed the gradient to near zero. It also forced a full 4096x4096 softmax
         // Jacobian per position, so this model's memorization test took 143 s against ~1 s for its
         // identically-structured Griffin/Hawk siblings.
-        yield return new DenseLayer<T>(vocabSize, (IActivationFunction<T>?)null);
+        return CreateGriffinLayers(
+            vocabSize, modelDimension, numLayers, maxSeqLength,
+            // Table 1: the RNN width equals the model width in both sizes (2560 and 4096).
+            recurrenceDimension: modelDimension,
+            // Table 1: 10 heads at width 2560 and 16 at 4096, so 256 features per head in both.
+            numHeads: modelDimension % 256 == 0 ? modelDimension / 256 : 1,
+            attentionInterval: 3,
+            localAttentionWindowSize: 2048); // Table 1: "Local attention window size 2048".
     }
 
     /// <summary>
