@@ -32183,6 +32183,60 @@ public static partial class LayerHelper<T>
     }
 
     /// <summary>
+    /// Creates the layers of TOTEM's two parts: the VQ-VAE tokenizer of the authors' code (compression 4, two residual
+    /// blocks), and the transformer that forecasts from the tokens.
+    /// </summary>
+    /// <remarks>The order is what <c>TOTEM.ExtractLayerReferences</c> reads.</remarks>
+    internal static IEnumerable<ILayer<T>> CreateDefaultTOTEMLayers(
+        NeuralNetworkArchitecture<T> architecture, AiDotNet.Models.Options.TOTEMOptions<T> options, int tokens)
+    {
+        int model = options.HiddenDimension;
+
+        // The authors' tokenizer is 128 wide and its residual blocks and their forecaster 64.
+        int hidden = 2 * model, half = model;
+        int codes = options.NumCodebooks * options.CodebookDimension;
+
+        // Encoder: two convolutions that halve the series each, one more, the residual blocks, and the codebook width.
+        yield return new Conv1DLayer<T>(inputChannels: 1, outputChannels: half, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DLayer<T>(inputChannels: half, outputChannels: hidden, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: hidden, kernelSize: 3, padding: 1);
+        foreach (var layer in ResidualBlocks()) yield return layer;
+        yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: codes, kernelSize: 1, padding: 0);
+
+        // Decoder: the same steps backwards.
+        yield return new Conv1DLayer<T>(inputChannels: codes, outputChannels: hidden, kernelSize: 3, padding: 1);
+        foreach (var layer in ResidualBlocks()) yield return layer;
+        yield return new Conv1DTransposeLayer<T>(inputChannels: hidden, outputChannels: half, kernelSize: 4, stride: 2, padding: 1, activation: Relu());
+        yield return new Conv1DTransposeLayer<T>(inputChannels: half, outputChannels: 1, kernelSize: 4, stride: 2, padding: 1);
+
+        // Forecaster.
+        var projection = new DenseLayer<T>(model, (IActivationFunction<T>?)null);
+        projection.ResolveFromShape(new[] { codes });
+        yield return projection;
+        yield return new PositionalEncodingLayer<T>(tokens, model);
+        for (int i = 0; i < options.NumLayers; i++)
+        {
+            yield return new TransformerEncoderLayer<T>(options.NumHeads, 4 * model, model);
+            if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
+        }
+
+        var head = new DenseLayer<T>(architecture.OutputSize > 0 ? architecture.OutputSize : options.ForecastHorizon, (IActivationFunction<T>?)null);
+        head.ResolveFromShape(new[] { tokens * model });
+        yield return head;
+
+        IActivationFunction<T> Relu() => new ReLUActivation<T>();
+
+        IEnumerable<ILayer<T>> ResidualBlocks()
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                yield return new Conv1DLayer<T>(inputChannels: hidden, outputChannels: half, kernelSize: 3, padding: 1, activation: Relu());
+                yield return new Conv1DLayer<T>(inputChannels: half, outputChannels: hidden, kernelSize: 1, padding: 0);
+            }
+        }
+    }
+
+    /// <summary>
     /// Creates default layers for the TimeMAE masked autoencoder model.
     /// </summary>
     public static IEnumerable<ILayer<T>> CreateDefaultTimeMAELayers(
