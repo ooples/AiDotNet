@@ -3,6 +3,7 @@ using System.Linq;
 using AiDotNet.GaussianProcesses;
 using AiDotNet.Enums;
 using AiDotNet.Kernels;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -182,5 +183,57 @@ public sealed class StandardGaussianProcessKernelUpdateTests
         var expected = reference.Predict(Queries()).ToArray();
         var actual = model.Predict(Queries()).ToArray();
         Assert.All(Enumerable.Range(0, expected.Length), i => Assert.Equal(expected[i], actual[i], 5));
+    }
+
+    [Theory]
+    [InlineData("sparse")]
+    [InlineData("sparse variational")]
+    [InlineData("deep")]
+    public void TheSameSeed_GivesTheSameModelTwice_AndIsSavedWithIt(string name)
+    {
+        var (x, y) = Observations();
+        var queries = Queries();
+        GaussianProcessBase<double> New()
+        {
+            var kernel = new GaussianKernel<double>(sigma: 1.0);
+            return name switch
+            {
+                "sparse" => new SparseGaussianProcess<double>(kernel),
+                "sparse variational" => new SparseVariationalGaussianProcess<double>(kernel, numInducingPoints: 4, maxIterations: 20),
+                "deep" => new DeepGaussianProcess<double>(kernel, numLayers: 2, hiddenWidth: 2, numInducingPoints: 4),
+                _ => throw new ArgumentOutOfRangeException(nameof(name)),
+            };
+        }
+
+        GaussianProcessBase<double> Fitted(int seed)
+        {
+            var previous = LayerInitializationSeedScope.AmbientFallbackSeed;
+            LayerInitializationSeedScope.AmbientFallbackSeed = seed;
+            try
+            {
+                var model = New();
+                model.Fit(x, y);
+                return model;
+            }
+            finally
+            {
+                LayerInitializationSeedScope.AmbientFallbackSeed = previous;
+            }
+        }
+
+        var first = Fitted(7);
+        var second = Fitted(7);
+        Assert.Equal(7, first.UsedSeed);
+        Assert.Equal(first.Predict(queries).ToArray(), second.Predict(queries).ToArray());
+
+        var reopened = New();
+        reopened.Deserialize(first.Serialize());
+        Assert.Equal(7, reopened.UsedSeed);
+
+        // With no seed a random one is drawn and recorded, and it repeats the fit.
+        var unseeded = New();
+        unseeded.Fit(x, y);
+        var repeated = Fitted(Assert.IsType<int>(unseeded.UsedSeed));
+        Assert.Equal(unseeded.Predict(queries).ToArray(), repeated.Predict(queries).ToArray());
     }
 }

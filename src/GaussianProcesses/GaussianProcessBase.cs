@@ -106,6 +106,17 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         return values;
     }
 
+    /// <summary>
+    /// The random stream of one fit, whose seed <see cref="ModelBase{T, TInput, TOutput}.UsedSeed"/> records.
+    /// </summary>
+    private protected Random StartFitRandom()
+    {
+        var random = FitSeed.Start(
+            NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, out int usedSeed);
+        UsedSeed = usedSeed;
+        return random;
+    }
+
     /// <summary>The kernel value of every row with itself.</summary>
     private protected Vector<T> KernelDiagonal(IKernelFunction<T> kernel, Matrix<T> points)
     {
