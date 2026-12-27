@@ -151,6 +151,7 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // EM algorithm
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldLoadings = loadings;
 
             // E-step: W^T Psi^-1, M = I + W^T Psi^-1 W, E[F] = Xc (M^-1 W^T Psi^-1)^T
@@ -225,6 +226,7 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < 100; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < k - 1; i++)
             {
                 for (int j = i + 1; j < k; j++)

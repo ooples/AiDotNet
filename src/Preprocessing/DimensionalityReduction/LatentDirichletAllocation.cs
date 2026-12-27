@@ -166,6 +166,7 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldLambda = lambda;
 
             // E-step over all documents, then reset lambda to prior + sufficient statistics
@@ -200,6 +201,8 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle document indices
             var indices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).ToArray();
 

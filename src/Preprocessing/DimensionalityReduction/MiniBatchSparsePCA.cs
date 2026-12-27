@@ -172,6 +172,8 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle indices if requested
             if (_shuffle)
             {

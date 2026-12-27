@@ -353,6 +353,8 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Compute rho (distance to local_connectivity-th nearest neighbor) and sigma for each point
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Use local_connectivity to determine rho
             // local_connectivity=1.0 means rho is distance to 1st neighbor
             // local_connectivity=2.5 means interpolate between 2nd and 3rd neighbors
@@ -502,6 +504,8 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int epoch = 0; epoch < _nEpochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update learning rate
             alpha = _learningRate * (1.0 - (double)epoch / _nEpochs);
             alpha = Math.Max(alpha, 0.0001);
@@ -614,6 +618,7 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         T stepTolerance = DimensionalityReductionOps.Tolerance<T>(1e-15);
         for (int iter = 0; iter < 200; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var normal = DimensionalityReductionOps.TransposeMatMul(jacobian, jacobian);
             var damped = engine.TensorAdd(normal, engine.TensorMultiplyScalar(
                 engine.TensorDiag(engine.TensorDiagonal(normal)), DimensionalityReductionOps.Constant<T>(damping)));

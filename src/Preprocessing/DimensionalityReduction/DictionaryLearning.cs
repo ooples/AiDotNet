@@ -160,6 +160,7 @@ public class DictionaryLearning<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Alternating optimization
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldComponents = components;
 
             // Sparse coding step: update codes given dictionary

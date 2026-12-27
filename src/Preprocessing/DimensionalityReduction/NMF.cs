@@ -238,6 +238,8 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update H: H *= W^T (WH^(beta-2) * V) / (W^T WH^(beta-1) + l1 + l2 H + eps)
             var wh = engine.TensorClampMin(engine.TensorMatMul(w, h), eps);
             var numeratorH = DimensionalityReductionOps.TransposeMatMul(
@@ -286,6 +288,8 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update H row by row: H[c] = max(0, S(W[:, c]^T R_c, l1) / (eps + |W[:, c]|^2 + l2))
             for (int c = 0; c < k; c++)
             {
@@ -392,6 +396,7 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var hht = DimensionalityReductionOps.MatMulTranspose(h, h);
         for (int iter = 0; iter < 100; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var whht = engine.TensorAddScalar(engine.TensorMatMul(w, hht), eps);
             w = engine.TensorClampMin(engine.TensorMultiply(w, engine.TensorDivide(vht, whht)), eps);
         }

@@ -154,6 +154,7 @@ public class RandomizedPCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Power iterations sharpen the spectrum: Y = Xc * orth(Xc^T * Y)
         for (int iter = 0; iter < _nPowerIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var z = DimensionalityReductionOps.OrthonormalizeColumns(DimensionalityReductionOps.TransposeMatMul(xc, y));
             y = engine.TensorMatMul(xc, z);
         }

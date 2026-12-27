@@ -257,6 +257,8 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Compute current distances in embedding
             var embeddingDist = ComputeEmbeddingDistances(embedding, n);
 
@@ -333,6 +335,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         bool changed = true;
         while (changed)
         {
+            BuildCancellation.ThrowIfRequested();
             changed = false;
             for (int i = 0; i < m - 1; i++)
             {
@@ -460,6 +463,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int iter = 0; iter < 100; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var Av = new double[n];
                 for (int i = 0; i < n; i++)
                 {

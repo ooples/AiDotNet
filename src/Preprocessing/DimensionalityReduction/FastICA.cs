@@ -214,6 +214,7 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int iter = 0; iter < _maxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var wOld = w;
 
                 // Fixed-point update: w = E[x g(w^T x)] - E[g'(w^T x)] w
@@ -269,6 +270,7 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var wOld = w;
 
             // Fixed-point update for every component at once: W = E[g(W x) x^T] - diag(E[g'(W x)]) W

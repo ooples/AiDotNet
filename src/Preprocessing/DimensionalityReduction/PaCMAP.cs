@@ -277,6 +277,7 @@ public class PaCMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Phase 3: Focus on local structure (nearby pairs)
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             double t = (double)iter / _nIter;
             double wNearby, wMidNear, wFurther;
 

@@ -329,6 +329,7 @@ public class TriMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var gradients = new Tensor<T>(new[] { n, _nComponents });
 
             if (anchors.Length > 0)

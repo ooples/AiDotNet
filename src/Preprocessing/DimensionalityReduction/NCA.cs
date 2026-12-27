@@ -158,6 +158,8 @@ public class NCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Transformed data Y = X A^T and squared distances with the diagonal excluded (+inf)
             var y = DimensionalityReductionOps.MatMulTranspose(x, a);
             var distances = DimensionalityReductionOps.SquaredDistances(y, y);
