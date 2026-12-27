@@ -16,6 +16,21 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public abstract class VoxelModelOptions : ModelHyperparameterOptions
 {
+    /// <summary>Initializes the shared voxel model settings with their defaults.</summary>
+    protected VoxelModelOptions()
+    {
+    }
+
+    /// <summary>Copies the shared voxel model settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected VoxelModelOptions(VoxelModelOptions other) : base(other)
+    {
+        VoxelResolution = other.VoxelResolution;
+        BaseFilters = other.BaseFilters;
+        LearningRate = other.LearningRate;
+    }
+
     /// <summary>
     /// Gets or sets the number of voxels along each edge of the input cube. Default: 32.
     /// </summary>

@@ -55,16 +55,11 @@ public class DiffusionTSOptions<T> : TimeSeriesRegressionOptions<T>
 
     /// <summary>Copies every setting of <paramref name="other"/>.</summary>
     public DiffusionTSOptions(DiffusionTSOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
-        NumFeatures = other.NumFeatures;
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
         HiddenDimension = other.HiddenDimension;
