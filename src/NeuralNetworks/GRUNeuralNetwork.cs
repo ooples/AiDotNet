@@ -132,6 +132,7 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
                     InitialLearningRate = options.LearningRate,
                     EnableGradientClipping = false
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         _options = options;
         Options = _options;
         InitializeGRULayers();
