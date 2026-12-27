@@ -126,6 +126,7 @@ public partial class FlowFormer<T> : OpticalFlowBase<T>
 
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

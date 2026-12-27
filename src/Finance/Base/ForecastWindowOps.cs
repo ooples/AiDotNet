@@ -151,49 +151,6 @@ internal static class ForecastWindowOps
     }
 
     /// <summary>
-    /// The window after a forecast of <paramref name="steps"/> steps, in the rank of <paramref name="window"/>. When the
-    /// forecast is longer than the window, the window becomes the forecast's newest steps.
-    /// </summary>
-    internal static Tensor<T> MoveWindow<T>(Tensor<T> window, Tensor<T> forecast, int length, int steps, int features)
-    {
-        if (window is null) throw new ArgumentNullException(nameof(window));
-        var engine = AiDotNetEngine.Current;
-        var rows = window.Rank == 3 ? window : engine.Reshape(window, new[] { 1, window.Length / features, features });
-        var predicted = WithTimeAxis(forecast, rows.Shape[0], features);
-        if (steps > length)
-        {
-            predicted = engine.TensorNarrow(predicted, 1, steps - length, length).Contiguous();
-            steps = length;
-        }
-        var moved = ShiftWindow(rows, predicted, length, steps);
-        return window.Rank == 3 ? moved : engine.Reshape(moved, new[] { length, features });
-    }
-
-    /// <summary>A flat or single-row forecast as <c>[batch, time, features]</c>; another layout is returned as it is.</summary>
-    private static Tensor<T> WithTimeAxis<T>(Tensor<T> forecast, int batch, int features)
-    {
-        if (forecast is null) throw new ArgumentNullException(nameof(forecast));
-        int row = batch * features;
-        return forecast.Rank > 2 || row <= 0 || forecast.Length % row != 0
-            ? forecast
-            : AiDotNetEngine.Current.Reshape(forecast, new[] { batch, forecast.Length / row, features });
-    }
-
-    /// <summary>
-    /// The first <paramref name="steps"/> steps of the forecast for <paramref name="window"/>, as
-    /// <c>[batch, time, features]</c>; with fewer steps in it, all of it, and <paramref name="steps"/> becomes their number.
-    /// </summary>
-    internal static Tensor<T> LeadingSteps<T>(Tensor<T> forecast, Tensor<T> window, ref int steps, int features)
-    {
-        forecast = WithTimeAxis(forecast, window.Rank == 3 ? window.Shape[0] : 1, features);
-        if (forecast.Rank != 3 || forecast.Shape[2] != features) return forecast;
-        const int time = 1;
-        steps = Math.Min(steps, forecast.Shape[time]);
-        if (steps < 1) throw new InvalidOperationException("The forecast has no steps.");
-        return steps == forecast.Shape[time] ? forecast : AiDotNetEngine.Current.TensorNarrow(forecast, time, 0, steps).Contiguous();
-    }
-
-    /// <summary>
     /// One forecast <c>[batch, totalSteps, features]</c> from predicted chunks: the leading steps of each chunk in
     /// order until <paramref name="totalSteps"/> are filled, zero where the chunks run out. The batch size is that
     /// of the first chunk; with no chunks the result is <c>[1, totalSteps, features]</c> of zeros.

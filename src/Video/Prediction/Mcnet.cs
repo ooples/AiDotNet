@@ -135,6 +135,7 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
             {
                 InitialLearningRate = _options.LearningRate,
             });
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

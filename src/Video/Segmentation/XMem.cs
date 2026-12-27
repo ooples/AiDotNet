@@ -185,6 +185,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
                     WeightDecay = _options.WeightDecay,
                     UseAdaptiveLearningRate = false,
                 }));
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

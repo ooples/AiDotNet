@@ -93,6 +93,7 @@ public partial class StabStitch<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 

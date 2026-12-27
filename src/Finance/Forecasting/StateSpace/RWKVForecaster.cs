@@ -162,6 +162,7 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
         // per-parameter state from the model it is given, so it must not be constructed while the
         // model still has zero layers. See the native ctor for the measured failure signature.
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
+        SetBaseTrainOptimizer(_optimizer);
     }
 
     /// <summary>
@@ -195,6 +196,7 @@ public partial class RWKVForecaster<T> : ForecastingModelBase<T>
         // clean 25/25 precisely because it has no per-parameter state to misalign, while Adam (15/25)
         // and SGD (16/25) both failed.
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
+        SetBaseTrainOptimizer(_optimizer);
     }
 
     private void ApplyOptions(RWKVForecastingOptions<T> options)

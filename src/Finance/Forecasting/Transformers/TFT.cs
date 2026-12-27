@@ -291,6 +291,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.LookbackWindow;
@@ -343,6 +344,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _sequenceLength = options.LookbackWindow;
@@ -974,7 +976,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, steps, _numFeatures);
+        => ForecastWindowOps.ShiftWindow(input, predictions, _sequenceLength, steps);
 
     /// <summary>
     /// Concatenates multiple prediction tensors.

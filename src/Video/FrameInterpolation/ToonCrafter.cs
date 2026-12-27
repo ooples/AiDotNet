@@ -120,6 +120,7 @@ public partial class ToonCrafter<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }

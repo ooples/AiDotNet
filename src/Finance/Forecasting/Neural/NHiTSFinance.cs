@@ -225,6 +225,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -272,6 +273,7 @@ public partial class NHiTSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer(options);
+        SetBaseTrainOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;

@@ -93,6 +93,7 @@ public partial class DUT<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 

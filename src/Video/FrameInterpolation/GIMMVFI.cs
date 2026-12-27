@@ -110,6 +110,7 @@ public partial class GIMMVFI<T> : FrameInterpolationBase<T>
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        SetBaseTrainOptimizer(_optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }

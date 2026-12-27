@@ -189,6 +189,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? DefaultLoss(_options);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         (_sequenceLength, _forecastHorizon, _numFeatures, _numDiffusionSteps, _numSamples, _seed) = ReadSizes(_options);
         ComputeNoiseSchedule();
     }
@@ -207,6 +208,7 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? DefaultLoss(_options);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
         (_sequenceLength, _forecastHorizon, _numFeatures, _numDiffusionSteps, _numSamples, _seed) = ReadSizes(_options);
         ComputeNoiseSchedule();
         InitializeLayers();

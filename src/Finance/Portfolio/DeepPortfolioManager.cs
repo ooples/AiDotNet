@@ -104,6 +104,7 @@ public partial class DeepPortfolioManager<T> : PortfolioOptimizerBase<T>
         _maxWeight = options.MaxWeight;
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }
@@ -132,6 +133,7 @@ public partial class DeepPortfolioManager<T> : PortfolioOptimizerBase<T>
         _maxWeight = options.MaxWeight;
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         InitializeLayers();
     }

@@ -156,6 +156,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
+        SetBaseTrainOptimizer(_optimizer);
     }
 
     /// <summary>
@@ -182,6 +183,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 
@@ -376,7 +378,7 @@ public partial class Informer<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.MoveWindow(input, predictions, input.Shape[input.Rank == 3 ? 1 : 0], steps, _numFeatures);
+        => ForecastWindowOps.ShiftWindow(input, predictions, input.Shape[1], steps);
 
     /// <inheritdoc/>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)

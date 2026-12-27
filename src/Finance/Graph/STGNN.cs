@@ -246,6 +246,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
         _optimizer = CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -299,6 +300,7 @@ public partial class STGNN<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        SetBaseTrainOptimizer(_optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
