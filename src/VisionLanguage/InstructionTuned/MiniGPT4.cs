@@ -287,7 +287,8 @@ public partial class MiniGPT4<T> : VisionLanguageModelBase<T>, IInstructionTuned
                 _options.NumVisionLayers + _options.NumQFormerLayers + _options.NumDecoderLayers,
         };
         m.AdditionalInfo["Architecture"] = "MiniGPT-4";
-        m.AdditionalInfo["InstructionType"] = _options.InstructionArchitectureType.ToString();
+        m.AdditionalInfo["InstructionType"] = ReportedArchitectureType(
+            AiDotNet.VisionLanguage.Encoders.InstructionTunedArchitectureType.QFormerProjection, _options.InstructionArchitectureType);
         m.AdditionalInfo["LanguageModel"] = _options.LanguageModelName;
         return m;
     }
