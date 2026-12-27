@@ -7315,6 +7315,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         string? stopReason = null;
         string? ownStopReason = null;
         string? firstFitStopReason = null;
+        List<double>? rowGeneratorLosses = null;
         NetworkFinalFit? networkFinalFit = null;
         if (UnwrapOptimizer(finalOptimizer) is { } stoppingOptimizer) stoppingOptimizer.EarlyStopReason = null;
         // The non-streaming monitor session is normally closed (with final metrics) far below; if the
@@ -7571,7 +7572,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         // The rows as they were given: a generator scales the columns itself, and its rows have to come
                         // back in the caller's units.
-                        await FitRowGenerator(rowGenerator, preparedX, epochBridge, cancellationToken).ConfigureAwait(false);
+                        rowGeneratorLosses = await FitRowGenerator(rowGenerator, preparedX, epochBridge, cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
@@ -8126,6 +8127,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             trainingMetricsHistory["fitness"] = fitnessHistoryAsDouble;
         }
+
+        if (rowGeneratorLosses is { Count: > 0 }) trainingMetricsHistory["train_loss"] = rowGeneratorLosses;
 
         // QUANTIZATION (if configured)
         // Apply post-training quantization to reduce model size and improve inference speed

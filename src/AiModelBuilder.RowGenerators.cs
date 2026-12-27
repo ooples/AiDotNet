@@ -11,7 +11,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Fits a generator of rows on the whole table by its own rule and for the epochs of its own options: there is no split,
     /// no score and no optimizer from outside.
     /// </summary>
-    private async Task FitRowGenerator(
+    /// <returns>The mean training loss of every epoch that had one; empty for a generator without a loss.</returns>
+    private async Task<List<double>> FitRowGenerator(
         ISyntheticTabularGenerator<T> generator, TInput rows, EpochProgressBridge? epochBridge, CancellationToken cancellationToken)
     {
         var table = rows switch
@@ -24,10 +25,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         ReportUnusedGeneratorSettings(generator);
         var columns = GeneratorColumns(generator, table.Columns);
+        var losses = new List<double>();
         if (generator is not NeuralSyntheticTabularGeneratorBase<T> network)
         {
             await generator.FitAsync(table, columns, epochs: null, cancellationToken).ConfigureAwait(false);
-            return;
+            return losses;
         }
 
         // A cancelled build returns the model trained so far, so the token only ends the fit between two epochs, through
@@ -35,15 +37,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var untilTheEpochEnds = BuildCancellation.Enter(CancellationToken.None);
         network.FitWithProgress(
             () => generator.Fit(table, columns),
-            epochBridge is null
-                ? null
-                : (epoch, epochs) => epochBridge.OnEpochWithoutLoss(epoch, epochs, "A generator of rows reports no loss."));
+            progress =>
+            {
+                if (progress.NoLossReason is { } reason)
+                    return epochBridge?.OnEpochWithoutLoss(progress.Epoch, progress.TotalEpochs, reason) ?? true;
+                losses.Add(MathHelper.GetNumericOperations<T>().ToDouble(progress.Loss));
+                return epochBridge?.OnEpoch(progress.Epoch, progress.TotalEpochs, progress.Loss) ?? true;
+            });
         if (!generator.IsFitted)
         {
             _trainingNotices.Add(
                 $"The training of {ModelName(generator)} was stopped before the networks that make its rows had learned "
                 + "anything, so it makes no rows. Let it train longer.");
         }
+
+        return losses;
     }
 
     /// <summary>What the generator's options say the columns hold. A wrong guess would make half categories.</summary>

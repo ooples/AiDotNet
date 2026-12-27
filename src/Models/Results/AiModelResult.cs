@@ -6040,6 +6040,10 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// Gets the training metrics history.
     /// </summary>
     /// <returns>A dictionary mapping metric names to their values over time, or null if not tracked.</returns>
+    /// <remarks>
+    /// A model trained on typed samples, and a generator of rows that trains on one loss (such as a TVAE), hold the mean
+    /// training loss of every epoch under <c>"train_loss"</c>.
+    /// </remarks>
     public Dictionary<string, List<double>>? GetTrainingMetricsHistory() => TrainingMetricsHistory;
 
     /// <summary>
