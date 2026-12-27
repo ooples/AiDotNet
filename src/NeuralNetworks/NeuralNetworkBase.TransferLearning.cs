@@ -29,7 +29,7 @@ public abstract partial class NeuralNetworkBase<T>
                 $"Train it with {nameof(TrainedLayerScope)}.{nameof(TrainedLayerScope.AllLayers)}.");
         }
 
-        if (scope == TrainedLayerScope.LastLayer && MayTrainOwnObjective)
+        if (scope == TrainedLayerScope.LastLayer && (MayTrainAnotherObjective || HasOwnTrainStep && !OwnTrainStepKeepsSelection))
         {
             throw new NotSupportedException(
                 $"{GetType().Name} trains by a rule of its own, which cannot be limited to its last layer. " +
@@ -47,6 +47,12 @@ public abstract partial class NeuralNetworkBase<T>
         _keepsPublishedLayers = scope == TrainedLayerScope.LastLayer;
         KeepUntrainedLayersInInference();
     }
+
+    /// <summary>
+    /// Whether the step a model reports with <see cref="TrainTakesOwnStep"/> only prepares its batch and then takes the
+    /// standard step, which updates the selected weights only.
+    /// </summary>
+    private protected virtual bool OwnTrainStepKeepsSelection => false;
 
     /// <summary>Marks the layers that are not trained, also those a lazy network built since the last call.</summary>
     private void KeepUntrainedLayersInInference()

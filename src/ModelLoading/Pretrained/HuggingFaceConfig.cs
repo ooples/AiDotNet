@@ -120,6 +120,12 @@ public sealed class HuggingFaceConfig
     /// </summary>
     public int? OutputClasses { get; private set; }
 
+    /// <summary>The declared <c>layer_norm_eps</c>, or null: each architecture has a default of its own.</summary>
+    internal double? LayerNormEpsilon { get; private init; }
+
+    /// <summary>The names of the classes the checkpoint was trained on, in order; empty when it declares none.</summary>
+    internal IReadOnlyList<string> LabelNames { get; private init; } = Array.Empty<string>();
+
     /// <summary>Vision checkpoint image size (<c>image_size</c>), when declared.</summary>
     internal int ImageSize { get; private init; }
 
@@ -235,6 +241,8 @@ public sealed class HuggingFaceConfig
             EosTokenId = FirstOrNull(eosTokenIds),
             EosTokenIds = eosTokenIds,
             NormTopKProb = (bool?)root["norm_topk_prob"],
+            LayerNormEpsilon = OptionalDouble(root, "layer_norm_eps"),
+            LabelNames = ReadLabelNames(root),
         };
     }
 
@@ -300,6 +308,21 @@ public sealed class HuggingFaceConfig
             throw new FileNotFoundException($"config.json not found: {path}", path);
 
         return Parse(File.ReadAllText(path));
+    }
+
+    // The names in id2label by class number, or none when they are not numbered 0, 1, 2, ...
+    private static IReadOnlyList<string> ReadLabelNames(JObject root)
+    {
+        if (root["id2label"] is not JObject id2label) return Array.Empty<string>();
+        var names = new string[id2label.Count];
+        for (int i = 0; i < names.Length; i++)
+        {
+            if ((string?)id2label[i.ToString(System.Globalization.CultureInfo.InvariantCulture)] is not { Length: > 0 } name)
+                return Array.Empty<string>();
+            names[i] = name;
+        }
+
+        return names;
     }
 
     /// <summary>

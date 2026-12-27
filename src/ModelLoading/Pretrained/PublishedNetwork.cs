@@ -75,19 +75,7 @@ internal sealed class PublishedNetwork<T>
     internal int LayerCount => _digests.Length;
 
     internal bool HasSameArchitecture(NeuralNetworkBase<T> other)
-    {
-        lock (_network)
-            return _network.GetType() == other.GetType() && Describe(_network).AsSpan().SequenceEqual(Describe(other));
-
-        static byte[] Describe(NeuralNetworkBase<T> network)
-        {
-            using var stream = new MemoryStream();
-            using var writer = new BinaryWriter(stream);
-            network.Architecture.WriteDescriptor(writer);
-            writer.Flush();
-            return stream.ToArray();
-        }
-    }
+        => _network.GetType() == other.GetType() && _network.Architecture.HasSameSettings(other.Architecture);
 
     /// <summary>The digest of a layer's values, or null for a layer without any or of another type.</summary>
     internal string? DigestOf(int index, Type layerType)

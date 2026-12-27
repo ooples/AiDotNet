@@ -62,8 +62,10 @@ namespace AiDotNet.NER.SequenceLabeling;
 /// </remarks>
 public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<T>
 {
-    /// <summary>One sample is one sentence, <c>[tokens, features]</c>, whatever input type the architecture names.</summary>
-    private protected override int? SampleRank => 2;
+    /// <summary>
+    /// One sample is one sentence, <c>[tokens, features]</c> or <c>[tokens]</c> ids, whatever input type the architecture names.
+    /// </summary>
+    private protected override int? SampleRank => ReadsTokenIds ? 1 : 2;
 
     /// <summary>
     /// Gets or sets whether to use CRF (Conditional Random Field) decoding for label sequence prediction.
@@ -545,7 +547,7 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
         if (!TrainTakesOwnStep(input, target)) return base.HeldOutObjective(input, target, loss);
 
         var tokens = PreprocessTokens(input);
-        var labels = HeldOutTargets(target, tokens.Rank == 3 ? tokens.Shape[1] : tokens.Shape[0]);
+        var labels = HeldOutTargets(target, TokenCount(tokens));
 
         // In evaluation mode the CRF layer decodes; the loss needs the scores it passes on in training mode.
         var crf = FindCrfLayer();

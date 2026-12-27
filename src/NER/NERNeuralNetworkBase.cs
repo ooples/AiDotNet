@@ -86,9 +86,19 @@ public abstract partial class NERNeuralNetworkBase<T> : NeuralNetworkBase<T>, IS
     /// </remarks>
     public virtual IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2) return null;
+        if (inputRank != 2 || ReadsTokenIds) return null;
         return [new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time))];
     }
+
+    /// <summary>
+    /// Whether the network embeds its tokens itself, as one built from a published BERT does. Its input is then
+    /// <c>[tokens]</c> or <c>[batch, tokens]</c> token ids instead of token embeddings.
+    /// </summary>
+    internal bool ReadsTokenIds => Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.BertEmbeddingLayer<T>;
+
+    /// <summary>How many tokens each sequence of preprocessed <paramref name="tokens"/> has.</summary>
+    private protected int TokenCount(Tensor<T> tokens)
+        => ReadsTokenIds ? tokens.Shape[tokens.Rank - 1] : tokens.Rank == 3 ? tokens.Shape[1] : tokens.Shape[0];
 
     /// <summary>
     /// Gets or sets the number of entity label classes this model predicts.

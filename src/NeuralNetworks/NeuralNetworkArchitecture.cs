@@ -1499,6 +1499,12 @@ public class NeuralNetworkArchitecture<T> : IConfigurationCloneable, IArchitectu
         }
     }
 
+    /// <summary>Whether <paramref name="other"/> has the same settings. Whether a model was already built from one is none.</summary>
+    internal bool HasSameSettings(NeuralNetworkArchitecture<T> other)
+        => GetType() == other.GetType() && DescriptorFields(GetType())
+            .Where(field => field.Name != "<" + nameof(IsInitialized) + ">k__BackingField")
+            .All(field => Equals(field.GetValue(this), field.GetValue(other)));
+
     private static bool IsDescriptorScalar(Type type)
     {
         var underlying = Nullable.GetUnderlyingType(type) ?? type;

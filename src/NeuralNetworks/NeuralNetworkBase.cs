@@ -23136,11 +23136,13 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// objectives, an overridden <c>Train</c>, or work around the step that changes it. Never draws randomness, unlike
     /// <see cref="DescribeOwnTrainingStep"/>, so an optimizer can ask it at every batch.
     /// </summary>
-    internal bool MayTrainOwnObjective => _mayTrainOwnObjective ??=
-        DeclaresTrainingObjectives() || StepHooksChangeTraining || OptimizerStepsPerTrainCall > 1
+    internal bool MayTrainOwnObjective => _mayTrainOwnObjective ??= MayTrainAnotherObjective || HasOwnTrainStep;
+
+    private bool HasOwnTrainStep => IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TrainTakesOwnStep));
+
+    private bool MayTrainAnotherObjective => DeclaresTrainingObjectives() || StepHooksChangeTraining || OptimizerStepsPerTrainCall > 1
         || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyLearningRule))
-        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyInternalLearningRule))
-        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TrainTakesOwnStep));
+        || IsOverridden(new Func<Tensor<T>, Tensor<T>, bool>(TryApplyInternalLearningRule));
 
     private bool? _mayTrainOwnObjective;
 

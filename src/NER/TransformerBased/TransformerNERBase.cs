@@ -214,6 +214,16 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     /// <inheritdoc />
     void INERModel<T>.ValidateInputShape(Tensor<T> input)
     {
+        if (ReadsTokenIds)
+        {
+            if (input.Rank is not (1 or 2))
+                throw new ArgumentException($"Expected token ids, [seqLen] or [batch, seqLen]. Got rank {input.Rank}.");
+            if (TokenCount(input) > _options.MaxSequenceLength)
+                throw new ArgumentException(
+                    $"Sequence length {TokenCount(input)} exceeds maximum {_options.MaxSequenceLength}.");
+            return;
+        }
+
         if (input.Rank < 2 || input.Rank > 3)
             throw new ArgumentException(
                 $"Expected rank-2 [seqLen, hiddenDim] or rank-3 [batch, seqLen, hiddenDim] tensor. Got rank {input.Rank}.");
@@ -324,9 +334,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         try
         {
             var preprocessedInput = PreprocessTokens(input);
-            int targetSeqLen = preprocessedInput.Rank == 3
-                ? preprocessedInput.Shape[1]
-                : preprocessedInput.Shape[0];
+            int targetSeqLen = TokenCount(preprocessedInput);
             var alignedExpected = PreprocessLabels(expected, targetSeqLen);
             // Pass the model's configured optimizer (AdamW at the transformer-appropriate 5e-5, built
             // in the ctor) — the 2-arg TrainWithTape resolves optimizer: null and falls back to the
@@ -342,6 +350,9 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     // The step on labels aligned to the preprocessed tokens.
     private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expected) => true;
 
+    /// <inheritdoc/>
+    private protected override bool OwnTrainStepKeepsSelection => true;
+
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
@@ -350,6 +361,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     /// <inheritdoc />
     protected override Tensor<T> PreprocessTokens(Tensor<T> rawEmbeddings)
     {
+        if (ReadsTokenIds) return rawEmbeddings; // Ids fit any length up to the position table's, which the layer checks.
         int maxLen = _options.MaxSequenceLength;
         int hidDim = _options.HiddenDimension;
 

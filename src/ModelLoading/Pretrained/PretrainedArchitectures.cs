@@ -84,6 +84,10 @@ public static class PretrainedArchitectures<T>
         Registry["mobilenet_v2"] = mobileNetV2;
         Registry["MobileNetV2"] = mobileNetV2;
         Registry["MobileNetV2ForImageClassification"] = mobileNetV2;
+
+        // BERT with a classifier on top: the taggers of the NER family and the SEC filings classifier.
+        foreach (var bert in BertModelBuilder<T>.Factories())
+            Registry[bert.Key] = bert.Value;
     }
 
     /// <summary>Registers (or replaces) the factory for an architecture / model-type name.</summary>
