@@ -36809,3 +36809,6 @@ override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.OnParametersResto
 override AiDotNet.GaussianProcesses.GPWithMCMC<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.LFTAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.OnParametersRestored() -> void
+override AiDotNet.MetaLearning.Algorithms.MANNAlgorithm<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
