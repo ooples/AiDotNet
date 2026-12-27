@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.SpatialIndex;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -195,6 +196,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var query = GetRow(x, i);
             neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
             _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
@@ -205,6 +207,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             if (labels[i] != UndefinedLabel)
             {
                 continue; // Already processed

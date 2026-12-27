@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -140,6 +141,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
         // Run numLocal iterations
         for (int iter = 0; iter < _options.NumLocal; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Initialize random medoids
             var currentMedoids = SelectRandomMedoids(n, k, rand);
             T currentCost = ComputeTotalCost(distMatrix, currentMedoids, n);
@@ -148,6 +150,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
             int neighborsExplored = 0;
             while (neighborsExplored < maxNeighbor)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Select random medoid to swap
                 int medoidIdx = rand.Next(k);
 

@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -396,6 +397,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         // Try multiple bisection attempts
         for (int trial = 0; trial < _options.NumBisectionTrials; trial++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Initialize two centers randomly
             int idx1 = _random.Next(n);
             int idx2;
@@ -439,6 +441,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Assignment step (ties go to the first center)
             assignments = ClusteringTensorOps.NearestCenters(_distanceMetric, data, centers);
             bool changed = false;

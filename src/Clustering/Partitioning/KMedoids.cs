@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Partitioning;
@@ -235,6 +236,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             bool improved = false;
 
             // Try swaps medoid by medoid; the first candidate (in index order) that lowers the cost is taken
@@ -286,6 +288,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Nearest and second-nearest medoid of every point
             UpdateNearestMedoids(distMatrix, currentMedoids, n, k, out var nearest, out var nearestDist, out var secondDist);
 
@@ -337,6 +340,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Assign step
             var nearest = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, currentMedoids).ToMatrix());
             bool changed = !nearest.SequenceEqual(labels);

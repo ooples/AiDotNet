@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -143,6 +144,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             _options.Topology, _options.NeighborhoodType), initialCodebook);
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // A random training sample each step (SOM_PAK's -rand order).
             int sampleIdx = rand.Next(n);
             map.Step(x.GetRowReadOnlySpan(sampleIdx), iter, Distance);
@@ -223,6 +225,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
             var labels = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SquaredDistances(neuronWeights, startCenters));
             for (int iter = 0; iter < 300; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Update centers (empty clusters keep their center), then reassign (squared Euclidean, first on ties)
                 var means = ClusteringTensorOps.ClusterMeans(
                     neuronWeights, ClusteringTensorOps.FromIntArray<T>(labels), k, out var counts);

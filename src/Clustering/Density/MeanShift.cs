@@ -120,10 +120,12 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var modes = new List<(double[] Center, int Intensity)>();
         for (int s = 0; s < seeds.Rows; s++)
         {
+            BuildCancellation.ThrowIfRequested();
             var mean = seeds.GetRow(s);
             int within = 0;
             for (int iter = 0; ; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var inside = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, x, mean), _bandwidth);
                 var members = Enumerable.Range(0, n).Where(i => inside[i]).ToArray();
                 within = members.Length;
