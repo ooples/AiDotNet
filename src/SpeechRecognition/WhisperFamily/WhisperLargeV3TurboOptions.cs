@@ -19,6 +19,7 @@ public class WhisperLargeV3TurboOptions : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public WhisperLargeV3TurboOptions(WhisperLargeV3TurboOptions other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

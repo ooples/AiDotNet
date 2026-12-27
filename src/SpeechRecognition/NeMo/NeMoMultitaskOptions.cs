@@ -19,6 +19,7 @@ public class NeMoMultitaskOptions : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public NeMoMultitaskOptions(NeMoMultitaskOptions other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));

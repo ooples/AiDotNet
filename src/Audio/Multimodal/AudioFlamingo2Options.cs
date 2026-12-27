@@ -27,6 +27,7 @@ public class AudioFlamingo2Options : ModelOptions
 
     /// <summary>Initializes a new instance by deep-copying all settings.</summary>
     public AudioFlamingo2Options(AudioFlamingo2Options other)
+        : base(other)
     {
         if (other is null) throw new ArgumentNullException(nameof(other));
         SampleRate = other.SampleRate;

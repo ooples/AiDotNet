@@ -22,6 +22,7 @@ public class Chirp2Options : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public Chirp2Options(Chirp2Options other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
