@@ -703,6 +703,7 @@ public partial class TabLLMGenGenerator<T> : NeuralSyntheticTabularGeneratorBase
             () => ValueTokenCrossEntropy(ids, targets, count, length),
             _optimizer,
             modelGradientClip: _options.MaxGradNorm);
+        RecordFitLoss(GetLastLoss(), count);
     }
 
     /// <summary>
