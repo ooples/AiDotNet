@@ -656,7 +656,9 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         while (stepsRemaining > 0)
         {
             var forecast = Forecast(currentInput);
+            // The network can forecast more or fewer steps than the horizon: only those the window moves on by count.
             int stepsToUse = Math.Min(stepsRemaining, _predictionHorizon);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, ref stepsToUse, _numFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 

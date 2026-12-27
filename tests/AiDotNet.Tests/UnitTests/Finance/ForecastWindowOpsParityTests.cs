@@ -210,34 +210,61 @@ public class ForecastWindowOpsParityTests
         Assert.Equal(before, chunk.ToArray());
     }
 
-    /// <summary>FEDformer and iTransformer copied a batch as if it were one row: rows got each other's predictions, and later rows were left out.</summary>
+    /// <summary>
+    /// A row of a batch is forecast as if it were alone, with and without instance normalization, and also when the
+    /// network forecasts more or fewer steps than the horizon by which the window moves on.
+    /// </summary>
     [Theory]
-    [InlineData("FEDformer", 3)]
-    [InlineData("FEDformer", 9)]
-    [InlineData("ITransformer", 3)]
-    [InlineData("ITransformer", 9)]
-    public void Every_row_of_a_batch_is_forecast_further_by_itself(string name, int steps)
+    [InlineData("FEDformer", 3, 4, false)]
+    [InlineData("FEDformer", 9, 4, false)]
+    [InlineData("FEDformer", 9, 4, true)]
+    [InlineData("ITransformer", 3, 4, false)]
+    [InlineData("ITransformer", 9, 4, true)]
+    [InlineData("ITransformer", 9, 6, false)]
+    [InlineData("ITransformer", 9, 3, true)]
+    [InlineData("PatchTST", 9, 4, true)]
+    [InlineData("PatchTST", 9, 6, false)]
+    [InlineData("PatchTST", 9, 3, true)]
+    public void Every_row_of_a_batch_is_forecast_further_by_itself(string name, int steps, int forecastSteps, bool normalize)
     {
         const int length = 16, horizon = 4, features = 2;
         var architecture = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
-            inputHeight: length, inputWidth: features, outputSize: horizon * features);
-        using ForecastingModelBase<double> model = name == "FEDformer"
-            ? new FEDformer<double>(architecture, options: new FEDformerOptions<double>
+            inputHeight: length, inputWidth: features, outputSize: forecastSteps == horizon ? horizon * features : forecastSteps);
+        using ForecastingModelBase<double> model = name switch
+        {
+            "FEDformer" => new FEDformer<double>(architecture, options: new FEDformerOptions<double>
             {
                 SequenceLength = length, LabelLength = 8, PredictionHorizon = horizon, NumFeatures = features, ModelDimension = 8, NumHeads = 2,
-                NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDimension = 16, NumModes = 4, MovingAverageKernel = 3, Dropout = 0, Seed = 3
-            })
-            : new ITransformer<double>(architecture, options: new ITransformerOptions<double>
+                NumEncoderLayers = 1, NumDecoderLayers = 1, FeedForwardDimension = 16, NumModes = 4, MovingAverageKernel = 3, Dropout = 0,
+                UseInstanceNormalization = normalize, Seed = 3
+            }),
+            "PatchTST" => new PatchTST<double>(architecture, options: new PatchTSTOptions<double>
+            {
+                SequenceLength = length, PredictionHorizon = horizon, NumFeatures = features, PatchSize = 4, Stride = 2, ModelDimension = 8,
+                NumHeads = 2, NumLayers = 1, FeedForwardDimension = 16, Dropout = 0, UseInstanceNormalization = normalize, Seed = 3
+            }),
+            _ => new ITransformer<double>(architecture, options: new ITransformerOptions<double>
             {
                 SequenceLength = length, PredictionHorizon = horizon, NumFeatures = features, ModelDimension = 8, NumHeads = 2, NumLayers = 1,
-                FeedForwardDimension = 16, AttentionDropout = 0, Dropout = 0, Seed = 3
-            });
+                FeedForwardDimension = 16, AttentionDropout = 0, Dropout = 0, UseInstanceNormalization = normalize, Seed = 3
+            }),
+        };
         var input = Random<double>(5, 2, length, features);
-        var together = model.AutoregressiveForecast(input, steps);
-        Assert.Equal(new[] { 2, steps, features }, together.Shape.ToArray());
-        double[] apart = Enumerable.Range(0, 2).SelectMany(row => model.AutoregressiveForecast(
-            new Tensor<double>(input.ToArray().Skip(row * length * features).Take(length * features).ToArray(), new[] { 1, length, features }), steps).ToArray()).ToArray();
+        for (int t = 0; t < length; t++) input[1, t, 0] += 50;
+        Tensor<double> Row(Tensor<double> batch, int row) => new(
+            batch.ToArray().Skip(row * length * features).Take(length * features).ToArray(), new[] { 1, length, features });
+
+        double[] together = model.AutoregressiveForecast(input, steps).ToArray();
+        double[] apart = Enumerable.Range(0, 2).SelectMany(row => model.AutoregressiveForecast(Row(input, row), steps).ToArray()).ToArray();
+        Assert.Equal(2 * steps * features, together.Length);
         Assert.Equal(apart.Length, together.Length);
-        for (int i = 0; i < apart.Length; i++) Assert.Equal(apart[i], together.ToArray()[i], 9);
+        for (int i = 0; i < apart.Length; i++) Assert.Equal(apart[i], together[i], 9);
+
+        // The steps after the first piece come from the window that the piece has moved on, not from the piece itself.
+        int first = Math.Min(steps, Math.Min(horizon, forecastSteps));
+        if (first == steps) return;
+        double[] window = Row(input, 0).ToArray().Skip(first * features).Concat(apart.Take(first * features)).ToArray();
+        double[] next = model.Forecast(new Tensor<double>(window, new[] { 1, length, features })).ToArray();
+        for (int i = 0; i < Math.Min(first, steps - first) * features; i++) Assert.Equal(next[i], apart[(first * features) + i], 9);
     }
 }

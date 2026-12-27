@@ -151,6 +151,19 @@ internal static class ForecastWindowOps
     }
 
     /// <summary>
+    /// The first <paramref name="steps"/> steps of a <c>[..., time, features]</c> forecast; with fewer steps in it, all of
+    /// it, and <paramref name="steps"/> becomes their number. A forecast of another layout is returned as it is.
+    /// </summary>
+    internal static Tensor<T> LeadingSteps<T>(Tensor<T> forecast, ref int steps, int features)
+    {
+        if (forecast is null) throw new ArgumentNullException(nameof(forecast));
+        if (forecast.Rank < 2 || forecast.Shape[forecast.Rank - 1] != features) return forecast;
+        int time = forecast.Rank - 2;
+        steps = Math.Min(steps, forecast.Shape[time]);
+        return steps == forecast.Shape[time] ? forecast : AiDotNetEngine.Current.TensorNarrow(forecast, time, 0, steps).Contiguous();
+    }
+
+    /// <summary>
     /// One forecast <c>[batch, totalSteps, features]</c> from predicted chunks: the leading steps of each chunk in
     /// order until <paramref name="totalSteps"/> are filled, zero where the chunks run out. The batch size is that
     /// of the first chunk; with no chunks the result is <c>[1, totalSteps, features]</c> of zeros.

@@ -692,7 +692,9 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         while (stepsRemaining > 0)
         {
             var forecast = Forecast(currentInput);
+            // The network can forecast more or fewer steps than the horizon: only those the window moves on by count.
             int stepsToUse = Math.Min(stepsRemaining, PredictionHorizon);
+            forecast = ForecastWindowOps.LeadingSteps(forecast, ref stepsToUse, NumFeatures);
             allPredictions.Add(forecast);
             stepsRemaining -= stepsToUse;
 
@@ -1369,7 +1371,7 @@ public partial class PatchTST<T> : ForecastingModelBase<T>
         foreach (var pred in predictions)
         {
             int stepsToCopy = Math.Min(PredictionHorizon, totalSteps - currentIdx / NumFeatures);
-            int elementsToCopy = stepsToCopy * NumFeatures;
+            int elementsToCopy = Math.Min(stepsToCopy * NumFeatures, pred.Length);
 
             Array.Copy(pred.Contiguous().Data.ToArray(), 0, outputData, currentIdx, elementsToCopy);
             currentIdx += elementsToCopy;
