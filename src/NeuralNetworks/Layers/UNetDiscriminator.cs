@@ -747,11 +747,19 @@ public partial class UNetUpBlock<T> : LayerBase<T>, IShapeContract
         _conv.SetTrainingMode(false);
         try
         {
-            using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>();
-            var product = Engine.TensorMultiply(Run(input, null), outputGradient);
-            var objective = Engine.ReduceSum(product, Enumerable.Range(0, product.Rank).ToArray(), false);
-            var gradients = tape.ComputeGradients(objective, sources: new[] { input });
-            var mainGrad = gradients.TryGetValue(input, out var gradient) ? gradient : new Tensor<T>(input._shape);
+            var mainGrad = new Tensor<T>(input._shape);
+            AiDotNet.Training.TapeGradients<T>.Of(
+                () =>
+                {
+                    var product = Engine.TensorMultiply(Run(input, null), outputGradient);
+                    return Engine.ReduceSum(product, Enumerable.Range(0, product.Rank).ToArray(), false);
+                },
+                new[] { input },
+                gradients =>
+                {
+                    // The gradient lives in the tape's memory, so it is copied out.
+                    if (gradients.TryGetValue(input, out var gradient)) mainGrad = gradient.Clone();
+                });
             // The skip connection is added, so its gradient is the output's.
             return (mainGrad, _lastSkip is null ? new Tensor<T>(new[] { 1 }) : outputGradient);
         }
