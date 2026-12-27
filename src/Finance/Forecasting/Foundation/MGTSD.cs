@@ -102,14 +102,15 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     [Buffer]
     private Vector<T> _sqrtOneMinusAlphasCumprod = Vector<T>.Empty();
 
-    // Diffusion-training scratch state. Train() samples (timestep, noise) and the
-    // normalized target before each base.Train() call so ForwardForTraining can build
-    // x_t = √ᾱ_t·x_0 + √(1-ᾱ_t)·ε and run the denoising network as an x0-predictor.
+    // Diffusion-training scratch state, one row per window and granularity ([B * G, ...], the levels of a window next to
+    // each other): the clean targets, x_t = √ᾱ_t·x_0 + √(1-ᾱ_t)·ε at each row's own timestep, and the guidance and
+    // timestep slots. OnTrainingStepStarting draws them for the step's batch; ForwardForTraining runs the denoiser on them.
     [Scratch]
     private Tensor<T>? _trainX0;
     [Scratch]
-    private Tensor<T>? _trainNoise;
-    private int _trainTimestep;
+    private Tensor<T>? _trainNoised;
+    [Scratch]
+    private Tensor<T>? _trainGuidanceAndStep;
     private int _trainStepCounter;
 
     #endregion
@@ -434,7 +435,22 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
     // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
+        => _useNativeMode ? PredictEachRow(AsWindowBatch(input), ForwardNative) : ForecastOnnx(input);
+
+    /// <summary>Windows stacked as <c>[B, L]</c>, given the <c>[B, L, 1]</c> layout the per-row forecast splits.</summary>
+    private Tensor<T> AsWindowBatch(Tensor<T> input)
+        => input.Rank == 2 && input.Shape[0] > 1 && input.Shape[1] == _contextLength && _contextLength > 1
+            ? Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 })
+            : input;
+
+    /// <summary>A training input as one row per window: <c>[B, L]</c> from <c>[L]</c>, <c>[L, 1]</c>, <c>[B, L]</c> or <c>[B, L, 1]</c>.</summary>
+    private Tensor<T> TrainingWindows(Tensor<T> input)
+    {
+        int rows = input.Rank < 2 || (input.Length == _contextLength && input.Length != input.Shape[0] * _contextLength)
+            ? 1
+            : input.Shape[0];
+        return Engine.Reshape(input, new[] { rows, input.Length / rows });
+    }
 
     /// <summary>
     /// Tape-aware training forward. Runs the existing Layers stack as a
@@ -462,7 +478,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     /// the DDPM objective. x0-prediction (rather than ε-prediction) keeps the regression target
     /// FIXED across steps, so the loss is driveable toward 0 on a memorization task; the
     /// ε-prediction loss instead has an irreducible noise floor. Crucially, the denoising network
-    /// here is fed the SAME [x_t | cond | guidance | t] pack used at inference
+    /// here learns every granularity the sampler generates, on the SAME [x_t | cond | guidance | t] pack used at inference
     /// (<see cref="ForwardNative"/>), so its shared BatchNorm layers see one consistent feature
     /// width in both paths — fixing the train(128)/inference(177) shape mismatch that previously
     /// made the whole training-test family throw broadcast errors (issue #1464).
@@ -486,29 +502,108 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Each step draws its diffusion timestep and noise from the step counter's seed, and the clean target x0 is the
-    /// horizon normalized by the context's instance statistics.
+    /// Each step draws a diffusion timestep and noise for every window and granularity from the step counter's seed. The
+    /// clean targets are the horizon normalized by its own window's statistics and averaged to each granularity (Fan et
+    /// al. 2024, Sec. 3.2); a level is guided by the next coarser one, as <see cref="ForwardNative"/> generates them.
     /// </remarks>
     protected override void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
         base.OnTrainingStepStarting(input, target);
-        var (mean, std) = ComputeInstanceStats(input);
         int fh = _forecastHorizon;
-        var x0 = new Tensor<T>(new[] { 1, fh });
-        for (int i = 0; i < fh; i++)
-        {
-            T tv = i < target.Length ? target[i] : NumOps.Zero;
-            x0.Data.Span[i] = NumOps.Divide(NumOps.Subtract(tv, mean), std);
-        }
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var windows = TrainingWindows(input);
+        int batch = windows.Shape[0];
+        if (target.Length < batch || target.Length % batch != 0)
+            throw new ArgumentException(
+                $"MGTSD got {batch} windows and a target of {target.Length} values; every window needs its own horizon.", nameof(target));
+
+        NormalizeInstanceReversibly(windows, out var mean, out var std);
+        var horizons = Engine.Reshape(target, new[] { batch, target.Length / batch });
+        if (horizons.Shape[1] > fh)
+            horizons = Engine.TensorNarrow(horizons, 1, 0, fh).Contiguous();
+        else if (horizons.Shape[1] < fh)
+            horizons = Engine.TensorConcatenate(new[] { horizons, new Tensor<T>(new[] { batch, fh - horizons.Shape[1] }) }, 1);
+        var finest = Engine.TensorDivide(Engine.TensorSubtract(horizons, mean), std);
+
+        int rows = batch * _numGranularities;
+        var (coarsen, guide) = GranularityMaps();
+        var x0 = Engine.Reshape(Engine.TensorMatMul(finest, coarsen), new[] { rows, fh });
+        var guidance = Engine.Reshape(Engine.TensorMatMul(finest, guide), new[] { rows, fh });
 
         int baseSeed = Architecture?.RandomSeed ?? 12345;
         var trainRand = RandomHelper.CreateSeededRandom(baseSeed + _trainStepCounter);
         _trainStepCounter++;
-        _trainTimestep = trainRand.Next(_diffusionSteps);
-        var noise = new Tensor<T>(new[] { 1, fh });
-        for (int i = 0; i < fh; i++) noise.Data.Span[i] = SampleStandardNormal(trainRand);
-        _trainX0 = x0;
-        _trainNoise = noise;
+        var timesteps = new int[rows];
+        var sines = new double[rows];
+        for (int r = 0; r < rows; r++)
+        {
+            timesteps[r] = trainRand.Next(_diffusionSteps);
+            sines[r] = Math.Sin(2.0 * Math.PI * timesteps[r] / Math.Max(1, _diffusionSteps - 1));
+        }
+
+        var noise = new Tensor<T>(new[] { rows, fh });
+        SeededNoiseTensors.WriteStandardNormal(noise.AsWritableSpan(), trainRand);
+        var perRow = new[] { rows, 1 };
+        var stepIndex = new Tensor<int>(new[] { rows }, new Vector<int>(timesteps));
+        var signalScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtAlphasCumprod), stepIndex, 0), perRow);
+        var noiseScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtOneMinusAlphasCumprod), stepIndex, 0), perRow);
+
+        // A coarse level fills only its first positions; the rest of its row stays zero, as in the sampler's pack.
+        _trainNoised = Engine.TensorMultiply(
+            Engine.TensorAdd(Engine.TensorMultiply(x0, signalScale), Engine.TensorMultiply(noise, noiseScale)),
+            Engine.Reshape(Engine.TensorTile(GranularityMask(), new[] { batch, 1 }), new[] { rows, fh }));
+        _trainGuidanceAndStep = Engine.TensorConcatenate(
+            new[] { guidance, new Tensor<T>(perRow, new Vector<T>(ConversionsHelper.FromDoubles<T>(sines))) }, 1);
+        _trainX0 = Engine.Reshape(x0, new[] { batch, _numGranularities * fh });
+    }
+
+    /// <summary>The number of forecast steps at granularity <paramref name="level"/> (0 is the coarsest).</summary>
+    private int GranularityLength(int level)
+        => Math.Max(1, _forecastHorizon / (1 << (_numGranularities - 1 - level)));
+
+    /// <summary>
+    /// The <c>[H, G * H]</c> maps that turn a horizon into all its granularities at once: block averages, each level in
+    /// its own H columns, and each level's guidance, the next coarser level repeated to its length and weighted.
+    /// </summary>
+    private (Tensor<T> Coarsen, Tensor<T> Guide) GranularityMaps()
+    {
+        int fh = _forecastHorizon;
+        int columns = _numGranularities * fh;
+        var coarsen = new double[fh * columns];
+        var guide = new double[fh * columns];
+        for (int g = 0; g < _numGranularities; g++)
+        {
+            int length = GranularityLength(g);
+            var stepsInCell = new int[length];
+            for (int i = 0; i < fh; i++) stepsInCell[i * length / fh]++;
+            for (int i = 0; i < fh; i++)
+            {
+                int cell = i * length / fh;
+                coarsen[(i * columns) + (g * fh) + cell] = 1.0 / stepsInCell[cell];
+            }
+
+            if (g == 0) continue;
+            int coarser = GranularityLength(g - 1);
+            for (int position = 0; position < length; position++)
+            {
+                int source = ((g - 1) * fh) + Math.Min(position * coarser / length, coarser - 1);
+                for (int i = 0; i < fh; i++)
+                    guide[(i * columns) + (g * fh) + position] = _guidanceWeight * coarsen[(i * columns) + source];
+            }
+        }
+
+        var shape = new[] { fh, columns };
+        return (new Tensor<T>(shape, new Vector<T>(ConversionsHelper.FromDoubles<T>(coarsen))),
+            new Tensor<T>(shape, new Vector<T>(ConversionsHelper.FromDoubles<T>(guide))));
+    }
+
+    /// <summary>A <c>[1, G * H]</c> row with ones at the positions each granularity fills.</summary>
+    private Tensor<T> GranularityMask()
+    {
+        var mask = new double[_numGranularities * _forecastHorizon];
+        for (int g = 0; g < _numGranularities; g++)
+            for (int i = 0; i < GranularityLength(g); i++) mask[(g * _forecastHorizon) + i] = 1.0;
+        return new Tensor<T>(new[] { 1, mask.Length }, new Vector<T>(ConversionsHelper.FromDoubles<T>(mask)));
     }
 
     /// <inheritdoc/>
@@ -519,7 +614,8 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     protected override void OnTrainingStepEnded(bool succeeded)
     {
         _trainX0 = null;
-        _trainNoise = null;
+        _trainNoised = null;
+        _trainGuidanceAndStep = null;
         base.OnTrainingStepEnded(succeeded);
     }
 
@@ -528,56 +624,49 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     private protected override bool StepHooksChangeTraining => true;
 
     /// <summary>
-    /// Tape-aware training forward: builds x_t from the stored (target, noise, timestep) and runs
-    /// the denoising network as an x0-predictor over the same [x_t | cond | guidance | t] pack
-    /// used at inference. Returns the predicted clean target x̂_0.
+    /// Tape-aware training forward: runs the denoising network as an x0-predictor on the step's draw, over the same
+    /// [x_t | cond | guidance | t] pack used at inference. Returns the predicted clean targets of every window at every
+    /// granularity, <c>[B, G * H]</c>; outside a training step there is no draw, and it returns the finest level's
+    /// prediction <c>[B, H]</c> from zeros.
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
-        var conditioned = ApplyInstanceNormalization(input);
-        if (conditioned.Rank == 3 && conditioned.Shape[2] == 1)
-            conditioned = conditioned.Reshape(new[] { conditioned.Shape[0], conditioned.Shape[1] });
-        else if (conditioned.Rank == 1)
-            conditioned = conditioned.Reshape(new[] { 1, conditioned.Length });
-
+        var conditioned = NormalizeInstanceReversibly(TrainingWindows(input), out _, out _);
+        int batch = conditioned.Shape[0];
         Tensor<T> condHidden = _inputProjection is not null ? _inputProjection.Forward(conditioned) : conditioned;
 
         int segLen = _forecastHorizon;
-        int condLen = Math.Min(condHidden.Length, _hiddenDimension);
+        int condWidth = condHidden.Length / batch;
+        int condLen = Math.Min(condWidth, _hiddenDimension);
+        int levels = _trainX0 is null ? 1 : _numGranularities;
+        int rows = batch * levels;
 
-        // The SAME [x_t | cond | guidance | t] pack used at inference. x_t and the timestep are this step's draw, made by
-        // OnTrainingStepStarting; a compiled plan fills them in again before every replay. The conditioning is joined by
-        // the engine so that a replay reads each step's own window, and carries no gradient, as in the sibling diffusion
-        // forecasters: the denoising layers and the output projection are what this step trains.
-        var noised = Training.CompiledStepRandom<T>.Draw(new[] { 1, segLen }, FillNoisedTarget);
-        var guidanceAndStep = Training.CompiledStepRandom<T>.Draw(new[] { 1, segLen + 1 }, FillTimestep);
-        var conditioning = Engine.StopGradient(
-            Engine.TensorNarrow(Engine.Reshape(condHidden, new[] { 1, condHidden.Length }), 1, 0, condLen));
+        // The SAME [x_t | cond | guidance | t] pack used at inference. x_t, the guidance and the timesteps are this step's
+        // draw, made by OnTrainingStepStarting; a compiled plan fills them in again before every replay. The conditioning
+        // stays on the tape: it used to be cut off with a stop-gradient, so the input projection kept its random weights.
+        var noised = Training.CompiledStepRandom<T>.Draw(new[] { rows, segLen }, t => CopyDraw(_trainNoised, t));
+        var guidanceAndStep = Training.CompiledStepRandom<T>.Draw(new[] { rows, segLen + 1 }, t => CopyDraw(_trainGuidanceAndStep, t));
+        var conditioning = Engine.Reshape(condHidden, new[] { batch, condWidth });
+        if (condLen < condWidth) conditioning = Engine.TensorNarrow(conditioning, 1, 0, condLen).Contiguous();
+        if (levels > 1) conditioning = Engine.TensorRepeatInterleave(conditioning, levels, 0);
 
         var predicted = Engine.TensorConcatenate(new[] { noised, conditioning, guidanceAndStep }, 1);
         foreach (var layer in _denoisingLayers) predicted = layer.Forward(predicted);
         if (_outputProjection is not null) predicted = _outputProjection.Forward(predicted);
-        return predicted; // x̂_0 (length _forecastHorizon)
+        if (_trainX0 is null) return predicted;
+
+        // The sampler reads only the positions a granularity fills, so only those are fitted.
+        return Engine.TensorMultiply(Engine.Reshape(predicted, new[] { batch, levels * segLen }), GranularityMask());
     }
 
-    /// <summary>x_t = √ᾱ_t·x_0 + √(1-ᾱ_t)·ε for this step's target, noise and timestep; zeros outside a training step.</summary>
-    private void FillNoisedTarget(Tensor<T> noised)
+    /// <summary>Copies this step's draw into the forward's tensor; zeros outside a training step.</summary>
+    private static void CopyDraw(Tensor<T>? draw, Tensor<T> destination)
     {
-        if (_trainX0 is not { } x0 || _trainNoise is not { } noise)
-            return;
-
-        Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(x0, _sqrtAlphasCumprod[_trainTimestep]),
-            Engine.TensorMultiplyScalar(noise, _sqrtOneMinusAlphasCumprod[_trainTimestep])).AsSpan().CopyTo(noised.AsWritableSpan());
+        if (draw is not null) draw.AsSpan().CopyTo(destination.AsWritableSpan());
     }
-
-    /// <summary>The guidance slots stay zero in training; the last slot encodes this step's timestep.</summary>
-    private void FillTimestep(Tensor<T> guidanceAndStep)
-        => guidanceAndStep.AsWritableSpan()[guidanceAndStep.Length - 1] =
-            NumOps.FromDouble(Math.Sin(2.0 * Math.PI * _trainTimestep / Math.Max(1, _diffusionSteps - 1)));
 
     /// <summary>
     /// Per-instance (RevIN) statistics over the input series: mean and (eps-stabilized) std.
@@ -617,7 +706,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
     #region IForecastingModel Implementation
 
     /// <inheritdoc />
-    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) { if (_useNativeMode && historicalData is not null && historicalData.Rank == 3 && historicalData.Shape[0] > 1) return PredictEachRow(historicalData, row => ForecastCore(row, quantiles)); if (historicalData is null) throw new ArgumentNullException(nameof(historicalData)); if (quantiles is not null && quantiles.Length > 0) throw new NotSupportedException("MGTSD does not support quantile forecasting. Pass null for point forecasts."); return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData); }
+    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) { if (_useNativeMode && historicalData is not null && AsWindowBatch(historicalData) is { Rank: 3 } windows && windows.Shape[0] > 1) return PredictEachRow(windows, row => ForecastCore(row, quantiles)); if (historicalData is null) throw new ArgumentNullException(nameof(historicalData)); if (quantiles is not null && quantiles.Length > 0) throw new NotSupportedException("MGTSD does not support quantile forecasting. Pass null for point forecasts."); return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData); }
     /// <inheritdoc />
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps) { var predictions = new List<Tensor<T>>(); var currentInput = input; int stepsRemaining = steps; while (stepsRemaining > 0) { var prediction = Forecast(currentInput, null); predictions.Add(prediction); int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining); stepsRemaining -= stepsUsed; if (stepsRemaining > 0) currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed); } return ConcatenatePredictions(predictions, steps); }
 
@@ -725,8 +814,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
         for (int g = 0; g < _numGranularities; g++)
         {
             // Compute granularity-specific output length
-            int granScale = 1 << (_numGranularities - 1 - g); // coarsest has largest scale
-            int granLen = Math.Max(1, outputLen / granScale);
+            int granLen = GranularityLength(g);
 
             // Start from noise
             var xt = new Tensor<T>(new[] { 1, granLen });
