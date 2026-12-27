@@ -36802,3 +36802,4 @@ override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBa
 override AiDotNet.GaussianProcesses.GaussianProcessBase<T>.OnParametersRestored() -> void
 override AiDotNet.GaussianProcesses.HeteroscedasticGaussianProcess<T>.OnParametersRestored() -> void
 override AiDotNet.GaussianProcesses.StudentTGaussianProcess<T>.OnParametersRestored() -> void
+override AiDotNet.GaussianProcesses.GPWithMCMC<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void

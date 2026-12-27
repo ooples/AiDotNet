@@ -109,10 +109,11 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     /// <summary>
     /// The random stream of one fit, whose seed <see cref="ModelBase{T, TInput, TOutput}.UsedSeed"/> records.
     /// </summary>
-    private protected Random StartFitRandom()
+    /// <param name="configured">The model's own seed, or null when it has none.</param>
+    private protected Random StartFitRandom(int? configured = null)
     {
         var random = FitSeed.Start(
-            NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, out int usedSeed);
+            configured ?? NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, out int usedSeed);
         UsedSeed = usedSeed;
         return random;
     }
