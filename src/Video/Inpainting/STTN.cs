@@ -1,10 +1,12 @@
 using AiDotNet.LearningRateSchedulers;
 using System.IO;
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -126,12 +128,60 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         else
         {
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
-            int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
-            int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            Layers.AddRange(CreateSTTNLayers(ch));
         }
+    }
+
+    private IEnumerable<ILayer<T>> CreateSTTNLayers(int inputChannels)
+    {
+        int baseFeatures = Math.Max(4, _options.NumFeatures);
+        int nf = _options.Variant switch
+        {
+            VideoModelVariant.Tiny => Math.Max(4, (int)Math.Round(baseFeatures * 0.5)),
+            VideoModelVariant.Small => Math.Max(4, (int)Math.Round(baseFeatures * 0.75)),
+            VideoModelVariant.Base => baseFeatures,
+            VideoModelVariant.Pro => Math.Max(4, (int)Math.Round(baseFeatures * 1.25)),
+            VideoModelVariant.Large => Math.Max(4, (int)Math.Round(baseFeatures * 1.5)),
+            VideoModelVariant.XLarge => Math.Max(4, baseFeatures * 2),
+            _ => baseFeatures
+        };
+
+        int numHeads = Math.Max(1, _options.NumHeads);
+        int numTransformerLayers = Math.Max(1, _options.NumTransformerLayers);
+        int numScales = Math.Max(1, _options.NumScales);
+        int attnChannels = Math.Max(4, numHeads * nf);
+
+        // Encoder (two stride-2 convolutions => 1/4 spatial resolution)
+        yield return new ConvolutionalLayer<T>(nf, 5, 1, 2, new ReLUActivation<T>() as IActivationFunction<T>);
+        yield return new ConvolutionalLayer<T>(nf, 3, 2, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+        yield return new ConvolutionalLayer<T>(nf * 2, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+        yield return new ConvolutionalLayer<T>(nf * 2, 3, 2, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+
+        // Multi-scale patch matching projections (one per scale: 3x3, 5x5, 7x7, ...)
+        for (int s = 0; s < numScales; s++)
+        {
+            int kernelSize = 3 + 2 * (s % 3);
+            int padding = kernelSize / 2;
+            yield return new ConvolutionalLayer<T>(attnChannels, kernelSize, 1, padding, new ReLUActivation<T>() as IActivationFunction<T>);
+        }
+
+        // Spatial-temporal transformer layers
+        for (int l = 0; l < numTransformerLayers; l++)
+        {
+            yield return new ConvolutionalLayer<T>(attnChannels, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+        }
+
+        // Bottleneck projection back to decoder width
+        yield return new ConvolutionalLayer<T>(nf * 2, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+
+        // Decoder (two x2 upsamples => restore full input resolution)
+        yield return new UpsamplingLayer<T>(2);
+        yield return new ConvolutionalLayer<T>(nf, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+        yield return new UpsamplingLayer<T>(2);
+        yield return new ConvolutionalLayer<T>(nf, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+
+        // Output head
+        yield return new ConvolutionalLayer<T>(inputChannels, 3, 1, 1);
     }
 
     /// <inheritdoc/>
