@@ -64,4 +64,28 @@ public class CLIQUETests : ClusteringModelTestBase
             Assert.Equal(new[] { labels[0], labels[30], -1.0 }, answers.ToArray());
         }
     }
+
+    [Fact]
+    public void Predict_HandlesEmptyClusterLabelsAndZeroLabelDimensionsWithoutCrashing()
+    {
+        var x = new Matrix<double>(60, 3);
+        for (int i = 0; i < 60; i++)
+        {
+            x[i, 0] = x[i, 1] = i < 30 ? 0 : 10;
+            x[i, 2] = i % 10;
+        }
+
+        var model = new CLIQUE<double>(new CLIQUEOptions<double>());
+        model.Train(x);
+
+        // Simulate a deserialized model where _clusterLabels is empty and _labelDimensions defaulted to 0
+        var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        typeof(CLIQUE<double>).GetField("_clusterLabels", flags)?.SetValue(model, Array.Empty<int>());
+        typeof(CLIQUE<double>).GetField("_labelDimensions", flags)?.SetValue(model, 0);
+
+        var fresh = new Matrix<double>(new double[,] { { 0, 0, 4 }, { 10, 10, 7 }, { 0, 10, 4 } });
+        var answers = model.Predict(fresh).ToArray();
+        Assert.True(answers[0] >= 0 && answers[1] >= 0 && answers[0] != answers[1]);
+        Assert.Equal(-1.0, answers[2]);
+    }
 }
