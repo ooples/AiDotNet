@@ -92,7 +92,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
         ILossFunction<T>? lossFunction = null,
         HopeNetworkOptions? options = null)
-        : base(architecture, lossFunction ?? new MeanSquaredErrorLoss<T>(), maxGradNorm: 1.0)
+        : base(architecture, lossFunction ?? DefaultLoss(architecture, options), maxGradNorm: 1.0)
     {
         options ??= new HopeNetworkOptions();
         // Adam with eps=1e-6 (paper-standard for transformers / recurrent
@@ -178,6 +178,14 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
             _recurrentLayers[i] = (RecurrentLayer<T>)Layers[idx++];
         }
 
+        // The recurrent layers answer with hiddenDim values. An architecture that declares another output width gets
+        // the projection to it; without one the network could not be trained on that architecture's targets.
+        _outputLayer = null;
+        if (Architecture.Layers is not { Count: > 0 } && NeedsOutputLayer(Architecture, _hiddenDim))
+        {
+            AddOutputLayer(Architecture.OutputSize, OutputActivation(Architecture.TaskType));
+        }
+
         // Initialize meta-state for self-referential optimization
         _metaState = new Vector<T>(_hiddenDim);
 
@@ -190,6 +198,27 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         // network even though the architecture is paper-correct.
         ProbeLayersForLazyResolution();
     }
+
+    private static bool NeedsOutputLayer(NeuralNetworkArchitecture<T> architecture, int hiddenDim)
+        => architecture.OutputSize > 0 && architecture.OutputSize != hiddenDim;
+
+    private static ActivationFunction OutputActivation(NeuralNetworkTaskType taskType) => taskType switch
+    {
+        NeuralNetworkTaskType.MultiClassClassification
+            or NeuralNetworkTaskType.ImageClassification
+            or NeuralNetworkTaskType.SequenceClassification => ActivationFunction.Softmax,
+        NeuralNetworkTaskType.BinaryClassification
+            or NeuralNetworkTaskType.MultiLabelClassification => ActivationFunction.Sigmoid,
+        _ => ActivationFunction.Linear
+    };
+
+    /// <summary>The loss that belongs to the output activation; squared error when the output has none.</summary>
+    private static ILossFunction<T> DefaultLoss(NeuralNetworkArchitecture<T> architecture, HopeNetworkOptions? options)
+        => architecture.Layers is not { Count: > 0 }
+            && NeedsOutputLayer(architecture, (options ?? new HopeNetworkOptions()).HiddenDim)
+            && OutputActivation(architecture.TaskType) != ActivationFunction.Linear
+                ? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType)
+                : new MeanSquaredErrorLoss<T>();
 
     private void ProbeLayersForLazyResolution()
     {
@@ -245,10 +274,52 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
             // Only mutate memory during training — inference must be deterministic
             if (IsTrainingMode)
             {
-                var inputVec = current.ToVector();
+                var inputVec = MeanRow(current);
                 _associativeMemory.Associate(inputVec, inputVec);
             }
         }
+
+        var hidden = RunHiddenLayers(current, carryContext: true);
+
+        // Only mutate meta-state during training
+        if (IsTrainingMode)
+        {
+            UpdateMetaStateSelfReferential(hidden);
+            _adaptationStep++;
+        }
+
+        return RunOutputLayers(hidden, input._shape);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Training runs the computation <c>Predict</c> runs. The base walk over the layers left out the context flow, so the
+    /// network that was trained was not the network that answered.
+    /// </remarks>
+    public override Tensor<T> ForwardForTraining(Tensor<T> input) => RunFromEmptyContext(input);
+
+    /// <summary>The network's answer without any state of an earlier call: the same input gives the same output.</summary>
+    private Tensor<T> RunFromEmptyContext(Tensor<T> input)
+    {
+        var current = _metaState != null && !IsMetaStateZero(_metaState) ? ApplySelfModification(input, _metaState) : input;
+        return RunOutputLayers(RunHiddenLayers(current, carryContext: false), input._shape);
+    }
+
+    /// <summary>
+    /// The CMS blocks, the context flow and the recurrent layers over <c>[features]</c>, <c>[batch, features]</c> or
+    /// <c>[batch, steps, features]</c>, all on the gradient tape.
+    /// </summary>
+    /// <returns>One hidden state per row, <c>[rows, hiddenDim]</c>.</returns>
+    /// <remarks>
+    /// The rows of a rank-2 input are independent examples. The recurrent layers read a rank-2 tensor as one sequence
+    /// and would carry one example's state into the next, so they get each example as a sequence of one step.
+    /// </remarks>
+    private Tensor<T> RunHiddenLayers(Tensor<T> input, bool carryContext)
+    {
+        int width = input.Shape[input.Rank - 1];
+        int rows = input.Length / width;
+        int steps = input.Rank >= 3 ? input.Shape[input.Rank - 2] : 1;
+        var current = Engine.Reshape(input, [rows, width]);
 
         // Process through sequential CMS chains (Equation 30 from paper)
         // Each CMS block is a chain of MLPs: yt = MLP^(fk)(MLP^(fk-1)(...MLP^(f1)(xt)))
@@ -259,40 +330,58 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         }
 
         // Process through context flow at multiple levels for richer representations
-        T contextBlend = _numOps.FromDouble(0.2);
-        for (int level = 0; level < _inContextLearningLevels; level++)
+        if (_contextFlow is ContextFlow<T> contextFlow)
         {
-            // Propagate context flow at this level
-            var contextVec = _contextFlow.PropagateContext(current.ToVector(), level);
-            var contextTensor = new Tensor<T>(new[] { _hiddenDim }, contextVec);
+            T contextBlend = _numOps.FromDouble(0.2);
+            T stateBlend = _numOps.Subtract(_numOps.One, contextBlend);
+            for (int level = 0; level < _inContextLearningLevels; level++)
+            {
+                var context = contextFlow.PropagateRows(current, level, carryContext);
 
-            // Compress context for deeper computational depth
-            var compressed = _contextFlow.CompressContext(contextVec, level);
-
-            // Blend with current state for unbounded in-context learning
-            current = BlendTensors(current, contextTensor, contextBlend);
+                // Blend with current state for unbounded in-context learning
+                current = Engine.TensorAdd(
+                    Engine.TensorMultiplyScalar(current, stateBlend),
+                    Engine.TensorMultiplyScalar(context, contextBlend));
+            }
         }
 
         // Process through recurrent layers (looped learning levels)
+        current = Engine.Reshape(current, [rows / steps, steps, _hiddenDim]);
         foreach (var recurrentLayer in _recurrentLayers)
         {
             current = recurrentLayer.Forward(current);
         }
 
-        // Only mutate meta-state during training
-        if (IsTrainingMode)
+        return Engine.Reshape(current, [rows, _hiddenDim]);
+    }
+
+    /// <summary>
+    /// Runs the layers behind the recurrent ones and restores the leading axes of the input.
+    /// </summary>
+    /// <remarks>
+    /// The layers are taken from <c>Layers</c>: a reopened network has its output layer there even when the constructor
+    /// it was opened into made none.
+    /// </remarks>
+    private Tensor<T> RunOutputLayers(Tensor<T> hidden, int[] inputShape)
+    {
+        var current = hidden;
+        for (int i = _cmsBlocks.Length + _recurrentLayers.Length; i < Layers.Count; i++)
         {
-            UpdateMetaStateSelfReferential(current);
-            _adaptationStep++;
+            current = Layers[i].Forward(current);
         }
 
-        // Apply output layer if present
-        if (_outputLayer != null)
-        {
-            current = _outputLayer.Forward(current);
-        }
+        var shape = (int[])inputShape.Clone();
+        shape[shape.Length - 1] = current.Shape[current.Rank - 1];
+        return Engine.Reshape(current, shape);
+    }
 
-        return current;
+    /// <summary>The mean over the examples of a batch: the one vector the meta-state and its memory work with.</summary>
+    private Vector<T> MeanRow(Tensor<T> values)
+    {
+        int width = values.Shape[values.Rank - 1];
+        return values.Length == width
+            ? values.ToVector()
+            : Engine.ReduceMean(Engine.Reshape(values, [values.Length / width, width]), new[] { 0 }, keepDims: false).ToVector();
     }
 
     /// <summary>
@@ -310,23 +399,21 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
 
     private Tensor<T> ApplySelfModification(Tensor<T> input, Vector<T> metaState)
     {
-        var inputVec = input.ToVector();
-        var modified = new Vector<T>(inputVec.Length);
-        inputVec.AsSpan().CopyTo(modified.AsWritableSpan());
+        int width = input.Shape[input.Rank - 1];
+        int length = Math.Min(width, metaState.Length);
+        if (length == 0) return input;
 
-        int minLen = Math.Min(inputVec.Length, metaState.Length);
-        if (minLen > 0)
+        // Modulate every row's first features with the meta-state (self-modification): x * (1 + m * rate)
+        var factors = new Tensor<T>(new[] { width });
+        factors.Fill(_numOps.One);
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            // Modulate the first minLen inputs with the meta-state (self-modification): x * (1 + m * rate)
-            var engine = AiDotNetEngine.Current;
-            var modulationFactor = engine.TensorAddScalar(
-                engine.TensorMultiplyScalar(Tensor<T>.FromVector(metaState.GetSubVector(0, minLen)), _selfModificationRate),
-                _numOps.One);
-            engine.TensorMultiply(Tensor<T>.FromVector(inputVec.GetSubVector(0, minLen)), modulationFactor)
-                .CopyTo(modified.AsWritableSpan().Slice(0, minLen));
+            Engine.TensorAddScalar(
+                Engine.TensorMultiplyScalar(Tensor<T>.FromVector(metaState.GetSubVector(0, length)), _selfModificationRate),
+                _numOps.One).CopyTo(factors.AsWritableSpan().Slice(0, length));
         }
 
-        return new Tensor<T>(input._shape, modified);
+        return Engine.TensorMultiply(input, factors);
     }
 
     /// <summary>
@@ -337,7 +424,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
     {
         if (_metaState == null) return;
 
-        var currentVec = currentState.ToVector();
+        var currentVec = MeanRow(currentState);
 
         // Retrieve associated memory (self-referential)
         var recalled = _associativeMemory.Retrieve(currentVec);
@@ -354,33 +441,6 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
         var delta = engine.TensorSubtract(Tensor<T>.FromVector(recalled.GetSubVector(0, minLen)), current);
         engine.TensorAdd(current, engine.TensorMultiplyScalar(delta, adaptationRate))
             .CopyTo(_metaState.AsWritableSpan().Slice(0, minLen));
-    }
-
-    private Tensor<T> BlendTensors(Tensor<T> a, Tensor<T> b, T blendFactor)
-    {
-        var vecA = a.ToVector();
-        var vecB = b.ToVector();
-        var blended = new Vector<T>(vecA.Length);
-
-        T oneMinusBlend = _numOps.Subtract(_numOps.One, blendFactor);
-
-        // a * (1 - blend) + b * blend over the common prefix; the rest stays zero
-        int length = Math.Min(vecA.Length, vecB.Length);
-        if (length > 0)
-        {
-            var engine = AiDotNetEngine.Current;
-            engine.TensorAdd(
-                engine.TensorMultiplyScalar(Tensor<T>.FromVector(vecA.GetSubVector(0, length)), oneMinusBlend),
-                engine.TensorMultiplyScalar(Tensor<T>.FromVector(vecB.GetSubVector(0, length)), blendFactor))
-                .CopyTo(blended.AsWritableSpan().Slice(0, length));
-        }
-
-        return new Tensor<T>(a._shape, blended);
-    }
-
-    private Tensor<T> AddTensors(Tensor<T> a, Tensor<T> b)
-    {
-        return Engine.TensorAdd(a, b);
     }
 
     /// <summary>
@@ -423,7 +483,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
     }
 
     /// <summary>
-    /// Adds an output layer to the Hope network.
+    /// Adds an output layer to the Hope network, in place of the one the architecture's output size gave it.
     /// </summary>
     public void AddOutputLayer(int outputDim, ActivationFunction activation = ActivationFunction.Linear)
     {
@@ -436,7 +496,13 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
             _ => new IdentityActivation<T>()
         };
 
+        if (_outputLayer != null)
+        {
+            Layers.Remove(_outputLayer);
+        }
+
         _outputLayer = new DenseLayer<T>(outputDim, activationFunc);
+        _outputLayer.ResolveFromShape(new[] { _hiddenDim });
         Layers.Add(_outputLayer);
     }
 
@@ -503,7 +569,7 @@ public partial class HopeNetwork<T> : VectorModelLayoutBase<T>
                 layer.SetTrainingMode(false);
             }
 
-            return Accelerate(input, () => Forward(input));
+            return Accelerate(input, () => RunFromEmptyContext(input));
         }
         finally
         {
