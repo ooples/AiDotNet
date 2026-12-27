@@ -36799,6 +36799,7 @@ override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelState
 override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.SymbolicRegression<T>.ValidateInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.ResolveLazyLayerShapes() -> void
 AiDotNet.Video.Options.VideoHyperparameterOptions.VideoHyperparameterOptions(AiDotNet.Video.Options.VideoHyperparameterOptions! other) -> void
 override AiDotNet.Finance.Forecasting.Neural.TCN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
 override AiDotNet.Finance.Forecasting.Neural.MQCNN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool

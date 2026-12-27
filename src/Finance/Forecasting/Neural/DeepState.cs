@@ -366,6 +366,37 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         _priorScaleHead = Layers[count - 1];
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The five heads all read the encoder's output, but the inherited walk feeds each layer the output of the one before
+    /// it. Weights set before the first forecast then gave the heads the wrong width.
+    /// </remarks>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (_inputProjection is null || _innovationHead is null || _noiseHead is null || _residualHead is null
+            || _priorMeanHead is null || _priorScaleHead is null)
+        {
+            base.ResolveLazyLayerShapes();
+            return;
+        }
+
+        if (Layers.All(layer => layer is not LayerBase<T> { IsShapeResolved: false })) return;
+
+        int steps = _lookbackWindow + 1;
+        int width = Resolve(_inputProjection, new[] { 1, steps, 1 });
+        foreach (var layer in _rnnLayers) width = Resolve(layer, new[] { 1, steps, width });
+        foreach (var head in new[] { _innovationHead, _noiseHead, _residualHead }) Resolve(head, new[] { 1, steps, width });
+        foreach (var head in new[] { _priorMeanHead, _priorScaleHead }) Resolve(head, new[] { 1, width });
+
+        // Gives the width the layer passes on.
+        static int Resolve(ILayer<T> layer, int[] input)
+        {
+            if (layer is LayerBase<T> resolvable) resolvable.ResolveShapesOnly(input);
+            var output = layer.GetOutputShape();
+            return output.Length > 0 && output[output.Length - 1] > 0 ? output[output.Length - 1] : input[input.Length - 1];
+        }
+    }
+
     /// <summary>
     /// Validates that custom layers meet DeepState architectural requirements.
     /// </summary>
@@ -993,7 +1024,7 @@ public partial class DeepState<T> : ForecastingModelBase<T>
         int length = rows.Shape[1];
         var window = Engine.TensorPermute(Engine.Reshape(rows, new[] { batch, _numFeatures, length }), new[] { 0, 2, 1 });
         var forecast = Engine.Reshape(predictions, new[] { batch, predictions.Length / (batch * _numFeatures), _numFeatures });
-        var shifted = ForecastWindowOps.ShiftWindow(window.Contiguous(), forecast, length, Math.Min(stepsUsed, length));
+        var shifted = ForecastWindowOps.MoveWindow(window.Contiguous(), forecast, length, stepsUsed, _numFeatures);
         return rank == 3 ? shifted : Engine.Reshape(shifted, input._shape);
     }
 

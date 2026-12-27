@@ -193,8 +193,7 @@ public partial class Timer<T> : TimeSeriesFoundationModelBase<T>
     /// </summary>
     private double _maskRatio;
 
-    /// <summary>How many random masks were drawn.</summary>
-    [Scratch]
+    /// <summary>How many random masks were drawn. Part of the state, so a model that starts over draws the same ones.</summary>
     private int _maskDraws;
 
     /// <summary>
