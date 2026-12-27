@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -112,6 +113,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         ValidateInputData(x);
+        IsTrained = false;
+        BuildCancellation.ThrowIfRequested();
 
         int n = x.Rows;
         int d = x.Columns;
@@ -139,6 +142,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int k = 2; k <= maxDim && currentLevelUnits.Count > 0; k++)
         {
+            BuildCancellation.ThrowIfRequested();
             var nextLevelUnits = FindDenseUnitsKD(cells, n, d, currentLevelUnits, k, densityThreshold);
             if (nextLevelUnits.Count == 0) break;
 
@@ -291,6 +295,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int dim = 0; dim < d; dim++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Count points in each cell
             var cellCounts = new int[_options.NumIntervals];
             var cellPoints = new List<int>[_options.NumIntervals];
@@ -333,6 +338,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         foreach (var candidate in candidates)
         {
+            BuildCancellation.ThrowIfRequested();
             // Count points in this k-D cell
             var points = new List<int>();
 
@@ -362,8 +368,10 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int i = 0; i < previousLevel.Count; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = i + 1; j < previousLevel.Count; j++)
             {
+                if (((j - i) & 255) == 0) BuildCancellation.ThrowIfRequested();
                 var unit1 = previousLevel[i];
                 var unit2 = previousLevel[j];
 
@@ -419,6 +427,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         foreach (var group in subspaceGroups)
         {
+            BuildCancellation.ThrowIfRequested();
             var dims = group.Value[0].Dimensions;
             var unitsInSubspace = group.Value;
 
@@ -444,6 +453,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var unit = unitsInSubspace[current];
                     cluster.DenseUnits.Add(unit);
