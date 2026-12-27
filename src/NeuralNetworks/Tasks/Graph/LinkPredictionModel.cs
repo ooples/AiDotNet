@@ -381,7 +381,8 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         return _decoderType switch
         {
             LinkPredictionDecoder.CosineSimilarity => CosineSimilarityRows(sourceEmb, targetEmb),
-            LinkPredictionDecoder.Distance => Engine.TensorNegate(RowSums(SquaredDifference(sourceEmb, targetEmb))),
+            LinkPredictionDecoder.Distance => Engine.TensorNegate(
+                Engine.TensorSqrt(Engine.TensorAddScalar(RowSums(SquaredDifference(sourceEmb, targetEmb)), NumOps.FromDouble(1e-12)))),
             // Hadamard decoding sums the element-wise product, which is the dot product
             _ => RowSums(Engine.TensorMultiply(sourceEmb, targetEmb))
         };
@@ -573,13 +574,18 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         var scores = Engine.BatchMatMul(z, Engine.TensorPermute(z, new[] { 0, 2, 1 }));
         if (_decoderType == LinkPredictionDecoder.Distance)
         {
-            // -|a - b|^2 = 2 a.b - |a|^2 - |b|^2
-            var grid = new[] { graphs, nodes, nodes };
+            // -||a - b|| = -sqrt(max(0, |a|^2 + |b|^2 - 2 a.b) + eps).
+            // Using Euclidean distance rather than squared distance avoids saturating sigmoid
+            // into IEEE-754 underflow (vanishing gradients) when initial embedding norms are > 1.
             var squares = Engine.ReduceSum(Engine.TensorMultiply(z, z), new[] { 2 }, keepDims: true);
-            scores = Engine.TensorSubtract(
-                Engine.TensorSubtract(
-                    Engine.TensorMultiplyScalar(scores, NumOps.FromDouble(2.0)), Engine.TensorBroadcastTo(squares, grid)),
-                Engine.TensorBroadcastTo(Engine.TensorPermute(squares, new[] { 0, 2, 1 }), grid));
+            var onesRow = Tensor<T>.CreateDefault(new[] { graphs, 1, nodes }, NumOps.One);
+            var onesCol = Tensor<T>.CreateDefault(new[] { graphs, nodes, 1 }, NumOps.One);
+            var rowSquares = Engine.BatchMatMul(squares, onesRow);
+            var colSquares = Engine.BatchMatMul(onesCol, Engine.TensorPermute(squares, new[] { 0, 2, 1 }));
+            var distSq = Engine.ReLU(Engine.TensorSubtract(
+                Engine.TensorAdd(rowSquares, colSquares),
+                Engine.TensorMultiplyScalar(scores, NumOps.FromDouble(2.0))));
+            scores = Engine.TensorNegate(Engine.TensorSqrt(Engine.TensorAddScalar(distSq, NumOps.FromDouble(1e-12))));
         }
 
         return oneGraph ? Engine.Reshape(scores, new[] { nodes, nodes }) : scores;
@@ -592,7 +598,8 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         var sources = Engine.TensorIndexSelect(z, pairs.Sources, 0);
         var targets = Engine.TensorIndexSelect(z, pairs.Targets, 0);
         return _decoderType == LinkPredictionDecoder.Distance
-            ? Engine.TensorNegate(RowSums(SquaredDifference(sources, targets)))
+            ? Engine.TensorNegate(
+                Engine.TensorSqrt(Engine.TensorAddScalar(RowSums(SquaredDifference(sources, targets)), NumOps.FromDouble(1e-12))))
             : RowSums(Engine.TensorMultiply(sources, targets));
     }
 

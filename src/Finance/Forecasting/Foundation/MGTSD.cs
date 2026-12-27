@@ -65,7 +65,7 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-5, ReferenceBatchSize = 128,
                 Source = "Fan et al. 2024, Sec. 4: the Adam optimizer with a fixed learning rate of "
                         + "1e-5 over 30 epochs, at a batch size of 128 on the Solar dataset.")]
-public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
+public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjectiveProvider<T>
 {
     #region Fields
 
@@ -952,6 +952,98 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>
 
     /// <inheritdoc />
     protected override Tensor<T> ForecastOnnx(Tensor<T> input) { if (OnnxSession == null) throw new InvalidOperationException("ONNX session is not initialized."); int batchSize = input.Rank > 1 ? input.Shape[0] : 1; int seqLen = input.Rank > 1 ? input.Shape[1] : input.Length; int features = input.Rank > 2 ? input.Shape[2] : 1; var inputData = new float[batchSize * seqLen * features]; NumOps.ToFloatSpan(input.AsSpan().Slice(0, Math.Min(input.Length, inputData.Length)), inputData.AsSpan(0, Math.Min(input.Length, inputData.Length))); var inputTensor = new OnnxTensors.DenseTensor<float>(inputData, new[] { batchSize, seqLen, features }); string inputName = OnnxSession.InputMetadata.Keys.FirstOrDefault() ?? "input"; var inputs = new List<NamedOnnxValue> { NamedOnnxValue.CreateFromTensor(inputName, inputTensor) }; using var results = OnnxSession.Run(inputs); var outputTensor = results.First().AsTensor<float>(); var outputShape = outputTensor.Dimensions.ToArray(); var output = new Tensor<T>(outputShape); int totalElements = 1; foreach (var dim in outputShape) totalElements *= dim; NumOps.FromFloatSpan(outputTensor.ToDenseTensor().Buffer.Span.Slice(0, Math.Min(totalElements, output.Length)), output.Data.Span.Slice(0, Math.Min(totalElements, output.Length))); return output; }
+
+    #endregion
+
+    #region ITrainingObjectiveProvider
+
+    /// <summary>MG-TSD optimizes the multi-granularity x0-prediction DDPM denoising objective.</summary>
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind =>
+        TrainingObjectiveKind.DiffusionDenoising;
+
+    /// <summary>The supplied forecast target IS the finest-granularity x_0 the denoiser learns to recover.</summary>
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget)
+        => proposedTarget;
+
+    /// <summary>
+    /// Evaluates MG-TSD's multi-granularity x0-prediction denoising objective deterministically
+    /// over a fixed grid of <see cref="TimeSeriesFoundationModelBase{T}.DeterministicDenoisingObjectiveRows"/>
+    /// diffusion timesteps and fixed-seed noise, matching the training objective in
+    /// <see cref="OnTrainingStepStarting"/> and <see cref="ForwardForTraining"/>.
+    /// </summary>
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target)
+    {
+        if (!_useNativeMode)
+            throw new InvalidOperationException("The training objective is only defined in native mode.");
+
+        int fh = _forecastHorizon;
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+
+        var windows = TrainingWindows(input);
+        int batch = windows.Shape[0];
+        if (target.Length < batch || target.Length % batch != 0)
+            throw new ArgumentException(
+                $"MGTSD got {batch} windows and a target of {target.Length} values; every window needs its own horizon.", nameof(target));
+
+        var conditioned = NormalizeInstanceReversibly(windows, out var mean, out var std);
+        var horizons = Engine.Reshape(target, new[] { batch, target.Length / batch });
+        if (horizons.Shape[1] > fh)
+            horizons = Engine.TensorNarrow(horizons, 1, 0, fh).Contiguous();
+        else if (horizons.Shape[1] < fh)
+            horizons = Engine.TensorConcatenate(new[] { horizons, new Tensor<T>(new[] { batch, fh - horizons.Shape[1] }) }, 1);
+        var finest = Engine.TensorDivide(Engine.TensorSubtract(horizons, mean), std);
+
+        int baseRows = batch * _numGranularities;
+        var (coarsen, guide) = GranularityMaps();
+        var x0Base = Engine.Reshape(Engine.TensorMatMul(finest, coarsen), new[] { baseRows, fh });
+        var guidanceBase = Engine.Reshape(Engine.TensorMatMul(finest, guide), new[] { baseRows, fh });
+
+        Tensor<T> condHidden = _inputProjection is not null ? _inputProjection.Forward(conditioned) : conditioned;
+        int condWidth = condHidden.Length / batch;
+        int condLen = Math.Min(condWidth, _hiddenDimension);
+        var condBase = Engine.Reshape(condHidden, new[] { batch, condWidth });
+        if (condLen < condWidth) condBase = Engine.TensorNarrow(condBase, 1, 0, condLen).Contiguous();
+        if (_numGranularities > 1) condBase = Engine.TensorRepeatInterleave(condBase, _numGranularities, 0);
+
+        int gridCount = DeterministicDenoisingObjectiveRows;
+        int totalRows = gridCount * baseRows;
+        var timesteps = new int[totalRows];
+        var noise = new Tensor<T>(new[] { totalRows, fh });
+        var rand = RandomHelper.CreateSeededRandom(Architecture?.RandomSeed ?? 12345);
+        SeededNoiseTensors.WriteStandardNormal(noise.AsWritableSpan(), rand);
+
+        for (int q = 0; q < gridCount; q++)
+        {
+            int step = (int)((long)q * _diffusionSteps / gridCount);
+            if (step >= _diffusionSteps) step = _diffusionSteps - 1;
+            int offset = q * baseRows;
+            for (int r = 0; r < baseRows; r++)
+                timesteps[offset + r] = step;
+        }
+
+        var x0Tiled = Engine.TensorTile(x0Base, new[] { gridCount, 1 });
+        var guidanceTiled = Engine.TensorTile(guidanceBase, new[] { gridCount, 1 });
+        var condTiled = Engine.TensorTile(condBase, new[] { gridCount, 1 });
+        var maskTiled = Engine.Reshape(Engine.TensorTile(GranularityMask(), new[] { gridCount * batch, 1 }), new[] { totalRows, fh });
+
+        var perRow = new[] { totalRows, 1 };
+        var stepIndex = new Tensor<int>(new[] { totalRows }, new Vector<int>(timesteps));
+        var signalScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtAlphasCumprod), stepIndex, 0), perRow);
+        var noiseScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtOneMinusAlphasCumprod), stepIndex, 0), perRow);
+
+        var noised = Engine.TensorMultiply(
+            Engine.TensorAdd(Engine.TensorMultiply(x0Tiled, signalScale), Engine.TensorMultiply(noise, noiseScale)),
+            maskTiled);
+        var stepEmb = DiffusionTimestepEmbeddings(timesteps);
+        var pack = Engine.TensorConcatenate(new[] { noised, condTiled, guidanceTiled, stepEmb }, 1);
+
+        var predicted = pack;
+        foreach (var layer in _denoisingLayers) predicted = layer.Forward(predicted);
+        if (_outputProjection is not null) predicted = _outputProjection.Forward(predicted);
+
+        predicted = Engine.TensorMultiply(predicted, maskTiled);
+        return _lossFunction.ComputeLoss(predicted, x0Tiled);
+    }
 
     #endregion
 }

@@ -32015,7 +32015,7 @@ public static partial class LayerHelper<T>
             // Per-granularity processing
             for (int g = 0; g < numGranularities; g++)
             {
-                yield return new BatchNormalizationLayer<T>();
+                yield return new LayerNormalizationLayer<T>();
                 yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             }
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
