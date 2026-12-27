@@ -5,6 +5,7 @@ AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.g
 AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.set -> void
 AiDotNet.Enums.RbfCenterInitialization.FromFirstTrainingBatch = 2 -> AiDotNet.Enums.RbfCenterInitialization
 AiDotNet.Enums.RbfWidthInitialization.StandardizedInput = 2 -> AiDotNet.Enums.RbfWidthInitialization
+override AiDotNet.ComputerVision.OCR.OCRBase<T>.RegisterGeneratedState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -> void
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void

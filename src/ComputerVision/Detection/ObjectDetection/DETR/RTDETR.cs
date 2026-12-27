@@ -124,6 +124,12 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     /// <summary>The pre-update outputs, denoising plan and recorded loss of the last <see cref="TrainDetections"/> step.</summary>
     internal DetrTrainingRecord<T>? LastTrainingRecord { get; private set; }
 
+    /// <summary>
+    /// One GPU's share of the paper's batch, because the model trains on one device (Zhao et al. 2024: 16 images on four GPUs;
+    /// rtdetr_pytorch configs/rtdetr/include/dataloader.yml: <c>batch_size: 4</c>).
+    /// </summary>
+    private protected override int SampleBatchSize => 4;
+
     /// <inheritdoc/>
     /// <remarks>
     /// One step of the reference objective: the Hungarian varifocal + L1 + GIoU loss of every decoder layer and
@@ -139,10 +145,11 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
         targets.ValidateForModel(input.Shape[0], _trainingClassCount, _rtdetr.NumQueries);
 
         var plan = ContrastiveDenoising<T>.Plan(targets, _trainingClassCount, _rtdetr.DenoisingQueries,
-            _rtdetr.LabelNoiseRatio, _rtdetr.BoxNoiseScale, _denoisingRandom);
-        DetrPass<T> preStepPass;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            _rtdetr.LabelNoiseRatio, _rtdetr.BoxNoiseScale, EvaluationRandom ?? _denoisingRandom);
+        DetrPass<T>? preStepPass = null;
+        if (EvaluationRandom is null)
         {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             SetTrainingMode(true);
             preStepPass = _decoder.Forward(_encoder.Forward(BackboneLevels(input)), plan);
         }
@@ -159,7 +166,7 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
                 var current = pass ?? throw new InvalidOperationException("RT-DETR's training forward did not run.");
                 return Objective(current, batch);
             });
-        LastTrainingRecord = DetrTrainingRecord<T>.Capture(preStepPass, NumOps.ToDouble(GetLastLoss()));
+        if (preStepPass is not null) LastTrainingRecord = DetrTrainingRecord<T>.Capture(preStepPass, NumOps.ToDouble(GetLastLoss()));
     }
 
     /// <inheritdoc/>
