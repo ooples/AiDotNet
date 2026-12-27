@@ -12656,6 +12656,56 @@ public static partial class LayerHelper<T>
         => CreateDefaultTimesNetLayers(sequenceLength: sequenceLength, predictionHorizon: predictionHorizon, numFeatures: numFeatures, modelDimension: modelDimension, feedForwardDim: feedForwardDim, numLayers: numLayers, topK: topK, convKernelSize: convKernelSize, dropout: dropout);
 
     /// <summary>
+    /// Creates the layers of ETSformer (Woo et al. 2022) in the order <c>ETSformer.ForwardSmoothing</c> reads them.
+    /// </summary>
+    internal static IEnumerable<ILayer<T>> CreateETSformerSmoothingLayers(
+        AiDotNet.Models.Options.ETSformerOptions<T> options, int features)
+    {
+        int model = options.ModelDimension;
+
+        // Embedding: a convolution over the last three steps.
+        yield return new Conv1DLayer<T>(inputChannels: features, outputChannels: model, kernelSize: 3, padding: 2);
+        yield return Drop();
+        for (int i = 0; i < options.NumEncoderLayers; i++)
+        {
+            yield return Drop();               // The season.
+            yield return Linear(model, model); // The growth: into the heads, the differences, out of the heads, the result.
+            yield return Drop();
+            yield return Linear(model, model);
+            yield return Drop();
+            yield return Linear(model, features); // The level: growth and season per feature, and the level itself.
+            yield return Drop();
+            yield return Linear(model, features);
+            yield return Drop();
+            if (i == options.NumEncoderLayers - 1) break;
+
+            yield return new LayerNormalizationLayer<T>(model);
+            yield return Linear(model, options.FeedForwardDimension, new SigmoidActivation<T>());
+            yield return Drop();
+            yield return Linear(options.FeedForwardDimension, model);
+            yield return Drop();
+            yield return new LayerNormalizationLayer<T>(model);
+        }
+
+        for (int i = 0; i < options.NumDecoderLayers; i++)
+        {
+            yield return Drop();
+            yield return Drop();
+        }
+
+        yield return Linear(model, features);
+
+        ILayer<T> Drop() => new DropoutLayer<T>(options.Dropout);
+
+        ILayer<T> Linear(int inputs, int outputs, IActivationFunction<T>? activation = null)
+        {
+            var layer = new DenseLayer<T>(outputs, activation);
+            layer.ResolveFromShape(new[] { inputs });
+            return layer;
+        }
+    }
+
+    /// <summary>
     /// Creates default layers for the ETSformer (Exponential Smoothing Transformer) architecture.
     /// </summary>
     /// <param name="architecture">The neural network architecture configuration.</param>
