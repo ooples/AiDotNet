@@ -317,7 +317,7 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         }
 
         if (input.Rank < 1) return; // can't infer; let Forward throw with a clear shape error
-        int numNodes = input.Shape[0];
+        int numNodes = input.Rank >= 2 ? input.Shape[input.Rank - 2] : input.Shape[0];
 
         // Explicit matrices (from SetAdjacencyMatrix) are sticky. Auto-inferred ones must be
         // regenerated when the input node count changes — otherwise the first inferred identity
@@ -436,7 +436,7 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
     /// </summary>
     /// <param name="task">The link prediction task with graph data and edge splits.</param>
     /// <param name="epochs">Number of training epochs.</param>
-    /// <param name="learningRate">Learning rate for optimization.</param>
+    /// <param name="learningRate">Retained for API compatibility; the model's configured optimizer governs the step size.</param>
     /// <returns>Training history with loss and metrics per epoch.</returns>
     public Dictionary<string, List<double>> TrainOnTask(
         LinkPredictionTask<T> task,
@@ -456,52 +456,54 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
             ["val_auc"] = new List<double>()
         };
 
-        var lr = NumOps.FromDouble(learningRate);
+        // Positive edges carry the label 1 and negative ones 0.
+        int positives = task.TrainPosEdges.Shape[0], negatives = task.TrainNegEdges.Shape[0];
+        var labelParts = new List<Tensor<T>>(2);
+        var edgeParts = new List<Tensor<T>>(2);
+        if (positives > 0)
+        {
+            labelParts.Add(Tensor<T>.CreateDefault(new[] { positives }, NumOps.One));
+            edgeParts.Add(task.TrainPosEdges);
+        }
+
+        if (negatives > 0)
+        {
+            labelParts.Add(new Tensor<T>(new[] { negatives }));
+            edgeParts.Add(task.TrainNegEdges);
+        }
+
+        if (edgeParts.Count == 0)
+            throw new ArgumentException("The task has no training edges, so there is nothing to learn from.", nameof(task));
+        var labels = Engine.TensorConcatenate(labelParts.ToArray(), 0);
+        var trainEdges = Engine.TensorConcatenate(edgeParts.ToArray(), 0);
+        var pairs = new ScoredPairs(EdgeEndpoints(trainEdges, 0), EdgeEndpoints(trainEdges, 1));
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
-            // Set all layers to training mode
-            foreach (var layer in Layers)
+            // One step of the model's own optimizer on the loss of the scored pairs, whose gradient reaches the encoder
+            // through the embeddings. (learningRate is retained for API compatibility, as in
+            // NodeClassificationModel.TrainOnTask; the configured optimizer governs the step size.)
+            _taskPairs = pairs;
+            try
             {
-                layer.SetTrainingMode(true);
+                Train(task.Graph.NodeFeatures, labels);
+            }
+            finally
+            {
+                _taskPairs = null;
             }
 
-            // Encode nodes
+            // Record metrics from a clean inference-mode forward pass.
+            SetTrainingMode(false);
             Forward(task.Graph.NodeFeatures);
-
-            // Score training edges
-            var posScores = PredictEdges(task.TrainPosEdges);
-            var negScores = PredictEdges(task.TrainNegEdges);
-
-            // Compute binary cross-entropy loss
-            double loss = ComputeBCELoss(posScores, negScores);
-            history["train_loss"].Add(loss);
-
-            // Validation AUC
+            history["train_loss"].Add(ComputeBCELoss(PredictEdges(task.TrainPosEdges), PredictEdges(task.TrainNegEdges)));
             if (task.ValPosEdges.Shape[0] > 0)
             {
-                var valPosScores = PredictEdges(task.ValPosEdges);
-                var valNegScores = PredictEdges(task.ValNegEdges);
-                double auc = ComputeAUC(valPosScores, valNegScores);
-                history["val_auc"].Add(auc);
-            }
-
-            // Compute gradients and backpropagate
-            var gradient = ComputeBCEGradients(posScores, negScores, task.TrainPosEdges, task.TrainNegEdges);
-
-            // Update parameters
-            foreach (var layer in Layers)
-            {
-                layer.UpdateParameters(lr);
+                history["val_auc"].Add(ComputeAUC(PredictEdges(task.ValPosEdges), PredictEdges(task.ValNegEdges)));
             }
         }
 
-        // Set layers back to inference mode
-        foreach (var layer in Layers)
-        {
-            layer.SetTrainingMode(false);
-        }
-
+        SetTrainingMode(false);
         return history;
     }
 
@@ -528,75 +530,83 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         return ComputeAUC(testPosScores, testNegScores);
     }
 
-    private Tensor<T> ComputeBCEGradients(
-        Tensor<T> posScores,
-        Tensor<T> negScores,
-        Tensor<T> posEdges,
-        Tensor<T> negEdges)
+    /// <summary>The node pairs <see cref="TrainOnTask"/> scores, numbered so that every set gets a compiled step of its own.</summary>
+    private sealed class ScoredPairs
     {
-        if (_nodeEmbeddings is null)
+        private static int _created;
+
+        public ScoredPairs(Tensor<int> sources, Tensor<int> targets)
         {
-            throw new InvalidOperationException("Node embeddings not computed.");
+            Sources = sources;
+            Targets = targets;
+            Number = System.Threading.Interlocked.Increment(ref _created);
         }
 
-        int numPos = posEdges.Shape[0];
-        int numNeg = negEdges.Shape[0];
-        var indexParts = new List<Tensor<int>>(2);
-        var updateParts = new List<Tensor<T>>(2);
+        public Tensor<int> Sources { get; }
+        public Tensor<int> Targets { get; }
+        public int Number { get; }
+    }
 
-        // Positive edges (target = 1, grad = sigmoid(score) - 1)
-        if (numPos > 0)
-        {
-            var posGrad = Engine.TensorAddScalar(
-                Engine.Sigmoid(Engine.TensorNarrow(posScores, 0, 0, numPos)), NumOps.FromDouble(-1.0));
-            AddEdgeGradients(posEdges, posGrad, indexParts, updateParts);
-        }
+    // The pairs of the current TrainOnTask step; null outside it.
+    private ScoredPairs? _taskPairs;
 
-        // Negative edges (target = 0, grad = sigmoid(score))
-        if (numNeg > 0)
-        {
-            var negGrad = Engine.Sigmoid(Engine.TensorNarrow(negScores, 0, 0, numNeg));
-            AddEdgeGradients(negEdges, negGrad, indexParts, updateParts);
-        }
-
-        var gradient = new Tensor<T>(_nodeEmbeddings._shape);
-        if (indexParts.Count == 0)
-        {
-            return gradient;
-        }
-
-        // Accumulate edge by edge: source row, then target row, positive edges before negative ones
-        var indices = indexParts.Count == 1 ? indexParts[0] : Engine.TensorConcatenate(indexParts.ToArray(), 0);
-        var updates = updateParts.Count == 1 ? updateParts[0] : Engine.TensorConcatenate(updateParts.ToArray(), 0);
-        var accumulated = Engine.TensorIndexAdd(Engine.TensorNarrow(gradient, 1, 0, EmbeddingDim), 0, indices, updates);
-        if (gradient.Shape[1] == EmbeddingDim)
-        {
-            return accumulated;
-        }
-
-        return Engine.TensorConcatenate(
-            new[] { accumulated, Engine.TensorNarrow(gradient, 1, EmbeddingDim, gradient.Shape[1] - EmbeddingDim) }, 1);
+    /// <summary>Whether the target labels every pair of nodes: <c>[nodes, nodes]</c> for each graph of the input.</summary>
+    private static bool LabelsEveryPair(Tensor<T> input, Tensor<T> target)
+    {
+        if (input.Rank is not (2 or 3) || target.Rank < 2) return false;
+        int nodes = input.Shape[input.Rank - 2];
+        long graphs = input.Rank == 3 ? input.Shape[0] : 1;
+        return target.Shape[target.Rank - 1] == nodes && target.Shape[target.Rank - 2] == nodes
+            && target.Length == graphs * nodes * nodes;
     }
 
     /// <summary>
-    /// Appends the interleaved (source, target) row indices of each edge and their updates
-    /// lossGrad * targetEmbedding and lossGrad * sourceEmbedding.
+    /// The decoder's scores of all pairs of nodes, <c>[..., nodes, nodes]</c>, from the embeddings <c>[..., nodes, dim]</c>.
+    /// Entry (i, j) is what <see cref="PredictEdges"/> gives for the edge (i, j).
     /// </summary>
-    private void AddEdgeGradients(
-        Tensor<T> edges, Tensor<T> lossGrad, List<Tensor<int>> indexParts, List<Tensor<T>> updateParts)
+    private Tensor<T> ScoreEveryPair(Tensor<T> embeddings)
     {
-        int numEdges = edges.Shape[0];
-        var srcIdx = EdgeEndpoints(edges, 0);
-        var tgtIdx = EdgeEndpoints(edges, 1);
-        var scale = lossGrad.Reshape(numEdges, 1);
-        var srcGrad = Engine.TensorMultiply(GatherEmbeddings(tgtIdx), scale);
-        var tgtGrad = Engine.TensorMultiply(GatherEmbeddings(srcIdx), scale);
+        bool oneGraph = embeddings.Rank == 2;
+        var z = DecoderInput(embeddings);
+        int nodes = z.Shape[z.Rank - 2], graphs = oneGraph ? 1 : z.Shape[0];
+        z = Engine.Reshape(z, new[] { graphs, nodes, z.Shape[z.Rank - 1] });
+        var scores = Engine.BatchMatMul(z, Engine.TensorPermute(z, new[] { 0, 2, 1 }));
+        if (_decoderType == LinkPredictionDecoder.Distance)
+        {
+            // -|a - b|^2 = 2 a.b - |a|^2 - |b|^2
+            var grid = new[] { graphs, nodes, nodes };
+            var squares = Engine.ReduceSum(Engine.TensorMultiply(z, z), new[] { 2 }, keepDims: true);
+            scores = Engine.TensorSubtract(
+                Engine.TensorSubtract(
+                    Engine.TensorMultiplyScalar(scores, NumOps.FromDouble(2.0)), Engine.TensorBroadcastTo(squares, grid)),
+                Engine.TensorBroadcastTo(Engine.TensorPermute(squares, new[] { 0, 2, 1 }), grid));
+        }
 
-        indexParts.Add(Engine.TensorConcatenate(
-            new[] { srcIdx.Reshape(numEdges, 1), tgtIdx.Reshape(numEdges, 1) }, 1).Reshape(2 * numEdges));
-        updateParts.Add(Engine.TensorConcatenate(
-            new[] { srcGrad.Reshape(numEdges, 1, EmbeddingDim), tgtGrad.Reshape(numEdges, 1, EmbeddingDim) }, 1)
-            .Reshape(2 * numEdges, EmbeddingDim));
+        return oneGraph ? Engine.Reshape(scores, new[] { nodes, nodes }) : scores;
+    }
+
+    /// <summary>The decoder's score of each given pair, <c>[pairs]</c>, from the embeddings <c>[nodes, dim]</c>.</summary>
+    private Tensor<T> ScorePairs(Tensor<T> embeddings, ScoredPairs pairs)
+    {
+        var z = DecoderInput(embeddings);
+        var sources = Engine.TensorIndexSelect(z, pairs.Sources, 0);
+        var targets = Engine.TensorIndexSelect(z, pairs.Targets, 0);
+        return _decoderType == LinkPredictionDecoder.Distance
+            ? Engine.TensorNegate(RowSums(SquaredDifference(sources, targets)))
+            : RowSums(Engine.TensorMultiply(sources, targets));
+    }
+
+    // Cosine similarity is the dot product of unit vectors. The small term keeps the gradient of a zero embedding finite.
+    private Tensor<T> DecoderInput(Tensor<T> embeddings)
+    {
+        // PredictEdges reads the first EmbeddingDim columns, which matters for wider custom layers.
+        int last = embeddings.Rank - 1;
+        if (embeddings.Shape[last] > EmbeddingDim) embeddings = Engine.TensorNarrow(embeddings, last, 0, EmbeddingDim);
+        if (_decoderType != LinkPredictionDecoder.CosineSimilarity) return embeddings;
+        var squares = Engine.ReduceSum(
+            Engine.TensorMultiply(embeddings, embeddings), new[] { last }, keepDims: true);
+        var norms = Engine.TensorSqrt(Engine.TensorAddScalar(squares, NumOps.FromDouble(1e-20)));
+        return Engine.TensorDivide(embeddings, Engine.TensorBroadcastTo(norms, embeddings.Shape.ToArray()));
     }
 
     private double ComputeBCELoss(Tensor<T> posScores, Tensor<T> negScores)
@@ -716,9 +726,18 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Trains the node embeddings this generic contract outputs (see <c>PredictCore</c>; edge scoring is the separate
-    /// <c>PredictEdges</c> decode) over the input's graph. It needs a tape-differentiable loss: substituting one would
-    /// train a different objective than the caller configured.
+    /// <para>
+    /// Link prediction trains on scored pairs of nodes. The target holds one label per pair, 1 for a link and 0 for none:
+    /// <c>[nodes, nodes]</c> for features <c>[nodes, features]</c>, and <c>[graphs, nodes, nodes]</c> for
+    /// <c>[graphs, nodes, features]</c>, the form the model builder needs because it splits and batches along the first
+    /// axis. The decoder scores every pair (the reconstruction term of Kipf and Welling 2016), and the loss of the scores
+    /// trains the encoder. <see cref="TrainOnTask"/> scores the task's own pairs instead.
+    /// </para>
+    /// <para>
+    /// A target with the shape of the embeddings that <c>Predict</c> returns is fitted by the embeddings themselves. Any
+    /// other target is refused. The loss must be tape-differentiable: substituting one would train a different objective
+    /// than the caller configured.
+    /// </para>
     /// </remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
@@ -730,8 +749,63 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
                 + "not tape-differentiable. Supply a LossFunctionBase<T>-derived loss such as BinaryCrossEntropyWithLogitsLoss.");
         var adjacency = _cachedAdjacencyMatrix ?? throw new InvalidOperationException(
             "Adjacency matrix must be set before training. Call SetAdjacencyMatrix() first.");
-        return GraphTrainingObjective(input, adjacency, target, Forward, tapeLoss);
+        if (_taskPairs is { } pairs)
+        {
+            return new[]
+            {
+                new Training.TrainingObjective<T>(
+                    new[] { input, adjacency, target },
+                    data =>
+                    {
+                        using var stepGraph = NeuralNetworks.Layers.GraphStepAdjacency<T>.Enter(data[1]);
+                        SetGraphLayerAdjacency(data[1]);
+                        return tapeLoss.ComputeTapeLoss(ScorePairs(Forward(data[0]), pairs), data[2]);
+                    })
+                {
+                    Settings = $"pairs {pairs.Number}",
+                    Parameters = () => Training.TapeTrainingStep<T>.CollectParameters(Layers, LayerStructureVersion),
+                    AfterStep = () => SetGraphLayerAdjacency(adjacency),
+                },
+            };
+        }
+
+        if (LabelsEveryPair(input, target))
+        {
+            return GraphTrainingObjective(
+                input, adjacency, PairLabels(input, target), features => ScoreEveryPair(Forward(features)), tapeLoss);
+        }
+
+        return GraphTrainingObjective(input, adjacency, target, features =>
+        {
+            var embeddings = Forward(features);
+            if (embeddings.Length != target.Length)
+                throw new ArgumentException(
+                    $"LinkPredictionModel trains on one label per pair of nodes, [nodes, nodes] or [graphs, nodes, nodes]; got a target of "
+                    + $"[{string.Join(", ", target.Shape.ToArray())}] for features of [{string.Join(", ", input.Shape.ToArray())}].",
+                    nameof(target));
+            return embeddings;
+        }, tapeLoss);
     }
+
+    // The labels in the shape of the scores.
+    private Tensor<T> PairLabels(Tensor<T> input, Tensor<T> target)
+    {
+        int nodes = input.Shape[input.Rank - 2];
+        return target.Rank == input.Rank
+            ? target
+            : Engine.Reshape(target, input.Rank == 2 ? new[] { nodes, nodes } : new[] { input.Shape[0], nodes, nodes });
+    }
+
+    /// <inheritdoc/>
+    private protected override T HeldOutObjective(Tensor<T> input, Tensor<T> target, ILossFunction<T> loss)
+    {
+        EnsureDefaultAdjacencyForInput(input);
+        return LabelsEveryPair(input, target) && loss is LossFunctionBase<T> tapeLoss
+            ? EvaluateOnTrainingForward(input, embeddings =>
+                tapeLoss.ComputeTapeLoss(ScoreEveryPair(embeddings), PairLabels(input, target)))
+            : base.HeldOutObjective(input, target, loss);
+    }
+
     /// <summary>
     /// Gets metadata about this model for serialization and identification.
     /// </summary>

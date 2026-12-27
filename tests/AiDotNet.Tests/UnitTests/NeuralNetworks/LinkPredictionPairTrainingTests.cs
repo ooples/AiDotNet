@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Data.Structures;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Tasks.Graph;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.UnitTests.NeuralNetworks;
+
+/// <summary>
+/// Link prediction training compared the node embeddings with the target and never scored a pair, and TrainOnTask computed
+/// a gradient that it never used.
+/// </summary>
+[Collection("FusedTrainingSerial")]
+public sealed class LinkPredictionPairTrainingTests
+{
+    private const int Nodes = 8, Width = 8;
+
+    private static LinkPredictionModel<double> Model(LinkPredictionDecoder decoder = LinkPredictionDecoder.DotProduct)
+    {
+        var model = new LinkPredictionModel<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification,
+                NetworkComplexity.Simple, inputSize: Width, outputSize: 1) { RandomSeed = 5 },
+            options: new LinkPredictionOptions { HiddenDim = 16, EmbeddingDim = 4, NumLayers = 2, DropoutRate = 0, DecoderType = decoder });
+        model.SetAdjacencyMatrix(Labels());
+        return model;
+    }
+
+    private static bool Linked(int i, int j) => i / 4 == j / 4;
+
+    // Two groups of four nodes; every node is linked with its own group.
+    private static Tensor<double> Labels()
+    {
+        var labels = new Tensor<double>(new[] { Nodes, Nodes });
+        for (int i = 0; i < Nodes; i++)
+            for (int j = 0; j < Nodes; j++)
+                labels[i, j] = Linked(i, j) ? 1 : 0;
+        return labels;
+    }
+
+    private static Tensor<double> Features()
+    {
+        var features = new Tensor<double>(new[] { Nodes, Width });
+        for (int i = 0; i < Nodes; i++) features[i, i] = 1;
+        return features;
+    }
+
+    private static Tensor<double> Pairs(Func<int, int, bool> include)
+    {
+        var chosen = (from i in Enumerable.Range(0, Nodes) from j in Enumerable.Range(0, Nodes) where include(i, j) select (i, j)).ToArray();
+        var edges = new Tensor<double>(new[] { chosen.Length, 2 });
+        for (int e = 0; e < chosen.Length; e++)
+        {
+            edges[e, 0] = chosen[e].i;
+            edges[e, 1] = chosen[e].j;
+        }
+
+        return edges;
+    }
+
+    // The mean score of the linked pairs minus that of the others.
+    private static double Margin(LinkPredictionModel<double> model)
+    {
+        model.Predict(Features());
+        return model.PredictEdges(Pairs((i, j) => i != j && Linked(i, j))).ToArray().Average()
+            - model.PredictEdges(Pairs((i, j) => !Linked(i, j))).ToArray().Average();
+    }
+
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(LinkPredictionDecoder.DotProduct)]
+    [InlineData(LinkPredictionDecoder.CosineSimilarity)]
+    [InlineData(LinkPredictionDecoder.Hadamard)]
+    [InlineData(LinkPredictionDecoder.Distance)]
+    public void Training_on_pair_labels_scores_links_above_other_pairs(LinkPredictionDecoder decoder)
+    {
+        var model = Model(decoder);
+        double before = Margin(model);
+        var parameters = model.GetParameters().ToArray();
+        for (int step = 0; step < 100; step++) model.Train(Features(), Labels());
+
+        Assert.NotEqual(parameters, model.GetParameters().ToArray());
+        double after = Margin(model);
+        Assert.True(after > before && after > 0, $"{decoder}: margin {before:G4} before and {after:G4} after training.");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void The_training_loss_is_the_loss_of_the_scores_of_all_pairs()
+    {
+        var model = Model();
+        model.Predict(Features());
+        double[] scores = model.PredictEdges(Pairs((_, _) => true)).ToArray();
+        double[] labels = Labels().ToArray();
+        double expected = scores.Zip(labels, (s, y) => Math.Log(1 + Math.Exp(s)) - (s * y)).Average();
+
+        model.Train(Features(), Labels());
+
+        Assert.Equal(expected, model.GetLastLoss(), 8);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void TrainOnTask_moves_the_encoder_and_lowers_the_loss()
+    {
+        var model = Model();
+        model.Predict(Features());
+        var before = model.GetParameters().ToArray();
+        var history = model.TrainOnTask(new LinkPredictionTask<double>
+        {
+            Graph = new GraphData<double> { NodeFeatures = Features(), AdjacencyMatrix = Labels() },
+            TrainPosEdges = Pairs((i, j) => i < j && Linked(i, j)),
+            TrainNegEdges = Pairs((i, j) => i < j && !Linked(i, j)),
+        }, epochs: 100);
+
+        Assert.NotEqual(before, model.GetParameters().ToArray());
+        Assert.Equal(100, history["train_loss"].Count);
+        Assert.True(history["train_loss"][^1] < 0.8 * history["train_loss"][0],
+            $"loss {history["train_loss"][0]:G4} to {history["train_loss"][^1]:G4}");
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void A_label_per_node_is_refused()
+        => Assert.ThrowsAny<ArgumentException>(() => Model().Train(Features(), new Tensor<double>(new[] { Nodes, 1 })));
+
+    [Fact]
+    [Trait("category", "unit")]
+    public async Task The_builder_trains_on_pair_labels()
+    {
+        // Every sample is one whole graph, because the builder splits and batches along the first axis.
+        const int samples = 10;
+        var x = new Tensor<double>(new[] { samples, Nodes, Width },
+            new Vector<double>(Enumerable.Range(0, samples).SelectMany(s => Features().ToArray().Select(v => v * (1 + (0.1 * s)))).ToArray()));
+        var y = new Tensor<double>(new[] { samples, Nodes, Nodes },
+            new Vector<double>(Enumerable.Range(0, samples).SelectMany(_ => Labels().ToArray()).ToArray()));
+        var model = Model();
+        model.Predict(Features());
+        var before = model.GetParameters().ToArray();
+
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
+            .BuildAsync();
+
+        var embeddings = result.Predict(x);
+        Assert.Equal(new[] { samples, Nodes, 4 }, embeddings.Shape.ToArray());
+        Assert.All(embeddings.ToArray(), v => Assert.False(double.IsNaN(v)));
+        Assert.NotEqual(before, model.GetParameters().ToArray());
+    }
+}
