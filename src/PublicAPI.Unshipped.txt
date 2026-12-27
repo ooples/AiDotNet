@@ -36733,6 +36733,7 @@ override AiDotNet.Audio.Enhancement.NeuralNoiseReducer<T>.PrepareInputForTrainin
 *REMOVED*AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 4) -> void
 AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 3) -> void
 override AiDotNet.Video.RealESRGAN<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Video.RealESRGAN<T>.ResolveLazyLayerShapes() -> void
 *REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.CopyGeneratedTrainableTensorsTo(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>! destination) -> void
 *REMOVED*override AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
