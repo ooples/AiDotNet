@@ -200,6 +200,7 @@ public partial class NGBoostRegression<T> : AsyncDecisionTreeRegressionBase<T>
 
         for (int iter = 0; iter < _options.NumberOfIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             int[] batch = GetSampleIndices(n);
             int[] features = GetFeatureIndices(x.Columns);
             var xBatch = x.GetRows(batch);

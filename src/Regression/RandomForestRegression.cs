@@ -194,6 +194,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         // pool until it was done, and other work of the same process (a web request) waited behind it.
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 
