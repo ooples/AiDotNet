@@ -28,6 +28,26 @@ namespace AiDotNet.Video.Options;
 /// </remarks>
 public abstract class VideoHyperparameterOptions : ModelHyperparameterOptions
 {
+    /// <summary>Initializes the shared video settings with their defaults.</summary>
+    protected VideoHyperparameterOptions()
+    {
+    }
+
+    /// <summary>Copies the shared video settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected VideoHyperparameterOptions(VideoHyperparameterOptions other) : base(other)
+    {
+        NumFeatures = other.NumFeatures;
+        NumLayers = other.NumLayers;
+        NumFrames = other.NumFrames;
+        EmbedDim = other.EmbedDim;
+        NumHeads = other.NumHeads;
+        NumClasses = other.NumClasses;
+        ScaleFactor = other.ScaleFactor;
+        NumIterations = other.NumIterations;
+    }
+
     /// <summary>
     /// Gets or sets the width of the model's main feature representation.
     /// </summary>

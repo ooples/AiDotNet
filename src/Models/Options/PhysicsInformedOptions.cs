@@ -24,4 +24,15 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class PhysicsInformedOptions : ModelHyperparameterOptions
 {
+    /// <summary>Initializes the shared physics-informed settings with their defaults.</summary>
+    public PhysicsInformedOptions()
+    {
+    }
+
+    /// <summary>Copies the shared physics-informed settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected PhysicsInformedOptions(PhysicsInformedOptions other) : base(other)
+    {
+    }
 }

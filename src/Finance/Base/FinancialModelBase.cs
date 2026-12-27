@@ -426,6 +426,21 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     #region Forecast Head
 
     /// <summary>
+    /// Whether two neighboring layers fit in a model that runs its convolutions through <see cref="CausalConv1D"/>, or
+    /// null when neither is a convolution. That method swaps the time and channel axes around the convolution, so the
+    /// channels have to agree: the first axis of a convolution's shape and the last one of every other layer's.
+    /// </summary>
+    private protected static bool? CausalChannelsAgree(ILayer<T> previous, ILayer<T> current)
+    {
+        if (previous is not Conv1DLayer<T> && current is not Conv1DLayer<T>) return null;
+        int given = Channels(previous, previous.GetOutputShape()), taken = Channels(current, current.GetInputShape());
+        return given <= 0 || taken <= 0 || given == taken;
+
+        // A layer that takes its size from the first input has no channel count yet.
+        static int Channels(ILayer<T> layer, int[] shape) => shape.Length == 0 ? 0 : layer is Conv1DLayer<T> ? shape[0] : shape[shape.Length - 1];
+    }
+
+    /// <summary>
     /// Runs a <see cref="Conv1DLayer{T}"/> (built with zero padding) as a causal convolution over a
     /// <c>[batch, steps, channels]</c> sequence and returns <c>[batch, steps, outChannels]</c>.
     /// </summary>

@@ -1255,7 +1255,7 @@ public class SumOfSquaresDoubleCallSiteTests
         var means = Assert.IsType<Half[]>(arguments[1]);
         var stds = Assert.IsType<Half[]>(arguments[2]);
         AssertClose(Mean(series), (double)Assert.Single(means), HalfTolerance);
-        AssertClose(Math.Sqrt(PopulationVariance(series) * Count / (Count - 1.0)), (double)Assert.Single(stds), HalfTolerance);
+        AssertClose(Math.Sqrt(PopulationVariance(series) + 1e-5), (double)Assert.Single(stds), HalfTolerance);
     }
 
     // FEDformer, ITransformer and PatchTST take their RevIN statistics per (instance, feature) through the shared base helper (#2915).

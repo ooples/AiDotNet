@@ -51,6 +51,10 @@ public class DynaQOptions<T> : ReinforcementLearningOptions<T>
         UsePrioritizedReplay = other.UsePrioritizedReplay;
         EpsilonStart = other.EpsilonStart;
         EpsilonEnd = other.EpsilonEnd;
+        EpsilonDecay = other.EpsilonDecay;
+        WarmupSteps = other.WarmupSteps;
+        MaxGradientNorm = other.MaxGradientNorm;
+        Seed = other.Seed;
     }
 
     /// <summary>

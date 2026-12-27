@@ -30,13 +30,9 @@ public class InformerOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
     public InformerOptions(InformerOptions<T> other)
+        : base(other)
     {
         if (other == null) throw new ArgumentNullException(nameof(other));
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         LookbackWindow = other.LookbackWindow;
         _labelLength = other._labelLength;
         ForecastHorizon = other.ForecastHorizon;
