@@ -53,8 +53,26 @@ public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISaved
         if (this is StyleTTSOptions first && !savedNames.Contains(nameof(StyleTTSOptions.WavePadding))) first.WavePadding = 0;
     }
 
+    private const int DefaultSampleRate = 24000;
+    private const int DefaultMelFilterSampleRate = 16000;
+    private int _sampleRate = DefaultSampleRate;
+    private int _melFilterSampleRate = DefaultMelFilterSampleRate;
+    private bool _melFilterSampleRateExplicitlySet;
+
     /// <summary>Audio sample rate in Hz.</summary>
-    public int SampleRate { get; set; } = 22050;
+    public int SampleRate
+    {
+        get => _sampleRate;
+        set
+        {
+            bool changed = value != _sampleRate;
+            _sampleRate = value;
+            if (changed && !_melFilterSampleRateExplicitlySet)
+            {
+                _melFilterSampleRate = value;
+            }
+        }
+    }
     /// <summary>Mel frequency channels.</summary>
     public int MelChannels { get; set; } = 80;
     /// <summary>Samples per mel frame.</summary>
@@ -77,7 +95,8 @@ public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISaved
     /// <summary>Creates the papers' shared options.</summary>
     protected StyleTtsBaseOptions()
     {
-        SampleRate = 24000;
+        _sampleRate = 24000;
+        _melFilterSampleRate = 16000;
         HopSize = 300;
         FftSize = 2048;
         MelChannels = 80;
@@ -90,7 +109,7 @@ public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISaved
     protected StyleTtsBaseOptions(StyleTtsBaseOptions other)
         : base(other ?? throw new ArgumentNullException(nameof(other)))
     {
-        SampleRate = other.SampleRate;
+        _sampleRate = other._sampleRate;
         MelChannels = other.MelChannels;
         HopSize = other.HopSize;
         FftSize = other.FftSize;
@@ -101,7 +120,8 @@ public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISaved
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         WindowLength = other.WindowLength;
-        MelFilterSampleRate = other.MelFilterSampleRate;
+        _melFilterSampleRate = other._melFilterSampleRate;
+        _melFilterSampleRateExplicitlySet = other._melFilterSampleRateExplicitlySet;
         MelMean = other.MelMean;
         MelStd = other.MelStd;
         StyleDim = other.StyleDim;
@@ -127,7 +147,18 @@ public abstract class StyleTtsBaseOptions : ModelOptions, AiDotNet.Models.ISaved
     /// torchaudio's default although its recordings have 24,000 Hz, so its text aligner, pitch extractor and models are
     /// trained on bands that lie 1.5 times as high in the recording. Set it to <see cref="SampleRate"/> for bands at their
     /// nominal frequencies.</summary>
-    public int MelFilterSampleRate { get; set; } = 16000;
+    public int MelFilterSampleRate
+    {
+        get => _melFilterSampleRate;
+        set
+        {
+            if (value != DefaultMelFilterSampleRate || _sampleRate != DefaultSampleRate)
+            {
+                _melFilterSampleRateExplicitlySet = true;
+            }
+            _melFilterSampleRate = value;
+        }
+    }
 
     /// <summary>The log mel spectrogram's normalization mean (−4).</summary>
     public double MelMean { get; set; } = -4.0;

@@ -21,7 +21,18 @@ internal static class OpenVoiceNativeFixture
                 IpaHeads = 1, IpaLayers = 1, IpaDropout = 0, SegmentFrames = 4,
                 MelChannels = 4, DiscriminatorWidthDivisor = 64
             }
-        });
+        })
+        {
+            BaseSynthesizer = new VITS<T>(architecture, new VITSOptions
+            {
+                VocabSize = 32, TextSymbols = TinyTextTable.Letters(32), TextPhonemizer = text => text,
+                HiddenDim = 16, InterChannels = 8, FilterChannels = 32, NumHeads = 2, NumEncoderLayers = 1,
+                NumFlowSteps = 1, UpsampleRates = new[] { 4, 4 }, UpsampleKernelSizes = new[] { 8, 8 },
+                UpsampleInitialChannels = 16, ResblockKernelSizes = new[] { 3 },
+                ResblockDilationSizes = new[] { new[] { 1, 3, 5 } },
+                SegmentSize = 64, FftSize = 64, WindowSize = 64, HopSize = 16, MelChannels = 16
+            })
+        };
     }
 
     internal static OpenVoiceV2<T> VersionTwo<T>()

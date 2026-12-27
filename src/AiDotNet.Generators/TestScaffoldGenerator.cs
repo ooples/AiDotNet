@@ -12510,7 +12510,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 640), " +
                     "new AiDotNet.TextToSpeech.Classic.Tacotron2Options { " +
-                    "VocabSize = 1024, EmbeddingDim = 32, EncoderDim = 32, AttentionRnnDim = 32, DecoderRnnDim = 32, " +
+                    "VocabSize = 1024, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(1024), EmbeddingDim = 32, EncoderDim = 32, AttentionRnnDim = 32, DecoderRnnDim = 32, " +
                     "AttentionDimension = 16, AttentionLocationChannels = 8, PrenetDim = 16, " +
                     "PostnetDim = 32, NumEncoderLayers = 1, PostnetLayers = 1, OutputsPerStep = 1, " +
                     "MaxMelLength = 8, StopThreshold = 1.0, DropoutRate = 0.0 })";

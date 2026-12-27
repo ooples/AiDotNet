@@ -3098,7 +3098,14 @@ internal static class OptionSensitivityFixtureSetup
         // Text needs one embedding row per symbol of the published table; compact fixtures have rows for numeric inputs.
         if (options is AiDotNet.TextToSpeech.TtsModelOptions speech && option is "TextCleaner" or "UsePronunciationDictionary"
             && Activator.CreateInstance(speech.GetType()) is AiDotNet.TextToSpeech.TtsModelOptions published)
+        {
             speech.VocabSize = published.VocabSize;
+            var symbolsProperty = speech.GetType().GetProperty("TextSymbols");
+            if (symbolsProperty is { CanWrite: true })
+            {
+                symbolsProperty.SetValue(speech, symbolsProperty.GetValue(published));
+            }
+        }
         if (options is AiDotNet.VisionLanguage.ThreeD.PointLLMOptions pointLlm && option == "VocabSize")
             pointLlm.Tokenizer = null; // It fixes the vocabulary size, and the network can be built without it.
         if (options is AiDotNet.VisionLanguage.Grounding.GLaMMOptions glamm && option == "TokenizerPieces")
@@ -3351,9 +3358,6 @@ internal static class OptionSensitivityFixtureSetup
 
     internal static void Prepare<T>(INeuralNetworkModel<T> network)
     {
-        // The rebuild copies the constructor's arguments, not a file loaded afterwards.
-        if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheusText)
-            AiDotNet.Tests.TextToSpeech.SmallLlamaTokenizer.Load(orpheusText);
         if (network is AiDotNet.TextToSpeech.EndToEnd.VITS<T> or AiDotNet.TextToSpeech.EndToEnd.Piper<T>
             or AiDotNet.TextToSpeech.EndToEnd.VITS2<T>
             && ((AiDotNet.TextToSpeech.TtsModelBase<T>)network).GetOptions() is AiDotNet.TextToSpeech.EndToEnd.VitsModelOptions vits
@@ -3365,6 +3369,7 @@ internal static class OptionSensitivityFixtureSetup
 
         // The factory loads the tokenizer after construction, and a model rebuilt from its options has none. Qwen3's is
         // built into OuteTTS; its Llama release needs one.
+        if (network is AiDotNet.TextToSpeech.CodecBased.CSM<T> csm) SmallLlamaTokenizer.Load(csm);
         if (network is AiDotNet.TextToSpeech.CodecBased.OrpheusTTS<T> orpheus) SmallLlamaTokenizer.Load(orpheus);
         if (network is AiDotNet.TextToSpeech.CodecBased.Llasa<T> llasa) SmallLlamaTokenizer.Load(llasa);
         if (network is AiDotNet.TextToSpeech.Latest.OuteTTS<T> oute && oute.GetOptions() is AiDotNet.TextToSpeech.Latest.OuteTTSOptions

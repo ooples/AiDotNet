@@ -154,6 +154,28 @@ public class SpeechModelsSavedByOlderReleaseTests
         Assert.Equal(5000, current.WavePadding);
     }
 
+    [Fact]
+    public void StyleTtsOptions_MelFilterSampleRate_FollowsSampleRateUnlessExplicitlySet()
+    {
+        var defaults = new StyleTTSOptions();
+        Assert.Equal(24000, defaults.SampleRate);
+        Assert.Equal(16000, defaults.MelFilterSampleRate);
+
+        var copiedDefaults = new StyleTTSOptions(defaults);
+        Assert.Equal(24000, copiedDefaults.SampleRate);
+        Assert.Equal(16000, copiedDefaults.MelFilterSampleRate);
+        copiedDefaults.SampleRate = 48000;
+        Assert.Equal(48000, copiedDefaults.MelFilterSampleRate);
+
+        var explicitFirst = new StyleTTSOptions { MelFilterSampleRate = 22050, SampleRate = 48000 };
+        Assert.Equal(22050, explicitFirst.MelFilterSampleRate);
+
+        var explicitSecond = new StyleTTSOptions { SampleRate = 48000, MelFilterSampleRate = 22050 };
+        Assert.Equal(22050, explicitSecond.MelFilterSampleRate);
+        explicitSecond.SampleRate = 32000;
+        Assert.Equal(22050, explicitSecond.MelFilterSampleRate);
+    }
+
     private sealed class Warnings(string about) : System.Diagnostics.TraceListener
     {
         internal int Count { get; private set; }
