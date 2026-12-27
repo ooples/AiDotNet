@@ -65,10 +65,11 @@ public sealed class MgtsdGranularityTrainingTests
             NetworkFaultChecks.AssertClose(new[] { coarse[0], coarse[1], 0, 0 }.Concat(x0).ToArray(),
                 targets.Skip(row * 2 * Horizon).Take(2 * Horizon).ToArray(), 1e-9, $"targets of window {row}");
             // The coarse level has no guidance; the fine one gets half of the coarse level, each step twice.
-            int fineRow = ((row * 2) + 1) * (Horizon + 1);
+            int rowWidth = guidance.Length / 4;
+            int fineRow = ((row * 2) + 1) * rowWidth;
             NetworkFaultChecks.AssertClose(new[] { coarse[0] / 2, coarse[0] / 2, coarse[1] / 2, coarse[1] / 2 },
                 guidance.Skip(fineRow).Take(Horizon).ToArray(), 1e-9, $"guidance of window {row}");
-            Assert.All(guidance.Skip(fineRow - Horizon - 1).Take(Horizon), v => Assert.Equal(0.0, v));
+            Assert.All(guidance.Skip(fineRow - rowWidth).Take(Horizon), v => Assert.Equal(0.0, v));
         }
     }
 
