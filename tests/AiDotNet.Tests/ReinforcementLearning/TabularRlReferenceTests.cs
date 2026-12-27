@@ -9,6 +9,7 @@ using AiDotNet.ReinforcementLearning.Agents.DynamicProgramming;
 using AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 using AiDotNet.ReinforcementLearning.Agents.NStepSARSA;
 using AiDotNet.ReinforcementLearning.Agents.Planning;
+using AiDotNet.ReinforcementLearning.Training;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -151,6 +152,45 @@ public class TabularRlReferenceTests
 
         Assert.Equal(0.815, agent.QValue(s0, 0), 12);
         Assert.Equal(0.5, agent.QValue(s0, 1), 12);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Least_squares_agents_solve_all_samples_once_per_episode()
+    {
+        Assert.Equal(LearningSchedule.EveryEpisode, new LSTDAgent<double>().Learning);
+        Assert.Equal(LearningSchedule.EveryEpisode, new LSPIAgent<double>().Learning);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void PrioritizedSweeping_backs_up_the_mean_over_the_outcomes_seen()
+    {
+        // Moore & Atkeson (1993): the model holds the share of every outcome. With learning rate 1 a backup is the model's
+        // expected value. From s0, action 0 ends the episode in s1 with reward 3 or in s2 with reward 0; action 1 always
+        // brings 0.5.
+        var options = new PrioritizedSweepingOptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PlanningSteps = 5, PriorityThreshold = 1e-9, LearningRate = 1.0, DiscountFactor = Gamma, Seed = 1
+        };
+        var agent = new PrioritizedSweepingAgent<double>(options);
+        var s0 = OneHot(0, 3);
+        agent.StoreExperience(s0, OneHot(0, 2), 3.0, OneHot(1, 3), true);
+        Assert.Equal(3.0, agent.QValue(s0, 0), 12);
+        agent.StoreExperience(s0, OneHot(0, 2), 0.0, OneHot(2, 3), true);
+        Assert.Equal(1.5, agent.QValue(s0, 0), 12);
+
+        // The counts belong to the saved agent
+        var loaded = new PrioritizedSweepingAgent<double>(options);
+        loaded.Deserialize(agent.Serialize());
+        foreach (var each in new[] { agent, loaded })
+        {
+            each.StoreExperience(s0, OneHot(0, 2), 0.0, OneHot(2, 3), true);
+            Assert.Equal(1.0, each.QValue(s0, 0), 12);
+            each.StoreExperience(s0, OneHot(1, 2), 0.5, OneHot(1, 3), true);
+            each.StoreExperience(s0, OneHot(1, 2), 0.5, OneHot(1, 3), true);
+            Assert.Equal(0.5, each.QValue(s0, 1));
+        }
     }
 
     [Fact]

@@ -18,13 +18,13 @@ public class AudioEventDetectorPaperTests
 {
     private static readonly string[] Labels = { "Speech", "Music", "Dog", "Siren" };
 
-    private static AudioEventDetector<double> Small(int patchFrames = 32, int mels = 16, int[]? depths = null) =>
+    internal static AudioEventDetector<double> Small(int patchFrames = 32, int mels = 16, int[]? depths = null, int seed = 5) =>
         new(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.MultiLabelClassification,
                 inputHeight: patchFrames, inputWidth: mels, outputSize: Labels.Length),
             new AudioEventDetectorOptions
             {
                 NumMels = mels, PatchFrames = patchFrames, BaseChannels = 4, StageDepths = depths ?? new[] { 1, 1, 1, 1 },
-                CustomLabels = Labels, Seed = 5,
+                CustomLabels = Labels, Seed = seed,
             });
 
     private static Tensor<double> Patch(int frames, int mels, int seed)

@@ -37,7 +37,7 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
 
     // Who is told about the finished epochs of a fit, and may end it. Only set while a fit runs.
     [Scratch]
-    private Func<int, int, bool>? _fitEpochEnded;
+    private Func<TrainingProgress<T>, bool>? _fitEpochEnded;
 
     [Scratch]
     private bool _fitStopped;
@@ -50,6 +50,13 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
 
     [Scratch]
     private bool _rowMakerTrained;
+
+    // The mean loss of the epoch that runs, and the weight of the steps in it.
+    [Scratch]
+    private T _fitEpochLoss = MathHelper.GetNumericOperations<T>().Zero;
+
+    [Scratch]
+    private int _fitEpochLossRows;
 
     // Whether a fit has trained these weights, even one that was cancelled or failed. A copy or a saved model keeps it.
     // RegisterState declares it, since nothing is generated for this class.
@@ -85,10 +92,11 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private protected bool NextFitStartsOver => _canMakeRows || _fitHasTrained;
 
     /// <summary>
-    /// Runs <paramref name="fit"/> and reports each finished epoch (its index and the planned number) to
+    /// Runs <paramref name="fit"/> and reports each finished epoch (its index, the planned number and its mean loss) to
     /// <paramref name="epochEnded"/>, which ends the fit by returning false. The generator then keeps what it has learned.
+    /// An epoch whose training recorded no loss says so in <see cref="TrainingProgress{T}.NoLossReason"/>.
     /// </summary>
-    internal void FitWithProgress(Action fit, Func<int, int, bool>? epochEnded)
+    internal void FitWithProgress(Action fit, Func<TrainingProgress<T>, bool>? epochEnded)
     {
         _fitEpochEnded = epochEnded;
         _fitStopped = false;
@@ -125,9 +133,24 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         if (epoch == 0) _canMakeRows = _rowMakerTrained = false;
         BuildCancellation.ThrowIfRequested();
         (_fitEpoch, _fitEpochs) = (epoch, epochs);
+        (_fitEpochLoss, _fitEpochLossRows) = (NumOps.Zero, 0);
         if (_fitStopped) return false;
         _fitHasTrained = true;
         return true;
+    }
+
+    /// <summary>
+    /// Adds the loss of one training step to the mean of the running epoch. Only for generators that train on one
+    /// objective: the losses of networks that compete, or of phases with other objectives, have no meaningful mean.
+    /// </summary>
+    /// <param name="loss">The loss the step trained on, as its objective defines it.</param>
+    /// <param name="rows">The weight of the step in the mean: its rows when the loss is their average.</param>
+    private protected void RecordFitLoss(T loss, int rows = 1)
+    {
+        _fitEpochLossRows += rows;
+        // A running mean, since a sum could overflow a small number type. It keeps a loss that is not finite visible.
+        T share = NumOps.FromDouble((double)rows / _fitEpochLossRows);
+        _fitEpochLoss = NumOps.Add(_fitEpochLoss, NumOps.Multiply(NumOps.Subtract(loss, _fitEpochLoss), share));
     }
 
     /// <summary>Called when the epoch that <see cref="BeginFitEpoch"/> started is complete, to report it.</summary>
@@ -138,8 +161,13 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private protected void EndFitEpoch(bool trainsRowMaker = true)
     {
         _rowMakerTrained |= trainsRowMaker;
+        if (_fitEpochEnded is not { } epochEnded) return;
+        var progress = new TrainingProgress<T>(_fitEpoch, _fitEpochs, _fitEpochLoss, metrics: null, TimeSpan.Zero)
+        {
+            NoLossReason = _fitEpochLossRows > 0 ? null : "This generator of rows reports no single loss for this epoch.",
+        };
         // After the last epoch there is nothing left to stop.
-        if (_fitEpochEnded?.Invoke(_fitEpoch, _fitEpochs) == false && _fitEpoch + 1 < _fitEpochs) _fitStopped = true;
+        if (!epochEnded(progress) && _fitEpoch + 1 < _fitEpochs) _fitStopped = true;
     }
 
     /// <summary>Gives layers that run one after another the input widths they will see, without drawing weights.</summary>

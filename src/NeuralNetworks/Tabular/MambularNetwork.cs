@@ -139,15 +139,9 @@ public partial class MambularNetwork<T> : TabularNeuralNetworkBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateDefaultMambularLayers(
                 Architecture,
-                numFeatures: Architecture.CalculatedInputSize,
-                embeddingDimension: _options.EmbeddingDimension,
-                stateDimension: _options.StateDimension,
-                numLayers: _options.NumLayers,
-                numClasses: Architecture.OutputSize,
-                dropoutRate: _options.DropoutRate,
-                hiddenVectorActivation: _options.HiddenVectorActivation,
-                deltaMin: _options.DeltaMin,
-                deltaMax: _options.DeltaMax));
+                Architecture.CalculatedInputSize,
+                _options,
+                Architecture.OutputSize));
         }
     }
 

@@ -113,15 +113,19 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         }
 
         // Build affinity matrix
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         _affinityMatrix = BuildAffinityMatrix(x);
 
         // Compute graph Laplacian (self-affinities are ignored, as in scikit-learn / SciPy's csgraph.laplacian)
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var (laplacian, sqrtDegree) = ComputeLaplacian(_affinityMatrix, n);
 
         // Eigenvectors of the k smallest eigenvalues, with scikit-learn's spectral_embedding conventions:
         // for a normalized Laplacian the eigenvectors of L_sym are mapped back by D^(-1/2) (the eigenvectors
         // of the random-walk Laplacian), and each vector's sign is fixed so its largest-magnitude entry is positive.
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         _embedding = ComputeEigenvectors(laplacian, n, _options.NumClusters);
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.Normalization != LaplacianNormalization.Unnormalized)
         {
             _embedding = Engine.TensorDivide(
@@ -132,6 +136,7 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         _embedding = DeterministicSignFlip(_embedding);
 
         // Cluster the embedding
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         Labels = ClusterEmbedding(_embedding, n, _options.NumClusters);
 
         // Compute cluster centers in original space

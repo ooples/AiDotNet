@@ -522,6 +522,7 @@ public partial class TabFlowGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         // Use Train() method (GANDALF pattern: forward → loss → backward → update)
         Train(input, targetVelocity);
+        RecordFitLoss(GetLastLoss());
     }
 
     #endregion

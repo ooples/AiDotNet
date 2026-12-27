@@ -124,7 +124,7 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     {
         _X = X;
         _y = y;
-        _K = CalculateKernelMatrix(X, X);
+        _K = KernelMatrix(_kernel, X, X);
 
         // Add observation noise variance σ²_n to diagonal: K_noisy = K(X,X) + σ²_n I
         // This is the standard GP noise model. Without noise, the GP exactly interpolates
@@ -170,14 +170,12 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
     {
         var k = CalculateKernelVector(_X, x);
 
-        // Solve _K * alpha = _y, falling back to SVD if the primary solver produces NaN.
-        // Kernels like Exponential and Laplacian produce ill-conditioned matrices where
-        // Cholesky succeeds but forward/backward substitution amplifies numerical errors.
-        var alpha = SolveWithFallback(_K, _y);
-        var mean = k.DotProduct(alpha);
+        // alpha solves _K * alpha = _y
+        var solver = Solver;
+        var mean = k.DotProduct(solver.Weights);
 
         // Solve _K * v = k
-        var v = SolveWithFallback(_K, k);
+        var v = solver.Solve(k);
         var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), k.DotProduct(v));
 
         // Add observation noise variance to predictive variance
@@ -188,24 +186,18 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
         return (mean, variance);
     }
 
+    /// <inheritdoc/>
+    private protected override Vector<T> PredictMeans(Matrix<T> input)
+        => _X.Rows == 0
+            ? base.PredictMeans(input)
+            : Engine.MatrixVectorMultiply(KernelMatrix(_kernel, _X, input).Transpose(), Solver.Weights);
+
     /// <summary>
-    /// Solves a linear system using the configured decomposition type, falling back to SVD if the result contains NaN.
+    /// Solves for the training rows with the configured decomposition, falling back to SVD if that produces NaN: kernels
+    /// like Exponential and Laplacian give ill-conditioned matrices where Cholesky succeeds but forward/backward
+    /// substitution amplifies numerical errors.
     /// </summary>
-    private Vector<T> SolveWithFallback(Matrix<T> A, Vector<T> b)
-    {
-        var result = MatrixSolutionHelper.SolveLinearSystem(A, b, _decompositionType);
-
-        // Check if the result contains NaN (indicates ill-conditioned matrix for the chosen solver)
-        bool hasNaN = !GaussianProcessEngineOps.AllFinite(result);
-
-        if (hasNaN && _decompositionType != MatrixDecompositionType.Svd)
-        {
-            // SVD is the most numerically stable solver
-            result = MatrixSolutionHelper.SolveLinearSystem(A, b, MatrixDecompositionType.Svd);
-        }
-
-        return result;
-    }
+    private GaussianProcessSolver<T> Solver => SolverFor(_K, _y, _decompositionType, fallBackToSvd: true);
 
     /// <summary>
     /// Updates the kernel function used by the model and recalculates the kernel matrix if training data exists.
@@ -237,43 +229,6 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
         {
             FitCore(_X, _y);
         }
-    }
-
-    /// <summary>
-    /// Calculates the kernel matrix between two sets of data points.
-    /// </summary>
-    /// <param name="X1">The first set of data points.</param>
-    /// <param name="X2">The second set of data points.</param>
-    /// <returns>A matrix where each element [i,j] represents the kernel value between the i-th point in X1 and the j-th point in X2.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> This method creates a "similarity table" between data points.
-    /// 
-    /// The kernel matrix is a table where each cell shows how similar two data points are to each other,
-    /// according to the kernel function. For example, with an RBF kernel:
-    /// - Points that are close together will have values close to 1
-    /// - Points that are far apart will have values close to 0
-    /// 
-    /// This similarity information is crucial for the Gaussian Process to understand patterns in your data
-    /// and make predictions based on those patterns.
-    /// 
-    /// This method computes this similarity for every possible pair of points between the two sets X1 and X2,
-    /// resulting in a matrix of size (X1.Rows × X2.Rows).
-    /// </para>
-    /// </remarks>
-    private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
-    {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-
-        return K;
     }
 
     /// <summary>

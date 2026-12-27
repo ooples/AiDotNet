@@ -51,6 +51,9 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         _qTable.TryGetValue(GetStateKey(state), out var row) && row.TryGetValue(action, out var value) ? value : NumOps.Zero;
 
     private Dictionary<string, Dictionary<int, (string nextState, T reward, bool done)>> _model;
+    // How often each outcome of a state and action was seen, with its mean reward. _model keeps the last outcome alone, which
+    // is all that files saved before the counts existed hold.
+    private Dictionary<string, Dictionary<int, List<(string nextState, bool done, int count, T reward)>>> _outcomes;
     private Dictionary<string, List<(string predecessor, int action)>> _predecessors;
     private SortedSet<(double priority, string state, int action)> _priorityQueue;
     private double _epsilon;
@@ -70,6 +73,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         Options = _options;
         _qTable = new Dictionary<string, Dictionary<int, T>>();
         _model = new Dictionary<string, Dictionary<int, (string, T, bool)>>();
+        _outcomes = new Dictionary<string, Dictionary<int, List<(string, bool, int, T)>>>();
         _predecessors = new Dictionary<string, List<(string, int)>>();
         _priorityQueue = new SortedSet<(double, string, int)>(Comparer<(double, string, int)>.Create((a, b) =>
         {
@@ -119,6 +123,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
         EnsureStateExists(nextState);
 
         // Model learning
+        CountOutcome(stateKey, actionIndex, nextStateKey, reward, done);
         if (!_model.ContainsKey(stateKey))
         {
             _model[stateKey] = new Dictionary<int, (string, T, bool)>();
@@ -138,9 +143,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
 
         // Compute priority (TD error)
         T currentQ = _qTable[stateKey][actionIndex];
-        T maxNextQ = GetMaxQValue(nextStateKey);
-        T target = done ? reward : NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ));
-        T delta = NumOps.Subtract(target, currentQ);
+        T delta = NumOps.Subtract(ModelTarget(stateKey, actionIndex), currentQ);
         double priority = Math.Abs(NumOps.ToDouble(delta));
 
         // Add to priority queue if above threshold
@@ -160,12 +163,8 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
 
             if (_model.ContainsKey(s) && _model[s].ContainsKey(a))
             {
-                var (nextS, r, d) = _model[s][a];
-
                 // Update Q-value (one entry per sweep step; later steps read what it wrote)
-                // A terminal modeled transition does not bootstrap (the same backup as the direct update).
-                T t = d ? r : RLTensorOps.BootstrapTarget(NumOps, r, DiscountFactor, GetMaxQValue(nextS));
-                _qTable[s][a] = RLTensorOps.TdStep(NumOps, _qTable[s][a], t, LearningRate);
+                _qTable[s][a] = RLTensorOps.TdStep(NumOps, _qTable[s][a], ModelTarget(s, a), LearningRate);
 
                 // Update predecessors
                 if (_predecessors.ContainsKey(s))
@@ -174,8 +173,7 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
                     {
                         if (_model.ContainsKey(predState) && _model[predState].ContainsKey(predAction))
                         {
-                            var (predNextState, predReward, predDone) = _model[predState][predAction];
-                            double predPriority = PredecessorPriority(predState, predAction, predNextState, predReward, predDone);
+                            double predPriority = PredecessorPriority(predState, predAction);
 
                             if (predPriority > _options.PriorityThreshold)
                             {
@@ -212,14 +210,82 @@ public partial class PrioritizedSweepingAgent<T> : ReinforcementLearningAgentBas
     }
 
     private string GetStateKey(Vector<T> state) => string.Join(",", Enumerable.Range(0, state.Length).Select(i => NumOps.ToDouble(state[i]).ToString("F4")));
-    /// <summary>Priority |r + gamma * max Q(s') - Q(s,a)| of one predecessor entry.</summary>
-    private double PredecessorPriority(string predState, int predAction, string predNextState, T predReward, bool predDone)
+    /// <summary>Priority |E[r + gamma * max Q(s')] - Q(s,a)| of one predecessor entry.</summary>
+    private double PredecessorPriority(string predState, int predAction)
     {
-        T predTarget = predDone
-            ? predReward
-            : RLTensorOps.BootstrapTarget(NumOps, predReward, DiscountFactor, GetMaxQValue(predNextState));
-        T predDelta = NumOps.Subtract(predTarget, _qTable[predState][predAction]);
+        T predDelta = NumOps.Subtract(ModelTarget(predState, predAction), _qTable[predState][predAction]);
         return Math.Abs(NumOps.ToDouble(predDelta));
+    }
+
+    /// <summary>
+    /// Adds one transition to the maximum-likelihood model of Moore &amp; Atkeson (1993): how often each outcome followed the
+    /// state and action, and the mean reward it brought. Call it before <c>_model</c> takes the transition over.
+    /// </summary>
+    private void CountOutcome(string state, int action, string nextState, T reward, bool done)
+    {
+        if (!_outcomes.TryGetValue(state, out var actions))
+        {
+            _outcomes[state] = actions = new Dictionary<int, List<(string nextState, bool done, int count, T reward)>>();
+        }
+
+        if (!actions.TryGetValue(action, out var seen))
+        {
+            actions[action] = seen = new List<(string nextState, bool done, int count, T reward)>();
+            // An agent saved before the counts existed knows one outcome
+            if (_model.TryGetValue(state, out var saved) && saved.TryGetValue(action, out var last))
+            {
+                seen.Add((last.nextState, last.done, 1, last.reward));
+            }
+        }
+
+        int at = seen.FindIndex(outcome => outcome.done == done && outcome.nextState == nextState);
+        if (at < 0)
+        {
+            seen.Add((nextState, done, 1, reward));
+            return;
+        }
+
+        int count = seen[at].count + 1;
+        T change = NumOps.Divide(NumOps.Subtract(reward, seen[at].reward), NumOps.FromDouble(count));
+        seen[at] = (nextState, done, count, NumOps.Add(seen[at].reward, change));
+    }
+
+    /// <summary>
+    /// The value the model expects of a state and action: r + gamma * max Q(s') averaged over the outcomes seen, each weighted
+    /// by its share. With one outcome, as in a deterministic world, it is that outcome's value.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Averages the few outcomes of one state and action.")]
+    private T ModelTarget(string state, int action)
+    {
+        if (!(_outcomes.TryGetValue(state, out var actions) && actions.TryGetValue(action, out var seen)))
+        {
+            var (nextState, reward, done) = _model[state][action];
+            return OutcomeTarget(nextState, reward, done);
+        }
+
+        if (seen.Count == 1) return OutcomeTarget(seen[0].nextState, seen[0].reward, seen[0].done);
+
+        double total = seen.Sum(outcome => (double)outcome.count);
+        T expected = NumOps.Zero;
+        foreach (var outcome in seen)
+        {
+            T target = OutcomeTarget(outcome.nextState, outcome.reward, outcome.done);
+            expected = NumOps.Add(expected, NumOps.Multiply(NumOps.FromDouble(outcome.count / total), target));
+        }
+
+        return expected;
+    }
+
+    // A terminal outcome does not bootstrap.
+    private T OutcomeTarget(string nextState, T reward, bool done)
+        => done ? reward : RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, GetMaxQValue(nextState));
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        // Without this a file from before the counts existed would leave the counts of what the agent learned earlier
+        state.ResetWhenAbsent("PrioritizedSweepingAgent._outcomes", () => _outcomes.Clear());
     }
 
     private int GetGreedyAction(string stateKey)

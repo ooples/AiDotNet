@@ -94,6 +94,36 @@ public class SymbolicRegressionComponentTests
         Assert.All(model.Predict(probe).ToArray(), v => Assert.False(double.IsNaN(v) || double.IsInfinity(v)));
     }
 
+    /// <summary>
+    /// 1 / x fits these rows exactly, but none of them lies between -0.5 and 0.5, so nothing in the table says that the
+    /// answer grows without limit there. Interval arithmetic (Keijzer 2003) refuses that divisor; without it the answer
+    /// at 0.01 was 100, for targets between -2 and 2.
+    /// </summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_divisor_that_can_be_zero_between_the_training_rows_is_refused(int seed)
+    {
+        var random = new Random(5);
+        var x = new Matrix<double>(60, 2);
+        var y = new Vector<double>(60);
+        for (int i = 0; i < 60; i++)
+        {
+            x[i, 0] = (i % 2 == 0 ? -1 : 1) * (0.5 + 1.5 * random.NextDouble());
+            x[i, 1] = 4 * random.NextDouble() - 2;
+            y[i] = 1 / x[i, 0];
+        }
+
+        var options = Options();
+        options.Seed = seed;
+        var model = new SymbolicRegression<double>(options);
+        model.Train(x, y);
+
+        var between = new Matrix<double>(new double[,] { { -0.1, 0.5 }, { -0.01, 0.5 }, { 0.01, 0.5 }, { 0.1, 0.5 } });
+        Assert.All(model.Predict(between).ToArray(), v => Assert.InRange(v, -4.0, 4.0));
+    }
+
     private static PreprocessingPipeline<double, Matrix<double>, Matrix<double>> Scaling()
         => new PreprocessingPipeline<double, Matrix<double>, Matrix<double>>().Add("scale", new StandardScaler<double>());
 

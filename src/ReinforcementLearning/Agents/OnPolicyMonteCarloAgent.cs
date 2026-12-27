@@ -47,6 +47,8 @@ public partial class OnPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBase
 
     private Dictionary<string, Dictionary<int, T>> _qTable;
     private Dictionary<string, Dictionary<int, List<T>>> _returns;
+    [AiDotNet.Attributes.Scratch]
+    private readonly ReturnAverages<T> _averages = new();
     private List<(Vector<T> state, int action, T reward)> _episode;
     private double _epsilon;
     private Random _random;
@@ -220,7 +222,7 @@ public partial class OnPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBase
             return NumOps.Zero;
         }
 
-        return RLTensorOps.Average(values);
+        return _averages.Of(values);
     }
 
     private int ArgMax(Vector<T> values)

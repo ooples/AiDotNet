@@ -292,7 +292,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         int n = X.Rows;
 
         // Compute prior covariance matrix
-        _K = ComputeKernelMatrix(X, X);
+        _K = KernelMatrix(_kernel, X, X);
 
         // Zero sites initialize exactly to the declared zero-mean prior.
         _sitePrecisions = new Vector<T>(n);
@@ -671,15 +671,11 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         if (_X is null || _K is null || _posteriorMean is null || _posteriorCov is null || _siteNaturalMeans is null)
             throw new InvalidOperationException("Model not properly initialized.");
 
-        int n = _X.Rows;
-        int nNew = XNew.Rows;
         var engine = Engine;
-        var prior = Tensor<T>.FromMatrix(GaussianProcessEngineOps.AddToDiagonal(_K, _numOps.FromDouble(_jitter)));
-        var priorLower = CholeskyFactor(prior);
-        var kStar = Tensor<T>.FromMatrix(ComputeKernelMatrix(XNew, _X));
+        var (priorLower, weights) = FactoredPrior(_K, _posteriorMean);
+        var kStar = Tensor<T>.FromMatrix(KernelMatrix(_kernel, XNew, _X));
         var projection = LinalgDispatch<T>.CholeskySolve(engine.TensorTranspose(kStar), priorLower, upper: false);
-        var mean = engine.TensorMatMul(engine.TensorTranspose(projection),
-            Tensor<T>.FromVector(_posteriorMean).Reshape(new[] { n, 1 })).Reshape(new[] { nNew }).ToVector();
+        var mean = MeansFrom(kStar, weights);
         // Conditional-prior variance plus projected signed-site posterior.
         var reduction = engine.ReduceSum(engine.TensorMultiply(engine.TensorTranspose(kStar), projection),
             new[] { 0 }, keepDims: false);
@@ -687,15 +683,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
             engine.TensorMatMul(Tensor<T>.FromMatrix(_posteriorCov), projection)),
             new[] { 0 }, keepDims: false);
 
-        var selfKernel = new Vector<T>(XNew.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            selfKernel[ri] = selectedKernel.Calculate(rowA, rowA);
-        }
-
-        var kStarStar = Tensor<T>.FromVector(selfKernel);
+        var kStarStar = Tensor<T>.FromVector(KernelDiagonal(_kernel, XNew));
         // Student-t scale is not its standard deviation. Observation noise
         // has no finite variance when nu <= 2, even if latent moments exist.
         double noiseVariance = _nu > 2 ? _scale * _scale * (_nu / (_nu - 2)) : double.PositiveInfinity;
@@ -707,32 +695,51 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         return (mean, variance);
     }
 
-    #region Helper Methods
-
-    /// <summary>
-    /// Computes the kernel matrix between two sets of points.
-    /// </summary>
-    private Matrix<T> ComputeKernelMatrix(Matrix<T> X1, Matrix<T> X2)
+    /// <inheritdoc/>
+    private protected override Vector<T> PredictMeans(Matrix<T> input)
     {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            var xi = GetRow(X1, i);
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                var xj = GetRow(X2, j);
-                K[i, j] = selectedKernel.Calculate(xi, xj);
-            }
-        }
-        return K;
+        // The single-point path refuses an unfitted model
+        if (!_isTrained || _X is null || _K is null || _posteriorMean is null) return base.PredictMeans(input);
+
+        return MeansFrom(Tensor<T>.FromMatrix(KernelMatrix(_kernel, input, _X)), FactoredPrior(_K, _posteriorMean).Weights);
     }
 
-    /// <summary>
-    /// Extracts a row from a matrix as a vector.
-    /// </summary>
-    private static Vector<T> GetRow(Matrix<T> matrix, int row) => matrix.GetRow(row);
+    /// <summary>The mean of each new point: its kernel values with the training points times the weights.</summary>
+    private Vector<T> MeansFrom(Tensor<T> kStar, Tensor<T> weights)
+        => Engine.TensorMatMul(kStar, weights).Reshape(new[] { kStar.Shape[0] }).ToVector();
 
+    // The factor of the prior covariance and the weights, with the covariance and posterior mean they were computed from.
+    [Scratch]
+    private Tuple<Matrix<T>, Vector<T>, Tensor<T>, Tensor<T>>? _factoredPrior;
+
+    /// <summary>
+    /// The lower Cholesky factor of the prior covariance of the training points, and the weights [n, 1] whose product with
+    /// the kernel values of a new point is its mean. Computed once, by the first prediction after a fit or a load.
+    /// </summary>
+    private (Tensor<T> Lower, Tensor<T> Weights) FactoredPrior(Matrix<T> covariance, Vector<T> posteriorMean)
+    {
+        var factored = _factoredPrior;
+        if (factored is null || !ReferenceEquals(factored.Item1, covariance) || !ReferenceEquals(factored.Item2, posteriorMean))
+        {
+            var lower = CholeskyFactor(Tensor<T>.FromMatrix(
+                GaussianProcessEngineOps.AddToDiagonal(covariance, _numOps.FromDouble(_jitter))));
+            var weights = LinalgDispatch<T>.CholeskySolve(
+                Tensor<T>.FromVector(posteriorMean).Reshape(new[] { posteriorMean.Length, 1 }), lower, upper: false);
+            factored = Tuple.Create(covariance, posteriorMean, lower, weights);
+            _factoredPrior = factored;
+        }
+
+        return (factored.Item3, factored.Item4);
+    }
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _factoredPrior = null;
+    }
+
+    #region Helper Methods
     /// <summary>
     /// Invalid EP candidates must be damped, rather than hidden by flooring
     /// their Cholesky pivots.

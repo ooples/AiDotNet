@@ -1,4 +1,10 @@
 using AiDotNet.ComputerVision.Detection.TextDetection;
+using AiDotNet.ComputerVision.OCR;
+using AiDotNet.ComputerVision.OCR.Recognition;
+using AiDotNet.Helpers;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.ComputerVision;
@@ -142,5 +148,75 @@ public class TextDetectionTargetTests
             One(TextPolygonTarget.FromBox(0, 0, 12, 12, "H")), 12, 12, 12, 12);
         Assert.True(region[5, 5] > 0.95);
         Assert.All(affinity.Cast<double>(), value => Assert.Equal(0.0, value));
+    }
+
+    private static AiModelResult<double, Tensor<double>, Tensor<double>> Train<TSample>(
+        AiDotNet.Interfaces.IFullModel<double, Tensor<double>, Tensor<double>> model, params TSample[] samples)
+    {
+        var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 1, ValidationFraction = 0 })
+            .Build(samples);
+        double loss = Assert.Single(result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>());
+        Assert.True(loss > 0 && !double.IsNaN(loss) && !double.IsInfinity(loss), $"loss {loss}");
+        return result;
+    }
+
+    // A reopened result rebuilds the model from its options, so its weights fit only when those were saved.
+    private static void AssertReopensTheSame(AiModelResult<double, Tensor<double>, Tensor<double>> result, Tensor<double> image,
+        double relative = 0)
+    {
+        var reopened = new AiModelResult<double, Tensor<double>, Tensor<double>>();
+        using (ModelPersistenceGuard.InternalOperation())
+            reopened.Deserialize(result.Serialize());
+        Assert.NotNull(result.Model);
+        Assert.NotNull(reopened.Model);
+        // The weights and running statistics come back bit for bit.
+        Assert.Equal(result.Model.GetParameters().ToArray(), reopened.Model.GetParameters().ToArray());
+        var expected = result.Model.Predict(image).ToArray();
+        var answered = reopened.Model.Predict(image).ToArray();
+        Assert.Equal(expected.Length, answered.Length);
+        double limit = relative * expected.Max(value => Math.Abs(value));
+        for (int i = 0; i < expected.Length; i++)
+            Assert.True(Math.Abs(expected[i] - answered[i]) <= limit, $"[{i}] {expected[i]:R} against {answered[i]:R} after reopening.");
+    }
+
+    [Theory(Timeout = 600000)]
+    [InlineData(TextDetectionArchitecture.CRAFT)]
+    [InlineData(TextDetectionArchitecture.DBNet)]
+    [InlineData(TextDetectionArchitecture.EAST)]
+    public async Task BuildSamples_TrainsATextDetector_AndReopensTheSame(TextDetectionArchitecture architecture)
+    {
+        await Task.Yield();
+        var options = new TextDetectionOptions<double> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano };
+        using TextDetectorBase<double> model = architecture switch
+        {
+            TextDetectionArchitecture.CRAFT => new CRAFT<double>(options),
+            TextDetectionArchitecture.DBNet => new DBNet<double>(options),
+            _ => new EAST<double>(options),
+        };
+        var image = new Tensor<double>(new[] { 1, 3, 64, 64 });
+        var word = SyntheticTextImages.Draw(image, 0, "HI", 6, 6, 3, 255);
+        IReadOnlyList<TextPolygonTarget> texts = One(TextPolygonTarget.FromBox(word.Left, word.Top, word.Right, word.Bottom, "HI"));
+        IReadOnlyList<TextPolygonTarget> none = Array.Empty<TextPolygonTarget>();
+
+        var result = Train(model, (Image: image, Texts: texts), (Image: new Tensor<double>(new[] { 3, 64, 64 }), Texts: none));
+
+        // CRAFT's two answers differed in the 17th digit (0.0023363489428369754 and ...741). The saved values are compared
+        // exactly above, so that is rounding in the arithmetic, not a value lost in the file.
+        AssertReopensTheSame(result, image, architecture == TextDetectionArchitecture.CRAFT ? 1e-9 : 0);
+    }
+
+    [Fact(Timeout = 600000)]
+    public async Task BuildSamples_TrainsATextRecognizer_AndReopensTheSame()
+    {
+        await Task.Yield();
+        using var model = new CRNN<double>(new OCROptions<double>());
+        var image = new Tensor<double>(new[] { 1, 3, 32, 100 });
+        SyntheticTextImages.Draw(image, 0, "TILE", 4, 5, 3, 255);
+
+        var result = Train(model, (Image: image, Text: "TILE"));
+
+        AssertReopensTheSame(result, image);
     }
 }

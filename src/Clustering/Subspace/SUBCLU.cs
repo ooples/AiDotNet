@@ -113,6 +113,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
+        IsTrained = false; // a fit that is stopped must not answer with parts of an earlier one
 
         // Normalize features to zero-mean unit-variance for scale-invariant epsilon.
         // Without normalization, epsilon is scale-dependent.
@@ -135,6 +136,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int dim = 0; dim < d; dim++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var within = WithinEpsilon(x, new[] { dim });
             var clusters = RunDBSCAN1D(x, dim, within);
             if (clusters.Count > 0)
@@ -183,6 +185,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             {
                 for (int j = i + 1; j < subspaces.Count; j++)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     var merged = new HashSet<int>(subspaces[i]);
                     merged.UnionWith(subspaces[j]);
 
@@ -272,6 +275,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         foreach (int pointIdx in clusterPoints)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int neighborCount = 0;
             foreach (int otherIdx in clusterPoints)
             {
@@ -428,6 +432,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
     private static List<int> GetNeighbors(bool[] within, int n, int pointIdx)
     {
+        // Here and not in the callers' loops: growing one large cluster visits every point within a single pass of them
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var neighbors = new List<int>();
         int offset = pointIdx * n;
 
@@ -462,6 +468,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             foreach (var cluster in sortedClusters)
             {
                 if (cluster.Points.Contains(i))

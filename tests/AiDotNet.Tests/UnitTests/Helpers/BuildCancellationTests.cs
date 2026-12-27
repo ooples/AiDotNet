@@ -1,5 +1,10 @@
 using System.Runtime.CompilerServices;
+using AiDotNet.AnomalyDetection;
+using AiDotNet.AnomalyDetection.DistanceBased;
+using AiDotNet.AnomalyDetection.NeuralNetwork;
+using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Hierarchical;
+using AiDotNet.Clustering.Options;
 using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 using AiDotNet.Regression;
@@ -81,6 +86,90 @@ public class BuildCancellationTests
         Assert.Equal(x.Rows, model.Predict(x).Length);
     }
 
+    /// <summary>Each of these fits takes far longer than the time after which it is stopped.</summary>
+    [Theory(Timeout = 300000)]
+    [InlineData("AnoGAN")]
+    [InlineData("LOCI")]
+    [InlineData("LOCI of PyOD")]
+    [InlineData("SOS")]
+    public async Task ADetectorStopsInTheMiddleOfItsFit(string name)
+    {
+        AnomalyDetectorBase<double> detector = name switch
+        {
+            "AnoGAN" => new AnoGANDetector<double>(latentDim: 4, hiddenDim: 8, epochs: int.MaxValue),
+            "LOCI" => new LOCIDetector<double>(),
+            "LOCI of PyOD" => new LOCIDetector<double>(allRadii: false),
+            _ => new SOSDetector<double>()
+        };
+        var x = Rows(name == "AnoGAN" ? 60 : name == "SOS" ? 20_000 : 5_000, 3);
+        using var source = new CancellationTokenSource();
+        source.CancelAfter(300);
+
+        var fit = Task.Run(() =>
+        {
+            using var scope = BuildCancellation.Enter(source.Token);
+            detector.Fit(x);
+        });
+
+        Assert.Same(fit, await Task.WhenAny(fit, Task.Delay(TimeSpan.FromSeconds(60))));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fit);
+        Assert.False(detector.IsFitted);
+    }
+
+    [Fact]
+    public void AStoppedRefitLeavesNoMixedDetector()
+    {
+        var x = Rows(40, 3);
+        using var source = new CancellationTokenSource();
+        source.Cancel();
+        foreach (var detector in new AnomalyDetectorBase<double>[] { new LOCIDetector<double>(), new SOSDetector<double>() })
+        {
+            detector.Fit(x);
+            var scores = detector.ScoreAnomalies(x).ToArray();
+            using (BuildCancellation.Enter(source.Token)) Assert.ThrowsAny<OperationCanceledException>(() => detector.Fit(Rows(60, 3)));
+            Assert.Equal(scores, detector.ScoreAnomalies(x).ToArray());
+        }
+
+        // It trains its weights in place, so nothing of the first fit is left to go on with
+        var gan = new AnoGANDetector<double>(latentDim: 4, hiddenDim: 8, epochs: 1, inferenceSteps: 2);
+        gan.Fit(x);
+        using (BuildCancellation.Enter(source.Token)) Assert.ThrowsAny<OperationCanceledException>(() => gan.Fit(Rows(60, 3)));
+        Assert.False(gan.IsFitted);
+        Assert.Throws<InvalidOperationException>(() => gan.ScoreAnomalies(x));
+    }
+
+    [Fact]
+    public void AgglomerativeClusteringStopsInTheMiddleOfItsFit()
+    {
+        var x = Rows(60, 3);
+        using var source = new CancellationTokenSource();
+        var metric = new CancelsAfterTheDistances(source);
+        var model = new AgglomerativeClustering<double>(new HierarchicalOptions<double> { DistanceMetric = metric });
+        model.Train(x);
+        Assert.True(model.IsTrained);
+
+        metric.Cancels = true;
+        using (BuildCancellation.Enter(source.Token)) Assert.ThrowsAny<OperationCanceledException>(() => model.Train(Rows(80, 3)));
+        Assert.False(model.IsTrained);
+        Assert.Throws<InvalidOperationException>(() => model.Predict(x));
+    }
+
+    [Fact]
+    public void AParallelLoopSkipsTheRestAndThrowsTheBareException()
+    {
+        using var source = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(source.Token);
+        int ran = 0;
+        BuildCancellation.ParallelForOrSerial(0, 100, 1, _ => Interlocked.Increment(ref ran));
+        Assert.Equal(100, ran);
+
+        ran = 0;
+        source.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(
+            () => BuildCancellation.ParallelForOrSerial(0, 100, long.MaxValue, _ => Interlocked.Increment(ref ran)));
+        Assert.Equal(0, ran);
+    }
+
     [Fact]
     public void TheTokenOfAnOuterScopeComesBack()
     {
@@ -136,6 +225,18 @@ public class BuildCancellationTests
             started.Value = true;
             source.Cancel();
             base.Train(x, y);
+        }
+    }
+
+    private sealed class CancelsAfterTheDistances(CancellationTokenSource source) : EuclideanDistance<double>
+    {
+        public bool Cancels { get; set; }
+
+        public override Matrix<double> ComputePairwise(Matrix<double> data)
+        {
+            var distances = base.ComputePairwise(data);
+            if (Cancels) source.Cancel();
+            return distances;
         }
     }
 

@@ -434,7 +434,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     {
         int m = Math.Min(X.Rows, 100); // Number of inducing points, capped at 100 or the number of data points
         var indices = new List<int>();
-        var random = RandomHelper.CreateSecureRandom();
+        var random = StartFitRandom();
 
         while (indices.Count < m)
         {

@@ -335,16 +335,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         if (_X is null || _y is null || _noiseVariances is null) return;
 
         // Kernel matrix with heteroscedastic noise + jitter on the diagonal
-        var meanKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanKernelMatrix[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanKernelMatrix = KernelMatrix(_meanKernel, _X, _X);
 
         var K = GaussianProcessEngineOps.AddToDiagonal(
             GaussianProcessEngineOps.AddToDiagonal(meanKernelMatrix, _noiseVariances),
@@ -380,16 +371,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         int n = _X.Rows;
 
         // Residuals of the mean GP at the training inputs
-        var meanKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanKernelMatrix[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanKernelMatrix = KernelMatrix(_meanKernel, _X, _X);
 
         var predictions = engine.MatrixVectorMultiply(meanKernelMatrix, _alpha);
         var residuals = Tensor<T>.FromVector(engine.Subtract(_y, predictions));
@@ -401,16 +383,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             _numOps.FromDouble(-23.0));
 
         // Solve noise GP
-        var rawNoiseKernel = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedNoiseKernel = OnSelection(_noiseKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                rawNoiseKernel[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var rawNoiseKernel = KernelMatrix(_noiseKernel, _X, _X);
         var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
             rawNoiseKernel, _numOps.FromDouble(_noisePriorVariance + _jitter)));
         var alpha_noise = LinalgDispatch<T>.CholeskySolve(logResidualsSq.Reshape(new[] { n, 1 }), L_noise, upper: false);
@@ -481,72 +454,79 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             throw new InvalidOperationException("Model not properly initialized.");
 
         var engine = AiDotNetEngine.Current;
-        int n = _X.Rows;
         int nNew = XNew.Rows;
 
-        // For noise GP prediction
-        var noiseKernelMatrix = new Matrix<T>(_X.Rows, _X.Rows);
-        var selectedNoiseKernel = OnSelection(_noiseKernel);
-        for (int ri = 0; ri < _X.Rows; ri++)
-        {
-            var rowA = _X.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                noiseKernelMatrix[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
-
-        var L_noise = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
-            noiseKernelMatrix, _numOps.FromDouble(_noisePriorVariance + _jitter)));
-        var alpha_noise = LinalgDispatch<T>.CholeskySolve(
-            Tensor<T>.FromVector(_noiseLatentValues).Reshape(new[] { n, 1 }), L_noise, upper: false);
-
         // k_* rows: covariance between each new point and the training points, [nNew, n]
-        var meanCross = new Matrix<T>(XNew.Rows, _X.Rows);
-        var selectedMeanKernel = OnSelection(_meanKernel);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                meanCross[ri, cj] = selectedMeanKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var meanCross = KernelMatrix(_meanKernel, XNew, _X);
 
-        var noiseCross = new Matrix<T>(XNew.Rows, _X.Rows);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            for (int cj = 0; cj < _X.Rows; cj++)
-            {
-                noiseCross[ri, cj] = selectedNoiseKernel.Calculate(rowA, _X.GetRow(cj));
-            }
-        }
+        var noiseCross = KernelMatrix(_noiseKernel, XNew, _X);
 
         var kStar = Tensor<T>.FromMatrix(meanCross);
         var kStarNoise = Tensor<T>.FromMatrix(noiseCross);
 
-        // Mean prediction: k_*^T * alpha + yMean (add back centered mean)
-        var alpha = Tensor<T>.FromVector(_alpha).Reshape(new[] { n, 1 });
-        var mean = engine.TensorAddScalar(engine.TensorMatMul(kStar, alpha).Reshape(new[] { nNew }), _yMean);
+        var mean = MeansFrom(kStar, _alpha);
 
         // Predictive variance: k_** - k_*^T * K^{-1} * k_* = k_** - ||L^{-1} k_*||^2
         var v = LinalgDispatch<T>.SolveTriangular(Tensor<T>.FromMatrix(_L), engine.TensorTranspose(kStar), upper: false);
         var vTv = engine.ReduceSum(engine.TensorSquare(v), new[] { 0 }, keepDims: false);
-        var meanSelf = new Vector<T>(XNew.Rows);
-        for (int ri = 0; ri < XNew.Rows; ri++)
-        {
-            var rowA = XNew.GetRow(ri);
-            meanSelf[ri] = selectedMeanKernel.Calculate(rowA, rowA);
-        }
-
-        var kStarStar = Tensor<T>.FromVector(meanSelf);
+        var kStarStar = Tensor<T>.FromVector(KernelDiagonal(_meanKernel, XNew));
         var predictiveVar = engine.TensorMax(engine.TensorSubtract(kStarStar, vTv), NumericTolerance.Of<T>(1e-10));
 
         // Noise variance prediction
-        var noiseVar = engine.TensorExp(engine.TensorMatMul(kStarNoise, alpha_noise).Reshape(new[] { nNew }));
+        var noiseVar = engine.TensorExp(engine.TensorMatMul(kStarNoise, NoiseWeights(_X, _noiseLatentValues)).Reshape(new[] { nNew }));
 
         return (mean.ToVector(), predictiveVar.ToVector(), noiseVar.ToVector());
+    }
+
+    /// <inheritdoc/>
+    private protected override Vector<T> PredictMeans(Matrix<T> input)
+    {
+        // The single-point path refuses an unfitted model
+        if (!_isTrained || _X is null || _alpha is null) return base.PredictMeans(input);
+
+        return MeansFrom(Tensor<T>.FromMatrix(KernelMatrix(_meanKernel, input, _X)), _alpha).ToVector();
+    }
+
+    /// <summary>
+    /// The mean of each new point, from its kernel values with the training points: k_*^T * alpha + yMean (add back
+    /// centered mean).
+    /// </summary>
+    private Tensor<T> MeansFrom(Tensor<T> kStar, Vector<T> alpha)
+    {
+        var engine = AiDotNetEngine.Current;
+        var weights = Tensor<T>.FromVector(alpha).Reshape(new[] { alpha.Length, 1 });
+        return engine.TensorAddScalar(engine.TensorMatMul(kStar, weights).Reshape(new[] { kStar.Shape[0] }), _yMean);
+    }
+
+    // The weights of the noise process with the training points and latent noise they were solved for.
+    [Scratch]
+    private Tuple<Matrix<T>, Vector<T>, Tensor<T>>? _noiseWeights;
+
+    /// <summary>
+    /// The weights [n, 1] of the noise process on the training points. They are solved once, by the first prediction after a
+    /// fit or a load.
+    /// </summary>
+    private Tensor<T> NoiseWeights(Matrix<T> X, Vector<T> latent)
+    {
+        var solved = _noiseWeights;
+        if (solved is null || !ReferenceEquals(solved.Item1, X) || !ReferenceEquals(solved.Item2, latent))
+        {
+            var factor = CholeskyDecomposition(GaussianProcessEngineOps.AddToDiagonal(
+                KernelMatrix(_noiseKernel, X, X), _numOps.FromDouble(_noisePriorVariance + _jitter)));
+            var weights = LinalgDispatch<T>.CholeskySolve(
+                Tensor<T>.FromVector(latent).Reshape(new[] { latent.Length, 1 }), factor, upper: false);
+            solved = Tuple.Create(X, latent, weights);
+            _noiseWeights = solved;
+        }
+
+        return solved.Item3;
+    }
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _noiseWeights = null;
     }
 
     /// <summary>

@@ -387,6 +387,7 @@ internal sealed class RLTrainingLoop<T>
             bool done = false;
             for (int step = 0; step < _options.MaxStepsPerEpisode && !done; step++)
             {
+                _limit.ThrowIfCancellationRequested();
                 var (next, reward, ended, _) = _environment.Step(_agent.SelectAction(state, explore: !evaluation.Deterministic));
                 total += _numOps.ToDouble(reward);
                 state = Observe(next, learn: false);

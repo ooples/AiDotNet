@@ -207,6 +207,7 @@ public partial class RAkELClassifier<T> : MultiLabelClassifierBase<T>
             {
                 for (int i = 0; i < numSamples; i++)
                 {
+                    if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     weightsT = SoftmaxStep(weightsT, augmented.Slice(0, i, i + 1), targets.Slice(0, i, i + 1), stepScale);
                 }
             }

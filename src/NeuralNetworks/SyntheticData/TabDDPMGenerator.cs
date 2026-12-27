@@ -767,8 +767,9 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                             forward: ForwardFromSlots,
                             computeLoss: ComputeLossFromSlots,
                             optimizer: _optimizer,
-                            out T _))
+                            out T fusedLoss))
                     {
+                        RecordFitLoss(fusedLoss);
                         continue;
                     }
                 }
@@ -787,7 +788,7 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             var timeEmbed2 = CreateTimestepEmbeddingTensor(t);
             var (predictedNoise, predictedLogits) = DenoiserForwardTensors(numNoisy, catNoisy, timeEmbed2);
             var loss = ComputeDiffusionLossTape(predictedNoise, actualNoise, predictedLogits, catClean);
-            BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer);
+            RecordFitLoss(BackwardAndStepOnPrecomputedLoss(tape, loss, _optimizer));
         }
     }
 

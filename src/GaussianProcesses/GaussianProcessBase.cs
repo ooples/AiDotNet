@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LossFunctions;
@@ -85,6 +86,78 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         if (_activeFeatures is not { } active || active.Length == _inputFeatures) return kernel;
         if (_kernelsOnSelection.TryGetValue(kernel, out var selected)) return selected;
         return _kernelsOnSelection.GetOrAdd(kernel, kernel.SelectColumns(active, _inputFeatures));
+    }
+
+    /// <summary>The kernel value of every row of <paramref name="first"/> with every row of <paramref name="second"/>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
+    private protected Matrix<T> KernelMatrix(IKernelFunction<T> kernel, Matrix<T> first, Matrix<T> second)
+    {
+        var selectedKernel = OnSelection(kernel);
+        var columns = new Vector<T>[second.Rows];
+        for (int j = 0; j < columns.Length; j++) columns[j] = second.GetRow(j);
+
+        var values = new Matrix<T>(first.Rows, second.Rows);
+        for (int i = 0; i < first.Rows; i++)
+        {
+            var row = first.GetRow(i);
+            for (int j = 0; j < columns.Length; j++) values[i, j] = selectedKernel.Calculate(row, columns[j]);
+        }
+
+        return values;
+    }
+
+    /// <summary>
+    /// The random stream of one fit, whose seed <see cref="ModelBase{T, TInput, TOutput}.UsedSeed"/> records.
+    /// </summary>
+    /// <param name="configured">The model's own seed, or null when it has none.</param>
+    private protected Random StartFitRandom(int? configured = null)
+    {
+        var random = FitSeed.Start(
+            configured ?? NeuralNetworks.Layers.LayerInitializationSeedScope.AmbientFallbackSeed, out int usedSeed);
+        UsedSeed = usedSeed;
+        return random;
+    }
+
+    /// <summary>The kernel value of every row with itself.</summary>
+    private protected Vector<T> KernelDiagonal(IKernelFunction<T> kernel, Matrix<T> points)
+    {
+        var selectedKernel = OnSelection(kernel);
+        var values = new T[points.Rows];
+        for (int i = 0; i < values.Length; i++)
+        {
+            var row = points.GetRow(i);
+            values[i] = selectedKernel.Calculate(row, row);
+        }
+
+        return new Vector<T>(values);
+    }
+
+    // Made by the first prediction after a fit or a load, for the objects that prediction reads.
+    [Scratch]
+    private GaussianProcessSolver<T>? _solver;
+
+    /// <summary>
+    /// The solver for the covariance of the training rows. It is factored once and kept until a fit or a load replaces
+    /// <paramref name="system"/> or <paramref name="targets"/>, or new parameters are written into them.
+    /// </summary>
+    private protected GaussianProcessSolver<T> SolverFor(
+        Matrix<T> system, Vector<T> targets, MatrixDecompositionType decomposition, bool fallBackToSvd = false)
+    {
+        var solver = _solver;
+        if (solver is null || !solver.IsFor(system, targets))
+        {
+            solver = new GaussianProcessSolver<T>(system, targets, decomposition, fallBackToSvd);
+            _solver = solver;
+        }
+
+        return solver;
+    }
+
+    /// <inheritdoc/>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        _solver = null;
     }
 
     /// <summary>Discard projections of kernels whose settings may have changed, including in-place updates.</summary>
@@ -178,14 +251,23 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
     public override Vector<T> Predict(Matrix<T> input)
     {
         var selected = SelectInput(input);
-        var predictions = new Vector<T>(selected.Rows);
-        for (int i = 0; i < selected.Rows; i++)
+        return selected.Rows == 0 ? new Vector<T>(0) : PredictMeans(selected);
+    }
+
+    /// <summary>
+    /// Predicts the mean of every row. This one asks for the points one by one; a process whose mean is a weighted sum of
+    /// kernel values overrides it to compute them all at once, without the variances.
+    /// </summary>
+    /// <param name="input">At least one point, already cut to the selected features.</param>
+    private protected virtual Vector<T> PredictMeans(Matrix<T> input)
+    {
+        var predictions = new T[input.Rows];
+        for (int i = 0; i < predictions.Length; i++)
         {
-            var row = selected.GetRow(i);
-            var (mean, _) = PredictCore(row);
-            predictions[i] = mean;
+            predictions[i] = PredictCore(input.GetRow(i)).mean;
         }
-        return predictions;
+
+        return new Vector<T>(predictions);
     }
 
     /// <inheritdoc/>

@@ -37,7 +37,7 @@ public class FDYSEDPaperTests
 
     private static readonly string[] Events = { "bell", "dog", "speech" };
 
-    private static FDYSED<double> Create(params (string Option, object Value)[] changes)
+    internal static FDYSED<double> Create(params (string Option, object Value)[] changes)
     {
         var options = BandSplitRNNReference.Changed(new FDYSEDOptions
         {

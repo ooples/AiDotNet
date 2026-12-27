@@ -22,6 +22,10 @@ namespace AiDotNet.GaussianProcesses;
 /// The implementation uses Slice Sampling, which automatically adapts to the target distribution
 /// without requiring careful tuning of step sizes.
 /// </para>
+/// <para>
+/// The sampled lengthscale multiplies the one the kernel was built with: a sample <c>l</c> uses <c>k(x / l, x' / l)</c>, so 1
+/// is the kernel as given.
+/// </para>
 /// <para><b>Privacy:</b> a saved file contains all training rows and their targets,
 /// because predictions compare new rows with every training row. Do not share the file if the data is private.</para>
 /// </remarks>
@@ -31,7 +35,7 @@ namespace AiDotNet.GaussianProcesses;
 [ModelTask(ModelTask.Regression)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
-[ResearchPaper("MCMC Methods for Gaussian Process Models", "https://doi.org/10.1007/978-3-540-28650-9_6", Year = 2003, Authors = "Mark N. Gibbs")]
+[ResearchPaper("Monte Carlo Implementation of Gaussian Process Models for Bayesian Regression and Classification", "https://arxiv.org/abs/physics/9701026", Year = 1997, Authors = "Radford M. Neal")]
 public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 {
     /// <summary>
@@ -102,22 +106,9 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     private readonly int _thinning;
 
     /// <summary>
-    /// The invariant base kernel matrix (raw <c>k(xi, xj)</c>, before the MCMC-sampled outputVar
-    /// scaling and noise) plus the centered targets, cached as <see cref="double"/> once in
-    /// <see cref="Fit"/>. The training data never changes across MCMC iterations — only outputVar and
-    /// noiseVar do — so caching these lets <see cref="ComputeLogPosterior"/> (evaluated ~10^6 times by
-    /// slice sampling) skip rebuilding the kernel from the generic <see cref="IKernelFunction{T}"/> and
-    /// converting every element through <see cref="INumericOperations{T}"/> on each call.
-    /// <para>
-    /// Cache-validity invariant: these caches never go stale because everything they derive from is
-    /// immutable after <see cref="Fit"/>. <c>_kernel</c> is <c>readonly</c> (assigned only in the
-    /// constructor), <see cref="UpdateKernel"/> throws <see cref="NotSupportedException"/> (the kernel is
-    /// fixed for the model's lifetime), and the training data (<c>_X</c>/<c>_y</c>) is set only inside
-    /// <see cref="Fit"/> — which rebuilds ALL of these caches together in the same call. There is thus no
-    /// code path that mutates the kernel or training state without rebuilding the caches, so no explicit
-    /// invalidation hook is required. If a future change makes the kernel or training data mutable, that
-    /// change MUST rebuild (or null) these caches.
-    /// </para>
+    /// The kernel between the training points at the lengthscale last evaluated, and the standardized targets, both in
+    /// double for the ~10^6 evaluations of <see cref="ComputeLogPosterior"/>. The kernel is computed again only when the
+    /// lengthscale moves, because the two variances only scale it and add to its diagonal. Set anew by every fit.
     /// </summary>
     private double[,]? _baseKernelDouble;
     private double[]? _centeredYDouble;
@@ -155,7 +146,25 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// <summary>
     /// Random generator for MCMC.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
+
+    /// <summary>
+    /// The seed given to the constructor, or null.
+    /// </summary>
+    private readonly int? _seed;
+
+    /// <summary>
+    /// The lengthscale <see cref="_baseKernelDouble"/> was computed for.
+    /// </summary>
+    [Scratch]
+    private double _baseKernelLengthscale = double.NaN;
+
+    /// <summary>
+    /// For a Gaussian kernel, the exponents of the training pairs at lengthscale 1. Another lengthscale divides them by its
+    /// square, without a kernel call.
+    /// </summary>
+    [Scratch]
+    private double[,]? _gaussianExponents;
 
     /// <summary>
     /// Whether the model has been trained.
@@ -216,9 +225,8 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         _logVariancePriorMean = logVariancePriorMean;
         _logVariancePriorStd = logVariancePriorStd;
 
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _seed = seed;
+        _random = FitSeed.Start(seed, out _);
 
         _numOps = MathHelper.GetNumericOperations<T>();
         _isTrained = false;
@@ -333,27 +341,16 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             centeredY[i] = _numOps.FromDouble((_numOps.ToDouble(y[i]) - _yMean) / _yStd);
         _y = centeredY;
 
-        // Precompute the invariant base kernel structure + centered targets in double for the MCMC
-        // hot loop. k(xi, xj) does not depend on the sampled outputVar/noiseVar (BuildKernelMatrix
-        // scales by outputVar and adds noiseVar to the diagonal), so it is constant across every
-        // ComputeLogPosterior evaluation — computing it once here removes ~n^2/2 generic kernel calls
-        // and all per-element boxing from each of the ~10^6 slice-sampling evaluations.
+        // The centered targets in double for the MCMC hot loop
         _centeredYDouble = new double[n];
         for (int i = 0; i < n; i++)
             _centeredYDouble[i] = _numOps.ToDouble(_y[i]);
 
+        // k(x / l, x' / l) does not depend on the sampled variances, so it is computed again only when the lengthscale moves.
         _baseKernelDouble = new double[n, n];
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < n; i++)
-        {
-            var xi = GetRow(FittedX, i);
-            for (int j = i; j < n; j++)
-            {
-                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, GetRow(FittedX, j)));
-                _baseKernelDouble[i, j] = kval;
-                _baseKernelDouble[j, i] = kval;
-            }
-        }
+        _baseKernelLengthscale = double.NaN;
+        _gaussianExponents = GaussianExponents(X);
+        _random = StartFitRandom(_seed);
 
         // Size the ComputeLogPosterior work buffers once so the ~10^6 slice-sampling evaluations reuse
         // them instead of allocating a Cholesky factor + two solve vectors on every call.
@@ -452,7 +449,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             means[s] = mean;
 
             // Variance: k(x,x) - k*' · L^{-1} · L^{-T} · k*
-            double kxx = outputVar + noiseVar;
+            double kxx = PriorVariance(x, lengthscale, outputVar) + noiseVar;
 
             // Solve L · v = k*
             var v = SolveLowerTriangular(_choleskyFactors[s], kstar);
@@ -567,77 +564,12 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </summary>
     private double ComputeLogPosterior(double[] logParams)
     {
-        if (_baseKernelDouble is null || _centeredYDouble is null
-            || _choleskyWork is null || _alphaWork is null || _betaWork is null)
+        double[] beta = _betaWork ?? [];
+        double[,] L = _choleskyWork ?? new double[0, 0];
+        if (_centeredYDouble is null || !Factor(Math.Exp(logParams[0]), Math.Exp(logParams[1]), Math.Exp(logParams[2])))
             return double.NegativeInfinity;
 
-        // logParams[0] (lengthscale) is intentionally not applied to the kernel matrix here, and this is
-        // NOT a regression from the cached-kernel optimization: on master BOTH BuildKernelMatrix(lengthscale,
-        // …) and ComputeCrossCovariance(x, lengthscale, …) accepted a lengthscale argument but never used it
-        // — each called the generic OnSelection(_kernel).Calculate(…), whose lengthscale is fixed at kernel construction.
-        // So the sampled lengthscale has always been vestigial for a generic IKernelFunction: it feeds only
-        // the prior below (and is reported by GetPosteriorStatistics), never the training kernel or the
-        // predictive cross-covariance. Caching _baseKernelDouble therefore reproduces the previous posterior
-        // bit-for-bit. Making lengthscale a LIVE kernel hyperparameter would require a re-parameterizable
-        // kernel (one that recomputes k(·,·) per sampled lengthscale) — which for a generic kernel means
-        // rebuilding the matrix every evaluation, defeating this timeout fix — so it is a separate modeling
-        // change, deliberately not bundled into this perf PR. It is still used by the prior below.
-        double outputVar = Math.Exp(logParams[1]);
-        double noiseVar = Math.Exp(logParams[2]);
         int n = _centeredYDouble.Length;
-
-        // Reuse the per-instance work buffers (sized in Fit). L's upper triangle is never read and
-        // alpha/beta are fully overwritten below, so reusing them is bit-identical to fresh allocations.
-        double[,] L = _choleskyWork;
-        double[] alpha = _alphaWork;
-        double[] beta = _betaWork;
-
-        // Cholesky of K = base·outputVar + noiseVar·I, computed directly in double. Same triple loop
-        // and accumulation order as CholeskyDecomposition, so the result is bit-identical to the
-        // generic path (which already did all arithmetic in double via ToDouble) — the MCMC sample
-        // sequence is unchanged, only the per-eval boxing/allocation is removed.
-        for (int i = 0; i < n; i++)
-        {
-            for (int j = 0; j <= i; j++)
-            {
-                double aij = _baseKernelDouble[i, j] * outputVar;
-                if (i == j) aij += noiseVar;
-
-                double sum = 0;
-                for (int k = 0; k < j; k++)
-                    sum += L[i, k] * L[j, k];
-
-                if (i == j)
-                {
-                    double diag = aij - sum;
-                    if (diag <= 0)
-                        return double.NegativeInfinity; // not positive definite → invalid parameters
-                    L[i, j] = Math.Sqrt(diag);
-                }
-                else
-                {
-                    L[i, j] = (aij - sum) / L[j, j];
-                }
-            }
-        }
-
-        // Solve L·alpha = y (forward) then Lᵀ·beta = alpha (backward), matching SolveLowerTriangular /
-        // SolveUpperTriangular's accumulate-then-subtract order exactly.
-        for (int i = 0; i < n; i++)
-        {
-            double sum = 0;
-            for (int j = 0; j < i; j++)
-                sum += L[i, j] * alpha[j];
-            alpha[i] = (_centeredYDouble[i] - sum) / L[i, i];
-        }
-
-        for (int i = n - 1; i >= 0; i--)
-        {
-            double sum = 0;
-            for (int j = i + 1; j < n; j++)
-                sum += L[j, i] * beta[j];
-            beta[i] = (alpha[i] - sum) / L[i, i];
-        }
 
         // Log likelihood: -0.5 · (y' · K^-1 · y + log|K| + n·log(2π))
         double yKinvY = 0;
@@ -659,6 +591,158 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
         return logLik + logPrior;
     }
+
+    /// <summary>
+    /// Factors the covariance of the training points for one set of hyperparameters into <see cref="_choleskyWork"/> and
+    /// solves it for the targets into <see cref="_betaWork"/>. False when it is not positive definite.
+    /// </summary>
+    private bool Factor(double lengthscale, double outputVar, double noiseVar)
+    {
+        if (_baseKernelDouble is null || _centeredYDouble is null
+            || _choleskyWork is null || _alphaWork is null || _betaWork is null)
+            return false;
+
+        if (lengthscale != _baseKernelLengthscale) FillBaseKernel(_baseKernelDouble, lengthscale);
+        int n = _centeredYDouble.Length;
+
+        // Reuse the per-instance work buffers (sized in Fit). L's upper triangle is never read and
+        // alpha/beta are fully overwritten below, so reusing them is bit-identical to fresh allocations.
+        double[,] L = _choleskyWork;
+        double[] alpha = _alphaWork;
+        double[] beta = _betaWork;
+
+        // Cholesky of K = base·outputVar + noiseVar·I, computed directly in double.
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j <= i; j++)
+            {
+                double aij = _baseKernelDouble[i, j] * outputVar;
+                if (i == j) aij += noiseVar;
+
+                double sum = 0;
+                for (int k = 0; k < j; k++)
+                    sum += L[i, k] * L[j, k];
+
+                if (i == j)
+                {
+                    double diag = aij - sum;
+                    if (diag <= 0)
+                        return false; // not positive definite → invalid parameters
+                    L[i, j] = Math.Sqrt(diag);
+                }
+                else
+                {
+                    L[i, j] = (aij - sum) / L[j, j];
+                }
+            }
+        }
+
+        // Solve L·alpha = y (forward) then Lᵀ·beta = alpha (backward).
+        for (int i = 0; i < n; i++)
+        {
+            double sum = 0;
+            for (int j = 0; j < i; j++)
+                sum += L[i, j] * alpha[j];
+            alpha[i] = (_centeredYDouble[i] - sum) / L[i, i];
+        }
+
+        for (int i = n - 1; i >= 0; i--)
+        {
+            double sum = 0;
+            for (int j = i + 1; j < n; j++)
+                sum += L[j, i] * beta[j];
+            beta[i] = (alpha[i] - sum) / L[i, i];
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Computes the kernel between the training points at one lengthscale into <paramref name="values"/>.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("A kernel takes two points and returns one number, so every entry is a call of its own.")]
+    private void FillBaseKernel(double[,] values, double lengthscale)
+    {
+        int n = values.GetLength(0);
+        if (_gaussianExponents is { } exponents)
+        {
+            double squared = lengthscale * lengthscale;
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = 0; j <= i; j++)
+                {
+                    // Equal points keep the value 1 at every lengthscale
+                    double value = exponents[i, j] == 0 ? 1.0 : Math.Exp(-exponents[i, j] / squared);
+                    values[i, j] = value;
+                    values[j, i] = value;
+                }
+            }
+        }
+        else
+        {
+            var scaled = AtLengthscale(FittedX, lengthscale);
+            var rows = new Vector<T>[n];
+            for (int i = 0; i < n; i++) rows[i] = scaled.GetRow(i);
+
+            var selectedKernel = OnSelection(_kernel);
+            for (int i = 0; i < n; i++)
+            {
+                for (int j = i; j < n; j++)
+                {
+                    double value = _numOps.ToDouble(selectedKernel.Calculate(rows[i], rows[j]));
+                    values[i, j] = value;
+                    values[j, i] = value;
+                }
+            }
+        }
+
+        _baseKernelLengthscale = lengthscale;
+    }
+
+    /// <summary>
+    /// The exponents <c>|x - x'|^2 / (2 sigma^2)</c> of the training pairs when the kernel is a Gaussian one, else null.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Pairwise distances in double for the sampler, computed once per fit.")]
+    private double[,]? GaussianExponents(Matrix<T> X)
+    {
+        if (OnSelection(_kernel) is not Kernels.GaussianKernel<T> gaussian || gaussian.GetType() != typeof(Kernels.GaussianKernel<T>))
+            return null;
+
+        int n = X.Rows;
+        var rows = new double[n][];
+        for (int i = 0; i < n; i++)
+        {
+            rows[i] = new double[X.Columns];
+            for (int c = 0; c < X.Columns; c++) rows[i][c] = _numOps.ToDouble(X[i, c]);
+        }
+
+        double scale = 2 * gaussian.Sigma * gaussian.Sigma;
+        var exponents = new double[n, n];
+        for (int i = 0; i < n; i++)
+        {
+            for (int j = 0; j < i; j++)
+            {
+                double squared = 0;
+                for (int c = 0; c < X.Columns; c++)
+                {
+                    double difference = rows[i][c] - rows[j][c];
+                    squared += difference * difference;
+                }
+
+                exponents[i, j] = squared / scale;
+            }
+        }
+
+        return exponents;
+    }
+
+    /// <summary>
+    /// The points divided by a lengthscale: a kernel of them is the kernel with its own lengthscale multiplied by it.
+    /// </summary>
+    private Matrix<T> AtLengthscale(Matrix<T> points, double lengthscale)
+        => lengthscale == 1.0
+            ? points
+            : Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(points), _numOps.FromDouble(1.0 / lengthscale)).ToMatrix();
 
     /// <summary>
     /// Log of normal PDF.
@@ -741,109 +825,54 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         _choleskyFactors = new List<Matrix<T>>();
         _alphaVectors = new List<Vector<T>>();
 
+        if (_choleskyWork is null || _betaWork is null) return;
+
+        // Factored in double, as the sampler did when it accepted them: rounded to T first, the covariance of a long
+        // lengthscale with little noise need not be positive definite any more.
+        int n = _betaWork.Length;
         foreach (var sample in _samples)
         {
-            double lengthscale = sample[0];
-            double outputVar = sample[1];
-            double noiseVar = sample[2];
+            if (!Factor(sample[0], sample[1], sample[2]))
+                throw new InvalidOperationException("Matrix is not positive definite.");
 
-            var K = BuildKernelMatrix(lengthscale, outputVar, noiseVar);
-            var L = CholeskyDecomposition(K);
-            var alpha = SolveLowerTriangular(L, _y);
-            var beta = SolveUpperTriangular(L, alpha);
-
-            _choleskyFactors.Add(L);
-            _alphaVectors.Add(beta);
+            var lower = new double[n * n];
+            System.Buffer.BlockCopy(_choleskyWork, 0, lower, 0, lower.Length * sizeof(double));
+            _choleskyFactors.Add(new Tensor<double>(lower, new[] { n, n }).Cast<T>().ToMatrix());
+            _alphaVectors.Add(new Tensor<double>((double[])_betaWork.Clone(), new[] { n }).Cast<T>().ToVector());
         }
     }
 
     /// <summary>
-    /// Builds kernel matrix with given hyperparameters.
-    /// </summary>
-    private Matrix<T> BuildKernelMatrix(double lengthscale, double outputVar, double noiseVar)
-    {
-        int n = FittedX.Rows;
-        var K = new Matrix<T>(n, n);
-
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < n; i++)
-        {
-            var xi = GetRow(FittedX, i);
-            for (int j = i; j < n; j++)
-            {
-                var xj = GetRow(FittedX, j);
-
-                // Scale kernel output by MCMC-sampled outputVar.
-                // The base kernel provides correlation structure; outputVar scales magnitude.
-                double kval = _numOps.ToDouble(selectedKernel.Calculate(xi, xj)) * outputVar;
-
-                // Add noise variance to diagonal
-                if (i == j)
-                    kval += noiseVar;
-
-                K[i, j] = _numOps.FromDouble(kval);
-                K[j, i] = _numOps.FromDouble(kval);
-            }
-        }
-
-        return K;
-    }
-
-    /// <summary>
-    /// Computes cross-covariance k(x, X).
+    /// Computes the covariance of one point with every training point for one set of hyperparameters.
     /// </summary>
     private Vector<T> ComputeCrossCovariance(Vector<T> x, double lengthscale, double outputVar)
     {
-        int n = FittedX.Rows;
-        var kstar = new Vector<T>(n);
-
-        // Scale kernel output by MCMC-sampled output variance.
-        // The base kernel provides the correlation structure; outputVar scales the magnitude.
-        T scale = _numOps.FromDouble(outputVar);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < n; i++)
-        {
-            var xi = GetRow(FittedX, i);
-            kstar[i] = _numOps.Multiply(selectedKernel.Calculate(x, xi), scale);
-        }
-
-        return kstar;
+        var values = KernelMatrix(_kernel, AtLengthscale(AsRow(x), lengthscale), AtLengthscale(FittedX, lengthscale));
+        return Engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(values), _numOps.FromDouble(outputVar))
+            .Reshape(new[] { values.Columns }).ToVector();
     }
 
     /// <summary>
-    /// Cholesky decomposition of a matrix.
+    /// The variance of the function at a point before any observation: the kernel of the point with itself, scaled.
     /// </summary>
-    private Matrix<T> CholeskyDecomposition(Matrix<T> A)
+    private double PriorVariance(Vector<T> x, double lengthscale, double outputVar)
+        => _numOps.ToDouble(KernelDiagonal(_kernel, AtLengthscale(AsRow(x), lengthscale))[0]) * outputVar;
+
+    private static Matrix<T> AsRow(Vector<T> x) => Tensor<T>.FromVector(x).Reshape(new[] { 1, x.Length }).ToMatrix();
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Files of earlier versions hold lengthscales that were sampled from the prior and never used: the kernel was always the
+    /// one given. Their samples are set to a lengthscale of 1, which keeps their predicted means and reports what was used.
+    /// </remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        int n = A.Rows;
-        var L = new Matrix<T>(n, n);
-
-        for (int i = 0; i < n; i++)
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("GPWithMCMC.$lengthscale", 1, saved =>
         {
-            for (int j = 0; j <= i; j++)
-            {
-                double sum = 0;
-                for (int k = 0; k < j; k++)
-                {
-                    sum += _numOps.ToDouble(L[i, k]) * _numOps.ToDouble(L[j, k]);
-                }
-
-                if (i == j)
-                {
-                    double diag = _numOps.ToDouble(A[i, i]) - sum;
-                    if (diag <= 0)
-                        throw new InvalidOperationException("Matrix is not positive definite.");
-                    L[i, j] = _numOps.FromDouble(Math.Sqrt(diag));
-                }
-                else
-                {
-                    double ljj = _numOps.ToDouble(L[j, j]);
-                    L[i, j] = _numOps.FromDouble((_numOps.ToDouble(A[i, j]) - sum) / ljj);
-                }
-            }
-        }
-
-        return L;
+            if (saved != 0 || _samples is null) return;
+            _samples = _samples.Select(sample => new[] { 1.0, sample[1], sample[2] }).ToList();
+        });
     }
 
     /// <summary>
@@ -860,27 +889,6 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
             for (int j = 0; j < i; j++)
             {
                 sum += _numOps.ToDouble(L[i, j]) * _numOps.ToDouble(x[j]);
-            }
-            x[i] = _numOps.FromDouble((_numOps.ToDouble(b[i]) - sum) / _numOps.ToDouble(L[i, i]));
-        }
-
-        return x;
-    }
-
-    /// <summary>
-    /// Solves L'x = b for lower triangular L (i.e., solves upper triangular system).
-    /// </summary>
-    private Vector<T> SolveUpperTriangular(Matrix<T> L, Vector<T> b)
-    {
-        int n = b.Length;
-        var x = new Vector<T>(n);
-
-        for (int i = n - 1; i >= 0; i--)
-        {
-            double sum = 0;
-            for (int j = i + 1; j < n; j++)
-            {
-                sum += _numOps.ToDouble(L[j, i]) * _numOps.ToDouble(x[j]);
             }
             x[i] = _numOps.FromDouble((_numOps.ToDouble(b[i]) - sum) / _numOps.ToDouble(L[i, i]));
         }

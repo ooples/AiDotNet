@@ -2123,7 +2123,8 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <typeparam name="TSample">The model's training sample, such as <c>TtsTrainingSample&lt;T&gt;</c>.</typeparam>
     /// <param name="samples">The training samples.</param>
-    /// <param name="cancellationToken">Stops training at the next epoch boundary; the model trained so far is returned.</param>
+    /// <param name="cancellationToken">Stops training before the next step; the model trained so far is returned, or the
+    /// best epoch's when samples are held out. A token that cancels after a delay is a time limit.</param>
     /// <returns>A task whose result is the trained result.</returns>
     /// <remarks>The asynchronous form of <see cref="Build{TSample}(IReadOnlyList{TSample})"/>.</remarks>
     Task<AiModelResult<T, TInput, TOutput>> BuildAsync<TSample>(

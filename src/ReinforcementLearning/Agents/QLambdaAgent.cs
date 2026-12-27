@@ -21,6 +21,11 @@ namespace AiDotNet.ReinforcementLearning.Agents.EligibilityTraces;
 /// state-action pairs are updated proportionally to their trace value, enabling
 /// faster learning in long-horizon tasks.
 /// </para>
+/// <para>
+/// This is the plain form, which never cuts the traces: an exploratory action's error also reaches the pairs before it.
+/// It is neither Watkins's version, which cuts them there (use <see cref="WatkinsQLambdaAgent{T}"/>), nor that of Peng and
+/// Williams (1996), which backs up a mixture of the followed and the greedy action.
+/// </para>
 /// <para><b>For Beginners:</b>
 /// In basic Q-learning, only the most recent state-action pair gets updated when
 /// a reward arrives. Q(lambda) remembers which states you recently visited and

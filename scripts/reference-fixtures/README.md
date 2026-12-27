@@ -41,6 +41,12 @@ Each case's reference string must equal the `Reference` property of its `{Model}
 `compute_class_weight` for balanced classes, balanced classes counted by sample weight, and weights per label.
 `TrainingWeightsTests` reads it.
 
+## Multi-label classifiers
+
+`multi_label.py` writes `ModelFamilyTests/Classification/ReferenceData/multi_label_reference.json`: label probabilities of
+scikit-learn 1.9.1 (numpy 2.5.3) for `MultiOutputClassifier`, `ClassifierChain` in two orders, Gaussian naive Bayes on the
+label combinations (label powerset), and ML-kNN's formula on scikit-learn's neighbors. `MultiLabelReferenceTests` reads it.
+
 ## Linear models
 
 `linear_models.py` writes `ModelFamilyTests/Regression/ReferenceData/linear_models.json`: scikit-learn 1.10.0's

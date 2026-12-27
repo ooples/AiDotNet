@@ -277,7 +277,7 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
                 int blockStart = block;
                 int count = Math.Min(blockRows, n - block);
                 var sorted = all ?? SortedDistances(rows, block, count);
-                CpuParallelSettings.ParallelForOrSerial(0, sums.Length, Work(sums.Length, n, count),
+                BuildCancellation.ParallelForOrSerial(0, sums.Length, Work(sums.Length, n, count),
                     q => sums[q].Add(sorted, blockStart, count));
             }
 
@@ -291,7 +291,7 @@ public partial class LOCIDetector<T> : AnomalyDetectorBase<T>
 
     private static void ForEachRow(RowDistances rows, RowDistances.Query query, int first, int count, Action<int, double[]> action)
     {
-        CpuParallelSettings.ParallelForOrSerial(first, first + count, Work(count, rows.Count, rows.Columns), i =>
+        BuildCancellation.ParallelForOrSerial(first, first + count, Work(count, rows.Count, rows.Columns), i =>
         {
             var distances = new double[rows.Count];
             rows.Fill(query, i, distances);
@@ -628,7 +628,8 @@ internal static class LociSweep
             following /= alpha;
             double through = more ? radii[size - 1] : double.PositiveInfinity;
             var batch = new Batch(radii, first, second, size, following, done, through, counts);
-            CpuParallelSettings.ParallelForOrSerial(0, blocks.Length, (long)Math.Max(size, n) * query.Count,
+            // One block of one batch takes well under a second, so a cancelled build ends between two of them
+            BuildCancellation.ParallelForOrSerial(0, blocks.Length, (long)Math.Max(size, n) * query.Count,
                 i => blocks[i].Add(batch, rows, query, alpha, minimum));
             for (int e = 0; e < size; e++)
             {
@@ -682,7 +683,7 @@ internal static class LociSweep
             _pairs = new int[checked(n * (n - 1) / 2)];
             var pairs = _pairs;
             var distances = new double[pairs.Length];
-            CpuParallelSettings.ParallelForOrSerial(1, n, (long)pairs.Length * rows.Columns, row =>
+            BuildCancellation.ParallelForOrSerial(1, n, (long)pairs.Length * rows.Columns, row =>
             {
                 int start = row * (row - 1) / 2;
                 for (int column = 0; column < row; column++)
@@ -726,7 +727,7 @@ internal static class LociSweep
         var distances = new double[rows.Count][];
         var columns = new int[rows.Count][];
         var next = new int[rows.Count];
-        CpuParallelSettings.ParallelForOrSerial(1, rows.Count, (long)rows.Count * rows.Count * rows.Columns, row =>
+        BuildCancellation.ParallelForOrSerial(1, rows.Count, (long)rows.Count * rows.Count * rows.Columns, row =>
         {
             distances[row] = new double[Math.Min(longest, row)];
             columns[row] = new int[Math.Min(longest, row)];
@@ -739,7 +740,12 @@ internal static class LociSweep
             int length = columns[row].Length;
             yield return (distance, row, columns[row][next[row] % length]);
             if (++next[row] == row) continue;
-            if (next[row] % length == 0) Refill(row);
+            if (next[row] % length == 0)
+            {
+                BuildCancellation.ThrowIfRequested();
+                Refill(row);
+            }
+
             pending.Enqueue(row, distances[row][next[row] % length]);
         }
 

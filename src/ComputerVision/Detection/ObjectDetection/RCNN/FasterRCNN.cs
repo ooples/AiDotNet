@@ -54,6 +54,12 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
         => new ReferenceSgdOptimizer<T>(this, 0.02 / 16, 0.9, 0.0001);
 
+    /// <summary>
+    /// The paper's mini-batch (Ren et al. 2015, Sec. 3.1.3: "each mini-batch arises from a single image"), the batch
+    /// <see cref="CreateTrainingOptimizer"/> scales the learning rate to.
+    /// </summary>
+    private protected override int SampleBatchSize => 1;
+
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
     private readonly TwoStageDetectionLossOptions _lossOptions;
@@ -391,9 +397,9 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
         if (input.Rank != 4 || input.Shape[0] <= 0 || input.Shape[1] != 3 || input.Shape[2] <= 0 || input.Shape[3] <= 0)
             throw new ArgumentException("Faster R-CNN training requires a three-channel NCHW image batch.", nameof(input));
         targets.ValidateForModel(input.Shape[0], Options.NumClasses, int.MaxValue);
-        var random = _trainingRandom ??= Options.Seed is int seed
+        var random = EvaluationRandom ?? (_trainingRandom ??= Options.Seed is int seed
             ? AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)
-            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom();
+            : AiDotNet.Tensors.Helpers.RandomHelper.CreateSecureRandom());
         TrainWithTargets(input, targets, image => image, (image, batch) => DetectionLoss(image, batch, random));
     }
 
