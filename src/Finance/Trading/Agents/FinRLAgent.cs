@@ -258,6 +258,11 @@ public partial class FinRLAgent<T> : TradingAgentBase<T>, IMaskableAgent<T>
         _innerAgent.StoreExperience(state, action, reward, nextState, done);
     }
 
+    /// <inheritdoc/>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+        => _innerAgent.StoreExperience(state, action, reward, nextState, terminated, truncated);
+
     #endregion
 
     #region Serialization

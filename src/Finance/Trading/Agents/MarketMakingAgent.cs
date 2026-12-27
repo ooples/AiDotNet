@@ -483,6 +483,10 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
         File.WriteAllBytes(filepath, data);
     }
 
+    /// <inheritdoc />
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
     /// <summary>
     /// Executes StoreExperience for the MarketMakingAgent.
     /// </summary>
@@ -491,10 +495,14 @@ public partial class MarketMakingAgent<T> : TradingAgentBase<T>, IGradientComput
     /// <b>For Beginners:</b> In the MarketMakingAgent model, StoreExperience performs a supporting step in the workflow. It keeps the MarketMakingAgent architecture pipeline consistent.
     /// </para>
     /// </remarks>
-    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         ValidateTransitionShape(state, action, nextState);
-        var experience = new Experience<T>(state, action, ScaleReward(reward), nextState, done);
+        var experience = new Experience<T>(state, action, ScaleReward(reward), nextState, terminated)
+        {
+            Truncated = truncated && !terminated,
+        };
         ReplayBuffer.Add(experience);
     }
 

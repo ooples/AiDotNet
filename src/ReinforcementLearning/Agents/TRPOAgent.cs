@@ -94,6 +94,8 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     private readonly List<(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done, bool truncated)> _trajectoryBuffer;
     private int _updateCount;
     private double _lastKl, _lastImprovement;
+    // The last rollout was learned from when it became full, and no call of Train() has reported that yet.
+    private bool _hasUnreportedUpdate;
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -220,19 +222,33 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         if (_trajectoryBuffer.Count >= _options.StepsPerUpdate)
         {
             Train();
-            _trajectoryBuffer.Clear();
+            _hasUnreportedUpdate = true;
         }
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// TRPO collects a batch of whole trajectories under one policy before each update (Schulman et al. 2015, Algorithm 1 and
+    /// Sec. 5.1). The update runs when the rollout is full, in <c>StoreExperience</c>; the training loop then asks for its result.
+    /// </remarks>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => new(AiDotNet.ReinforcementLearning.Training.LearningUnit.Rollout, _options.StepsPerUpdate);
 
     /// <summary>
     /// One TRPO iteration on the collected transitions: fits the value baseline, then takes the trust-region step on
     /// the policy. Returns the surrogate's improvement.
     /// </summary>
+    /// <remarks>
+    /// The transitions are used once: the next update needs ones from the new policy. Without any, it returns the improvement of
+    /// a full rollout that <c>StoreExperience</c> has already learned from, once, and zero after that.
+    /// </remarks>
     public override T Train()
     {
         if (_trajectoryBuffer.Count == 0)
         {
-            return NumOps.Zero;
+            bool report = _hasUnreportedUpdate;
+            _hasUnreportedUpdate = false;
+            return report ? NumOps.FromDouble(_lastImprovement) : NumOps.Zero;
         }
         // Batch tensors and conjugate-gradient iterates outlive individual tapes and their arena rewinds.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
@@ -243,6 +259,8 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
         FitBaseline(states, returns);
         _lastImprovement = PolicyStep(states, actions, advantages);
         _updateCount++;
+        _trajectoryBuffer.Clear();
+        _hasUnreportedUpdate = false;
         return NumOps.FromDouble(_lastImprovement);
     }
 

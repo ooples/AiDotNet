@@ -585,12 +585,26 @@ public partial class FinancialDQNAgent<T> : TradingAgentBase<T>, IGradientComput
     /// <inheritdoc/>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
         bool done, bool[]? nextLegalActions)
+        => Remember(state, action, reward, nextState, done, truncated: false, nextLegalActions);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+        => Remember(state, action, reward, nextState, terminated, truncated, nextLegalActions: null);
+
+    private void Remember(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool terminated, bool truncated,
+        bool[]? nextLegalActions)
     {
         ValidateTransitionShape(state, action, nextState);
-        var mask = done ? null : ActionMasking.Validate(nextLegalActions, TradingOptions.ActionSize);
-        var experience = new Experience<T>(state, action, ScaleReward(reward), nextState, done)
+        var mask = terminated ? null : ActionMasking.Validate(nextLegalActions, TradingOptions.ActionSize);
+        var experience = new Experience<T>(state, action, ScaleReward(reward), nextState, terminated)
         {
             NextLegalActions = mask,
+            Truncated = truncated && !terminated,
         };
         ReplayBuffer.Add(experience);
     }

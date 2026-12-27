@@ -103,6 +103,15 @@ public partial class LSTDAgent<T> : ReinforcementLearningAgentBase<T>
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) transition still bootstraps from its successor: only <paramref name="terminated"/>
+    /// removes the successor value.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+        => StoreExperience(state, action, reward, nextState, terminated);
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         Guard.NotNull(state);

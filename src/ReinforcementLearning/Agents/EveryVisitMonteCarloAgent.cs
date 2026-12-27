@@ -112,6 +112,25 @@ public partial class EveryVisitMonteCarloAgent<T> : ReinforcementLearningAgentBa
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) episode ends as well, but its successor keeps its value: the discounted value is added to the last reward,
+    /// so every pending return carries it.
+    /// Monte Carlo learns from complete returns; the current estimate of the epsilon-greedy policy stands in for the part that was cut off.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        if (truncated && !terminated)
+        {
+            string nextStateKey = VectorToStateKey(nextState);
+            EnsureStateExists(nextStateKey);
+            reward = RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, RLTensorOps.EpsilonGreedyValue(RLTensorOps.Row(_qTable[nextStateKey], _options.ActionSize), _epsilon));
+        }
+
+        StoreExperience(state, action, reward, nextState, terminated || truncated);
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         string stateKey = VectorToStateKey(state);

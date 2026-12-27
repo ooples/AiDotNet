@@ -722,11 +722,19 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     /// <inheritdoc/>
     public override void SaveModel(string filepath) => File.WriteAllBytes(filepath, Serialize());
 
-    /// <inheritdoc/>
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
+    /// <inheritdoc/>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         ValidateTransitionShape(state, action, nextState);
-        ReplayBuffer.Add(new Experience<T>(state, action, ScaleReward(reward), nextState, done));
+        ReplayBuffer.Add(new Experience<T>(state, action, ScaleReward(reward), nextState, terminated)
+        {
+            Truncated = truncated && !terminated,
+        });
     }
 
     #endregion

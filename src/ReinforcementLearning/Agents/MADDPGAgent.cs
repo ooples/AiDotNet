@@ -324,6 +324,11 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
+    /// <inheritdoc />
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         // Clear any per-agent reward override left at this buffer position by an earlier joint
         // transition. _perAgentRewards is keyed only by replay index, so without this a scalar
@@ -334,7 +339,10 @@ public partial class MADDPGAgent<T> : DeepReinforcementLearningAgentBase<T>
             : _stepCount % _replayBuffer.Capacity;
         _perAgentRewards.Remove(bufferIndex);
 
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, done));
+        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(state, action, reward, nextState, terminated)
+        {
+            Truncated = truncated && !terminated,
+        });
         _stepCount++;
     }
 

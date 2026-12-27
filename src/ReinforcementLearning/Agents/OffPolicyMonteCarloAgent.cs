@@ -104,6 +104,24 @@ public partial class OffPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBas
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A truncated (time-limit) episode ends as well, but its successor keeps its value: the discounted value is added to the last reward,
+    /// so every pending return carries it.
+    /// Monte Carlo learns from complete returns; the current estimate of the greedy policy stands in for the part that was cut off.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        if (truncated && !terminated)
+        {
+            EnsureStateExists(nextState);
+            reward = RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, RLTensorOps.Max(RLTensorOps.Row(_qTable[GetStateKey(nextState)], _options.ActionSize)));
+        }
+
+        StoreExperience(state, action, reward, nextState, terminated || truncated);
+    }
+
+    /// <inheritdoc />
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         int actionIndex = ArgMax(action);
@@ -306,7 +324,7 @@ public partial class OffPolicyMonteCarloAgent<T> : ReinforcementLearningAgentBas
     }
 
     /// <inheritdoc />
-    public override int FeatureCount => _options.ActionSize;
+    public override int FeatureCount => _options.StateSize;
 
     /// <inheritdoc />
     public override void SaveModel(string filepath)

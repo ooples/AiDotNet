@@ -172,6 +172,17 @@ internal static class RLTensorOps
     }
 
     /// <summary>
+    /// What a state is worth to the policy that plays a random action with probability <paramref name="epsilon"/> and the
+    /// best one otherwise: (1 - epsilon) max Q + epsilon mean Q (Sutton &amp; Barto 2018, Sec. 5.4).
+    /// </summary>
+    internal static T EpsilonGreedyValue<T>(Vector<T> actionValues, double epsilon)
+    {
+        var ops = MathHelper.GetNumericOperations<T>();
+        T mean = ops.Divide(Engine.Sum(actionValues), ops.FromDouble(actionValues.Length));
+        return ops.Add(ops.Multiply(ops.FromDouble(1.0 - epsilon), Max(actionValues)), ops.Multiply(ops.FromDouble(epsilon), mean));
+    }
+
+    /// <summary>
     /// True when every element equals the first one under <see cref="INumericOperations{T}.Equals"/>
     /// (so a NaN anywhere makes it false), the "all actions tied" test of the tabular agents.
     /// </summary>

@@ -478,12 +478,27 @@ public partial class FinancialPPOAgent<T> : TradingAgentBase<T>, IGradientComput
     /// bootstrap across the reset.
     /// </remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Both ends close the episode. A truncated (time-limit) step has the discounted value of <paramref name="nextState"/>
+    /// added to its reward, as Stable-Baselines3 does (on_policy_algorithm.py, collect_rollouts); a terminated one does not.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         if (HasPrivilegedCritic)
             throw new InvalidOperationException(
                 $"This agent's critic takes {_ppoOptions.PrivilegedCriticInputSize} privileged inputs; store experience with "
                 + "StoreExperienceWithPrivilegedCritic.");
-        StoreStep(state, action, reward, nextState, done, null, null);
+        if (truncated && !terminated)
+        {
+            reward = AiDotNet.ReinforcementLearning.RLTensorOps.BootstrapTarget(
+                NumOps, reward, TradingOptions.DiscountFactor, CriticValue(nextState, null));
+        }
+
+        StoreStep(state, action, reward, nextState, terminated || truncated, null, null);
     }
 
     /// <summary>

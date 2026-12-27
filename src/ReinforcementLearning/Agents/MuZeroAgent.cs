@@ -587,6 +587,14 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation, bool done)
+        => StoreExperience(observation, action, reward, nextObservation, done, truncated: false);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A truncated transition ends the sequence, but it is not stored as terminal, so nothing learns that the episode ended there.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation,
+        bool terminated, bool truncated)
     {
         // Validate transition shapes at this public ingestion boundary so a malformed experience
         // can't reach Train() (which indexes observations/actions per _options) and crash or build
@@ -602,7 +610,10 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
         int slot = _replayBuffer.NextWriteSlot;
         _priorities[slot] = _maxPriority;
         _policyTargets[slot] = PolicyTargetFor(observation, action);
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, done));
+        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, terminated)
+        {
+            Truncated = truncated && !terminated,
+        });
     }
 
     /// <summary>

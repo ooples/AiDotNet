@@ -115,6 +115,23 @@ public partial class SARSALambdaAgent<T> : ReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     /// <remarks>
+    /// A truncated (time-limit) episode ends as well, but its successor keeps its value: the discounted value is added to the last reward.
+    /// The action after the cut is never taken; the greedy one stands in for it.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        if (truncated && !terminated)
+        {
+            EnsureStateExists(nextState);
+            reward = RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, RLTensorOps.Max(RLTensorOps.Row(_qTable[GetStateKey(nextState)], _options.ActionSize)));
+        }
+
+        StoreExperience(state, action, reward, nextState, terminated || truncated);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     /// SARSA(lambda) with accumulating traces (Sutton &amp; Barto 2018, Section 12.7): the call for step t
     /// backs up the PREVIOUS pair (s_{t-1}, a_{t-1}) with its own reward r_{t-1}, using
     /// delta = r_{t-1} + gamma * Q(s_t, a_t) - Q(s_{t-1}, a_{t-1}), because a_t is only known now. When

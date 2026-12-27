@@ -479,6 +479,14 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation, bool done)
+        => StoreExperience(observation, action, reward, nextObservation, done, truncated: false);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A truncated transition ends the sequence, but it is not stored as terminal, so nothing learns that the episode ended there.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation,
+        bool terminated, bool truncated)
     {
         // Validate transition shapes at this public input boundary so a malformed experience can't
         // enter the replay buffer and later overflow the batches built in Train().
@@ -489,9 +497,12 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         if (action.Length != _options.ActionSize)
             throw new ArgumentException($"Action length must be {_options.ActionSize}, got {action.Length}.", nameof(action));
 
-        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, done));
+        _replayBuffer.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, terminated)
+        {
+            Truncated = truncated && !terminated,
+        });
 
-        if (done) ResetMemory();
+        if (terminated || truncated) ResetMemory();
     }
 
     private void ResetMemory()

@@ -101,7 +101,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     /// <see cref="StoreExperience"/> appends and <see cref="Train"/> drains
     /// this list.
     /// </summary>
-    private readonly List<(Vector<T> State, Vector<T> Action, T Reward, Vector<T> NextState, bool Done)> _trajectory = new();
+    private readonly List<(Vector<T> State, Vector<T> Action, T Reward, Vector<T> NextState, bool Done, bool Truncated)> _trajectory = new();
 
     /// <summary>
     /// Initializes a new instance with default settings.
@@ -250,14 +250,15 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     }
 
     /// <summary>
-    /// Train A3C with parallel workers (simplified for single-threaded execution).
-    /// In production, this would spawn actual parallel tasks.
+    /// Trains with <see cref="A3COptions{T}.NumWorkers"/> workers, one after the other.
     /// </summary>
+    /// <remarks>
+    /// This is not the asynchronous training of Mnih et al. (2016): the workers share one environment, which is not
+    /// thread-safe, so they never run at the same time. They also share the step budget, so the first worker uses up
+    /// <paramref name="maxSteps"/> and the later ones find nothing left to do. Parallel workers would each need their own environment.
+    /// </remarks>
     public async Task TrainAsync(Interfaces.IEnvironment<T> environment, int maxSteps)
     {
-        // Run workers sequentially to avoid concurrent environment access
-        // The environment is not thread-safe, so we cannot run workers in parallel
-        // In a full implementation, each worker would need its own environment instance
         for (int i = 0; i < _options.NumWorkers; i++)
         {
             await Task.Run(() => RunWorker(environment, maxSteps, i)).ConfigureAwait(false);
@@ -504,6 +505,14 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     /// only until the next update.
     /// </summary>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Both ends stop the return there. A truncated (time-limit) step still bootstraps V(s'); a terminated one does not.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         // Vector<T> is mutable, and many environments reuse the same
         // state / action / nextState instances across step calls (e.g.,
@@ -512,8 +521,13 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // overwrite earlier trajectory entries before Train() consumes
         // them. Take defensive copies so the buffered transitions are
         // immutable from the agent's perspective.
-        _trajectory.Add((CloneVector(state), CloneVector(action), reward, CloneVector(nextState), done));
+        _trajectory.Add((CloneVector(state), CloneVector(action), reward, CloneVector(nextState), terminated, truncated && !terminated));
     }
+
+    /// <inheritdoc />
+    /// <remarks>A worker updates after t_max steps or at the end of the episode (Mnih et al. 2016, Algorithm S3).</remarks>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => new(AiDotNet.ReinforcementLearning.Training.LearningUnit.Rollout, _options.TMax, EndsWithEpisode: true);
 
     private static Vector<T> CloneVector(Vector<T> source)
     {
@@ -563,7 +577,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // For non-terminal, R_T = V(s_T') per the paper's "Receive reward
         // r_t and new state s_{t+1}" loop followed by bootstrap.
         var last = _trajectory[_trajectory.Count - 1];
-        T R = last.Done
+        T R = last.Done || last.Truncated
             ? NumOps.Zero
             : _globalValueNetwork.Predict(Tensor<T>.FromVector(last.NextState)).ToVector()[0];
 
@@ -572,6 +586,12 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         // back to the paper-default γ = 0.99 (Mnih et al. 2016 Table 1).
         T discountFactor = _options.DiscountFactor ?? NumOps.FromDouble(0.99);
         T totalLoss = NumOps.Zero;
+
+        // A truncated step bootstraps V(s') of its own next state, also in the middle of the rollout.
+        var rewards = _trajectory.Select(step => step.Truncated
+            ? RLTensorOps.BootstrapTarget(NumOps, step.Reward, discountFactor,
+                RLTensorOps.FirstValue(_globalValueNetwork.Predict(Tensor<T>.FromVector(step.NextState))))
+            : step.Reward).ToArray();
 
         // Walk the trajectory in REVERSE accumulating discounted returns,
         // then apply one supervised update per step. Paper Algorithm 1
@@ -599,7 +619,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         }
 
         // Second pass: reverse, accumulate discounted returns + per-step advantages.
-        // Reset R at every terminal transition (step.Done == true) so a
+        // Reset R at every transition that ends an episode so a
         // multi-episode trajectory doesn't leak rewards backward across
         // episode boundaries — the discounted-return chain only holds
         // within a single episode. Matches the standard implementation of
@@ -609,9 +629,9 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
         for (int i = _trajectory.Count - 1; i >= 0; i--)
         {
             var step = _trajectory[i];
-            R = step.Done
-                ? step.Reward
-                : NumOps.Add(step.Reward, NumOps.Multiply(discountFactor, R));
+            R = step.Done || step.Truncated
+                ? rewards[i]
+                : NumOps.Add(rewards[i], NumOps.Multiply(discountFactor, R));
             T advantage = NumOps.Subtract(R, trajectoryForUpdate[i].value);
             revReturns[i] = R;
             revAdvantages[i] = advantage;

@@ -420,6 +420,14 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation, bool done)
+        => StoreExperience(observation, action, reward, nextObservation, done, truncated: false);
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// A truncated transition ends the sequence, but it is not stored as terminal, so nothing learns that the episode ended there.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> observation, Vector<T> action, T reward, Vector<T> nextObservation,
+        bool terminated, bool truncated)
     {
         // Validate transition shapes at this public ingestion boundary so a malformed experience
         // can't enter the replay data and later cause shape failures deep in Train().
@@ -433,8 +441,11 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
         if (action.Length != _options.ActionSize)
             throw new ArgumentException($"Action length must be {_options.ActionSize}, got {action.Length}.", nameof(action));
 
-        _replay.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, done));
-        if (done) _beliefActive = false;
+        _replay.Add(new Experience<T, Vector<T>, Vector<T>>(observation, action, reward, nextObservation, terminated)
+        {
+            Truncated = truncated && !terminated,
+        });
+        if (terminated || truncated) _beliefActive = false;
     }
 
     // =====================================================================================================
@@ -1015,14 +1026,14 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
 
         /// <summary>
         /// For each index, how many transitions from it stay in one episode: up to and including the next terminal
-        /// transition, or to the newest one.
+        /// or truncated transition, or to the newest one.
         /// </summary>
         private int[] RunLengths()
         {
             var runs = new int[_count];
             for (int i = _count - 1; i >= 0; i--)
             {
-                runs[i] = At(i).Done || i == _count - 1 ? 1 : 1 + runs[i + 1];
+                runs[i] = At(i).Done || At(i).Truncated || i == _count - 1 ? 1 : 1 + runs[i + 1];
             }
             return runs;
         }

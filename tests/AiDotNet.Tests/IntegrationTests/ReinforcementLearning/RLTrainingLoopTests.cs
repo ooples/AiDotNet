@@ -8,7 +8,10 @@ using AiDotNet.Configuration;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Results;
+using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.ReinforcementLearning.Agents.DQN;
+using AiDotNet.ReinforcementLearning.Agents.REINFORCE;
+using AiDotNet.ReinforcementLearning.Agents.TRPO;
 using AiDotNet.ReinforcementLearning.Environments;
 using AiDotNet.ReinforcementLearning.Policies.Exploration;
 using AiDotNet.ReinforcementLearning.Training;
@@ -128,6 +131,115 @@ public class RLTrainingLoopTests
         var last = agent.Stored[agent.Stored.Count - 1];
         Assert.Equal(expectTruncated, last.Truncated);
         Assert.Equal(!expectTruncated, last.Terminated);
+    }
+
+    /// <summary>A REINFORCE agent that notes after how many steps it was asked to learn.</summary>
+    private sealed class RecordingReinforce(REINFORCEOptions<double> options) : REINFORCEAgent<double>(options)
+    {
+        public int Steps { get; set; }
+        public List<int> LearnedAfter { get; } = new();
+
+        public override double Train()
+        {
+            LearnedAfter.Add(Steps + 1);
+            return base.Train();
+        }
+    }
+
+    /// <summary>An A3C agent that notes after how many steps it was asked to learn.</summary>
+    private sealed class RecordingA3C(A3COptions<double> options) : A3CAgent<double>(options)
+    {
+        public int Steps { get; set; }
+        public List<int> LearnedAfter { get; } = new();
+
+        public override double Train()
+        {
+            LearnedAfter.Add(Steps + 1);
+            return base.Train();
+        }
+    }
+
+    /// <summary>Plays a few short episodes of cart and pole and returns, for every step, the episode it belongs to.</summary>
+    private static async Task<List<int>> Play(IFullModel<double, Vector<double>, Vector<double>> agent, Action afterStep)
+    {
+        var episodes = new List<int>();
+        await Build(agent, new RLTrainingOptions<double>
+        {
+            Environment = new CartPoleEnvironment<double>(500, 3), Episodes = 6, MaxStepsPerEpisode = 12, LogFrequency = 0,
+            OnStepComplete = step =>
+            {
+                episodes.Add(step.Episode);
+                afterStep();
+            },
+        });
+        return episodes;
+    }
+
+    private static bool EndsEpisode(List<int> episodes, int step) => step == episodes.Count - 1 || episodes[step + 1] != episodes[step];
+
+    /// <summary>REINFORCE learns from the return of a whole episode (Sutton and Barto 2018, Sec. 13.3), so only when one has ended.</summary>
+    [Fact]
+    public async Task Reinforce_LearnsOnceForEachEpisode()
+    {
+        using var agent = new RecordingReinforce(new REINFORCEOptions<double> { StateSize = 4, ActionSize = 2, HiddenLayers = new List<int> { 8 }, Seed = 7 });
+        var episodes = await Play(agent, () => agent.Steps++);
+
+        Assert.Equal(6, agent.LearnedAfter.Count);
+        Assert.Equal(Enumerable.Range(0, episodes.Count).Where(step => EndsEpisode(episodes, step)).Select(step => step + 1), agent.LearnedAfter);
+    }
+
+    /// <summary>A3C learns after t_max steps or at the end of the episode (Mnih et al. 2016, Algorithm S3).</summary>
+    [Fact]
+    public async Task A3C_LearnsAfterTMaxStepsOrAtTheEndOfTheEpisode()
+    {
+        using var agent = new RecordingA3C(new A3COptions<double>
+        {
+            StateSize = 4, ActionSize = 2, TMax = 5, PolicyHiddenLayers = new List<int> { 8 }, ValueHiddenLayers = new List<int> { 8 }, Seed = 7,
+        });
+        var episodes = await Play(agent, () => agent.Steps++);
+
+        var expected = new List<int>();
+        for (int step = 0, collected = 0; step < episodes.Count; step++)
+        {
+            if (++collected < 5 && !EndsEpisode(episodes, step)) continue;
+            expected.Add(step + 1);
+            collected = 0;
+        }
+        Assert.Equal(expected, agent.LearnedAfter);
+    }
+
+    /// <summary>TRPO learns from a full batch played by one policy (Schulman et al. 2015, Algorithm 1), and from each batch once.</summary>
+    [Fact]
+    public async Task Trpo_LearnsOnceForEachFullRollout()
+    {
+        using var agent = new TRPOAgent<double>(new TRPOOptions<double>
+        {
+            StateSize = 4, ActionSize = 2, StepsPerUpdate = 16, PolicyHiddenLayers = new List<int> { 8 }, ValueHiddenLayers = new List<int> { 8 }, Seed = 7,
+        });
+        var episodes = await Play(agent, () => { });
+
+        Assert.True(episodes.Count >= 32, $"only {episodes.Count} steps");
+        Assert.Equal((double)(episodes.Count / 16), agent.GetMetrics()["updates"]);
+        Assert.Equal((double)(episodes.Count % 16), agent.GetMetrics()["buffer_size"]);
+    }
+
+    /// <summary>The result of a rollout that was learned from as it became full is reported once, and its steps are not used again.</summary>
+    [Fact]
+    public void Trpo_ReportsAFullRolloutOnce()
+    {
+        using var agent = new TRPOAgent<double>(new TRPOOptions<double>
+        {
+            StateSize = 2, ActionSize = 2, StepsPerUpdate = 8, PolicyHiddenLayers = new List<int> { 8 }, ValueHiddenLayers = new List<int> { 8 }, Seed = 7,
+        });
+        for (int i = 0; i < 8; i++)
+        {
+            var state = new Vector<double>(new[] { Math.Sin(i), Math.Cos(i) });
+            agent.StoreExperience(state, agent.SelectAction(state), i % 3, state, done: true);
+        }
+
+        Assert.Equal(agent.GetMetrics()["surrogate_improvement"], agent.Train());
+        Assert.Equal(0.0, agent.Train());
+        Assert.Equal(1.0, agent.GetMetrics()["updates"]);
     }
 
     [Fact]

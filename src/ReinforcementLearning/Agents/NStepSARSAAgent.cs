@@ -122,6 +122,25 @@ public partial class NStepSARSAAgent<T> : ReinforcementLearningAgentBase<T>, IGr
 
     /// <inheritdoc />
     /// <remarks>
+    /// A truncated (time-limit) episode ends as well, but its successor keeps its value: the discounted value is added to the last reward,
+    /// so every pending return carries it. The action after the cut is never taken; the greedy one stands in for it, as in
+    /// <see cref="ResetEpisode"/>.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        if (truncated && !terminated)
+        {
+            string nextStateKey = VectorToStateKey(nextState);
+            EnsureStateExists(nextStateKey);
+            reward = RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, RLTensorOps.Max(RLTensorOps.Row(_qTable[nextStateKey], _options.ActionSize)));
+        }
+
+        StoreExperience(state, action, reward, nextState, terminated || truncated);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     /// n-step SARSA (Sutton &amp; Barto 2018, Sec. 7.2) bootstraps the update of step tau = t - n + 1 from
     /// Q(S_{t+1}, A_{t+1}), the action the behavior policy actually takes in S_{t+1}. That action is only known when
     /// the next transition is stored, so the update of the oldest buffered step is deferred until then. At the end

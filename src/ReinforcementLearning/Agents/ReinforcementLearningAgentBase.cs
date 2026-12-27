@@ -247,7 +247,8 @@ public abstract partial class ReinforcementLearningAgentBase<T> : IRecordsUsedSe
     /// Stores a transition, telling termination apart from truncation.
     /// </summary>
     /// <remarks>
-    /// Agents that bootstrap on truncation (the on-policy rollout agents) override this. The default treats either
+    /// Agents that learn from the value of the next state override this and keep that value after a truncation. The
+    /// default is for agents that have no such value (bandits, REINFORCE, the Decision Transformer): it treats either
     /// as the end of the episode, as <see cref="StoreExperience(Vector{T}, Vector{T}, T, Vector{T}, bool)"/> with
     /// <c>done = terminated || truncated</c>.
     /// </remarks>

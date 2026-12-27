@@ -107,6 +107,22 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
 
     /// <inheritdoc />
     /// <remarks>
+    /// A truncated (time-limit) episode ends as well, but its successor keeps its value: the discounted value is added to the last reward.
+    /// The action after the cut is never taken; the greedy one stands in for it, as in <see cref="ResetEpisode"/>.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
+    {
+        if (truncated && !terminated)
+        {
+            reward = RLTensorOps.BootstrapTarget(NumOps, reward, DiscountFactor, ComputeQValue(nextState, GetGreedyAction(nextState)));
+        }
+
+        StoreExperience(state, action, reward, nextState, terminated || truncated);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     /// Semi-gradient SARSA (Sutton &amp; Barto 2018, Sec. 10.1) on the transition passed in:
     /// w_a += alpha * (r + gamma * Q(s', a') - Q(s, a)) * phi(s), where a' is the action the agent actually takes in
     /// s'. That action is the one stored with the next transition, so a non-terminal update is applied when the next

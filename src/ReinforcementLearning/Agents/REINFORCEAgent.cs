@@ -188,6 +188,13 @@ public partial class REINFORCEAgent<T> : DeepReinforcementLearningAgentBase<T>, 
     }
 
     /// <inheritdoc/>
+    /// <remarks>REINFORCE learns from the return of a whole episode (Sutton &amp; Barto 2018, Sec. 13.3). After a single step that
+    /// return would be the step's reward alone, so an action would never be credited with what it led to.</remarks>
+    internal override AiDotNet.ReinforcementLearning.Training.LearningSchedule Learning
+        => AiDotNet.ReinforcementLearning.Training.LearningSchedule.EveryEpisode;
+
+    /// <inheritdoc/>
+    /// <remarks>REINFORCE has no value estimate, so an episode that a time limit cuts off counts with the rewards it got.</remarks>
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
     {
         // REINFORCE only needs states, actions, and rewards

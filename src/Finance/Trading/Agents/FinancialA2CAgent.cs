@@ -383,7 +383,7 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         // episode ended and at least a batch has accumulated. A terminal step closes a short rollout
         // early (it cannot grow further), but does not force an update on a sub-batch rollout.
         var batch = _policyRuntime.Pending.ToArray();
-        bool episodeClosed = batch[n - 1].Done;
+        bool episodeClosed = batch[n - 1].Done || batch[n - 1].Truncated;
         if (!SupervisedUpdateRequested && n < StepsPerUpdate && !(episodeClosed && n >= TradingOptions.BatchSize))
         {
             return NumOps.Zero;
@@ -428,11 +428,12 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
             var members = Enumerable.Range(0, ((n - 1 - stream) / streams) + 1).Select(k => stream + (k * streams)).ToArray();
             var index = Tensor<int>.FromVector(Vector<int>.Wrap(members), new[] { members.Length });
             var lastIndex = Tensor<int>.FromVector(Vector<int>.Wrap(new[] { members[members.Length - 1] }), new[] { 1 });
-            // The next stored state is not where this step led: the caller cut the episode off without ending it. Its
+            // A time limit cut the episode off, or the next stored state is not where this step led: the caller did. Its
             // step then bootstraps from V(s') and the return stops there (Stable-Baselines3 on_policy_algorithm.py,
             // collect_rollouts: a time limit adds gamma * V(terminal observation) to the reward).
             var cutOff = Tensor<int>.FromVector(Vector<int>.Wrap(members.Select((member, k) =>
-                k + 1 < members.Length && !batch[member].Done && !StateMatches(batch[member].NextState, batch[members[k + 1]].State)
+                k + 1 < members.Length && !batch[member].Done
+                    && (batch[member].Truncated || !StateMatches(batch[member].NextState, batch[members[k + 1]].State))
                     ? 1 : 0).ToArray()), new[] { members.Length }).Cast<T>();
             var streamRewards = engine.TensorAdd(engine.TensorTake(rewards, index),
                 engine.TensorMultiplyScalar(engine.TensorMultiply(engine.TensorTake(vNext, index), cutOff), gamma));
@@ -584,8 +585,16 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
     }
 
     /// <inheritdoc/>
-
     public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState, bool done)
+        => StoreExperience(state, action, reward, nextState, done, truncated: false);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Both ends close the episode. After a truncated (time-limit) step the return still takes in V(s'); after a
+    /// terminated one it does not.
+    /// </remarks>
+    public override void StoreExperience(Vector<T> state, Vector<T> action, T reward, Vector<T> nextState,
+        bool terminated, bool truncated)
     {
         int selected = ValidateTransition(state, action, nextState);
         if (!_policyRuntime.Selections.TryGetValue(action, out var selection) ||
@@ -600,8 +609,11 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         if (!ReferenceEquals(selection.Epoch, _policyRuntime.Epoch))
             throw new InvalidOperationException("The actor policy changed after this action was sampled.");
 
-        EnqueueTransition(new PolicyExperience(selectedState, action.Clone(), reward, nextState.Clone(), done,
-            selection.LegalActions is null ? null : (bool[])selection.LegalActions.Clone()));
+        EnqueueTransition(new PolicyExperience(selectedState, action.Clone(), reward, nextState.Clone(), terminated,
+            selection.LegalActions is null ? null : (bool[])selection.LegalActions.Clone())
+        {
+            Truncated = truncated && !terminated,
+        });
         // Validation/allocation failure leaves the selection available for a corrected attempt.
         _policyRuntime.Selections.Remove(action);
     }
