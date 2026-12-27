@@ -265,6 +265,7 @@ namespace AiDotNet.Tokenization.Algorithms
             var wordFreqs = new Dictionary<string, int>();
             foreach (var text in corpus)
             {
+                BuildCancellation.ThrowIfRequested();
                 // The same pre-tokenization as encoding: punctuation is its own word, and so its own token.
                 foreach (var word in BasicTokenize(text, lowercase: true))
                 {
@@ -287,6 +288,7 @@ namespace AiDotNet.Tokenization.Algorithms
             // Generate candidate subwords
             foreach (var (word, freq) in wordFreqs)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = 0; i < word.Length; i++)
                 {
                     for (int length = 1; length <= Math.Min(word.Length - i, 20); length++)

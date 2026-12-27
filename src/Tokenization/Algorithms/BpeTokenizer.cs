@@ -319,6 +319,8 @@ namespace AiDotNet.Tokenization.Algorithms
 
             while (vocabulary.Size < vocabSize)
             {
+                BuildCancellation.ThrowIfRequested();
+
                 // Count pairs
                 var pairFreqs = new Dictionary<(string, string), int>();
                 foreach (var (word, split) in splits)

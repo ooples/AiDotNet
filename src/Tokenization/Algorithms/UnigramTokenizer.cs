@@ -413,6 +413,7 @@ namespace AiDotNet.Tokenization.Algorithms
             var normalizedTexts = corpusList.Select(text => text.Replace(" ", "\u2581"));
             foreach (var normalized in normalizedTexts)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = 0; i < normalized.Length; i++)
                 {
                     for (int len = 1; len <= Math.Min(16, normalized.Length - i); len++)
