@@ -5781,7 +5781,24 @@ public static class DeserializationHelper
                 continue;
             }
 
-            // Prefer the constructor's compiler-supplied default when one
+            // Honor persisted LoRAAdapterBase.GetMetadata() scalars (Rank, Alpha, FreezeBaseLayer)
+            // before falling back to constructor defaults or constraint-safe guesses so non-default
+            // LoRA configurations round-trip with matching parameter counts.
+            if (pt == typeof(int) && n == "rank" && TryGetInt(additionalParams, "Rank") is int savedRank)
+            {
+                args[i] = savedRank;
+                continue;
+            }
+            if (pt == typeof(double) && n == "alpha" && TryGetDouble(additionalParams, "Alpha") is double savedAlpha)
+            {
+                args[i] = savedAlpha;
+                continue;
+            }
+            if (pt == typeof(bool) && n.Contains("freeze") && TryGetBool(additionalParams, "FreezeBaseLayer") is bool savedFreeze)
+            {
+                args[i] = savedFreeze;
+                continue;
+            }
             // exists — those are the layer author's chosen safe values and
             // already satisfy all internal validation. Only hand-pick values
             // for parameters with no default.
