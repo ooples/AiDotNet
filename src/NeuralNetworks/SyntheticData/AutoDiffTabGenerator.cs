@@ -791,67 +791,64 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             Engine.TensorMultiplyScalar(VectorToTensor(noise).Cast<double>(), Math.Sqrt(1.0 - kept))).Cast<T>().ToVector();
     }
 
-    /// <summary>Trains on the given rows and returns the sum of their losses, on the fused plan as on the eager step.</summary>
+    /// <summary>
+    /// One optimizer step on the mean loss of the given rows, each with its own timestep and noise. Returns the sum of the
+    /// losses of the rows, on the fused plan as on the eager step.
+    /// </summary>
+    /// <remarks>
+    /// The denoising objective (Ho et al. 2020) is an expectation over rows, steps and noise. A step per row follows its one
+    /// draw, so the learned shares and means then depend on which rows came last.
+    /// </remarks>
     private double TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
     {
         if (_alphasCumprod is null) throw new InvalidOperationException("Noise schedule not computed.");
+        if (endRow <= startRow) return 0;
 
-        double summedLoss = 0;
-
-        // Cache MultiSlotFusedStep across rows so the compiled plan is built
-        // once and replayed via slot-data refresh for subsequent rows. See
-        // ooples/AiDotNet#1846.
-        AiDotNet.Training.MultiSlotFusedStep<T>? multiSlotStep = null;
-        var denoiserLayers = BuildDenoiserLayerList();
-        // The fused step resolves lazily created weights itself, so it is tried from the first row: an eager first
-        // row would leave its optimizer moments behind when the plan takes over.
-        bool fusedEligible = NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _);
-
+        int rows = endRow - startRow;
+        var inputs = new List<Tensor<T>>(rows);
+        var noises = new List<Vector<T>>(rows);
         for (int row = startRow; row < endRow; row++)
         {
             int t = _random.Next(_numTimesteps);
-            var x0 = GetRow(data, row);
             var noise = CreateStandardNormalVector(_dataWidth);
-
-            var xt = AddNoise(x0, noise, t);
-
-
-            // Preferred fused path: MultiSlotFusedStep with (denoiserInput, targetNoise)
-            // as persistent slots. The denoiser layer set replays per row with fresh slots.
-            if (fusedEligible)
-            {
-                multiSlotStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
-                var denoiserInput = BuildDenoiserInput(xt, t);
-                var targetNoiseT = VectorToTensor(noise);
-                var slots = new[] { denoiserInput, targetNoiseT };
-                Tensor<T> ForwardFromSlots(IReadOnlyList<Tensor<T>> s) => DenoiserForward(s[0]);
-                Tensor<T> ComputeLossFromSlots(Tensor<T> pred, IReadOnlyList<Tensor<T>> s) =>
-                    ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(pred, s[1])));
-                if (multiSlotStep.TryStep(
-                        parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers).ToArray(),
-                        zeroGradAction: null,
-                        freshSlotData: slots,
-                        forward: ForwardFromSlots,
-                        computeLoss: ComputeLossFromSlots,
-                        optimizer: _optimizer,
-                        out T fusedLoss))
-                {
-                    summedLoss += NumOps.ToDouble(fusedLoss);
-                    continue;
-                }
-            }
-
-            // The fused path declined: the same objective on the shared eager step.
-            var eagerInput = BuildDenoiserInput(xt, t);
-            var eagerTarget = VectorToTensor(noise);
-            LastLoss = Training.TapeTrainingStepper<T>.EagerObjectiveStep(
-                () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
-                () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DenoiserForward(eagerInput), eagerTarget))),
-                _optimizer);
-            summedLoss += NumOps.ToDouble(GetLastLoss());
+            inputs.Add(BuildDenoiserInput(AddNoise(GetRow(data, row), noise, t), t));
+            noises.Add(noise);
         }
 
-        return summedLoss;
+        var slots = new[]
+        {
+            SyntheticTensorOps<T>.StackRows(inputs, SyntheticTensorOps<T>.FeatureCount(inputs[0])),
+            SyntheticTensorOps<T>.StackRows(noises, _dataWidth),
+        };
+        var denoiserLayers = BuildDenoiserLayerList();
+        Tensor<T> Denoise(IReadOnlyList<Tensor<T>> s) => DenoiserForward(s[0]);
+        Tensor<T> MeanLoss(Tensor<T> estimate, IReadOnlyList<Tensor<T>> s) => Engine.TensorMultiplyScalar(
+            ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(estimate, s[1]))), NumOps.FromDouble(1.0 / rows));
+
+        // The fused step resolves lazily created weights itself, so it is tried from the first batch: an eager first
+        // step would leave its optimizer moments behind when the plan takes over.
+        if (NeuralNetworkBase<T>.TryMapToFusedOptimizerConfig(_optimizer, out _))
+        {
+            var fusedStep = _fusedMultiSlotStep ??= new AiDotNet.Training.MultiSlotFusedStep<T>(this);
+            if (fusedStep.TryStep(
+                    parameterProvider: () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers).ToArray(),
+                    zeroGradAction: null,
+                    freshSlotData: slots,
+                    forward: Denoise,
+                    computeLoss: MeanLoss,
+                    optimizer: _optimizer,
+                    out T fusedLoss))
+            {
+                return NumOps.ToDouble(fusedLoss) * rows;
+            }
+        }
+
+        // The fused path declined: the same objective on the shared eager step.
+        LastLoss = Training.TapeTrainingStepper<T>.EagerObjectiveStep(
+            () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
+            () => MeanLoss(Denoise(slots), slots),
+            _optimizer);
+        return NumOps.ToDouble(GetLastLoss()) * rows;
     }
 
     #endregion
