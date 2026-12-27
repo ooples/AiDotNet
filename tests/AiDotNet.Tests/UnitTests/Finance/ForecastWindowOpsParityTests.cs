@@ -306,6 +306,7 @@ public class ForecastWindowOpsParityTests
         Assert.Equal(2 * steps * features, together.Length);
         Assert.Equal(apart.Length, together.Length);
         for (int i = 0; i < apart.Length; i++) Assert.Equal(apart[i], together[i], 9);
+        AssertAWindowWithoutABatchIsForecastTheSame(model, Row(input, 0), steps);
 
         // The steps after the first piece come from the window that the piece has moved on, not from the piece itself.
         int first = Math.Min(steps, Math.Min(horizon, forecastSteps));
@@ -313,5 +314,64 @@ public class ForecastWindowOpsParityTests
         double[] window = Row(input, 0).ToArray().Concat(apart.Take(first * features)).Skip(first * features).ToArray();
         double[] next = model.Forecast(new Tensor<double>(window, new[] { 1, length, features })).ToArray();
         for (int i = 0; i < Math.Min(first, steps - first) * features; i++) Assert.Equal(next[i], apart[(first * features) + i], 9);
+    }
+
+    [Theory]
+    [InlineData("Autoformer", 3, 2)]
+    [InlineData("Autoformer", 5, 2)]
+    [InlineData("Autoformer", 25, 10)]
+    [InlineData("Informer", 3, 2)]
+    [InlineData("Informer", 5, 2)]
+    [InlineData("Informer", 25, 10)]
+    [InlineData("Crossformer", 5, 2)]
+    [InlineData("Crossformer", 25, 10)]
+    [InlineData("TimesNet", 5, 2)]
+    [InlineData("TimesNet", 25, 10)]
+    [InlineData("TFT", 5, 2)]
+    [InlineData("TFT", 25, 10)]
+    public void A_window_without_a_batch_axis_keeps_its_length(string name, int steps, int horizon)
+    {
+        const int length = 8, features = 3;
+        var grid = new NeuralNetworkArchitecture<double>(InputType.TwoDimensional, NeuralNetworkTaskType.Regression,
+            inputHeight: length, inputWidth: features, outputSize: name is "Crossformer" or "TimesNet" ? horizon : 0);
+        using ForecastingModelBase<double> model = name switch
+        {
+            "Autoformer" => new Autoformer<double>(grid, new AutoformerOptions<double>
+            {
+                LookbackWindow = length, LabelLength = 1, ForecastHorizon = horizon, EmbeddingDim = 8, FeedForwardDim = 16, NumEncoderLayers = 1,
+                NumDecoderLayers = 1, NumAttentionHeads = 2, MovingAverageKernel = 3, DropoutRate = 0, Seed = 3
+            }),
+            "Informer" => new Informer<double>(grid, new InformerOptions<double>
+            {
+                LookbackWindow = length, LabelLength = 1, ForecastHorizon = horizon, EmbeddingDim = 8, FeedForwardDim = 16, NumEncoderLayers = 1,
+                NumDecoderLayers = 1, NumAttentionHeads = 2, DropoutRate = 0, Seed = 3
+            }),
+            "Crossformer" => new Crossformer<double>(grid, new CrossformerOptions<double>
+            {
+                SequenceLength = length, PredictionHorizon = horizon, NumFeatures = features, SegmentLength = 2, NumLayers = 1, NumHeads = 2,
+                ModelDimension = 8, FeedForwardDimension = 16, Dropout = 0, AttentionDropout = 0, Seed = 3
+            }),
+            "TimesNet" => new TimesNet<double>(grid, new TimesNetOptions<double>
+            {
+                SequenceLength = length, PredictionHorizon = horizon, NumFeatures = features, ModelDimension = 8, FeedForwardDimension = 8,
+                NumLayers = 1, TopK = 2, ConvKernelSize = 3, Dropout = 0, Seed = 3
+            }),
+            _ => new TFT<double>(new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                inputSize: features, outputSize: features), new TemporalFusionTransformerOptions<double>
+            {
+                LookbackWindow = length, ForecastHorizon = horizon, HiddenSize = 8, NumAttentionHeads = 2, NumLayers = 1, DropoutRate = 0, Seed = 3
+            }),
+        };
+        AssertAWindowWithoutABatchIsForecastTheSame(model, Random<double>(7, 1, length, features), steps);
+    }
+
+    private static void AssertAWindowWithoutABatchIsForecastTheSame(ForecastingModelBase<double> model, Tensor<double> window, int steps)
+    {
+        double[] expected = model.AutoregressiveForecast(window, steps).ToArray();
+        double[] actual = model.AutoregressiveForecast(
+            new Tensor<double>(window.ToArray(), new[] { window.Shape[1], window.Shape[2] }), steps).ToArray();
+        Assert.Equal(steps * window.Shape[2], expected.Length);
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
     }
 }
