@@ -510,6 +510,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// per call.</remarks>
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         // OUTSIDE THE STEP ARENA. A stage step runs several tapes (the dream alone runs one per imagined step), and
         // every top-level tape rewinds the active arena when it is disposed; the batches, latents and carried LSTM
         // state outlive the tape that made them. Same rule as CreditAssignmentGradientComputer.
