@@ -77,7 +77,7 @@ public class MisGanReleaseTests
         var fresh = Create(width, Small());
         fresh.SetParameters(given);
         var epochs = new List<(double[] DataGen, double[] MaskGen, double[] DataCritic, double[] MaskCritic)>();
-        fresh.FitWithProgress(() => fresh.Fit(data, columns, epochs: 2), (_, _) =>
+        fresh.FitWithProgress(() => fresh.Fit(data, columns, epochs: 2), _ =>
         {
             epochs.Add(State(fresh));
             return true;
@@ -158,7 +158,7 @@ public class MisGanReleaseTests
         var model = Create(6, Small());
         using var stop = new System.Threading.CancellationTokenSource();
         using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token))
-            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 3), (_, _) =>
+            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 3), _ =>
             {
                 stop.Cancel();
                 return true;
