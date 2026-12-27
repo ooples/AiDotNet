@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
+using AiDotNet.ReinforcementLearning;
 using AiDotNet.ReinforcementLearning.Agents;
 using AiDotNet.ReinforcementLearning.Agents.MonteCarlo;
 using AiDotNet.Tensors.LinearAlgebra;
