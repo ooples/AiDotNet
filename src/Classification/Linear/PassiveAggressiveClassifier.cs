@@ -121,9 +121,7 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
         // summed loss is not below the best epoch's by more than Tolerance * n counts as no improvement, and five in a
         // row end the fit. Stopping only after an epoch without a single update never happens on overlapping classes,
         // so every fit used to run to MaxIterations.
-        double bestLoss = double.PositiveInfinity;
-        double tolerance = Options.Tolerance * x.Rows;
-        int epochsWithoutImprovement = 0;
+        BeginPenalizedFit();
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
         {
             int[] indices = ShuffleIndices(x.Rows);
@@ -147,9 +145,7 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
                 break;
             }
 
-            epochsWithoutImprovement = epochLoss > bestLoss - tolerance ? epochsWithoutImprovement + 1 : 0;
-            bestLoss = Math.Min(bestLoss, epochLoss);
-            if (epochsWithoutImprovement >= EpochsWithoutImprovementToStop)
+            if (StopsAfter(epochLoss, x.Rows))
             {
                 break;
             }
@@ -160,8 +156,6 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
     /// Consecutive epochs without enough improvement of the summed loss that end the fit (scikit-learn's
     /// <c>n_iter_no_change</c> default).
     /// </summary>
-    private const int EpochsWithoutImprovementToStop = 5;
-
     /// <summary>
     /// Computes the update step tau based on the PA variant.
     /// </summary>

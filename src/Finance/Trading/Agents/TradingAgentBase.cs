@@ -231,14 +231,19 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
     /// </para>
     /// </remarks>
     protected TradingAgentBase(TradingAgentOptions<T> options)
-        : base(CreateBaseOptions(options))
+        : this(options, new MeanSquaredErrorLoss<T>())
+    {
+    }
+
+    /// <summary>
+    /// For an agent whose loss is not squared error when the options name none. The caller's options stay as they are, so
+    /// two agents can share them.
+    /// </summary>
+    private protected TradingAgentBase(TradingAgentOptions<T> options, ILossFunction<T> defaultLoss)
+        : base(CreateBaseOptions(options, defaultLoss))
     {
         Guard.NotNull(options);
         TradingOptions = options;
-        if (TradingOptions.LossFunction == null)
-        {
-            TradingOptions.LossFunction = new MeanSquaredErrorLoss<T>();
-        }
         _initialCapital = options.InitialCapital;
         _portfolioValue = options.InitialCapital;
         _peakValue = options.InitialCapital;
@@ -401,7 +406,7 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
     /// <b>For Beginners:</b> In the TradingAgentBase model, CreateBaseOptions builds and wires up model components. This sets up the TradingAgentBase architecture before use.
     /// </para>
     /// </remarks>
-    private static ReinforcementLearningOptions<T> CreateBaseOptions(TradingAgentOptions<T> options)
+    private static ReinforcementLearningOptions<T> CreateBaseOptions(TradingAgentOptions<T> options, ILossFunction<T> defaultLoss)
     {
         if (options == null) throw new ArgumentNullException(nameof(options));
         options.Validate();
@@ -410,7 +415,7 @@ public abstract partial class TradingAgentBase<T> : ReinforcementLearningAgentBa
         {
             LearningRate = options.LearningRate,
             DiscountFactor = options.DiscountFactor,
-            LossFunction = options.LossFunction,
+            LossFunction = options.LossFunction ?? defaultLoss,
             Seed = options.Seed,
             BatchSize = options.BatchSize,
             ReplayBufferSize = options.ReplayBufferSize,

@@ -236,6 +236,8 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
             throw new InvalidOperationException("At least one random effect must be specified. Use AddRandomIntercept() or AddRandomSlope().");
         }
 
+        AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y);
+
         // This method previously fitted ORDINARY LEAST SQUARES and returned immediately —
         // `_useOLS = true` was set unconditionally, making the mixed-effects (REML) estimation below
         // unreachable. A caller asking for a linear mixed model received a fixed-effects-only fit, so the random effects they declared were estimated as nothing at all.
@@ -309,6 +311,7 @@ public partial class LinearMixedModel<T> : RegressionBase<T>
             return base.Predict(input);
         }
 
+        AiDotNet.Helpers.RegressionTrainingRows.ValidateQuery(input, _fixedEffects is not null, TrainingFeatureCount, missingFeaturesAllowed: true);
         if (_fixedEffects == null)
         {
             throw new InvalidOperationException("Model must be trained before making predictions.");

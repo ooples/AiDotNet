@@ -27,7 +27,10 @@ public class CompleteWindowTrainingTests
         var times = new Matrix<double>(trained, 1);
         for (int t = 0; t < trained; t++) times[t, 0] = t;
         var values = new Vector<double>(Enumerable.Range(0, trained).Select(Series).ToArray());
-        using var model = new NLinearModel<double>(new NLinearOptions<double> { Seed = seed });
+        using var model = new NLinearModel<double>(new NLinearOptions<double>
+        {
+            LookbackWindow = 24, LearningRate = 0.01, Epochs = 50, Seed = seed,
+        });
 
         model.Train(times, values);
         var forecast = model.Forecast(values, ahead).ToArray();

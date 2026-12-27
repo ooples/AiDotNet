@@ -13,14 +13,14 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 /// <remarks>
 /// <para>
 /// <b>For Beginners:</b> This ensemble method combines the predictions of multiple anomaly
-/// detectors by averaging their normalized scores. This is one of the simplest and most
+/// detectors by averaging their standardized scores. This is one of the simplest and most
 /// effective ensemble techniques.
 /// </para>
 /// <para>
 /// The algorithm works by:
 /// 1. Train each base detector on the data
-/// 2. Normalize scores from each detector to [0,1]
-/// 3. Average the normalized scores
+/// 2. Standardize the scores of each detector by their mean and standard deviation in training
+/// 3. Average the standardized scores
 /// 4. Points with high average score are anomalies
 /// </para>
 /// <para>
@@ -48,8 +48,11 @@ namespace AiDotNet.AnomalyDetection.Ensemble;
 public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
 {
     /// <inheritdoc/>
-    /// <remarks>Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.</remarks>
-    private protected override int ScoringVersion => 1;
+    /// <remarks>
+    /// Version 1: the base detectors have fewer values in the parameter vector. The scores are the same.
+    /// Version 2: the scores are standardized instead of divided by their range in training.
+    /// </remarks>
+    private protected override int ScoringVersion => 2;
 
     private protected override bool ReadsOldFilesByName => true;
 
@@ -57,10 +60,25 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
     private protected override bool CanLoad(int savedVersion) => true;
 
     /// <inheritdoc/>
-    private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        if (savedVersion == 0) AllowForRounding();
+    }
+
+    // Files up to scoring version 1 hold the range of each detector's training scores instead of its mean and deviation. They
+    // keep the scores their threshold was set for: each score as a share of that range.
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        state.ResetWhenAbsent("AveragingDetector._scoreLimits", () => _scoreLimits = null);
+        state.ResetWhenAbsent("AveragingDetector._scoreMeans", () => _scoreMeans = null);
+        state.ResetWhenAbsent("AveragingDetector._scoreDeviations", () => _scoreDeviations = null);
+    };
 
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<(T Min, T Max)>? _trainingScoreRanges;
+    private Vector<T>? _scoreLimits;
+    private Vector<T>? _scoreMeans;
+    private Vector<T>? _scoreDeviations;
 
     /// <summary>
     /// Creates a new Averaging ensemble anomaly detector with default base detectors.
@@ -109,22 +127,15 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
                 randomSeed: _randomSeed + 2)
         };
 
-        // Fit all base detectors and compute training score ranges
-        _trainingScoreRanges = new List<(T Min, T Max)>();
+        foreach (var detector in _baseDetectors) detector.Fit(X);
 
-        foreach (var detector in _baseDetectors)
-        {
-            detector.Fit(X);
+        // The scores the detectors gave their own training rows, on one scale (PyOD's standardizer). A share of the range, as in
+        // earlier versions, let the largest training score of a detector decide how much its other scores count.
+        var training = DetectorScores.FitStandardization(DetectorScores.Stack(_baseDetectors.Select(DetectorScores.OfTraining)),
+            out _scoreLimits, out _scoreMeans, out _scoreDeviations);
+        _trainingScoreRanges = null;
 
-            // Compute training scores to establish min/max for normalization
-            var scores = DetectorScores.Finite(detector.ScoreAnomalies(X));
-            _trainingScoreRanges.Add(AnomalyTensorOps.MinMaxIgnoringNaN(scores));
-        }
-
-        // Calculate scores for training data to set threshold
-        var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
-
+        SetThresholdFromContamination(DetectorScores.Mean(training).ToVector());
         _isFitted = true;
     }
 
@@ -140,11 +151,19 @@ public partial class AveragingDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         var baseDetectors = _baseDetectors;
-        var trainingRanges = _trainingScoreRanges;
-        if (baseDetectors == null || trainingRanges == null)
+        if (baseDetectors == null)
         {
             throw new InvalidOperationException("Model not properly fitted.");
         }
+
+        if (_scoreLimits is { } limits && _scoreMeans is { } means && _scoreDeviations is { } deviations)
+        {
+            var standardized = DetectorScores.Standardize(DetectorScores.Stack(baseDetectors.Select(detector => detector.ScoreAnomalies(X))),
+                limits, means, deviations, out var beyond);
+            return DetectorScores.Raise(DetectorScores.Mean(standardized), beyond).ToVector();
+        }
+
+        var trainingRanges = _trainingScoreRanges ?? throw new InvalidOperationException("Model not properly fitted.");
 
         // Collect and normalize scores from all detectors using training min/max
         var allScores = new List<Vector<T>>();

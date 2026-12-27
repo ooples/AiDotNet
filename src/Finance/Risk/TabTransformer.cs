@@ -90,6 +90,11 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
     }
 
+    // Cross-entropy for classes and squared error for numbers, as TabTransformerNetwork trains.
+    private static ILossFunction<T> ResolveLoss(
+        NeuralNetworkArchitecture<T> architecture, TabTransformerOptions<T>? options, ILossFunction<T>? lossFunction)
+        => lossFunction ?? options?.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType);
+
     /// <summary>
     /// Builds the default optimizer from the model's own configured settings.
     /// </summary>
@@ -121,11 +126,11 @@ public partial class TabTransformer<T> : RiskModelBase<T>
             (options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture)).NumFeatures,
             options?.ConfidenceLevel ?? 0.95,
             options?.TimeHorizon ?? 1,
-            lossFunction)
+            ResolveLoss(architecture, options, lossFunction))
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
         // FinancialModelBase -> TrainWithTape(.., TrainingOptimizer), which defaults to null and lets
@@ -172,7 +177,7 @@ public partial class TabTransformer<T> : RiskModelBase<T>
     {
         _options = options ?? DefaultOptionsFor<TabTransformerOptions<T>>(architecture);
         Options = _options;
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _lossFunction = ResolveLoss(architecture, _options, lossFunction);
         _optimizer = optimizer ?? CreateDefaultOptimizer(_options);
         // Wire it into the base slot, or the field is assigned and never read: Train routes through
         // FinancialModelBase -> TrainWithTape(.., TrainingOptimizer), which defaults to null and lets
@@ -217,9 +222,8 @@ public partial class TabTransformer<T> : RiskModelBase<T>
                 _options.HiddenDimension,
                 _options.NumHeads,
                 _options.NumLayers,
-                _options.NumCategoricalFeatures,
-                1,
-                _options.DropoutRate,
+                numClasses: Architecture.OutputSize > 0 ? Architecture.OutputSize : 1,
+                dropoutRate: _options.DropoutRate,
                 feedForwardDimension: _options.FeedForwardDimension));
         }
     }

@@ -215,7 +215,7 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        ValidateInputs(x, y);
+        RegressionTrainingRows.Validate(x, y);
         TrainingFeatureCount = x.Columns;
 
         int n = x.Rows;
@@ -363,31 +363,6 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
 
         var columnTensors = columns.Select(column => new Tensor<T>(new[] { rows, 1 }, column)).ToArray();
         return Engine.TensorConcatenate(columnTensors, 1).ToMatrix();
-    }
-
-    /// <summary>
-    /// Validates the input data before training.
-    /// </summary>
-    /// <param name="x">The input features matrix.</param>
-    /// <param name="y">The target values vector.</param>
-    /// <exception cref="ArgumentException">Thrown when the number of rows in x doesn't match the length of y.</exception>
-    /// <remarks>
-    /// <para>
-    /// This method checks that the input data is valid before proceeding with training.
-    /// </para>
-    /// <para>
-    /// For Beginners:
-    /// This method makes sure your data is in the correct format before training begins.
-    /// It checks that you have the same number of target values as you have examples in your input data.
-    /// If not, it will raise an error to let you know there's a mismatch.
-    /// </para>
-    /// </remarks>
-    private void ValidateInputs(Matrix<T> x, Vector<T> y)
-    {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("Number of rows in x must match the length of y.");
-        }
     }
 
     /// <summary>

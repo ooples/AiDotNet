@@ -304,6 +304,8 @@ public abstract partial class RegressionBase<T> : IRecordsUsedSeed, IRegression<
     /// </remarks>
     public virtual Vector<T> Predict(Matrix<T> input)
     {
+        RegressionTrainingRows.ValidateQuery(
+            input, Coefficients.Length > 0 || TrainingFeatureCount > 0, Coefficients.Length, missingFeaturesAllowed: true);
         var predictions = input.Multiply(Coefficients);
 
         if (Options.UseIntercept)

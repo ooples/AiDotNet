@@ -96,7 +96,7 @@ public class DLinearFeatureScalingIssue2851Tests
         var y = new Vector<T>(train);
         for (int i = 0; i < train; i++) y[i] = ops.FromDouble(ys[i]);
 
-        var model = new DLinearModel<T>(new DLinearOptions<T> { LookbackWindow = 16, Epochs = 20 });
+        var model = new DLinearModel<T>(new DLinearOptions<T> { LookbackWindow = 16, Epochs = 20, LearningRate = 0.01 });
         model.Train(Rows(0, train), y);
 
         var pred = model.Predict(Rows(train, Test));

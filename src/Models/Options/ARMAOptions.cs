@@ -19,6 +19,15 @@ namespace AiDotNet.Models.Options;
 public class ARMAOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>
+    /// Creates the options with the reference implementation's defaults: a constant and no
+    /// trend, as statsmodels' <c>ARIMA(order=(p, 0, q))</c> has.
+    /// </summary>
+    public ARMAOptions()
+    {
+        Trend = AiDotNet.Enums.AutoRegressiveTrend.Constant;
+    }
+
+    /// <summary>
     /// Gets or sets the order of the AutoRegressive (AR) component.
     /// </summary>
     /// <value>The AR order, defaulting to 1.</value>

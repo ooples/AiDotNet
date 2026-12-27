@@ -1556,6 +1556,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Helpers.ZlibDeflateTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Lfm2ReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.BidirectionalLayerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.ClassicNetworksReferenceTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.FloRNNPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.NeuralNetworks.Graph.ConformanceWindowTableTests.|
       FullyQualifiedName~AiDotNet.Tests.IntegrationTests.StableModelShardingTests.|
@@ -1640,6 +1641,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ScopedInferenceReleaseTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CallerBuiltLayerSeedingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.CapsuleNetworkPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.PictureClassifierTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.EchoStateNetworkPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ClassicNetworkOptionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.StepOnTapeClippingTests.|
@@ -1792,6 +1794,20 @@ shard:
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.BestEpochScoreTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Training.TabularBuildTests.|
       FullyQualifiedName~AiDotNetTests.UnitTests.Finance.ForecastPathSamplerTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.RiskModelsReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsKnownBestPolicyTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TradingAgentsReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.ChronosBoltReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.CrossformerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TS2VecReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TimesNetReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.ITransformerReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.LSTNetReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.MQCNNReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.PatchTSTReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.TCNReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.HarRvReferenceTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.Finance.BlackLittermanNeuralReferenceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.DeepARTimeSeriesViewTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Finance.ForecasterFinalFitTests.|
@@ -1824,6 +1840,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.Video.BasicVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealBasicVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealBasicVSRSharpPaperTests.|
+      FullyQualifiedName~AiDotNet.Tests.Video.PerceptualTermPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.IconVSRPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.RealESRGANVideoPaperTests.|
       FullyQualifiedName~AiDotNet.Tests.Video.TTVSRPaperTests.|

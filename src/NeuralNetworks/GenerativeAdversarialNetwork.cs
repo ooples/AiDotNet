@@ -682,7 +682,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
     private static NeuralNetworkBase<T> CreateNetworkForInputType(
         NeuralNetworkArchitecture<T> architecture, ILossFunction<T>? lossFunction, double maxGradNorm, int? seed)
         => architecture.InputType == InputType.ThreeDimensional
-            ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction,
+            ? new ConvolutionalNeuralNetwork<T>(architecture, lossFunction: lossFunction ?? NeuralNetworkHelper<T>.GetRawScoreLoss(architecture),
                 options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed })
             : new FeedForwardNeuralNetwork<T>(architecture, lossFunction: lossFunction,
                 options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = maxGradNorm, Seed = seed });

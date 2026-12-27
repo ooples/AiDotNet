@@ -301,7 +301,10 @@ public partial class SimMTM<T> : TimeSeriesFoundationModelBase<T>
     // forecast head therefore emits values in that NORMALIZED space, so they MUST be scaled back to
     // the series' original mean/std or the head's weights are driven to explode trying to bridge the
     // scale gap (observed: forecast loss diverging 2.5 -> 15 during training).
+    // Written by every forward pass and not saved: files of earlier releases hold them as arrays, which a tensor cannot read.
+    [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _lastInstanceMean;
+    [AiDotNet.Attributes.Scratch]
     private Tensor<T>? _lastInstanceStd;
 
     /// <inheritdoc/>

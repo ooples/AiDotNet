@@ -106,7 +106,7 @@ public partial class AVID<T> : VideoInpaintingBase<T>
         ThrowIfDisposed();
         var preprocessed = PreprocessFrames(frames);
         var combined = ConcatFramesAndMasks(preprocessed, masks);
-        var output = IsOnnxMode ? RunOnnxInference(combined) : Forward(combined);
+        var output = IsOnnxMode ? RunOnnxInference(combined) : CropToFrames(Forward(combined), frames);
         return PostprocessOutput(output);
     }
 
@@ -152,7 +152,7 @@ public partial class AVID<T> : VideoInpaintingBase<T>
         // Inference's PredictCore uses the deterministic CreateDefaultInpaintingMask.
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         var combined = ConcatFramesAndMasks(PreprocessFrames(input), mask);
-        return PostprocessOutput(base.ForwardForTraining(combined));
+        return PostprocessOutput(CropToFrames(base.ForwardForTraining(combined), input));
     }
 
     // UpdateParameters restated the base verbatim; ModelBase routes it to SetParameters.

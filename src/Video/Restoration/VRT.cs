@@ -195,7 +195,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
         ILossFunction<T>? lossFunction = null)
         : base(
             architecture: architecture,
-            lossFunction ?? new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? 1e-3))
+            lossFunction ?? new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? new VRTOptions().CharbonnierEpsilon))
     {
         _options = options ?? new VRTOptions();
         _options.Validate();
@@ -255,7 +255,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
         VRTOptions? options = null)
         : base(
             architecture: architecture,
-            new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? 1e-3))
+            new CharbonnierLoss<T>(options?.CharbonnierEpsilon ?? new VRTOptions().CharbonnierEpsilon))
     {
         _options = options ?? new VRTOptions();
         Options = _options;
@@ -317,11 +317,11 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
 
         if (_useNativeMode)
         {
-            return Forward(input);
+            return PostprocessOutput(Forward(PreprocessFrames(input)));
         }
         else
         {
-            return PredictOnnx(input);
+            return PostprocessOutput(PredictOnnx(PreprocessFrames(input)));
         }
     }
 
@@ -414,17 +414,29 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// <summary>
     /// Residual per-pixel attention across the frames of each clip: at every spatial position the <c>T</c> frame
     /// features (<c>C</c> channels each) are queries, keys and values of one softmax attention with scale
-    /// <c>1 / sqrt(C)</c>, and the attended features are added back. <paramref name="features"/> is
-    /// <c>[clips * frames, C, H, W]</c>.
+    /// <c>1 / sqrt(C)</c> on the layer-normalized features, and the attended features are added back. <paramref name="features"/> is
+    /// <c>[clips * frames, C, H, W]</c>, with at least two channels.
     /// </summary>
     internal Tensor<T> TemporalMix(Tensor<T> features, int clips, int frames)
     {
         int c = features.Shape[1], h = features.Shape[2], w = features.Shape[3];
+        // Checked here because a lazily shaped layer has no channel count when the network is built, and a single frame
+        // needs no attention, so such a stack still restores frame by frame.
+        if (c == 1)
+            throw new InvalidOperationException(
+                "VRT can't exchange information between frames through a residual layer with one output channel: the "
+                + "normalization in front of the attention turns every single-channel feature into zero. Give the "
+                + "residual layers (or VRTOptions.EmbedDim) at least 2 channels, or restore the frames one at a time.");
         var tokens = Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(features, new[] { clips, frames, c, h * w }), new[] { 0, 3, 1, 2 }),
             new[] { clips * h * w, frames, c });
+        // VRT's attention blocks are pre-norm: x + Attention(LayerNorm(x)). Without the normalization every block added
+        // a copy of the features to themselves, so they doubled per block and the default depth gave a fresh network an
+        // output near 1e8, whose gradients overflow and leave the weights as they are.
+        var normalized = AiDotNet.ComputerVision.CvTensorOps<T>.LayerNormLastAxis(
+            tokens, Tensor<T>.CreateDefault(new[] { c }, NumOps.One), new Tensor<T>(new[] { c }), 1e-5);
         var attended = AiDotNet.ComputerVision.CvTensorOps<T>.MultiHeadAttention(
-            tokens, tokens, tokens, 1, 1.0 / Math.Sqrt(c));
+            normalized, normalized, normalized, 1, 1.0 / Math.Sqrt(c));
         var back = Engine.Reshape(
             Engine.TensorPermute(Engine.Reshape(attended, new[] { clips, h * w, frames, c }), new[] { 0, 2, 3, 1 }),
             new[] { clips * frames, c, h, w });
@@ -440,8 +452,11 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     {
         if (!_useNativeMode) return base.ForwardForTraining(input);
         MarkTrainingForwardOutsideOwnStep();
-        return Forward(input);
+        return Forward(PreprocessFrames(input));
     }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <summary>
     /// Performs inference using the ONNX model.
@@ -563,6 +578,12 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     {
         return Restore(lowResFrames);
     }
+
+    /// <summary>Frames are pixels on the 0-255 scale; the network divides them by 255.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetInputDomain(int[]? inputShape) => VideoPixelInputDomain.Value;
+
+    /// <summary>The output frames come back on the same 0-255 scale.</summary>
+    public override AiDotNet.NeuralNetworks.Layers.LayerInputDomain GetOutputDomain(int[]? outputShape) => VideoPixelInputDomain.Value;
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)

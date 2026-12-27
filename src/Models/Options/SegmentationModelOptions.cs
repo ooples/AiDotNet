@@ -149,6 +149,22 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions, AiD
     }
 
     /// <summary>
+    /// Throws when there are fewer than two classes, for a model that trains with softmax cross-entropy over them: the
+    /// softmax of a single class is always 1, so the loss is always 0 and the model would learn nothing.
+    /// </summary>
+    private protected void RequireSoftmaxClasses()
+    {
+        if (NumClasses < 2)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name}.{nameof(NumClasses)} is {NumClasses.ToString(CultureInfo.InvariantCulture)}, but this model "
+                    + "chooses between classes with a softmax and learns nothing from one class. To find one kind of object, "
+                    + "use 2: background and object.",
+                OptionsParameterName);
+        }
+    }
+
+    /// <summary>
     /// Throws when <see cref="IgnoreIndex"/> is set but the model has no class-label loss to honour it (or fewer than
     /// two classes). Part of <see cref="ValidateSegmentationCore"/>; options whose <c>Validate()</c> checks the shared
     /// values itself call it directly.

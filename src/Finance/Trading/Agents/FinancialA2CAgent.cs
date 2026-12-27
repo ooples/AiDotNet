@@ -85,6 +85,8 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
     private bool _initialWarmupComplete;
     private readonly NeuralNetworkArchitecture<T> _actorArchitecture;
     private readonly NeuralNetworkArchitecture<T> _criticArchitecture;
+    // One optimizer over both networks, as Stable-Baselines3's ActorCriticPolicy has.
+    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
     /// <inheritdoc/>
     public override ModelOptions GetOptions() => _options;
@@ -127,14 +129,43 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         EnsureDefaultLayers(criticArchitecture, options.StateSize, 1);
 
         var lossFunction = TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>();
-        _actor = new NeuralNetwork<T>(actorArchitecture, optimizer: null, lossFunction: lossFunction);
-        _critic = new NeuralNetwork<T>(criticArchitecture, optimizer: null, lossFunction: lossFunction);
+        // The joint optimizer below clips once at 0.5. A network that also clipped at its own norm would scale large
+        // gradients twice, each time by norm / (norm + 1e-6).
+        var networkOptions = new AiDotNet.NeuralNetworks.Options.NeuralNetworkDefaultOptions { MaxGradNorm = 0.0 };
+        _actor = new NeuralNetwork<T>(actorArchitecture, optimizer: null, lossFunction: lossFunction, options: networkOptions);
+        _critic = new NeuralNetwork<T>(criticArchitecture, optimizer: null, lossFunction: lossFunction, options: networkOptions);
         // Registered for disposal. The replay buffer that used to be built here went with master's
         // move to a rollout held in _policyRuntime.Pending; the two networks still need owning.
         Networks.Add(_actor);
         Networks.Add(_critic);
-        UseConfiguredLearningRate(_actor);
-        UseConfiguredLearningRate(_critic);
+        // Mnih et al. 2016, section 4 and 8: RMSProp without momentum, decay 0.99, epsilon under the square root. The
+        // paper gives no epsilon, start value or clipping: Stable-Baselines3 a2c/a2c.py and common/sb2_compat/
+        // rmsprop_tf_like.py use 1e-5, running averages that start at 1, and the gradient norm of both networks
+        // together clipped at 0.5.
+        _optimizer = new AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer<T, Tensor<T>, Tensor<T>>(
+            (IFullModel<T, Tensor<T>, Tensor<T>>)_actor,
+            new RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = NumOps.ToDouble(options.LearningRate),
+                UseAdaptiveLearningRate = false,
+                InitialMomentum = 0.0,
+                UseAdaptiveMomentum = false,
+                Decay = 0.99,
+                Epsilon = 1e-5,
+                EpsilonInsideRoot = true,
+                InitialMeanSquare = 1.0,
+                EnableGradientClipping = true,
+                GradientClippingMethod = GradientClippingMethod.ByNorm,
+                MaxGradientNorm = 0.5,
+            });
+    }
+
+    // Both networks, under one optimizer.
+    private IReadOnlyList<Tensor<T>> TrainedTensors()
+    {
+        var tensors = new List<Tensor<T>>(((NeuralNetworkBase<T>)_actor).CollectModelTrainableTensors());
+        tensors.AddRange(((NeuralNetworkBase<T>)_critic).CollectModelTrainableTensors());
+        return tensors;
     }
 
     /// <summary>
@@ -326,10 +357,11 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
     /// <para>
     /// Consumes all pending current-policy transitions once, fits the critic to the n-step return
     /// <c>G_t = r_t + gamma*r_{t+1} + ... </c> (chained backwards along each environment stream and
-    /// bootstrapped with <c>V(s')</c> at the tail of an unfinished rollout, so the advantage is
-    /// <c>G_t - V(s_t)</c>), and takes one advantage-weighted policy-gradient step on the actor's softmax
-    /// policy (plus an <see cref="TradingAgentOptions{T}.EntropyCoefficient"/> entropy bonus). Returns the
-    /// policy loss plus <see cref="TradingAgentOptions{T}.ValueCoefficient"/> times the critic loss.
+    /// bootstrapped with <c>V(s')</c> at the tail of an unfinished rollout and wherever an episode was cut off
+    /// without ending, so the advantage is <c>G_t - V(s_t)</c>), and moves the actor's softmax policy along its
+    /// advantage-weighted gradient (plus an <see cref="TradingAgentOptions{T}.EntropyCoefficient"/> entropy bonus).
+    /// Both networks take one joint step on the returned loss: the policy loss plus
+    /// <see cref="TradingAgentOptions{T}.ValueCoefficient"/> times the critic loss (Stable-Baselines3 a2c/a2c.py).
     /// </para>
     /// <para>
     /// <b>For Beginners:</b> In the FinancialA2CAgent model, Train performs a training step. This updates the FinancialA2CAgent architecture so it learns from data.
@@ -396,17 +428,22 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
             var members = Enumerable.Range(0, ((n - 1 - stream) / streams) + 1).Select(k => stream + (k * streams)).ToArray();
             var index = Tensor<int>.FromVector(Vector<int>.Wrap(members), new[] { members.Length });
             var lastIndex = Tensor<int>.FromVector(Vector<int>.Wrap(new[] { members[members.Length - 1] }), new[] { 1 });
+            // The next stored state is not where this step led: the caller cut the episode off without ending it. Its
+            // step then bootstraps from V(s') and the return stops there (Stable-Baselines3 on_policy_algorithm.py,
+            // collect_rollouts: a time limit adds gamma * V(terminal observation) to the reward).
+            var cutOff = Tensor<int>.FromVector(Vector<int>.Wrap(members.Select((member, k) =>
+                k + 1 < members.Length && !batch[member].Done && !StateMatches(batch[member].NextState, batch[members[k + 1]].State)
+                    ? 1 : 0).ToArray()), new[] { members.Length }).Cast<T>();
+            var streamRewards = engine.TensorAdd(engine.TensorTake(rewards, index),
+                engine.TensorMultiplyScalar(engine.TensorMultiply(engine.TensorTake(vNext, index), cutOff), gamma));
             var streamReturns = EpisodicRecurrence<T>.SolveBackward(
-                engine.TensorTake(rewards, index), engine.TensorTake(dones, index), gamma, engine.TensorTake(vNext, lastIndex));
+                streamRewards, engine.TensorAdd(engine.TensorTake(dones, index), cutOff), gamma, engine.TensorTake(vNext, lastIndex));
             returns = engine.TensorScatter(returns, index, streamReturns, 0);
         }
 
         var targets = engine.Reshape(returns, new[] { n, 1 });
         // Consumed only inside the synchronous custom-loss step below, so it is released when this update returns.
         using var advantages = engine.TensorSubtract(returns, vCurrent);
-
-        _critic.Train(states, targets);
-        T valueLoss = _critic.GetLastLoss();
 
         // Policy-gradient step on the SAME distribution SelectAction samples from:
         //   L = -mean_i( A_i * log softmax(z_i)[a_i] ) - beta * mean_i( H(softmax(z_i)) ).
@@ -422,16 +459,20 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
         bool hasMask = maskBias is not null;
         var advantageColumn = engine.Reshape(advantages, [n, 1]);
         var stepData = maskBias is not null
-            ? engine.TensorConcatenate([states, actionMask, maskBias, advantageColumn], axis: 1)
-            : engine.TensorConcatenate([states, actionMask, advantageColumn], axis: 1);
+            ? engine.TensorConcatenate([states, actionMask, maskBias, advantageColumn, targets], axis: 1)
+            : engine.TensorConcatenate([states, actionMask, advantageColumn, targets], axis: 1);
 
         var entropyCoefficient = NumOps.FromDouble(TradingOptions.EntropyCoefficient);
+        var valueCoefficient = NumOps.FromDouble(TradingOptions.ValueCoefficient);
+        var valueLoss = TradingOptions.LossFunction ?? new MeanSquaredErrorLoss<T>();
         var trainableActor = (NeuralNetworkBase<T>)_actor;
-        T policyLoss;
+        var trainableCritic = (NeuralNetworkBase<T>)_critic;
+        T loss;
         trainableActor.SetTrainingMode(true);
+        trainableCritic.SetTrainingMode(true);
         try
         {
-            policyLoss = trainableActor.TrainObjectiveFused(stepData, packed =>
+            loss = trainableActor.TrainObjectiveFused(stepData, packed =>
             {
                 int rows = packed.Shape[0];
                 var stepStates = engine.TensorSlice(packed, [0, 0], [rows, stateSize]);
@@ -453,15 +494,20 @@ public partial class FinancialA2CAgent<T> : TradingAgentBase<T>, IGradientComput
                 var entropy = PolicyDistributionHelper<T>.ComputeDiscreteEntropyFromLogProbs(engine, logProbsAll);
                 var objective = engine.TensorAdd(policyObjective, engine.TensorMultiplyScalar(entropy, entropyCoefficient));
                 var allAxes = Enumerable.Range(0, objective.Shape.Length).ToArray();
-                return engine.TensorNegate(engine.ReduceMean(objective, allAxes, keepDims: false));
-            });
+                var policyLoss = engine.TensorNegate(engine.ReduceMean(objective, allAxes, keepDims: false));
+
+                var stepReturns = engine.TensorSlice(packed, [0, advOffset + 1], [rows, 1]);
+                var values = engine.Reshape(trainableCritic.ForwardForTraining(stepStates), [rows, 1]);
+                var criticLoss = valueLoss.ComputeTapeLoss(values, stepReturns);
+                return engine.TensorAdd(policyLoss, engine.TensorMultiplyScalar(criticLoss, valueCoefficient));
+            }, _optimizer, TrainedTensors);
         }
         finally
         {
             trainableActor.SetTrainingMode(false);
+            trainableCritic.SetTrainingMode(false);
         }
 
-        T loss = NumOps.Add(policyLoss, NumOps.Multiply(NumOps.FromDouble(TradingOptions.ValueCoefficient), valueLoss));
         LossHistory.Add(loss);
 
         return loss;

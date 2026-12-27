@@ -126,10 +126,12 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// (unless the whole round skips dropout, with probability <see cref="DARTClassifierOptions{T}.SkipDropRate"/>),
     /// takes the gradient and hessian of the log loss at the scores of the rounds that remain, and fits one
     /// second-order tree per output: splits maximize G_L^2/H_L + G_R^2/H_R and each leaf is the Newton step -G/H.
-    /// The softmax hessian carries LightGBM's K/(K-1) factor. With k rounds dropped the new round is shrunk by
-    /// learning rate / (k + 1) and every dropped round is scaled by k / (k + 1). The initial score (the log prior
+    /// The softmax hessian carries LightGBM's K/(K-1) factor. With k rounds dropped and learning rate lr the
+    /// new round is shrunk by lr / (k + lr) and every dropped round is scaled by k / (k + lr), as XGBoost and LightGBM's
+    /// xgboost_dart_mode do; <see cref="DARTNormalizationType.Forest"/> puts 1 in the place of k. At the default rate of 1
+    /// these are the factors 1 / (k + 1) and k / (k + 1) of the DART paper. The initial score (the log prior
     /// of every class, or the log odds of the positive class) is added to the first round's leaves, so it is
-    /// dropped and rescaled with that round, exactly as LightGBM does.
+    /// dropped and rescaled with that round, as in LightGBM.
     /// </para>
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
@@ -231,6 +233,12 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             roundScales.Add(1.0);
             dropWeights.Add(shrinkage);
             roundOutputs.Add(outputsOfRound);
+            if (iter == 0)
+            {
+                // The first round's leaves carry the initial score from here on, so it must not be counted twice.
+                foreach (double[] values in score) Array.Clear(values, 0, n);
+            }
+
             AddRound(score, outputsOfRound, 1.0);
 
             if (_options.EarlyStoppingRounds.HasValue)
@@ -401,7 +409,8 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     /// <see cref="DARTClassifierOptions{T}.SkipDropRate"/>; otherwise each earlier round is dropped independently,
     /// with probability DropoutRate (Binomial) or DropoutRate times its weight over the mean weight (Weighted),
     /// stopping at <see cref="DARTClassifierOptions{T}.MaxDrop"/> rounds. Uniform drops a fixed
-    /// max(1, floor(rounds * DropoutRate)) rounds chosen at random.
+    /// max(1, floor(rounds * DropoutRate)) rounds chosen at random. If the draws select none,
+    /// <see cref="DARTClassifierOptions{T}.OneDrop"/> drops a random one.
     /// </summary>
     /// <remarks>
     /// The draws come from LightGBM's own dropout generator, seeded as LightGBM derives its drop_seed from its
@@ -463,6 +472,8 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
             }
         }
 
+        // The paper's Algorithm 1 drops a random tree when the draws select none.
+        if (_options.OneDrop && dropped.Count == 0) dropped.Add(random.NextInt(rounds));
         return dropped;
     }
 

@@ -55,12 +55,99 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     private protected override int ScoringVersion => 1;
 
     /// <inheritdoc/>
+    /// <remarks>Files saved after release 0.237.1 have the present formula, except for a row with fewer than two usable neighbours.</remarks>
+    private protected override bool CanLoad(int savedVersion) => !LoadedFromRelease;
+
+    /// <inheritdoc/>
+    private protected override void AdoptOldFile(int savedVersion)
+    {
+        _distanceWeighted = false;
+        _scoresPilesHighest = true;
+        FindNeighborCount();
+        AllowForRounding();
+    }
+
+    /// <inheritdoc/>
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("FastABODDetector._scoresPilesHighest", () => _scoresPilesHighest = false);
+
+    // A file of version 0 does not say how many neighbours it was trained with, but only that number gives its threshold: the
+    // one this detector was created with, the default of that version (10), or another one up to 100.
+    private void FindNeighborCount()
+    {
+        double saved = NumOps.ToDouble(_threshold);
+        double tolerance = typeof(T) == typeof(double) ? 1e-6 : 1e-4;
+        if (_trainingData is { } data && saved < 0.0)
+        {
+            var rows = RowDistances.Create(data);
+            int[] order = OrderVersion0(rows, rows.Fitted, true);
+            double Difference(int k)
+            {
+                _k = k;
+                var scores = AnomalyTensorOps.ToDoubles(Score(rows, rows.Fitted, true, order).AsTensor());
+                Array.Sort(scores);
+                return new[] { _contamination, 0.1 }.Min(share => Math.Abs(Percentile(scores, 1.0 - share) / saved - 1.0));
+            }
+
+            int most = data.Rows - 1;
+            int own = _k;
+            foreach (int k in own == 5 ? new[] { 10, own } : new[] { own, 10 })
+            {
+                if (k <= most && Difference(k) <= tolerance) return;
+            }
+
+            var differences = Enumerable.Range(2, Math.Max(0, Math.Min(most, 100) - 1)).Select(k => (K: k, Difference: Difference(k))).ToArray();
+            _k = own;
+            if (differences.Length > 0)
+            {
+                var best = differences.OrderBy(pair => pair.Difference).First();
+                if (best.Difference <= tolerance)
+                {
+                    _k = best.K;
+                    return;
+                }
+            }
+        }
+
+        _isFitted = false;
+        throw new System.IO.InvalidDataException(
+            $"FastABODDetector: this file does not say how many neighbors it was trained with, and its threshold fits neither k = {_k} " +
+            "nor another k up to 100. Load it into a detector created with the k and the contamination it was trained with, or train it again.");
+    }
+
+    // All training rows by distance to every query row, as version 0 ordered them. Among rows at equal distances the last bit
+    // decides which one is a neighbour, so this keeps that version's calculation and its precision.
+    private int[] OrderVersion0(RowDistances rows, RowDistances.Query query, bool excludeSelf)
+    {
+        var training = AnomalyTensorOps.FromDoubles<T>(rows.Fitted.Values, rows.Count, rows.Columns);
+        var distances = AnomalyTensorOps.PairwiseDistances(
+            AnomalyTensorOps.FromDoubles<T>(query.Values, query.Count, rows.Columns), training);
+        if (excludeSelf)
+        {
+            distances = Engine.TensorMaskedFill(distances,
+                Engine.TensorEqScalar(Engine.TensorEye<T>(query.Count), NumOps.One), NumOps.MaxValue);
+        }
+
+        var (_, order) = AnomalyTensorOps.StableSortRows(distances, descending: false);
+        return order.ToArray();
+    }
+
+    private static double Percentile(double[] sorted, double share)
+    {
+        double position = Math.Max(0.0, share * (sorted.Length - 1));
+        int lower = (int)position;
+        return sorted[lower] + (position - lower) * (sorted[Math.Min(lower + 1, sorted.Length - 1)] - sorted[lower]);
+    }
+
+    /// <inheritdoc/>
     private protected override string? RetrainReason(int savedVersion) =>
         "Older versions left the squared distances out of the formula, or gave a row on a pile of duplicates the highest score.";
 
     // Not readonly: a saved detector keeps its settings
     private int _k;
     private bool _distanceWeighted;
+    // True for a file of version 0: a row on a pile of duplicates has an angle variance of 0, the highest score
+    private bool _scoresPilesHighest;
     [Buffer]
     private Matrix<T>? _trainingData;
 
@@ -114,6 +201,7 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
+        _scoresPilesHighest = false;
         SetThresholdFromContamination(scores);
         _isFitted = true;
     }
@@ -133,15 +221,27 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
     }
 
     // A low angle variance marks an outlier; the score is minus the variance, as in PyOD, so higher is more anomalous.
-    private Vector<T> Score(RowDistances rows, RowDistances.Query query, bool excludeSelf)
+    private Vector<T> Score(RowDistances rows, RowDistances.Query query, bool excludeSelf, int[]? order = null)
     {
         int k = Math.Min(_k, rows.Count - 1);
         int d = rows.Columns;
         var training = rows.Fitted.Values;
-        rows.Nearest(query, k, excludeSelf, out var neighbors);
+        int[] neighbors;
+        if (_scoresPilesHighest)
+        {
+            order ??= OrderVersion0(rows, query, excludeSelf);
+            neighbors = new int[query.Count * k];
+            for (int i = 0; i < query.Count; i++) Array.Copy(order, i * rows.Count, neighbors, i * k, k);
+        }
+        else
+        {
+            rows.Nearest(query, k, excludeSelf, out neighbors);
+        }
+
         var scores = new double[query.Count];
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * k * k * d, i =>
             scores[i] = -AngleVariance.Compute(training, neighbors, i * k, k, d, query.Values, i * d, _distanceWeighted));
+        if (_scoresPilesHighest) scores = Array.ConvertAll(scores, score => double.IsNegativeInfinity(score) ? 0.0 : score);
         return RowDistances.ToVector<T>(scores);
     }
 }
