@@ -1617,7 +1617,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // Use episodes from options (default: 1000)
             int episodes = _rlOptions.Episodes;
             bool verbose = _rlOptions.LogFrequency > 0;
-            result = await BuildRLInternalAsync(episodes, verbose).ConfigureAwait(false);
+            result = await BuildRLInternalAsync(episodes, verbose, cancellationToken).ConfigureAwait(false);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -2629,8 +2629,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="episodes">Number of episodes to train for.</param>
     /// <param name="verbose">Whether to print training progress.</param>
+    /// <param name="cancellationToken">Ends the training at the next step in the environment.</param>
     /// <returns>A task that represents the asynchronous operation, containing the trained RL agent result.</returns>
-    private async Task<AiModelResult<T, TInput, TOutput>> BuildRLInternalAsync(int episodes, bool verbose)
+    private async Task<AiModelResult<T, TInput, TOutput>> BuildRLInternalAsync(
+        int episodes, bool verbose, CancellationToken cancellationToken)
     {
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.ReinforcementLearning);
 
@@ -2687,7 +2689,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ownCuriosity ? _rlOptions.IntrinsicRewardWeight : _configuredIntrinsicRewardWeight,
             CreateRewardShaper(_rlOptions),
             CreateRLCheckpointManager(_rlOptions),
-            verbose ? Console.WriteLine : null);
+            verbose ? Console.WriteLine : null,
+            cancellationToken);
         var trained = loop.Run(episodes);
 
         // Create optimization result for RL training
