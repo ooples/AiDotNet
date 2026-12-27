@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -268,6 +269,7 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
 
         for (int iteration = 0; iteration < _maxIterations && remainingUnlabeled.Count > 0; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             IterationsPerformed++;
 
             // Train the base classifier
