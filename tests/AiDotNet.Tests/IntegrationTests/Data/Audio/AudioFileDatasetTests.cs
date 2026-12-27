@@ -3,6 +3,10 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Audio;
+using AiDotNet.Enums;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.TextToSpeech.Classic;
+using AiDotNet.TextToSpeech.Vocoders;
 using Xunit;
 
 namespace AiDotNetTests.IntegrationTests.Data.Audio;
@@ -150,5 +154,131 @@ public sealed class AudioFileDatasetTests : IDisposable
         File.WriteAllBytes(Path.Combine(_folder, "music.wav"), Enumerable.Repeat((byte)0xFF, 100).ToArray());
         var dataset = new AudioFileDataset<double>(Options());
         Assert.Contains("music.wav", (await Assert.ThrowsAsync<InvalidDataException>(() => dataset.LoadAsync())).Message);
+    }
+
+    // ---------------------------------------------------------------- recordings with their texts
+
+    private static NeuralNetworkArchitecture<double> SpeechArchitecture() =>
+        new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8);
+
+    // Reads letters, at the rate of the recordings of this class.
+    private static GlowTTS<double> Voice(int maxTextLength = 512) => new(SpeechArchitecture(), new GlowTTSOptions
+    {
+        EncoderDim = 16, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, FilterChannels = 16, NumFlowBlocks = 2,
+        DurationPredictorFilterChannels = 16, DecoderHiddenChannels = 16, CouplingLayers = 1, MelChannels = 8,
+        SampleRate = Rate, HopSize = 64, FftSize = 256, UsePronunciationDictionary = false, MaxTextLength = maxTextLength,
+    });
+
+    private void WriteTexts(params string[] lines) => File.WriteAllLines(Path.Combine(_folder, "metadata.csv"), lines);
+
+    [Fact]
+    public void RecordingsWithTexts_AreReadAtTheModelsRate_WithTheModelsOwnSymbols()
+    {
+        WriteWav("one.wav", 16000, 1, 16, channels: 2);
+        Directory.CreateDirectory(Path.Combine(_folder, "wavs"));
+        WriteWav(Path.Combine("wavs", "two.wav"), Rate, 3, 32);
+        WriteTexts("one|a cat", "", "two.wav|2 cats|two cats");
+        using var model = Voice();
+        var samples = new SpeechFolder<double>(model, _folder);
+
+        Assert.Equal(2, samples.Count);
+        Assert.Equal(new[] { "a cat", "two cats" }, samples.Select(sample => sample.Text));
+        for (int i = 0; i < samples.Count; i++)
+        {
+            var audio = Assert.IsType<AiDotNet.Tensors.LinearAlgebra.Tensor<double>>(samples[i].Audio);
+            Assert.Equal(new[] { Rate }, audio.Shape.ToArray());
+            // The last samples lack the ones behind them that the resampler's filter reads.
+            AssertTone(audio.ToArray().Take(Rate - 100).ToArray(), 2e-3);
+            Assert.Equal(model.TextToTokens(samples[i].Text ?? string.Empty).ToArray(), samples[i].Tokens.ToArray());
+        }
+    }
+
+    [Fact]
+    public void ARecording_IsOnlyReadWhenItIsAskedFor()
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|a cat");
+        using var model = Voice();
+        var samples = new SpeechFolder<double>(model, _folder);
+        File.Delete(Path.Combine(_folder, "one.wav"));
+        Assert.Throws<FileNotFoundException>(() => samples[0]);
+    }
+
+    [Theory]
+    [InlineData("one", "file name|text")]
+    [InlineData("one|", "no text")]
+    [InlineData("one|a|b|c", "file name|text")]
+    [InlineData("|a cat", "names no recording")]
+    [InlineData("../one|a cat", "not the name of a file")]
+    [InlineData("C:one|a cat", "not the name of a file")]
+    [InlineData("music.mp3|a cat", "Convert the recording to WAV")]
+    [InlineData("", "names no recordings")]
+    public void AWrongLine_IsRefusedByNumber(string line, string message)
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        File.WriteAllBytes(Path.Combine(_folder, "music.mp3"), new byte[] { 1 });
+        WriteTexts(line);
+        using var model = Voice();
+        Assert.Contains(message, Assert.Throws<InvalidDataException>(() => new SpeechFolder<double>(model, _folder)).Message);
+    }
+
+    [Fact]
+    public void AMissingFileAndARepeatedName_AreRefused()
+    {
+        using var model = Voice();
+        Assert.Throws<FileNotFoundException>(() => new SpeechFolder<double>(model, _folder));
+        Assert.Throws<DirectoryNotFoundException>(() => new SpeechFolder<double>(model, Path.Combine(_folder, "none")));
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|a cat", "two|a cat");
+        Assert.Contains("two", Assert.Throws<FileNotFoundException>(() => new SpeechFolder<double>(model, _folder)).Message);
+        WriteTexts("one|a cat", "one.wav|a dog");
+        Assert.Contains("second time", Assert.Throws<InvalidDataException>(() => new SpeechFolder<double>(model, _folder)).Message);
+    }
+
+    [Fact]
+    public void AnUnusableRecording_IsRefusedByName()
+    {
+        File.WriteAllBytes(Path.Combine(_folder, "broken.wav"), Enumerable.Repeat((byte)0xFF, 100).ToArray());
+        AiDotNet.Helpers.AudioHelper<double>.SaveWav(new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { 1, 1, Rate }),
+            Path.Combine(_folder, "silent.wav"), Rate);
+        WriteWav("short.wav", Rate, 1, 16);
+        WriteTexts("broken|a cat", "silent|a cat", "short|" + string.Join(" ", Enumerable.Repeat("a cat sat on the mat", 8)));
+        using var model = Voice();
+        var samples = new SpeechFolder<double>(model, _folder);
+
+        string Refusal(int index) => Assert.Throws<InvalidDataException>(() => samples[index]).Message;
+        Assert.Contains("'broken' cannot be read as a WAV file", Refusal(0));
+        Assert.Contains("'silent' is silent", Refusal(1));
+        Assert.Contains("'short' is too short for its text", Refusal(2));
+    }
+
+    [Fact]
+    public void ATextTheModelWouldCutOff_IsRefused()
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|a cat sat");
+        using var model = Voice(maxTextLength: 4);
+        var samples = new SpeechFolder<double>(model, _folder);
+        Assert.Contains("longer than the 4 symbols", Assert.Throws<InvalidDataException>(() => samples[0]).Message);
+    }
+
+    [Fact]
+    public void AVocoderNeedsNoSymbols_AndAModelThatNeedsDurationsSaysSo()
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|1 € für 你好");
+        using var vocoder = new MelGAN<double>(SpeechArchitecture(), new MelGANOptions
+        {
+            Ngf = 4, UpsampleRates = [4, 4], DiscriminatorWidthDivisor = 16, MelChannels = 8, FftSize = 64, WindowSize = 64,
+            HopSize = 16, SampleRate = 4000, SegmentSize = 512,
+        });
+        Assert.Equal(4000, new SpeechFolder<double>(vocoder, _folder)[0].Audio?.Length);
+
+        using var aligned = new FastSpeech2<double>(SpeechArchitecture(), new FastSpeech2Options
+        {
+            EncoderDim = 16, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, NumDecoderLayers = 1, FftFilterSize = 16,
+            VariancePredictorFilterSize = 16,
+        });
+        Assert.Contains("Durations", Assert.Throws<NotSupportedException>(() => new SpeechFolder<double>(aligned, _folder)).Message);
     }
 }

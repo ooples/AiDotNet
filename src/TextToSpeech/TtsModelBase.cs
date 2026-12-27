@@ -446,7 +446,13 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     /// training goes through <see cref="Train(TtsTrainingSample{T})"/>.
     /// </summary>
     public virtual T EvaluateTrainingObjective(TtsTrainingSample<T> sample)
-        => throw new NotSupportedException($"{GetType().Name} does not define a sample-level training objective.");
+    {
+        Guard.NotNull(sample);
+        // The objective TrainOnSample's token/mel step takes, on the same derived spectrogram.
+        return this is ITrainingObjectiveProvider<T> objective
+            ? objective.EvaluateTrainingObjective(sample.Tokens, DeriveAcousticTargets(sample).Mel)
+            : throw new NotSupportedException($"{GetType().Name} does not define a sample-level training objective.");
+    }
 
     /// <summary>Trains on several utterances, one step each.</summary>
     public void Train(IEnumerable<TtsTrainingSample<T>> samples)

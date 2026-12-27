@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Audio.SpeechRecognition;
+using AiDotNet.Data.Audio;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.SpeechRecognition.ConformerFamily;
@@ -398,5 +401,74 @@ public class ConformerFamilyPaperTests
         double before = Loss();
         for (int step = 0; step < 30; step++) model.Train(audio, target);
         Assert.True(Loss() < 0.5 * before, $"transducer loss {before} -> {Loss()}");
+    }
+
+    private static InterCTC<double> TinyRecognizer() => new(Architecture(), new InterCTCOptions
+    {
+        EncoderDim = 16, NumEncoderLayers = 2, IntermediateCtcLayers = new[] { 1 }, NumAttentionHeads = 2, NumMels = 16,
+        FrequencyMasks = 0, TimeMasks = 0, MaxAudioLengthSeconds = 2, Seed = 5,
+    });
+
+    [Fact(Timeout = 300000)]
+    public async Task ARecognizer_TrainsThroughTheBuilder_OnAFolderOfRecordings()
+    {
+        await Task.Yield();
+        string folder = Path.Combine(Path.GetTempPath(), "speech-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            void Save(string name, int samples, double pitch) => AiDotNet.Helpers.AudioHelper<double>.SaveWav(
+                new Tensor<double>(Voice(samples, pitch).ToArray(), new[] { 1, 1, samples }), Path.Combine(folder, name), 16000);
+            Save("one.wav", 12000, 180);
+            Save("two.wav", 16000, 260);
+            File.WriteAllLines(Path.Combine(folder, "metadata.csv"), new[] { "one|Hi, there!", "two|it is" });
+
+            using var model = TinyRecognizer();
+            var samples = new SpeechFolder<double>(model, folder);
+            // "|" is the word space of the vocabulary; punctuation and capitals are not in it.
+            string[] vocabulary = new InterCTCOptions().Vocabulary;
+            Assert.Equal("hi|there", string.Concat(samples[0].Tokens.ToArray().Select(id => vocabulary[(int)id])));
+
+            var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(model)
+                .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 30, Seed = 3 })
+                .Build(samples);
+            Assert.Same(model, result.Model);
+            var losses = result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>();
+            Assert.Equal(30, losses.Count);
+            Assert.True(losses[29] < 0.8 * losses[0], $"CTC loss {losses[0]} -> {losses[29]}");
+
+            using var reopened = TinyRecognizer();
+            reopened.Deserialize(model.Serialize());
+            var wave = samples[0].Audio ?? throw new InvalidOperationException("no recording");
+            Assert.Equal(model.Predict(wave).ToArray(), reopened.Predict(wave).ToArray());
+
+            // The same recording twice in a batch has the objective it has alone.
+            var labels = samples[0].Tokens;
+            var twice = new Tensor<double>(wave.ToArray().Concat(wave.ToArray()).ToArray(), new[] { 2, wave.Length });
+            var twiceLabels = new Tensor<double>(labels.ToArray().Concat(labels.ToArray()).ToArray(), new[] { 2, labels.Length });
+            var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+            Assert.Equal(objective.EvaluateTrainingObjective(wave, labels), objective.EvaluateTrainingObjective(twice, twiceLabels), 8);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("room 7", "'7'")]
+    [InlineData("?!", "no letter")]
+    public void ATextTheVocabularyCannotWrite_IsRefused(string text, string message)
+    {
+        using var model = TinyRecognizer();
+        Assert.Contains(message, Assert.Throws<ArgumentException>(() => model.TranscriptLabels(text)).Message);
+    }
+
+    [Fact]
+    public void ARecognizerWithoutAVocabulary_IsRefused()
+    {
+        using var model = new ContextNet<double>(Architecture(), new ContextNetOptions { NumBlocks = 1 });
+        Assert.Contains("no vocabulary", Assert.Throws<NotSupportedException>(() => new SpeechFolder<double>(model, Path.GetTempPath())).Message);
     }
 }
