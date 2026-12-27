@@ -109,8 +109,12 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     }
 
     /// <inheritdoc />
+    private protected override void RestartOwnStream(int seed) => _random = RandomHelper.CreateSeededRandom(seed);
+
+    /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        ApplyChangedSeed();
         ValidateInputData(x);
 
         int n = x.Rows;

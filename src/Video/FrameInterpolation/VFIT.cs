@@ -239,7 +239,10 @@ public partial class VFIT<T> : FrameInterpolationBase<T>, ITrainingObjectiveProv
 
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
-        => _usingCustomLayers ? base.ForwardForTraining(input) : RunWindow(PreprocessFrames(input));
+        => _usingCustomLayers ? base.ForwardForTraining(PreprocessFrames(input)) : RunWindow(PreprocessFrames(input));
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => PreprocessFrames(target);
 
     /// <inheritdoc />
     /// <remarks>The stem's and every encoder stage's clip features and the frame after each synthesis scale.</remarks>

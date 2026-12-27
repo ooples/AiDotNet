@@ -208,45 +208,17 @@ public partial class ResidualDenseBlock<T> : LayerBase<T>, IShapeContract
         // All use 3x3 kernels with padding=1 to preserve spatial dimensions
         _convLayers = new ConvolutionalLayer<T>[5];
 
-        // Conv1: numFeatures -> growthChannels
-        _convLayers[0] = new ConvolutionalLayer<T>(
-            outputDepth: growthChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
-
-        // Conv2: numFeatures + growthChannels -> growthChannels
-        _convLayers[1] = new ConvolutionalLayer<T>(
-            outputDepth: growthChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
-
-        // Conv3: numFeatures + 2*growthChannels -> growthChannels
-        _convLayers[2] = new ConvolutionalLayer<T>(
-            outputDepth: growthChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
-
-        // Conv4: numFeatures + 3*growthChannels -> growthChannels
-        _convLayers[3] = new ConvolutionalLayer<T>(
-            outputDepth: growthChannels,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
-
-        // Conv5: numFeatures + 4*growthChannels -> numFeatures (back to original channels)
-        _convLayers[4] = new ConvolutionalLayer<T>(
-            outputDepth: numFeatures,
-            kernelSize: 3,
-            stride: 1,
-            padding: 1,
-            activationFunction: null);
+        // Convolution c reads the input and the c outputs before it; the last returns to numFeatures. ESRGAN starts them
+        // from Kaiming-normal weights scaled by 0.1 and zero biases (basicsr/archs/rrdbnet_arch.py,
+        // default_init_weights([conv1, ..., conv5], 0.1)).
+        for (int c = 0; c < 5; c++)
+        {
+            int fanIn = (numFeatures + c * growthChannels) * 9;
+            _convLayers[c] = new ConvolutionalLayer<T>(
+                c < 4 ? growthChannels : numFeatures, 3, 1, 1, (IActivationFunction<T>?)null,
+                new AiDotNet.Initialization.NormalInitializationStrategy<T>(0.0, 0.1 * Math.Sqrt(2.0 / fanIn)),
+                null, 1, AiDotNet.Enums.BiasMode.Always);
+        }
 
         foreach (var conv in _convLayers)
             RegisterSubLayer(conv);

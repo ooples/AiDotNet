@@ -69,6 +69,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
             // checked in Deserialize before anything is restored, so restoring it installs nothing.
             state.DeclareInt32(ScoringVersionStateName, () => ScoringVersion, _ => { });
         }
+        state.StageWhenAbsent("AnomalyDetectorBase." + nameof(LoadedScoringVersion), _ => () => _lacksLoadedVersion = true);
         EarlierState?.Invoke(state);
     }
 
@@ -115,7 +116,8 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     private protected virtual int ScoringVersion => 0;
 
     /// <summary>
-    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one.
+    /// Whether a file with an older scoring version still scores as it did when it was saved. Version 0 is a file without one;
+    /// <see cref="LoadedFromRelease"/> tells whether it is as old as release 0.237.1.
     /// </summary>
     private protected virtual bool CanLoad(int savedVersion) => false;
 
@@ -158,6 +160,13 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     [ExternalState]
     private bool _skipsParameters;
 
+    [ExternalState]
+    private bool _isLoading;
+
+    // Whether the file being loaded is from before LoadedScoringVersion was added: its scores were added up in another order.
+    [ExternalState]
+    private bool _lacksLoadedVersion;
+
     /// <summary>The parameter vector of an older file that was left out, while <see cref="AdoptOldFile"/> runs.</summary>
     [ExternalState]
     private protected Vector<T>? OldParameters { get; private set; }
@@ -174,7 +183,19 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         // A release file has no $fittedShapes entry to trigger the callback. The named dimensions
         // are now available, and the parameter vector still needs its destination slots.
         if (LoadedFromRelease) RestoreFittedShapes();
-        base.SetParameters(parameters);
+        if (_isLoading && parameters is not null)
+        {
+            var restoreContinuation = AiDotNet.Models.ModelStateRegistry<T>.PreserveRandomContinuation(_random);
+            try { PrepareForParameters(parameters.Length); }
+            finally { restoreContinuation(); }
+        }
+
+        base.SetParameters(parameters!);
+    }
+
+    /// <summary>Gives the fitted matrices the sizes of a file that does not state them, while it is loaded and before its parameters are set.</summary>
+    private protected virtual void PrepareForParameters(int count)
+    {
     }
 
     /// <summary>
@@ -204,8 +225,10 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         {
             int? saved = SavedScoringVersion(data, liveType, out bool isThisModelsState, out bool isRelease);
             int version = saved ?? 0;
+            LoadedFromRelease = isRelease;
             if (isThisModelsState && version != ScoringVersion && (version > ScoringVersion || !CanLoad(version)))
             {
+                LoadedFromRelease = false;
                 string? reason = version < ScoringVersion ? RetrainReason(version) : null;
                 throw new System.IO.InvalidDataException(
                     $"{GetType().Name.Split('`')[0]}: this checkpoint was saved with scoring version {version}, and this version " +
@@ -214,7 +237,6 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
                     "save it again.");
             }
 
-            LoadedFromRelease = isRelease;
             LoadedScoringVersion = version;
         }
 
@@ -222,14 +244,18 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
         int fileVersion = LoadedScoringVersion;
         bool isOld = fileVersion < ScoringVersion;
         _skipsParameters = replaced is not null || (isOld && ReadsOldFilesByName);
+        _lacksLoadedVersion = false;
         try
         {
+            _isLoading = true;
             base.Deserialize(data!);
             if (replaced is not null) AdoptReplacedFile();
             else if (isOld) AdoptOldFile(fileVersion);
+            else if (_lacksLoadedVersion) AllowForRounding();
         }
         finally
         {
+            _isLoading = false;
             _skipsParameters = false;
             LoadedFromRelease = false;
             OldParameters = null;
@@ -331,7 +357,7 @@ public abstract partial class AnomalyDetectorBase<T> : ModelBase<T, Matrix<T>, V
     protected T _threshold;
 
     // True when the caller asked for the method's own cut-off instead of a share of the training rows.
-    private readonly bool _useOwnThreshold;
+    private protected readonly bool _useOwnThreshold;
 
     [TrainingRows]
     private Vector<T>? _trainingScores;

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -31,13 +33,14 @@ namespace AiDotNet.Models.Options;
 public class DLinearOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>History length the linear maps see (input window).</summary>
-    /// <value>Number of past time steps fed to the model. Default is 24.</value>
+    /// <value>Number of past time steps fed to the model. Default is 336, as in the reference experiments.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how many recent observations the model looks at to make a prediction.
     /// A larger window lets it capture longer patterns (e.g., weekly cycles) but needs more data and
     /// trains a touch slower. 24 is a sensible default for hourly/daily series.</para>
     /// </remarks>
-    public int LookbackWindow { get; set; } = 24;
+    [PaperDefault(336, Source = "Zeng et al. 2023, scripts/EXP-LongForecasting/Linear of the authors' LTSF-Linear code: seq_len=336")]
+    public int LookbackWindow { get; set; } = 336;
 
     /// <summary>Forecast horizon. The supervised harness uses 1 (predict the next target value).</summary>
     /// <value>Number of future time steps the model predicts at once. Default is 1.</value>
@@ -54,30 +57,29 @@ public class DLinearOptions<T> : TimeSeriesRegressionOptions<T>
     /// "seasonal" wiggles. A larger kernel produces a smoother trend; it should be odd and is automatically
     /// clamped so it never exceeds the lookback window.</para>
     /// </remarks>
+    [PaperDefault(25, Source = "Zeng et al. 2023, Sec. 5.1: moving average kernel size 25")]
     public int MovingAverageKernel { get; set; } = 25;
 
     /// <summary>Step size for gradient-descent optimization.</summary>
-    /// <value>Default is 0.01, a common DLinear training configuration.</value>
+    /// <value>Default is 0.0001, as in the reference implementation.</value>
     /// <remarks>
+    /// <para>The authors tune it per data set, from 0.0001 to 0.05. With the default a series of a few hundred values
+    /// hardly moves the weights from their start; raise it, or the number of epochs, for a short series.</para>
     /// <para><b>For Beginners:</b> controls how big a step the model takes when updating its weights after
     /// each batch. Smaller values (e.g., 0.001) train more slowly but stably; larger values (e.g., 0.1)
     /// train faster but can overshoot and diverge.</para>
-    /// <para><b>Default source:</b> general-purpose baseline for this library's supervised forecasting
-    /// harness. The LTSF-Linear reference implementation (Zeng et al., AAAI 2023) tunes the learning rate
-    /// per dataset (commonly 1e-3 to 5e-2) rather than fixing a single value, so 0.01 is a safe default,
-    /// not a paper-specified constant.</para>
     /// </remarks>
-    public double LearningRate { get; set; } = 0.01;
+    [PaperDefault(0.0001, Source = "Zeng et al. 2023, authors' LTSF-Linear run_longExp.py: learning_rate=0.0001")]
+    public double LearningRate { get; set; } = 0.0001;
 
     /// <summary>Number of full passes over the training data.</summary>
-    /// <value>Default is 50.</value>
+    /// <value>Default is 10, as in the reference implementation.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> how many times the model sees the whole training set. More epochs can
     /// improve the fit up to a point, after which the model starts memorizing noise (overfitting).</para>
-    /// <para><b>Default source:</b> library baseline. The reference implementation uses early stopping
-    /// rather than a fixed epoch budget; 50 is a reasonable cap for this library's supervised harness.</para>
     /// </remarks>
-    public int Epochs { get; set; } = 50;
+    [PaperDefault(10, Source = "Zeng et al. 2023, authors' LTSF-Linear run_longExp.py: train_epochs=10")]
+    public int Epochs { get; set; } = 10;
 
     /// <summary>Number of training samples processed per gradient update.</summary>
     /// <value>Default is 32.</value>
@@ -85,9 +87,8 @@ public class DLinearOptions<T> : TimeSeriesRegressionOptions<T>
     /// <para><b>For Beginners:</b> how many examples are averaged together before each weight update.
     /// Larger batches give steadier but less frequent updates; smaller batches are noisier but update
     /// more often.</para>
-    /// <para><b>Default source:</b> a common minibatch size and this library's baseline; the LTSF-Linear
-    /// reference implementation uses dataset-dependent batch sizes rather than a single fixed value.</para>
     /// </remarks>
+    [PaperDefault(32, Source = "Zeng et al. 2023, authors' LTSF-Linear run_longExp.py: batch_size=32")]
     public int BatchSize { get; set; } = 32;
 
     /// <summary>Creates a new <see cref="DLinearOptions{T}"/> with default values.</summary>

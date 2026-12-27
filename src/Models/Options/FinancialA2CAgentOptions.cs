@@ -15,7 +15,12 @@ public class FinancialA2CAgentOptions<T> : TradingAgentOptions<T>
 {
     /// <summary>Creates options with the default values.</summary>
     [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
-    public FinancialA2CAgentOptions() { }
+    public FinancialA2CAgentOptions()
+    {
+        // Mnih et al. 2016 sample the rate per run and name no value; Stable-Baselines3 a2c/a2c.py uses 7e-4. The
+        // discount 0.99, entropy weight 0.01 and five steps per update are the paper's (section 8).
+        LearningRate = MathHelper.GetNumericOperations<T>().FromDouble(0.0007);
+    }
 
     /// <summary>
     /// Copy constructor. A2C had none, so it was the one financial options type that could not be copied

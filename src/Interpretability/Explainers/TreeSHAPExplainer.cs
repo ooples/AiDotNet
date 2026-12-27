@@ -246,20 +246,21 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
     {
         var shapValues = new double[_numFeatures];
         double[] x = instance.AsTensor().Cast<double>().ToArray();
-        TreeShapRecursive(tree, x, shapValues, new PathElement[1], 0, 1.0, 1.0, -1);
+
+        // The open nodes are kept here and not on the thread's stack, which a tree without a depth limit can outgrow.
+        var pending = new Stack<ShapVisit>();
+        pending.Push(new ShapVisit(tree, new PathElement[1], 0, 1.0, 1.0, -1));
+        while (pending.Count > 0) VisitNode(pending.Pop(), x, shapValues, pending);
         return shapValues;
     }
 
-    private void TreeShapRecursive(
-        DecisionTreeNode<T> node,
-        double[] x,
-        double[] shapValues,
-        PathElement[] parentPath,
-        int uniqueDepth,
-        double parentZeroFraction,
-        double parentOneFraction,
-        int parentFeatureIndex)
+    private readonly record struct ShapVisit(DecisionTreeNode<T> Node, PathElement[] ParentPath, int UniqueDepth,
+        double ZeroFraction, double OneFraction, int FeatureIndex);
+
+    private void VisitNode(ShapVisit visit, double[] x, double[] shapValues, Stack<ShapVisit> pending)
     {
+        var (node, parentPath, uniqueDepth, parentZeroFraction, parentOneFraction, parentFeatureIndex) = visit;
+
         // Each node works on its own copy of the path, one element longer than its parent's.
         var path = new PathElement[uniqueDepth + 1];
         Array.Copy(parentPath, path, Math.Min(uniqueDepth, parentPath.Length));
@@ -304,10 +305,11 @@ public class TreeSHAPExplainer<T> : ILocalExplainer<T, TreeSHAPExplanation<T>>, 
         // would let a later UNWIND of a repeated feature divide 0 by 0: skip it. A zero-cover hot branch still carries
         // the instance (one-fraction nonzero) and is entered.
         double hotZero = hotZeroFraction * incomingZeroFraction, coldZero = coldZeroFraction * incomingZeroFraction;
-        if (hot is not null && (hotZero != 0.0 || incomingOneFraction != 0.0))
-            TreeShapRecursive(hot, x, shapValues, path, uniqueDepth + 1, hotZero, incomingOneFraction, splitFeature);
+        // The hot branch is pushed last, so it is visited first.
         if (cold is not null && coldZero != 0.0)
-            TreeShapRecursive(cold, x, shapValues, path, uniqueDepth + 1, coldZero, 0.0, splitFeature);
+            pending.Push(new ShapVisit(cold, path, uniqueDepth + 1, coldZero, 0.0, splitFeature));
+        if (hot is not null && (hotZero != 0.0 || incomingOneFraction != 0.0))
+            pending.Push(new ShapVisit(hot, path, uniqueDepth + 1, hotZero, incomingOneFraction, splitFeature));
     }
 
     /// <summary>EXTEND: appends a feature to the path and updates the permutation weights.</summary>

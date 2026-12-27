@@ -207,6 +207,8 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
             throw new InvalidOperationException("The model must be trained before making predictions. Call Train() first.");
         }
 
+        RegressionTrainingRows.ValidateQuery(input, fitted: true, _xTrain.Columns);
+
         // Note: KNN is a distance-based method - no data transformation is applied
         return new Vector<T>(input.GetRows().Select(PredictSingle));
     }

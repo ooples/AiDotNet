@@ -108,6 +108,10 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
     [TrainableParameter(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
     private readonly Tensor<T>? _temperature;
 
+    // Set while a file is read: whether it predates the learned logarithm of plain trading options.
+    [AiDotNet.Attributes.Scratch]
+    private bool _savedTemperatureIsAlpha;
+
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _actorOptimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic1Optimizer;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _critic2Optimizer;
@@ -151,7 +155,11 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         : base(options)
     {
         _options = options;
-        _sacOptions = options as FinancialSACAgentOptions<T> ?? new FinancialSACAgentOptions<T>();
+        // Plain trading options have no SAC section and turn AutoTuneAlpha on. The temperature is then learned through
+        // log α (softlearning sac.py; Stable-Baselines3 sac/sac.py), which stays positive: steps on α itself take it
+        // from 1 to 0 within 1 / LearningRate updates, where training stops with an error.
+        _sacOptions = options as FinancialSACAgentOptions<T>
+            ?? new FinancialSACAgentOptions<T> { TemperatureParameter = SacTemperatureParameter.LogAlpha };
         _actorArchitecture = actorArchitecture;
         _criticArchitecture = criticArchitecture;
         _actorHead = _sacOptions.ActorHead;
@@ -292,6 +300,36 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
         {
             AiDotNet.NeuralNetworks.Layers.LayerInitializationSeedScope.RestoreScope(previousScope);
         }
+    }
+
+    #endregion
+
+    #region Saved State
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("FinancialSACAgent.$temperature", 1, saved => _savedTemperatureIsAlpha = saved == 0);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Older files of an agent with plain trading options hold the temperature itself; this version learns its logarithm.
+    /// An agent reads its declared state before its parameters, so the value is converted here.
+    /// </remarks>
+    protected override void OnParametersRestored()
+    {
+        base.OnParametersRestored();
+        if (!RestoringSavedState || !_savedTemperatureIsAlpha || _temperature is null
+            || TradingOptions is FinancialSACAgentOptions<T>) return;
+        double alpha = NumOps.ToDouble(_temperature[0]);
+        if (!(alpha > 0))
+            throw new InvalidDataException(
+                $"This SAC agent was saved with a learned temperature of {alpha}, which must be positive. Train the agent again.");
+        _temperature[0] = NumOps.FromDouble(Math.Log(alpha));
+        // The file also brought back its own setting, under which the logarithm would be read as the temperature.
+        _sacOptions.TemperatureParameter = SacTemperatureParameter.LogAlpha;
     }
 
     #endregion
@@ -486,11 +524,13 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SetTrainingModes(false);
         }
 
+        // The paper's targets follow every update (Table 1: target update interval 1) unless the caller set an interval.
+        int targetInterval = TradingOptions.TargetUpdateFrequencyIsSet ? Math.Max(1, TradingOptions.TargetUpdateFrequency) : 1;
+        bool targetsFollow = (_updateCount + 1L) % targetInterval == 0;
         double tau = TradingOptions.Tau;
-        bool targetsFollow = (_updateCount + 1L) % Math.Max(1, _sacOptions.TargetUpdateFrequency) == 0;
         if (!targetsFollow)
         {
-            // The targets stay as they are until the next multiple of TargetUpdateFrequency.
+            // The targets stay as they are until the next multiple of the interval.
         }
         else if (v1)
         {
@@ -501,7 +541,8 @@ public partial class FinancialSACAgent<T> : TradingAgentBase<T>, IGradientComput
             SoftUpdateTargetNetwork(_critic1, RequireTargetCritic1(), tau);
             SoftUpdateTargetNetwork(_critic2, RequireTargetCritic2(), tau);
         }
-        if (_updateCount < int.MaxValue) _updateCount++;
+        // Past the end of int the count goes back by whole intervals, so the targets keep their schedule.
+        _updateCount = _updateCount < int.MaxValue ? _updateCount + 1 : int.MaxValue - targetInterval + 1;
 
         T loss = NumOps.Add(NumOps.Divide(NumOps.Add(qLoss1, qLoss2), NumOps.FromDouble(2.0)), policyLoss);
         LossHistory.Add(loss);

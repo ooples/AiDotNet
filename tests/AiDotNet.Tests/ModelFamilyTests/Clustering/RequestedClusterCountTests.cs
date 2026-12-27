@@ -77,7 +77,8 @@ public class RequestedClusterCountTests
         "BisectingKMeans" => new BisectingKMeans<double>(new BisectingKMeansOptions<double> { NumClusters = K, Seed = 42 }),
         "KMedoids" => new KMedoids<double>(new KMedoidsOptions<double> { NumClusters = K, Seed = 42 }),
         "CLARANS" => new CLARANS<double>(new CLARANSOptions<double> { NumClusters = K, Seed = 42 }),
-        "FuzzyCMeans" => new FuzzyCMeans<double>(new FuzzyCMeansOptions<double> { NumClusters = K, Seed = 42 }),
+        // One start, the default as in scikit-fuzzy, misses these groups for 52% of 300 seeds in scikit-fuzzy and here; ten for 0.3%
+        "FuzzyCMeans" => new FuzzyCMeans<double>(new FuzzyCMeansOptions<double> { NumClusters = K, Seed = 42, NumInitializations = 10 }),
         "GaussianMixtureModel" => new GaussianMixtureModel<double>(new GMMOptions<double> { NumComponents = K, Seed = 42 }),
         "AgglomerativeClustering" => new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = K }),
         "BIRCH" => new BIRCH<double>(new BIRCHOptions<double> { NumClusters = K }),
@@ -227,13 +228,13 @@ public class RequestedClusterCountTests
         Assert.Equal(1, eight.NumClusters);
     }
 
-    // A refit that finds no cluster must not keep the previous fit's centers. With MaxEpsilon = 0.01 (standardized
-    // units) the three tight groups are clusters, but evenly spaced rows are all unreachable from each other, so
+    // A refit that finds no cluster must not keep the previous fit's centers. With MaxEpsilon = 0.5
+    // the three tight groups are clusters, but evenly spaced rows are all unreachable from each other, so
     // every row is noise, as in scikit-learn.
     [Fact]
     public void Optics_RefitWithNoCluster_ClearsTheCenters()
     {
-        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.01 });
+        var optics = new OPTICS<double>(new OPTICSOptions<double> { MinSamples = 3, MaxEpsilon = 0.5 });
         var grouped = ThreeGroupsOfFour();
         optics.Train(grouped, new Vector<double>(grouped.Rows));
         Assert.Equal(3, optics.NumClusters);

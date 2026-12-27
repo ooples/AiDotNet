@@ -2,10 +2,14 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Training;
 using AiDotNet.Video.Options;
 
 namespace AiDotNet.Video.Inpainting;
@@ -57,7 +61,10 @@ namespace AiDotNet.Video.Inpainting;
     "https://arxiv.org/abs/2204.02663",
     Year = 2022,
     Authors = "Zhen Li, Cheng-Ze Lu, Jianhua Qin, Chun-Le Guo, Ming-Ming Cheng")]
-public partial class E2FGVI<T> : VideoInpaintingBase<T>
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, Beta1 = 0.0, Beta2 = 0.99, ReferenceBatchSize = 8,
+                Source = "configs/train_e2fgvi.json of the release: Adam with betas (0, 0.99) at 1e-4 for the generator and the "
+                        + "discriminator, times 0.1 after 400k iterations, batch 8.")]
+public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvider<T>
 {
     private readonly E2FGVIOptions _options;
 
@@ -70,7 +77,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
     // Flow estimation network
     private readonly List<ConvolutionalLayer<T>> _flowNet;
-    private readonly ConvolutionalLayer<T> _flowHead;
+    private ConvolutionalLayer<T> _flowHead;
 
     // Content encoder
     private readonly List<ConvolutionalLayer<T>> _encoder;
@@ -83,7 +90,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
     // Decoder for final output
     private readonly List<ConvolutionalLayer<T>> _decoder;
-    private readonly ConvolutionalLayer<T> _outputHead;
+    private ConvolutionalLayer<T> _outputHead;
 
     #endregion
 
@@ -123,7 +130,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     public E2FGVI(
         NeuralNetworkArchitecture<T> architecture,
         E2FGVIOptions? options = null)
-        : base(architecture: architecture, new MeanSquaredErrorLoss<T>())
+        : base(architecture: architecture, new MeanAbsoluteErrorLoss<T>())
     {
         _options = options ?? new E2FGVIOptions();
         _options.Validate();
@@ -205,8 +212,12 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
         var results = new List<Tensor<T>>();
 
+        ChooseFrameScale(frames.Select((frame, i) => frame.Rank == 4
+            ? ApplyMask(frame, masks[i])
+            : ApplyMask(AddBatchDimension(frame), AddBatchDimension(masks[i]))).ToList());
+
         // First pass: estimate flows between all frames
-        var flows = EstimateAllFlows(frames);
+        var flows = EstimateAllFlows(frames, masks);
 
         // Second pass: propagate content and hallucinate
         for (int i = 0; i < frames.Count; i++)
@@ -264,6 +275,22 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             input = AddBatchDimension(input);
         }
 
+        input = WithMask(input);
+        var output = BlendKnownPixels(input, PostprocessOutput(Reconstruct(input)));
+        return hasBatch ? output : RemoveBatchDimension(output);
+    }
+
+    // The release reads frames in [-1, 1] (core/dataset.py), ends in tanh and trains with L1 on that scale.
+    private protected override bool UsesSignedFrames => true;
+
+    /// <inheritdoc />
+    private protected override bool TrainsOnNetworkScale => true;
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PrepareTrainingTarget(Tensor<T> target) => ToNetworkScale(target);
+
+    private Tensor<T> WithMask(Tensor<T> input)
+    {
         // Public prediction accepts raw RGB frames, while the encoder is trained on
         // RGB concatenated with a one-channel hole mask.  Training already supplies
         // the concatenated tensor; add the deterministic inference mask only for the
@@ -274,8 +301,18 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             input = ConcatenateChannels(input, mask);
         }
 
-        // Encode input (frame + mask)
-        var features = input;
+        return input;
+    }
+
+    // The network itself: pixels and mask in, the whole reconstructed frame in [-1, 1] out. Training compares this one,
+    // as the release does; only inference turns it into pixels and puts the known ones back.
+    private Tensor<T> Reconstruct(Tensor<T> input)
+    {
+        // Encode the frame on the network's scale with a blank hole, so the network never sees what it has to fill
+        var pixels = Engine.TensorNarrow(input, 1, 0, _channels);
+        var holes = Engine.TensorNarrow(input, 1, _channels, input.Shape[1] - _channels);
+        ChooseFrameScale([ApplyMask(pixels, holes)]);
+        var features = ConcatenateChannels(ApplyMask(ToNetworkScale(pixels), holes), holes);
         foreach (var layer in _encoder)
         {
             features = layer.Forward(features);
@@ -310,19 +347,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = ApplyReLU(decoded);
         }
 
-        while (decoded.Shape[2] < _height || decoded.Shape[3] < _width)
-            decoded = Upsample2x(decoded);
-
-        var output = _outputHead.Forward(decoded);
-        output = ApplySigmoid(output);
-        output = BlendKnownPixels(input, output);
-
-        if (!hasBatch)
-        {
-            output = RemoveBatchDimension(output);
-        }
-
-        return output;
+        return CropToFrames(Engine.Tanh(_outputHead.Forward(decoded)), input);
     }
 
     // Inpainting networks predict the filled pixels, but known RGB pixels must pass
@@ -358,7 +383,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         if (!hasBatch) input = AddBatchDimension(input);
         var mask = CreateTrainingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         var combined = ConcatenateChannels(input, mask);
-        var output = PredictCore(combined);
+        var output = Reconstruct(combined);
         return hasBatch ? output : RemoveBatchDimension(output);
     }
 
@@ -381,41 +406,140 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
 
     #endregion
 
+    #region Released training step
+
+    // configs/train_e2fgvi.json ("lr": 1e-4, milestones [400e3]), model/e2fgvi.py (nf = 32) and core/trainer.py, where the
+    // discriminator steps first.
+    private protected override InpaintingAdversary<T>? CreateAdversary()
+        => new(_channels, width: 32, learningRate: 1e-4, milestones: [400000], discriminatorFirst: true);
+
+    // "flow_weight": 1 in configs/train_e2fgvi.json.
+    private const double FlowWeight = 1.0;
+    // The file of an unused model holds no weights yet, and earlier files hold a flow network with 4 input channels.
+    private protected override bool ReplacesUsedLayersOfOtherShape => true;
+
+    private SpyNetTeacher<T>? _flowTeacher;
+    private bool _reportedMissingFlowTeacher;
+
+    /// <summary>
+    /// Loads the SPyNet that the release's flow completion loss compares with (model/modules/flow_comp.py names the file:
+    /// spynet_20210409-c6c1bd09.pth). Training adds that loss from then on.
+    /// </summary>
+    internal void LoadFlowTeacher(AiDotNet.ModelLoading.TorchTensorSource weights)
+    {
+        var teacher = new SpyNetTeacher<T>();
+        teacher.Load(weights);
+        _flowTeacher = teacher;
+    }
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        DeclareTrainingNetwork(state, nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State,
+            saved => _flowTeacher = new SpyNetTeacher<T> { State = saved }, () => _flowTeacher = null);
+    }
+
+    private protected override Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss()
+    {
+        if (_flowTeacher is null && _options.FlowTeacherWeightsPath is { Length: > 0 } path)
+        {
+            using var weights = AiDotNet.ModelLoading.TorchCheckpointFile.Open(path);
+            LoadFlowTeacher(weights);
+        }
+        if (_flowTeacher is not null && _flowNet[0].InputDepth is > 0 and var channels && channels != 2 * _channels)
+            throw new InvalidOperationException(
+                $"The loaded E2FGVI file holds a flow network that reads {channels} channels, as earlier versions saved it. The flow "
+                + $"completion loss (E2FGVIOptions.FlowTeacherWeightsPath) needs one that reads two frames, {2 * _channels} channels. "
+                + "Train a new model to use that loss, or load the file without the option.");
+        if (_flowTeacher is { } teacher)
+            return (frames, target, mask) => Engine.TensorMultiplyScalar(FlowCompletionLoss(teacher, frames, target, mask), NumOps.FromDouble(FlowWeight));
+        if (!_reportedMissingFlowTeacher)
+        {
+            _reportedMissingFlowTeacher = true;
+            System.Diagnostics.Trace.TraceWarning("[AiDotNet] E2FGVI trains without the flow completion loss of its paper: that loss "
+                + "compares with a pretrained SPyNet, and none is loaded. The flow network keeps its present weights. "
+                + "Set E2FGVIOptions.FlowTeacherWeightsPath to add the loss.");
+        }
+        return null;
+    }
+
+    // FlowCompletionLoss (model/modules/flow_comp.py): L1 between the flows estimated from the masked frames, both ways, and
+    // SPyNet's flows of the complete frames at a quarter of the size.
+    internal Tensor<T> FlowCompletionLoss(SpyNetTeacher<T> teacher, Tensor<T> frames, Tensor<T> target, Tensor<T> mask)
+    {
+        int pairs = frames.Shape[0] - 1;
+        if (pairs < 1 || _channels != 3) return new Tensor<T>(Array.Empty<int>());
+        var masked = SignedToUnit(ApplyMask(PreprocessFrames(frames), mask));
+        var flows = RunFlowNetwork(Engine.TensorNarrow(masked, 0, 0, pairs), Engine.TensorNarrow(masked, 0, 1, pairs));
+        Tensor<T> forward, backward;
+        using (new NoGradScope<T>())
+        {
+            var small = Engine.Interpolate(SignedToUnit(target), [flows.Shape[2], flows.Shape[3]], InterpolateMode.Bilinear, true);
+            var first = Engine.TensorNarrow(small, 0, 0, pairs);
+            var second = Engine.TensorNarrow(small, 0, 1, pairs);
+            forward = teacher.Flow(first, second);
+            backward = teacher.Flow(second, first);
+        }
+        return Engine.TensorAdd(L1(Engine.TensorNarrow(flows, 1, 0, 2), forward), L1(Engine.TensorNarrow(flows, 1, 2, 2), backward));
+
+        Tensor<T> L1(Tensor<T> a, Tensor<T> b)
+            => Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(a, Engine.StopGradient(b))), [0, 1, 2, 3], false);
+    }
+
+    private Tensor<T> SignedToUnit(Tensor<T> frames)
+        => Engine.TensorMultiplyScalar(Engine.TensorAddScalar(frames, NumOps.One), NumOps.FromDouble(0.5));
+
+    TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
+
+    Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;
+
+    T ITrainingObjectiveProvider<T>.EvaluateTrainingObjective(Tensor<T> input, Tensor<T> target) => EvaluateReconstruction(input, target);
+
+    #endregion
+
+    private protected override Tensor<T> ReconstructMasked(Tensor<T> frames, Tensor<T> mask) => Reconstruct(ConcatenateChannels(frames, mask));
+
     #region Private Methods
 
-    private List<(Tensor<T> Forward, Tensor<T> Backward)> EstimateAllFlows(List<Tensor<T>> frames)
+    private List<(Tensor<T> Forward, Tensor<T> Backward)> EstimateAllFlows(List<Tensor<T>> frames, List<Tensor<T>> masks)
     {
         var flows = new List<(Tensor<T>, Tensor<T>)>();
 
         for (int i = 0; i < frames.Count - 1; i++)
         {
-            var frame1 = frames[i];
-            var frame2 = frames[i + 1];
-
-            if (frame1.Rank == 3) frame1 = AddBatchDimension(frame1);
-            if (frame2.Rank == 3) frame2 = AddBatchDimension(frame2);
-
-            var (forward, backward) = EstimateBidirectionalFlow(frame1, frame2);
+            var (forward, backward) = EstimateBidirectionalFlow(FlowInput(i), FlowInput(i + 1));
             flows.Add((forward, backward));
         }
 
         return flows;
+
+        // The release estimates flow from (masked_frames + 1) / 2 (model/e2fgvi.py): [0, 1] with a mid-gray hole, so the
+        // hidden pixels do not steer the fill.
+        Tensor<T> FlowInput(int index)
+        {
+            var (frame, mask) = (frames[index], masks[index]);
+            if (frame.Rank == 3) (frame, mask) = (AddBatchDimension(frame), AddBatchDimension(mask));
+            return SignedToUnit(ApplyMask(ToNetworkScale(frame), mask));
+        }
     }
 
-    private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
+    // Both flows [N, 4, H / 4, W / 4] between frames in [0, 1], in pixels of that size.
+    private Tensor<T> RunFlowNetwork(Tensor<T> frame1, Tensor<T> frame2)
     {
-        // Concatenate frames
-        var concat = ConcatenateChannels(frame1, frame2);
-
-        // Process through flow network
-        var features = concat;
+        var features = ConcatenateChannels(frame1, frame2);
         foreach (var layer in _flowNet)
         {
             features = layer.Forward(features);
             features = ApplyReLU(features);
         }
 
-        var flowOutput = _flowHead.Forward(features);
+        return _flowHead.Forward(features);
+    }
+
+    private (Tensor<T> Forward, Tensor<T> Backward) EstimateBidirectionalFlow(Tensor<T> frame1, Tensor<T> frame2)
+    {
+        var flowOutput = RunFlowNetwork(frame1, frame2);
 
         // Split into forward and backward flows
         int batchSize = flowOutput.Shape[0];
@@ -426,8 +550,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         var backward = Engine.TensorNarrow(flowOutput, 1, 2, 2);
 
         // Upsample to full resolution
-        forward = UpsampleFlow(forward, _height, _width);
-        backward = UpsampleFlow(backward, _height, _width);
+        forward = UpsampleFlow(forward, frame1.Shape[2], frame1.Shape[3]);
+        backward = UpsampleFlow(backward, frame1.Shape[2], frame1.Shape[3]);
 
         return (forward, backward);
     }
@@ -473,7 +597,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         List<(Tensor<T> Frame, Tensor<T> Mask, Tensor<T> Flow)> neighbors)
     {
         // Encode current frame with mask
-        var maskedFrame = ApplyMask(frame, mask);
+        var maskedFrame = ApplyMask(ToNetworkScale(frame), mask);
         var concat = ConcatenateChannels(maskedFrame, mask);
 
         var features = concat;
@@ -515,11 +639,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
             decoded = ApplyReLU(decoded);
         }
 
-        while (decoded.Shape[2] < _height || decoded.Shape[3] < _width)
-            decoded = Upsample2x(decoded);
-
-        var output = _outputHead.Forward(decoded);
-        output = ApplySigmoid(output);
+        var output = PostprocessOutput(CropToFrames(Engine.Tanh(_outputHead.Forward(decoded)), frame));
 
         // Blend with original frame
         return BlendWithOriginal(frame, output, mask);
@@ -536,7 +656,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         foreach (var (neighborFrame, neighborMask, flow) in neighbors)
         {
             // Encode neighbor
-            var maskedNeighbor = ApplyMask(neighborFrame, neighborMask);
+            var maskedNeighbor = ApplyMask(ToNetworkScale(neighborFrame), neighborMask);
             var concat = ConcatenateChannels(maskedNeighbor, neighborMask);
 
             var neighborFeatures = concat;
@@ -577,7 +697,8 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
         var m = MaskPlane(mask, batchSize, channels, height, width);
         var inpaintedRegion = Engine.TensorNarrow(Engine.TensorNarrow(Engine.TensorNarrow(
             Engine.TensorNarrow(inpainted, 0, 0, batchSize), 1, 0, channels), 2, 0, height), 3, 0, width);
-        return Engine.TensorAdd(original, Engine.TensorMultiply(m, Engine.TensorSubtract(inpaintedRegion, original)));
+        var known = Engine.TensorSubtract(Engine.TensorOnesLike(m), m);
+        return Engine.TensorAdd(Engine.TensorMultiply(original, known), Engine.TensorMultiply(inpaintedRegion, m));
     }
 
     /// <summary>
@@ -638,9 +759,6 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     // Recorded ReLU: the element transform it replaces was invisible to the tape, so the flow network
     // received no gradient.
     internal Tensor<T> ApplyReLU(Tensor<T> input) => Engine.ReLU(input);
-
-    private Tensor<T> ApplySigmoid(Tensor<T> input) =>
-        Engine.Sigmoid(input);
 
     private Tensor<T> AddBatchDimension(Tensor<T> tensor)
         => Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2]]);
@@ -714,13 +832,22 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames)
     {
-        return NormalizeFrames(rawFrames);
+        return NormalizeInpaintFrames(rawFrames);
     }
 
     /// <inheritdoc />
     protected override void ResolveLazyLayerShapes()
     {
         base.ResolveLazyLayerShapes();
+        // Its first layer reads two frames side by side and the next ones features, not a frame with its mask. Resolved from
+        // the shape below, the flow network refused every clip after the weights had been read, saved or copied.
+        if (_flowNet.Any(layer => !layer.IsShapeResolved))
+        {
+            using var noGrad = new NoGradScope<T>();
+            _ = RunFlowNetwork(new Tensor<T>([1, _channels, 32, 32]), new Tensor<T>([1, _channels, 32, 32]));
+            foreach (var layer in _flowNet.Append(_flowHead)) layer.RelaxPropagatedSpatialAxes();
+        }
+
         // The custom flow branch is not traversed by PredictCore, but its lazy
         // convolution weights are still serialized. Materialize any remaining
         // layers so clone/round-trip preserves the complete parameter graph.
@@ -753,7 +880,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>
     /// <inheritdoc/>
     protected override Tensor<T> PostprocessOutput(Tensor<T> modelOutput)
     {
-        return DenormalizeFrames(modelOutput);
+        return DenormalizeInpaintFrames(modelOutput);
     }
 
     #endregion

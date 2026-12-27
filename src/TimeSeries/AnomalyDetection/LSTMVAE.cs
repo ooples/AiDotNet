@@ -463,8 +463,10 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
 public class LSTMVAEOptions<T> : TimeSeriesRegressionOptions<T>
 {
     public int WindowSize { get; set; } = 50;
-    public int LatentDim { get; set; } = 20;
+    [AiDotNet.Attributes.PaperDefault(3, Source = "Park et al. 2018, Sec. V: 3-dimensional latent variables")]
+    public int LatentDim { get; set; } = 3;
     public int HiddenSize { get; set; } = 64;
+    [AiDotNet.Attributes.PaperDefault(0.001, Source = "Park et al. 2018, Sec. V: Adam with a learning rate of 0.001")]
     public double LearningRate { get; set; } = 0.001;
     public int Epochs { get; set; } = 50;
     public int BatchSize { get; set; } = 32;

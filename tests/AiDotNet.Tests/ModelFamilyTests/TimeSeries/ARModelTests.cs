@@ -9,7 +9,11 @@ namespace AiDotNet.Tests.ModelFamilyTests.TimeSeries;
 public class ARModelTests : TimeSeriesModelTestBase
 {
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateModel()
-        => new ARModel<double>();
+        // The family's series rise and repeat, which the default constant alone does not describe.
+        => new ARModel<double>(new ARModelOptions<double>
+        {
+            Trend = AiDotNet.Enums.AutoRegressiveTrend.Auto, AutoDetectSeasonality = true,
+        });
 
     public override string? Reference => "statsmodels.tsa.ar_model.AutoReg(lags=2, trend='c')";
 

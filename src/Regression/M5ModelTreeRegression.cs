@@ -134,7 +134,11 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     private protected override void RestoreEarlierVersion()
     {
         var leaves = new Dictionary<DecisionTreeNode<T>, int>();
-        NumberLeaves(Root, leaves);
+        foreach (var node in TreeNodes.ParentsFirst(Root))
+        {
+            if (node.IsLeaf) leaves[node] = leaves.Count;
+        }
+
         // Files from after 0.236.1 can lack the header too, but have the models in leaf order: they need no change.
         if (_leafModels.Count > 0)
         {
@@ -160,6 +164,8 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>Training-time facts about one node of the growing tree.</summary>
     private sealed class M5NodeInfo
     {
+        public double Threshold { get; set; }
+
         public int[] Rows = Array.Empty<int>();
         public SortedSet<int> SubtreeAttributes = new SortedSet<int>();
         public double[] Model = Array.Empty<double>();
@@ -210,7 +216,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         var info = new Dictionary<DecisionTreeNode<T>, M5NodeInfo>();
         double rootDeviation = Deviation(target, rows);
 
-        Root = Grow(columns, target, rows, 0, rootDeviation, info);
+        Root = GrowTree(columns, target, rows, rootDeviation, info);
         foreach (var pair in info)
         {
             FitNodeModel(columns, target, pair.Value);
@@ -222,7 +228,7 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         }
 
         _leafModels = new List<Vector<T>>();
-        CompileLeaves(Root, info, null, x.Columns);
+        CompileLeaves(Root, info);
         RecordColumnSpreads(columns);
         CalculateFeatureImportancesAsync(x.Columns).GetAwaiter().GetResult();
         return Task.CompletedTask;
@@ -237,7 +243,11 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     public override Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         var leafNumbers = new Dictionary<DecisionTreeNode<T>, int>();
-        NumberLeaves(Root, leafNumbers);
+        foreach (var node in TreeNodes.ParentsFirst(Root))
+        {
+            if (node.IsLeaf) leafNumbers[node] = leafNumbers.Count;
+        }
+
         var models = _leafModels.Select(model => DecisionTreeRegression<T>.ToDoubles(model)).ToArray();
         var columns = DecisionTreeRegression<T>.ToColumns(input);
         var result = PredictRows(columns, input.Rows, leafNumbers, models);
@@ -253,7 +263,11 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
             GateTemperatures gates = SoftOptions.Gates();
             for (int r = 0; r < rows; r++)
             {
-                result[r] = SoftPredictRow(Root, columns, r, leafNumbers, models, gates);
+                int row = r;
+                result[r] = TreeNodes.Blend(Root,
+                    split => SoftSplit.LeftWeight(NumOps.ToDouble(split.SplitValue), columns[split.FeatureIndex][row],
+                        gates.Of(split.FeatureIndex), missingGoesLeft: false),
+                    leaf => LeafAnswer(leaf, columns, row, leafNumbers, models), blend => blend);
             }
 
             return result;
@@ -267,68 +281,27 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
                 node = columns[node.FeatureIndex][r] <= NumOps.ToDouble(node.SplitValue) ? node.Left : node.Right;
             }
 
-            if (node is null || !leafNumbers.TryGetValue(node, out int leaf) || leaf >= models.Length)
-            {
-                throw new InvalidOperationException("The model tree has not been trained.");
-            }
-
-            var model = models[leaf];
-            double value = model[0];
-            for (int j = 0; j < columns.Length; j++) value += model[j + 1] * columns[j][r];
-            result[r] = value;
+            result[r] = LeafAnswer(node, columns, r, leafNumbers, models);
         }
 
         return result;
     }
 
-    /// <summary>
-    /// The soft-tree prediction of row <paramref name="r"/>: each child of a split weighted by its sigmoid gate, each
-    /// leaf contributing its linear model.
-    /// </summary>
-    private double SoftPredictRow(
-        DecisionTreeNode<T>? node, double[][] columns, int r, Dictionary<DecisionTreeNode<T>, int> leafNumbers,
-        double[][] models, GateTemperatures gates)
+    /// <summary>Population standard deviation of the targets of the given rows.</summary>
+    private static double LeafAnswer(DecisionTreeNode<T>? node, double[][] columns, int r,
+        Dictionary<DecisionTreeNode<T>, int> leafNumbers, double[][] models)
     {
-        if (node is null)
+        if (node is null || !leafNumbers.TryGetValue(node, out int leaf) || leaf >= models.Length)
         {
             throw new InvalidOperationException("The model tree has not been trained.");
         }
 
-        if (node.IsLeaf)
-        {
-            if (!leafNumbers.TryGetValue(node, out int leaf) || leaf >= models.Length)
-            {
-                throw new InvalidOperationException("The model tree has not been trained.");
-            }
-
-            var model = models[leaf];
-            double value = model[0];
-            for (int j = 0; j < columns.Length; j++) value += model[j + 1] * columns[j][r];
-            return value;
-        }
-
-        double left = SoftSplit.LeftWeight(
-            NumOps.ToDouble(node.SplitValue), columns[node.FeatureIndex][r], gates.Of(node.FeatureIndex), missingGoesLeft: false);
-        double result = 0.0;
-        if (left > 0) result += left * SoftPredictRow(node.Left, columns, r, leafNumbers, models, gates);
-        if (left < 1) result += (1.0 - left) * SoftPredictRow(node.Right, columns, r, leafNumbers, models, gates);
-        return result;
+        var model = models[leaf];
+        double value = model[0];
+        for (int j = 0; j < columns.Length; j++) value += model[j + 1] * columns[j][r];
+        return value;
     }
 
-    private static void NumberLeaves(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, int> numbers)
-    {
-        if (node is null) return;
-        if (node.IsLeaf)
-        {
-            numbers[node] = numbers.Count;
-            return;
-        }
-
-        NumberLeaves(node.Left, numbers);
-        NumberLeaves(node.Right, numbers);
-    }
-
-    /// <summary>Population standard deviation of the targets of the given rows.</summary>
     private static double Deviation(double[] y, int[] rows)
     {
         if (rows.Length == 0) return 0.0;
@@ -336,6 +309,40 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         return Math.Sqrt(rows.Sum(r => (y[r] - mean) * (y[r] - mean)) / rows.Length);
     }
 
+    private DecisionTreeNode<T> GrowTree(
+        double[][] columns, double[] y, int[] allRows, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+    {
+        // The open nodes are kept here and not on the thread's stack, which a tree without a depth limit can outgrow.
+        var root = Grow(columns, y, allRows, 0, rootDeviation, info);
+        var pending = new Stack<(DecisionTreeNode<T> Node, int Depth)>();
+        pending.Push((root, 0));
+        while (pending.Count > 0)
+        {
+            var (node, depth) = pending.Pop();
+            if (node.IsLeaf) continue;
+            var column = columns[node.FeatureIndex];
+            double threshold = info[node].Threshold;
+            int[] rows = info[node].Rows;
+            node.Left = Grow(columns, y, rows.Where(r => column[r] <= threshold).ToArray(), depth + 1, rootDeviation, info);
+            node.Right = Grow(columns, y, rows.Where(r => column[r] > threshold).ToArray(), depth + 1, rootDeviation, info);
+            pending.Push((node.Right, depth + 1));
+            pending.Push((node.Left, depth + 1));
+        }
+
+        // Children before their parents.
+        foreach (var node in TreeNodes.ParentsFirst(root).Reverse())
+        {
+            if (node.IsLeaf || node.Left is null || node.Right is null) continue;
+            var attributes = info[node].SubtreeAttributes;
+            attributes.Add(node.FeatureIndex);
+            attributes.UnionWith(info[node.Left].SubtreeAttributes);
+            attributes.UnionWith(info[node.Right].SubtreeAttributes);
+        }
+
+        return root;
+    }
+
+    // One node, without its children.
     private DecisionTreeNode<T> Grow(
         double[][] columns, double[] y, int[] rows, int depth, double rootDeviation, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
     {
@@ -366,15 +373,8 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         }
         else
         {
-            var column = columns[feature];
-            node = new DecisionTreeNode<T>(feature, NumOps.FromDouble(threshold))
-            {
-                Left = Grow(columns, y, rows.Where(r => column[r] <= threshold).ToArray(), depth + 1, rootDeviation, info),
-                Right = Grow(columns, y, rows.Where(r => column[r] > threshold).ToArray(), depth + 1, rootDeviation, info)
-            };
-            nodeInfo.SubtreeAttributes.Add(feature);
-            nodeInfo.SubtreeAttributes.UnionWith(info[node.Left].SubtreeAttributes);
-            nodeInfo.SubtreeAttributes.UnionWith(info[node.Right].SubtreeAttributes);
+            node = new DecisionTreeNode<T>(feature, NumOps.FromDouble(threshold));
+            nodeInfo.Threshold = threshold;
         }
 
         info[node] = nodeInfo;
@@ -519,63 +519,6 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
         return beta;
     }
 
-    /// <summary>Prunes bottom-up and returns the node's estimated error after pruning.</summary>
-    private double Prune(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
-    {
-        BuildCancellation.ThrowIfRequested();
-        if (node is null) return 0.0;
-        var nodeInfo = info[node];
-        if (node.IsLeaf || node.Left is null || node.Right is null)
-        {
-            return nodeInfo.ModelError;
-        }
-
-        double leftError = Prune(node.Left, info), rightError = Prune(node.Right, info);
-        double leftN = info[node.Left].Rows.Length, rightN = info[node.Right].Rows.Length;
-        double subtreeError = (leftN * leftError + rightN * rightError) / (leftN + rightN);
-        if (nodeInfo.ModelError <= (1.0 + _options.PruningFactor) * subtreeError)
-        {
-            node.Left = null;
-            node.Right = null;
-            node.IsLeaf = true;
-            return nodeInfo.ModelError;
-        }
-
-        return subtreeError;
-    }
-
-    /// <summary>
-    /// Collects every leaf's smoothed model in depth-first order. <paramref name="ancestors"/> holds, from the root down,
-    /// each ancestor's model and the case count of the child the path continues into.
-    /// </summary>
-    private void CompileLeaves(DecisionTreeNode<T>? node, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info,
-        List<(double[] Model, int ChildCount)>? ancestors, int featureCount)
-    {
-        if (node is null) return;
-        ancestors ??= new List<(double[] Model, int ChildCount)>();
-        var nodeInfo = info[node];
-        if (node.IsLeaf || node.Left is null || node.Right is null)
-        {
-            var value = (double[])nodeInfo.Model.Clone();
-            double k = _options.SmoothingConstant;
-            for (int i = ancestors.Count - 1; i >= 0 && k > 0; i--)
-            {
-                var (parent, n) = ancestors[i];
-                for (int c = 0; c < value.Length; c++) value[c] = (n * value[c] + k * parent[c]) / (n + k);
-            }
-
-            node.Prediction = NumOps.FromDouble(value[0]);
-            _leafModels.Add(new Vector<T>(value.Select(NumOps.FromDouble)));
-            return;
-        }
-
-        ancestors.Add((nodeInfo.Model, info[node.Left].Rows.Length));
-        CompileLeaves(node.Left, info, ancestors, featureCount);
-        ancestors[ancestors.Count - 1] = (nodeInfo.Model, info[node.Right].Rows.Length);
-        CompileLeaves(node.Right, info, ancestors, featureCount);
-        ancestors.RemoveAt(ancestors.Count - 1);
-    }
-
     /// <summary>
     /// Asynchronously calculates the importance of each feature in the model.
     /// </summary>
@@ -600,52 +543,85 @@ public partial class M5ModelTree<T> : AsyncDecisionTreeRegressionBase<T>
     /// more than the number of bedrooms.
     /// </para>
     /// </remarks>
-    protected override async Task CalculateFeatureImportancesAsync(int featureCount)
+    protected override Task CalculateFeatureImportancesAsync(int featureCount)
     {
-        FeatureImportances = new Vector<T>(featureCount);
-        await CalculateFeatureImportancesRecursiveAsync(Root, NumOps.One).ConfigureAwait(false);
-        FeatureImportances = FeatureImportances.Divide(FeatureImportances.Sum());
-    }
-
-    /// <summary>
-    /// Recursively calculates feature importances throughout the tree.
-    /// </summary>
-    /// <param name="node">The current node being evaluated.</param>
-    /// <param name="weight">The current weight for this level in the tree.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    /// <remarks>
-    /// <para>
-    /// This method recursively traverses the tree to calculate feature importances. It assigns a weight to the feature
-    /// used at the current node and then recursively processes child nodes with a reduced weight. Features used at higher
-    /// levels of the tree (closer to the root) receive greater weights.
-    /// </para>
-    /// <para><b>For Beginners:</b> This method walks through the tree to calculate feature importance scores.
-    /// 
-    /// For each node in the tree:
-    /// - If it's a decision node, the feature used gets some importance points
-    /// - Features used near the top get more points (they're more important)
-    /// - The method then continues to the child nodes with half the weight
-    /// - The process repeats until reaching the leaves of the tree
-    /// 
-    /// This creates a ranking of features based on how frequently and how early they appear in the tree.
-    /// </para>
-    /// </remarks>
-    private async Task CalculateFeatureImportancesRecursiveAsync(DecisionTreeNode<T>? node, T weight)
-    {
-        if (node == null || node.IsLeaf)
+        var importances = new double[featureCount];
+        var pending = new Stack<(DecisionTreeNode<T>? Node, double Weight)>();
+        pending.Push((Root, 1.0));
+        while (pending.Count > 0)
         {
-            return;
+            var (node, weight) = pending.Pop();
+            if (node is null || node.IsLeaf) continue;
+            importances[node.FeatureIndex] += weight;
+            pending.Push((node.Right, 0.5 * weight));
+            pending.Push((node.Left, 0.5 * weight));
         }
 
-        FeatureImportances[node.FeatureIndex] = NumOps.Add(FeatureImportances[node.FeatureIndex], weight);
+        FeatureImportances = new Vector<T>(ConversionsHelper.FromDoubles<T>(importances));
+        FeatureImportances = FeatureImportances.Divide(FeatureImportances.Sum());
+        return Task.CompletedTask;
+    }
 
-        var leftWeight = NumOps.Multiply(weight, NumOps.FromDouble(0.5));
-        var rightWeight = NumOps.Multiply(weight, NumOps.FromDouble(0.5));
+    /// <summary>Prunes bottom-up: a subtree gives way to its node's own model when that is no worse.</summary>
+    private void Prune(DecisionTreeNode<T>? root, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+    {
+        var errors = new Dictionary<DecisionTreeNode<T>, double>();
+        // Children before their parents.
+        foreach (var node in TreeNodes.ParentsFirst(root).Reverse())
+        {
+            BuildCancellation.ThrowIfRequested();
+            var nodeInfo = info[node];
+            errors[node] = nodeInfo.ModelError;
+            if (node.IsLeaf || node.Left is null || node.Right is null) continue;
+            double leftN = info[node.Left].Rows.Length, rightN = info[node.Right].Rows.Length;
+            double subtreeError = (leftN * errors[node.Left] + rightN * errors[node.Right]) / (leftN + rightN);
+            if (nodeInfo.ModelError <= (1.0 + _options.PruningFactor) * subtreeError)
+            {
+                node.Left = null;
+                node.Right = null;
+                node.IsLeaf = true;
+                continue;
+            }
 
-        await Task.WhenAll(
-            CalculateFeatureImportancesRecursiveAsync(node.Left, leftWeight),
-            CalculateFeatureImportancesRecursiveAsync(node?.Right, rightWeight)
-        ).ConfigureAwait(false);
+            errors[node] = subtreeError;
+        }
+    }
+
+    /// <summary>An ancestor's model, the case count of the child the path continues into, and the ancestor above it.</summary>
+    private sealed record Ancestor(double[] Model, int ChildCount, Ancestor? Above);
+
+    /// <summary>Collects every leaf's model, smoothed with those of its ancestors, in depth-first order.</summary>
+    private void CompileLeaves(DecisionTreeNode<T>? root, Dictionary<DecisionTreeNode<T>, M5NodeInfo> info)
+    {
+        double k = _options.SmoothingConstant;
+        var pending = new Stack<(DecisionTreeNode<T> Node, Ancestor? Above)>();
+        if (root is not null) pending.Push((root, null));
+        while (pending.Count > 0)
+        {
+            var (node, above) = pending.Pop();
+            var nodeInfo = info[node];
+            if (!node.IsLeaf && node.Left is not null && node.Right is not null)
+            {
+                pending.Push((node.Right, new Ancestor(nodeInfo.Model, info[node.Right].Rows.Length, above)));
+                pending.Push((node.Left, new Ancestor(nodeInfo.Model, info[node.Left].Rows.Length, above)));
+                continue;
+            }
+
+            var value = (double[])nodeInfo.Model.Clone();
+            for (var parent = above; parent is not null && k > 0; parent = parent.Above)
+            {
+                int n = parent.ChildCount;
+                for (int c = 0; c < value.Length; c++) value[c] = (n * value[c] + k * parent.Model[c]) / (n + k);
+            }
+
+            StoreLeafModel(node, value);
+        }
+    }
+
+    private void StoreLeafModel(DecisionTreeNode<T> leaf, double[] model)
+    {
+        leaf.Prediction = NumOps.FromDouble(model[0]);
+        _leafModels.Add(new Vector<T>(ConversionsHelper.FromDoubles<T>(model)));
     }
 
     /// <summary>

@@ -393,7 +393,7 @@ public sealed class SerializedObjectParameterSource<T> :
         object? restored;
         try
         {
-            restored = JsonConvert.DeserializeObject(json, _stateType, SerializerSettings);
+            restored = DeepJson.Read(json, _stateType, SerializerSettings);
         }
         catch (JsonException exception)
         {
@@ -416,7 +416,7 @@ public sealed class SerializedObjectParameterSource<T> :
     {
         var current = _get();
         if (current is null) return null;
-        string json = JsonConvert.SerializeObject(current, Formatting.None, SerializerSettings);
+        string json = DeepJson.Write(current, SerializerSettings);
         return Encoding.UTF8.GetBytes(json);
     }
 }

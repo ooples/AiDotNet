@@ -43,6 +43,9 @@ public class GaussianKernel<T> : IKernelFunction<T>
     /// </remarks>
     private readonly double _sigma;
 
+    /// <summary>The width of the kernel, which a model saves to rebuild it.</summary>
+    internal double Sigma => _sigma;
+
     /// <summary>
     /// Operations for performing numeric calculations with type T.
     /// </summary>

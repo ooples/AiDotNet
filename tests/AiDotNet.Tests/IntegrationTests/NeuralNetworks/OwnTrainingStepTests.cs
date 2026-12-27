@@ -78,8 +78,7 @@ public class OwnTrainingStepTests
                     "OCTGAN" => new OCTGANGenerator<double>(architecture, new OCTGANOptions<double> { Seed = 7 }),
                     _ => new PATEGANGenerator<double>(architecture, new PATEGANOptions<double> { Seed = 7 }),
                 };
-                // MisGAN's networks read one row at a time.
-                int rows = name == "MisGAN" ? 1 : 4;
+                const int rows = 4;
                 var x = Repeated(rows, new[] { 6 }, 0.0);
                 var y = Repeated(rows, new[] { model.Predict(x).Length / rows }, 0.4);
                 if (frozen)

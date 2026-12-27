@@ -306,6 +306,7 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// </remarks>
     public virtual Vector<T> Predict(Matrix<T> input)
     {
+        EnsureCanPredict(input);
         return new Vector<T>(input.GetRows().Select(PredictSingle));
     }
 
@@ -328,11 +329,16 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     /// </remarks>
     protected virtual void ValidateInputs(Matrix<T> x, Vector<T> y)
     {
-        if (x.Rows != y.Length)
-        {
-            throw new ArgumentException("The number of rows in X must match the length of y.");
-        }
+        RegressionTrainingRows.Validate(x, y);
     }
+
+    /// <summary>
+    /// Refuses rows an unfitted model, or one trained on other columns, would answer with a meaningless number. A fit
+    /// without any support vector still keeps their column count.
+    /// </summary>
+    private protected void EnsureCanPredict(Matrix<T> input, bool missingFeaturesAllowed = false)
+        => RegressionTrainingRows.ValidateQuery(
+            input, SupportVectors.Columns > 0 || Alphas.Length > 0, SupportVectors.Columns, missingFeaturesAllowed);
 
     /// <summary>
     /// Initializes the model parameters before optimization.

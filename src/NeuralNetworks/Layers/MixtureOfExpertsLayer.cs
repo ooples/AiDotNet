@@ -452,6 +452,12 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     [KeepsActivation("Read after the forward by ComputeAuxiliaryLoss.")]
     private Tensor<T>? _lastRouterProbabilities;
 
+    // The weight is read again on every step: as a scalar argument a compiled step would keep the first one for good.
+    private Tensor<T> CurrentAuxiliaryLossWeight(Tensor<T> balance)
+        => AiDotNet.Training.CompiledStepHostValue<T>.ComputeStateful(
+            "MoeAuxiliaryLossWeight", this, 0, new[] { balance }, balance._shape,
+            static (layer, _, _, weight) => weight.AsWritableSpan().Fill(layer._auxiliaryLossWeight));
+
     /// <summary>
     /// Returns the weighted auxiliary balance loss (weight · loss, a tape-connected [1] tensor) produced by the
     /// latest training forward, and clears it so it is added to exactly one objective; null when there is none.
@@ -912,7 +918,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
                 var balance = AuxiliaryLossFreeLoadBalancer.SequenceBalanceLoss(
                     Engine, affinities, _lastTopKMask, sequences, _topK);
                 _lastSequenceBalanceLoss = balance;
-                _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+                _pendingSequenceBalanceLoss = Engine.TensorMultiply(balance, CurrentAuxiliaryLossWeight(balance));
             }
 
             // Auxiliary-loss-free balancing: move the routing bias against this step's load. A forward that is not
@@ -937,7 +943,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
         if (_routerBias is null && _useAuxiliaryLoss && IsTrainingMode && _lastRouterProbabilities is not null)
         {
             var balance = SwitchLoadBalancingLoss(_lastRouterProbabilities, routingWeights);
-            _pendingSequenceBalanceLoss = Engine.TensorMultiplyScalar(balance, _auxiliaryLossWeight);
+            _pendingSequenceBalanceLoss = Engine.TensorMultiply(balance, CurrentAuxiliaryLossWeight(balance));
         }
 
         // Step 4: Get outputs from all experts (or only top-K if sparse on host eager CPU)
