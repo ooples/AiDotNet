@@ -1373,6 +1373,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.SyntheticData.FinDiffGenerator`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.FinDiffGenerator`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.FinDiffGenerator`1::NumFeatures", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.NeuralNetworks.SyntheticData.FinDiffGenerator`1::TemporalWeight", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.FinDiffGenerator`1::TimeHorizon", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1::ConfidenceLevel", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1::NumFeatures", OptionSensitivityOutcome.Insensitive },

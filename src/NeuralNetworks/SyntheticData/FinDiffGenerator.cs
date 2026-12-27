@@ -590,6 +590,9 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 { "InputSize", Architecture.CalculatedInputSize },
                 { "OutputSize", Architecture.OutputSize },
                 { "NumTimesteps", _options.NumTimesteps },
+#pragma warning disable CS0618 // Still listed for readers of the metadata; the value has no effect.
+                { "TemporalWeight", _options.TemporalWeight },
+#pragma warning restore CS0618
                 { "EnforcePositive", _options.EnforcePositive },
                 { "MLPDimensions", _options.MLPDimensions },
                 { "LayerCount", Layers.Count },

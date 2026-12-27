@@ -38,6 +38,13 @@ public class FinDiffOptions<T> : SyntheticDataGeneratorOptions<T>
     public int NumTimesteps { get; set; } = 500;
 
     /// <summary>
+    /// Has no effect: FinDiff trains on the noise-prediction loss alone and learns every row on its own.
+    /// </summary>
+    /// <value>Defaults to 5.0. The value is ignored.</value>
+    [Obsolete("FinDiff has no temporal loss: it trains on the noise-prediction loss alone (Sattarov et al. 2023, Eq. 4). This value is ignored.")]
+    public double TemporalWeight { get; set; } = 5.0;
+
+    /// <summary>
     /// Gets or sets whether number columns without a value below zero in the training data get none in generated data.
     /// </summary>
     /// <value>True to raise such values to zero; defaults to false, since the paper has no such step.</value>
