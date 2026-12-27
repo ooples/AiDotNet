@@ -33,13 +33,13 @@ public sealed class TotemTokenizerTests
     // Row r is a wave of its own level and scale.
     private static double Value(int row, int t) => (50.0 * row) + ((1 + (4 * row)) * Math.Sin((0.4 + (0.2 * row)) * t));
 
-    private static Tensor<double> Rows(int rows, int from, int steps) => new(
-        new[] { rows, steps },
+    private static Tensor<double> Rows(int rows, int from, int steps, params int[] trailing) => new(
+        new[] { rows, steps }.Concat(trailing).ToArray(),
         new Vector<double>(Enumerable.Range(0, rows * steps).Select(i => Value(i / steps, from + (i % steps))).ToArray()));
 
     private static void Train(TOTEM<double> model, int steps)
     {
-        for (int i = 0; i < steps; i++) model.Train(Rows(3, 0, Context), Rows(3, Context, Horizon));
+        for (int i = 0; i < steps; i++) model.Train(Rows(3, 0, Context, 1), Rows(3, Context, Horizon));
     }
 
     private static double[] Codebook(TOTEM<double> model)
@@ -53,7 +53,7 @@ public sealed class TotemTokenizerTests
     public void Training_reaches_the_tokenizer_the_codebook_and_the_forecaster()
     {
         var model = Model();
-        model.Predict(Rows(1, 0, Context));
+        model.Predict(Rows(1, 0, Context, 1));
         double[] before = Codebook(model);
         NetworkFaultChecks.AssertEveryLayerTrains(model, () => Train(model, 3));
         Assert.NotEqual(before, Codebook(model));
@@ -62,7 +62,7 @@ public sealed class TotemTokenizerTests
     [Fact]
     [Trait("category", "unit")]
     public void A_batch_gets_the_forecast_of_each_window_alone()
-        => NetworkFaultChecks.AssertBatchEqualsRows(Model().Predict, Rows(3, 0, Context), 1e-7);
+        => NetworkFaultChecks.AssertBatchEqualsRows(Model().Predict, Rows(3, 0, Context, 1), 1e-7);
 
     [Fact]
     [Trait("category", "unit")]
@@ -70,8 +70,8 @@ public sealed class TotemTokenizerTests
     {
         var model = Model();
         double[] window = Rows(1, 0, Context).ToArray();
-        var forward = new Tensor<double>(new[] { 1, Context }, new Vector<double>(window));
-        var backward = new Tensor<double>(new[] { 1, Context }, new Vector<double>(Enumerable.Reverse(window).ToArray()));
+        var forward = new Tensor<double>(new[] { 1, Context, 1 }, new Vector<double>(window));
+        var backward = new Tensor<double>(new[] { 1, Context, 1 }, new Vector<double>(Enumerable.Reverse(window).ToArray()));
         double[] a = model.Predict(forward).ToArray(), b = model.Predict(backward).ToArray();
         Assert.Contains(Enumerable.Range(0, Horizon), i => Math.Abs(a[i] - b[i]) > 1e-6);
     }
@@ -84,7 +84,7 @@ public sealed class TotemTokenizerTests
         var second = Model();
         Train(first, 3);
         Train(second, 3);
-        var window = Rows(2, 0, Context);
+        var window = Rows(2, 0, Context, 1);
         NetworkFaultChecks.AssertClose(first.Predict(window).ToArray(), second.Predict(window).ToArray(), 1e-9, "same seed");
         NetworkFaultChecks.AssertReopensIdentically(first, Model(), window);
     }
