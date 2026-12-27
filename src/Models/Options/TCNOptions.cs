@@ -63,15 +63,11 @@ public class TCNOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public TCNOptions(TCNOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         NumChannels = other.NumChannels;

@@ -33,10 +33,8 @@ public class StabStitchOptions : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public StabStitchOptions(StabStitchOptions other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         Variant = other.Variant;
         NumFeatures = other.NumFeatures;
         NumWarpBranches = other.NumWarpBranches;

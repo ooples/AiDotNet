@@ -34,10 +34,8 @@ public class StableAudioOptions : AiDotNet.Models.Options.ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public StableAudioOptions(StableAudioOptions other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         ModelSize = other.ModelSize;
         SampleRate = other.SampleRate;
         DurationSeconds = other.DurationSeconds;
