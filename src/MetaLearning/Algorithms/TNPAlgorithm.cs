@@ -12,7 +12,7 @@ using AiDotNet.Data.Structures;
 
 namespace AiDotNet.MetaLearning.Algorithms;
 
-/// <summary>Implementation of Transformer Neural Process (Nguyen &amp; Grover, ICML 2023).</summary>
+/// <summary>Implementation of Transformer Neural Process (Nguyen &amp; Grover, ICML 2022), its diagonal variant TNP-D.</summary>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.MetaLearning)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
@@ -22,7 +22,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Transformer Neural Processes: Uncertainty-Aware Meta Learning Via Sequence Modeling",
     "https://arxiv.org/abs/2207.04179",
-    Year = 2023,
+    Year = 2022,
     Authors = "Nguyen, T. & Grover, A.")]
 [ComponentType(ComponentType.MetaLearner)]
 [PipelineStage(PipelineStage.Training)]
@@ -39,8 +39,25 @@ public partial class TNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TIn
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer,
                options.RepresentationDim)
     {
+        if (options.RepresentationDim <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "RepresentationDim must be positive.");
+        if (options.NumLayers <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "NumLayers must be positive.");
+        if (options.NumHeads <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "NumHeads must be positive.");
+
         _algoOptions = options;
     }
+
+    /// <summary>
+    /// TNP-D (Nguyen and Grover 2022): context pairs <c>[z, y]</c> and targets <c>[z, 0]</c> are tokens of one
+    /// transformer, in which every token attends to the context tokens only.
+    /// </summary>
+    private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
+        RepresentationDim,
+        attentionHeads: _algoOptions.NumHeads,
+        path: NeuralProcessPath.Transformer,
+        layers: _algoOptions.NumLayers);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

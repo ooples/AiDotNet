@@ -16,19 +16,41 @@ internal interface IPredictiveDistributionModel<T, TInput>
     (Tensor<T> Mean, Tensor<T> Std) PredictDistribution(TInput input);
 }
 
+/// <summary>How a neural process turns the context set into each target's representation.</summary>
+internal enum NeuralProcessPath
+{
+    /// <summary>One representation per context pair, averaged or read by cross-attention (CNP, NP, ANP, TE-TNP).</summary>
+    PerExample,
+
+    /// <summary>A transformer over context and target tokens, in which every token attends to the context only (TNP-D).</summary>
+    Transformer,
+
+    /// <summary>A few learned latent vectors read the context, and the targets read those vectors (LBANP).</summary>
+    LatentBottleneck,
+
+    /// <summary>The context is encoded relative to each target, by the differences of their inputs (RCNP).</summary>
+    Relational
+}
+
 /// <summary>The architecture of a neural process head: which of the family's branches it has and how it is trained.</summary>
 internal readonly struct NeuralProcessSpec
 {
     /// <summary>Creates a specification.</summary>
     /// <param name="representation">The width R of the deterministic path and of every hidden layer.</param>
     /// <param name="latent">The width L of the global latent variable; 0 for a deterministic (conditional) process.</param>
-    /// <param name="attentionHeads">Heads of the deterministic path's cross-attention; 0 for mean pooling.</param>
+    /// <param name="attentionHeads">
+    /// Heads of the deterministic path's cross-attention, 0 for mean pooling; for a transformer or a latent bottleneck
+    /// the heads of every layer, at least 1.
+    /// </param>
     /// <param name="relativeBands">Frequency bands of the relative-position self-attention over the context; 0 for none.</param>
     /// <param name="relativeHeads">Heads of the relative-position self-attention.</param>
     /// <param name="klWeight">The weight of the KL term of the latent ELBO.</param>
     /// <param name="trainingSamples">Posterior draws per task in the training objective.</param>
     /// <param name="predictiveSamples">Prior draws the predictive distribution is averaged over.</param>
     /// <param name="equivarianceWeight">The weight of the norm-spread penalty on the refined context representations.</param>
+    /// <param name="path">How the context set becomes each target's representation.</param>
+    /// <param name="layers">Transformer layers of <see cref="NeuralProcessPath.Transformer"/>, or blocks of <see cref="NeuralProcessPath.LatentBottleneck"/>.</param>
+    /// <param name="bottleneck">The number of latent vectors of <see cref="NeuralProcessPath.LatentBottleneck"/>.</param>
     internal NeuralProcessSpec(
         int representation,
         int latent = 0,
@@ -38,7 +60,10 @@ internal readonly struct NeuralProcessSpec
         double klWeight = 1.0,
         int trainingSamples = 1,
         int predictiveSamples = 1,
-        double equivarianceWeight = 0.0)
+        double equivarianceWeight = 0.0,
+        NeuralProcessPath path = NeuralProcessPath.PerExample,
+        int layers = 0,
+        int bottleneck = 0)
     {
         if (representation <= 0) throw new ArgumentOutOfRangeException(nameof(representation), "The representation width must be positive.");
         if (latent < 0) throw new ArgumentOutOfRangeException(nameof(latent), "The latent width must not be negative.");
@@ -46,6 +71,13 @@ internal readonly struct NeuralProcessSpec
             throw new ArgumentOutOfRangeException(nameof(klWeight), "The KL weight must be finite and not negative.");
         if (double.IsNaN(equivarianceWeight) || double.IsInfinity(equivarianceWeight) || equivarianceWeight < 0)
             throw new ArgumentOutOfRangeException(nameof(equivarianceWeight), "The regularizer weight must be finite and not negative.");
+        bool layered = path is NeuralProcessPath.Transformer or NeuralProcessPath.LatentBottleneck;
+        if (layered && (attentionHeads <= 0 || layers <= 0))
+            throw new ArgumentOutOfRangeException(nameof(layers), "A transformer neural process needs at least one layer and one head.");
+        if (path == NeuralProcessPath.LatentBottleneck && bottleneck <= 0)
+            throw new ArgumentOutOfRangeException(nameof(bottleneck), "A latent bottleneck needs at least one latent vector.");
+        if (path != NeuralProcessPath.PerExample && relativeBands > 0)
+            throw new ArgumentException("Relative positions refine per-example representations only.", nameof(relativeBands));
         Representation = representation;
         Latent = latent;
         AttentionHeads = Math.Max(0, attentionHeads);
@@ -55,6 +87,9 @@ internal readonly struct NeuralProcessSpec
         TrainingSamples = Math.Max(1, trainingSamples);
         PredictiveSamples = Math.Max(1, predictiveSamples);
         EquivarianceWeight = equivarianceWeight;
+        Path = path;
+        Layers = Math.Max(0, layers);
+        Bottleneck = Math.Max(0, bottleneck);
     }
 
     internal int Representation { get; }
@@ -74,6 +109,12 @@ internal readonly struct NeuralProcessSpec
     internal int PredictiveSamples { get; }
 
     internal double EquivarianceWeight { get; }
+
+    internal NeuralProcessPath Path { get; }
+
+    internal int Layers { get; }
+
+    internal int Bottleneck { get; }
 }
 
 /// <summary>
@@ -82,7 +123,9 @@ internal readonly struct NeuralProcessSpec
 /// <c>r_i</c>; optionally refined by relative-position self-attention; turned into a per-target representation by
 /// mean pooling or by cross-attention from the target embeddings; and, with a latent path, joined by a global latent
 /// <c>z ~ N(mu(s), sigma(s)^2)</c> of the pooled latent encoding <c>s</c>. A nonlinear decoder maps
-/// <c>[z_t, r_t, latent]</c> to a Gaussian mean and standard deviation for every target.
+/// <c>[z_t, r_t, latent]</c> to a Gaussian mean and standard deviation for every target. The other
+/// <see cref="NeuralProcessPath"/>s replace the path from the context to <c>r_t</c>, and their decoder reads <c>r_t</c>
+/// without <c>z_t</c>, which <c>r_t</c> holds already.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 /// <remarks>
@@ -101,6 +144,10 @@ internal sealed class NeuralProcessHead<T>
     private readonly int _relative = -1;
     private readonly int _latentEncoder = -1;
     private readonly int _latentOut = -1;
+    private readonly int[] _layers = Array.Empty<int>();
+    private readonly int _bottleneck = -1;
+    private readonly int _queryEncoder = -1;
+    private readonly int _bottleneckNorm = -1;
 
     /// <summary>
     /// Builds the head for embedding width <paramref name="inputWidth"/> and target width <paramref name="outputWidth"/>.
@@ -117,7 +164,21 @@ internal sealed class NeuralProcessHead<T>
         ClassLoss = classLoss;
         int r = spec.Representation;
         HeadOps<T>.AddMlp(_encoderLayout, inputWidth + outputWidth, r, r, hiddenLayers: 1);
-        if (spec.AttentionHeads > 0)
+        if (spec.Path == NeuralProcessPath.Transformer)
+        {
+            _layers = new int[spec.Layers];
+            for (int l = 0; l < _layers.Length; l++) _layers[l] = HeadOps<T>.AddTransformerLayer(_encoderLayout, r, spec.AttentionHeads);
+        }
+        else if (spec.Path == NeuralProcessPath.LatentBottleneck)
+        {
+            _bottleneck = _encoderLayout.Add(spec.Bottleneck, r, HeadInit.Normal);
+            _queryEncoder = HeadOps<T>.AddMlp(_encoderLayout, inputWidth, r, r, hiddenLayers: 1);
+            _layers = new int[spec.Layers * LayersPerBottleneckBlock];
+            for (int l = 0; l < _layers.Length; l++)
+                _layers[l] = HeadOps<T>.AddTransformerLayer(_encoderLayout, r, spec.AttentionHeads, contextNorm: l % LayersPerBottleneckBlock != 1);
+            _bottleneckNorm = _encoderLayout.LayerNorm(r);
+        }
+        else if (spec.Path == NeuralProcessPath.PerExample && spec.AttentionHeads > 0)
         {
             _crossQuery = _encoderLayout.Add(inputWidth, r);
             _encoderLayout.Add(inputWidth, r);
@@ -132,8 +193,14 @@ internal sealed class NeuralProcessHead<T>
             _latentOut = _encoderLayout.Linear(r, 2 * spec.Latent);
         }
 
-        HeadOps<T>.AddMlp(_decoderLayout, inputWidth + r + spec.Latent, r, classLoss is null ? 2 * outputWidth : outputWidth, hiddenLayers: 1);
+        HeadOps<T>.AddMlp(_decoderLayout, (DecodesTarget ? inputWidth : 0) + r + spec.Latent, r, classLoss is null ? 2 * outputWidth : outputWidth, hiddenLayers: 1);
     }
+
+    /// <summary>The latents read the context, attend to each other, and the targets read the latents: three layers a block.</summary>
+    private const int LayersPerBottleneckBlock = 3;
+
+    /// <summary>Whether the decoder reads the target's embedding next to its representation.</summary>
+    private bool DecodesTarget => Spec.Path == NeuralProcessPath.PerExample;
 
     /// <summary>The loss of the class logits, or null for a regression head (a Gaussian per target).</summary>
     internal ILossFunction<T>? ClassLoss { get; }
@@ -183,8 +250,7 @@ internal sealed class NeuralProcessHead<T>
         var e = _encoderLayout.Split(encoder);
         var dp = _decoderLayout.Split(decoder);
         int m = targetZ.Shape[0];
-        var encoded = Encode(e, contextZ, contextY, positions);
-        var perTarget = TargetRepresentation(e, contextZ, encoded, targetZ);
+        var (perTarget, encoded) = Represent(e, contextZ, contextY, targetZ, positions);
         Tensor<T> loss;
         if (Spec.Latent == 0)
         {
@@ -232,8 +298,7 @@ internal sealed class NeuralProcessHead<T>
         var engine = Engine;
         var e = _encoderLayout.Split(encoder);
         var dp = _decoderLayout.Split(decoder);
-        var encoded = Encode(e, contextZ, contextY, positions);
-        var perTarget = TargetRepresentation(e, contextZ, encoded, targetZ);
+        var (perTarget, _) = Represent(e, contextZ, contextY, targetZ, positions);
         if (Spec.Latent == 0)
         {
             var (logitsOrMean, std) = Decode(dp, targetZ, perTarget, null);
@@ -266,6 +331,83 @@ internal sealed class NeuralProcessHead<T>
 
         var variance = engine.TensorMultiplyScalar(engine.TensorAdd(Sum(variances), Sum(spread)), scale);
         return (predictiveMean, engine.TensorSqrt(engine.TensorClampMin(variance, Ops.FromDouble(1e-30))));
+    }
+
+    /// <summary>Each target's representation <c>[m, R]</c> and the context representations it was read from.</summary>
+    private (Tensor<T> PerTarget, Tensor<T> Encoded) Represent(
+        Tensor<T>[] e, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ, Tensor<T>? positions)
+    {
+        switch (Spec.Path)
+        {
+            case NeuralProcessPath.PerExample:
+                var encoded = Encode(e, contextZ, contextY, positions);
+                return (TargetRepresentation(e, contextZ, encoded, targetZ), encoded);
+            case NeuralProcessPath.Transformer:
+                return Transform(e, contextZ, contextY, targetZ);
+            case NeuralProcessPath.LatentBottleneck:
+                return ReadThroughLatents(e, contextZ, contextY, targetZ);
+            case NeuralProcessPath.Relational:
+                var relations = Relations(e, contextZ, contextY, targetZ);
+                return (relations, relations);
+            default:
+                throw new InvalidOperationException($"Unknown neural process path '{Spec.Path}'.");
+        }
+    }
+
+    /// <summary>
+    /// The transformer neural process with a diagonal predictive (Nguyen and Grover 2022, section 4.2): in every layer all
+    /// tokens attend to the context tokens, so a target reads the context and never another target, and nothing depends
+    /// on the order of the context. Tokens are <c>MLP([z_i, y_i])</c> and, by the same MLP, <c>MLP([z_t, 0])</c>.
+    /// </summary>
+    private (Tensor<T> PerTarget, Tensor<T> Encoded) Transform(Tensor<T>[] e, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ)
+    {
+        var context = Encode(e, contextZ, contextY, null);
+        var targets = Encode(e, targetZ, new Tensor<T>(new[] { targetZ.Shape[0], OutputWidth }), null);
+        foreach (int first in _layers)
+        {
+            targets = HeadOps<T>.TransformerLayer(targets, context, e, first, Spec.AttentionHeads);
+            context = HeadOps<T>.TransformerLayer(context, null, e, first, Spec.AttentionHeads);
+        }
+
+        return (targets, context);
+    }
+
+    /// <summary>
+    /// The latent bottleneck (Feng et al. 2023, section 3.2): <c>LEMB_i = SelfAttention(CrossAttention(LEMB_{i-1},
+    /// CONTEXT))</c> from learned <c>LEMB_0</c>, and <c>QEMB_i = CrossAttention(QEMB_{i-1}, LEMB_i)</c> from
+    /// <c>QEMB_0 = MLP(z_t)</c> for the targets. The norms stand in front of every layer, as in the authors' code.
+    /// </summary>
+    private (Tensor<T> PerTarget, Tensor<T> Encoded) ReadThroughLatents(Tensor<T>[] e, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ)
+    {
+        var context = Encode(e, contextZ, contextY, null);
+        var targets = HeadOps<T>.Mlp(targetZ, e, _queryEncoder, hiddenLayers: 1);
+        var latents = e[_bottleneck];
+        for (int l = 0; l < _layers.Length; l += LayersPerBottleneckBlock)
+        {
+            latents = HeadOps<T>.PreNormTransformerLayer(latents, context, e, _layers[l], Spec.AttentionHeads);
+            latents = HeadOps<T>.PreNormTransformerLayer(latents, null, e, _layers[l + 1], Spec.AttentionHeads);
+            targets = HeadOps<T>.PreNormTransformerLayer(targets, latents, e, _layers[l + 2], Spec.AttentionHeads);
+        }
+
+        return (HeadOps<T>.LayerNorm(targets, e[_bottleneckNorm], e[_bottleneckNorm + 1]), latents);
+    }
+
+    /// <summary>
+    /// The simple relational encoding (Huang et al. 2023, the diagonal one): <c>rho_t = sum_i MLP([z_t - z_i, y_i])</c>. It reads the
+    /// embeddings through their differences only, so moving all of them by one step changes nothing.
+    /// </summary>
+    private Tensor<T> Relations(Tensor<T>[] e, Tensor<T> contextZ, Tensor<T> contextY, Tensor<T> targetZ)
+    {
+        var engine = Engine;
+        int n = contextZ.Shape[0], m = targetZ.Shape[0], d = InputWidth, dy = OutputWidth;
+        var pairs = new[] { m, n, d };
+        var gaps = engine.TensorSubtract(
+            engine.TensorBroadcastTo(engine.Reshape(targetZ, new[] { m, 1, d }), pairs),
+            engine.TensorBroadcastTo(engine.Reshape(contextZ, new[] { 1, n, d }), pairs));
+        var answers = engine.TensorBroadcastTo(engine.Reshape(contextY, new[] { 1, n, dy }), new[] { m, n, dy });
+        var encoded = Encode(e, engine.Reshape(gaps, new[] { m * n, d }), engine.Reshape(answers, new[] { m * n, dy }), null);
+        var summed = engine.ReduceSum(engine.Reshape(encoded, new[] { m, n, Spec.Representation }), new[] { 1 }, keepDims: true);
+        return engine.Reshape(summed, new[] { m, Spec.Representation });
     }
 
     /// <summary>
@@ -338,9 +480,9 @@ internal sealed class NeuralProcessHead<T>
         var engine = Engine;
         int m = targetZ.Shape[0];
         int dy = OutputWidth;
-        var input = latent is null
-            ? engine.TensorConcatenate(new[] { targetZ, perTarget }, 1)
-            : engine.TensorConcatenate(new[] { targetZ, perTarget, engine.TensorBroadcastTo(latent, new[] { m, latent.Shape[1] }) }, 1);
+        var input = DecodesTarget ? engine.TensorConcatenate(new[] { targetZ, perTarget }, 1) : perTarget;
+        if (latent is not null)
+            input = engine.TensorConcatenate(new[] { input, engine.TensorBroadcastTo(latent, new[] { m, latent.Shape[1] }) }, 1);
         var output = HeadOps<T>.Mlp(input, dp, 0, hiddenLayers: 1);
 
         // A classification head's output is the class logits; it has no spread.

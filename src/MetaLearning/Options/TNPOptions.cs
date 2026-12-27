@@ -49,8 +49,12 @@ public class TNPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// <summary>Episodic data loader that supplies the meta-training tasks; null when tasks are passed to training directly.</summary>
     public IEpisodicDataLoader<T, TInput, TOutput>? DataLoader { get; set; }
 
-    /// <summary>Gets or sets the representation dimensionality.</summary>
-    public int RepresentationDim { get; set; } = 128;
+    /// <summary>Gets or sets the width of every token. Default: 64, as in the paper.</summary>
+    public int RepresentationDim { get; set; } = 64;
+    /// <summary>Gets or sets the number of transformer layers. Default: 6, as in the paper.</summary>
+    public int NumLayers { get; set; } = 6;
+    /// <summary>Gets or sets the number of attention heads in every layer. Default: 4, as in the paper.</summary>
+    public int NumHeads { get; set; } = 4;
     /// <summary>Creates options for meta-learning <paramref name="metaModel"/>, with the default settings.</summary>
     /// <param name="metaModel">The model whose parameters are meta-learned.</param>
     public TNPOptions(IFullModel<T, TInput, TOutput> metaModel)
@@ -59,7 +63,7 @@ public class TNPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
     /// <inheritdoc/>
     public bool IsValid() =>
         MetaModel != null && OuterLearningRate > 0 && MetaBatchSize > 0 &&
-        RepresentationDim > 0;
+        RepresentationDim > 0 && NumLayers > 0 && NumHeads > 0;
     /// <inheritdoc/>
     public IMetaLearnerOptions<T> Clone() => new TNPOptions<T, TInput, TOutput>(MetaModel)
     {
@@ -69,6 +73,6 @@ public class TNPOptions<T, TInput, TOutput> : ModelOptions, IMetaLearnerOptions<
         GradientClipThreshold = GradientClipThreshold, RandomSeed = RandomSeed, EvaluationTasks = EvaluationTasks,
         EvaluationFrequency = EvaluationFrequency, EnableCheckpointing = EnableCheckpointing,
         CheckpointFrequency = CheckpointFrequency, UseFirstOrder = UseFirstOrder,
-        RepresentationDim = RepresentationDim
+        RepresentationDim = RepresentationDim, NumLayers = NumLayers, NumHeads = NumHeads
     };
 }

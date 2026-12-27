@@ -12,17 +12,19 @@ using AiDotNet.Data.Structures;
 
 namespace AiDotNet.MetaLearning.Algorithms;
 
-/// <summary>Implementation of Recurrent Conditional Neural Process (2024).</summary>
+/// <summary>Implementation of Relational Conditional Neural Processes (Huang et al., NeurIPS 2023), the simple RCNP.</summary>
 [ModelDomain(ModelDomain.MachineLearning)]
 [ModelCategory(ModelCategory.MetaLearning)]
 [ModelCategory(ModelCategory.NeuralNetwork)]
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ResearchPaper("Recurrent Neural Processes",
-    "https://arxiv.org/abs/1906.05915",
-    Year = 2019,
-    Authors = "Timon Willi, Jonathan Masci, Juergen Schmidhuber, Christian Osendorfer")]
+// Citation corrected: RCNP is the paper's own name for the relational process. "Recurrent Neural Processes"
+// (1906.05915) is another method, for sequences, and calls itself RNP.
+[ResearchPaper("Practical Equivariances via Relational Conditional Neural Processes",
+    "https://arxiv.org/abs/2306.10915",
+    Year = 2023,
+    Authors = "Daolang Huang, Manuel Haussmann, Ulpu Remes, ST John, Grégoire Clarté, Kevin Sebastian Luck, Samuel Kaski, Luigi Acerbi")]
 [ComponentType(ComponentType.MetaLearner)]
 [PipelineStage(PipelineStage.Training)]
 public partial class RCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TInput, TOutput>
@@ -43,6 +45,13 @@ public partial class RCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TI
 
         _algoOptions = options;
     }
+
+    /// <summary>
+    /// The relational encoding (Huang et al. 2023): each target sums an encoding of every context pair relative to itself,
+    /// <c>[z_t - z_i, y_i]</c>, and the decoder reads only that sum.
+    /// </summary>
+    private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
+        RepresentationDim, path: NeuralProcessPath.Relational);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

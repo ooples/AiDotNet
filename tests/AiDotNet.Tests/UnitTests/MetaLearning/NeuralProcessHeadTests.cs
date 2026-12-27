@@ -9,7 +9,7 @@ using Xunit;
 namespace AiDotNet.Tests.UnitTests.MetaLearning;
 
 /// <summary>
-/// The neural process head shared by NP, ANP and TE-TNP against a PyTorch reimplementation (torch 2.15, float64):
+/// The neural process head shared by NP, ANP, TE-TNP, TNP, LBANP and RCNP against a PyTorch reimplementation (torch 2.15, float64):
 /// the deterministic MLP encoder, multi-head cross-attention, the global latent with its ELBO, relative-position
 /// self-attention, the nonlinear decoder and the mixture predictive.
 /// </summary>
@@ -89,6 +89,58 @@ public class NeuralProcessHeadTests
         Close(-0.05754757943112683, mean[1, 0], 1e-12);
         Close(0.61577763438581479, std[0, 0], 1e-12);
         Close(0.62419804461055117, std[1, 0], 1e-12);
+    }
+
+    /// <summary>
+    /// The three paths that replace the pooled context: the values are a PyTorch reimplementation (float64) of the same
+    /// blocks with the same parameters.
+    /// </summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData("Transformer", 356, 1.1751875891418226, -0.15191355086613698, 0.18406659460918398, 1.1532018409512137, 1.050469418060646, 0.18989005963082833, 0.19058416539248443, 0.69899406327779945)]
+    [InlineData("LatentBottleneck", 1080, 1.1727471938108684, -0.030051404052645891, 0.18701950345238907, 1.3521752749482883, 1.0492436461700545, 0.18718018783038848, 0.18741661766861267, 0.69742319052381041)]
+    [InlineData("Relational", 36, 1.1617642166352629, -0.11061826641454919, 0.28087811176510447, 1.2374151936196236, 1.1096930584562963, 0.17787259423923371, 0.17950325922381621, 0.7106279056616982)]
+    public void Transformer_bottleneck_and_relational_paths_match_torch(
+        string path, int length, double loss, double encoderSum, double encoderNorm, double decoderSum, double decoderNorm,
+        double firstMean, double secondMean, double firstStd)
+    {
+        var kind = (NeuralProcessPath)Enum.Parse(typeof(NeuralProcessPath), path);
+        var head = new NeuralProcessHead<double>(2, 1, kind == NeuralProcessPath.Relational
+            ? new NeuralProcessSpec(4, path: kind)
+            : new NeuralProcessSpec(4, attentionHeads: 2, path: kind, layers: 2, bottleneck: 3));
+        Assert.Equal(length, head.EncoderLength);
+        Assert.Equal(30, head.DecoderLength);
+
+        var (actual, es, en, ds, dn) = LossAndGradients(head, null, null);
+        Close(loss, actual);
+        Close(encoderSum, es);
+        Close(encoderNorm, en);
+        Close(decoderSum, ds);
+        Close(decoderNorm, dn);
+
+        var (encoder, decoder) = Parameters(head);
+        var (mean, std) = head.Predict(encoder, decoder, ContextZ, ContextY, TargetZ, null, null);
+        Close(firstMean, mean[0, 0]);
+        Close(secondMean, mean[1, 0]);
+        Close(firstStd, std[0, 0]);
+    }
+
+    /// <summary>One target asked alone gets the answer it gets among others, and the order of the context does not matter.</summary>
+    [Theory]
+    [Trait("category", "unit")]
+    [InlineData("Transformer")]
+    [InlineData("LatentBottleneck")]
+    [InlineData("Relational")]
+    public void Answers_do_not_depend_on_other_targets_or_the_order_of_the_context(string path)
+    {
+        var kind = (NeuralProcessPath)Enum.Parse(typeof(NeuralProcessPath), path);
+        var head = new NeuralProcessHead<double>(2, 1, new NeuralProcessSpec(4, attentionHeads: 2, path: kind, layers: 2, bottleneck: 3));
+        var (encoder, decoder) = Parameters(head);
+        double together = head.Predict(encoder, decoder, ContextZ, ContextY, TargetZ, null, null).Mean[1, 0];
+        double alone = head.Predict(encoder, decoder, ContextZ, ContextY, T(1, 2, -0.3, -0.8), null, null).Mean[0, 0];
+        double reordered = head.Predict(encoder, decoder, T(3, 2, -0.6, 0.9, 0.2, -0.4, 1.0, 0.3), T(3, 1, 0.8, 0.5, -1.2), TargetZ, null, null).Mean[1, 0];
+        Close(together, alone, 1e-12);
+        Close(together, reordered, 1e-12);
     }
 
     [Fact]

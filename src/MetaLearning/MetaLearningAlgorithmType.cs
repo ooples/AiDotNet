@@ -831,7 +831,7 @@ public enum MetaLearningAlgorithmType
     ConvNP,
 
     /// <summary>
-    /// Transformer Neural Process (Nguyen &amp; Grover, ICML 2023).
+    /// Transformer Neural Process (Nguyen &amp; Grover, ICML 2022).
     /// Uses transformer architecture for neural process encoding and decoding.
     /// </summary>
     /// <remarks>
@@ -888,18 +888,18 @@ public enum MetaLearningAlgorithmType
     SteerCNP,
 
     /// <summary>
-    /// Recurrent Conditional Neural Process (2024).
-    /// Processes context points sequentially with a recurrent encoder for streaming data.
+    /// Relational Conditional Neural Process (Huang et al., NeurIPS 2023).
+    /// Encodes the context relative to each target instead of by its absolute place.
     /// </summary>
     /// <remarks>
-    /// <b>Key Idea:</b> Replace set aggregation with recurrent processing. Enables online updating
-    /// as new context points arrive without reprocessing the entire set.
-    /// <para><b>Use When:</b> Context points arrive in a stream and you need online updates.</para>
+    /// <b>Key Idea:</b> Each target compares itself with every context point (the difference of their inputs) and sums
+    /// what it learns, so moving all points together does not change the prediction.
+    /// <para><b>Use When:</b> Only the place of points relative to each other matters, also with many input columns.</para>
     /// </remarks>
     RCNP,
 
     /// <summary>
-    /// Latent Bottleneck Attentive Neural Process (Feng et al., ICML 2023).
+    /// Latent Bottlenecked Attentive Neural Process (Feng et al., ICLR 2023).
     /// Introduces a small set of latent bottleneck tokens for efficient attention.
     /// </summary>
     /// <remarks>

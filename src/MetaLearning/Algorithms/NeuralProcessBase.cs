@@ -552,8 +552,12 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     {
         if (_head is null) return "none";
         var spec = _head.Spec;
-        return FormattableString.Invariant(
+        var text = FormattableString.Invariant(
             $"{_head.InputWidth},{_head.OutputWidth},{_head.Classes},{spec.Representation},{spec.Latent},{spec.AttentionHeads},{spec.RelativeBands},{spec.RelativeHeads},{spec.PredictiveSamples}");
+        // Heads with one representation per example keep the text their saved files already have.
+        return spec.Path == NeuralProcessPath.PerExample
+            ? text
+            : text + FormattableString.Invariant($",{spec.Path},{spec.Layers},{spec.Bottleneck}");
     }
 
     private static void DeclareData<TData>(

@@ -21,6 +21,9 @@ internal enum HeadInit
 
     /// <summary>All ones (layer-norm gains).</summary>
     Ones,
+
+    /// <summary>Standard normal draws (learned latent vectors).</summary>
+    Normal,
 }
 
 /// <summary>
@@ -85,6 +88,10 @@ internal sealed class HeadLayout
                 case HeadInit.Glorot:
                     double limit = Math.Sqrt(6.0 / (rows + cols));
                     for (int i = 0; i < size; i++) values[offset + i] = (2.0 * random.NextDouble() - 1.0) * limit;
+                    break;
+                case HeadInit.Normal:
+                    for (int i = 0; i < size; i++)
+                        values[offset + i] = Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
                     break;
                 case HeadInit.Ones:
                     for (int i = 0; i < size; i++) values[offset + i] = 1.0;
@@ -285,6 +292,44 @@ internal static class HeadOps<T>
         }
 
         return Linear(h, p[index], p[index + 1]);
+    }
+
+    /// <summary>
+    /// Adds a transformer layer to <paramref name="layout"/>: an attention block, then a feed-forward network of twice
+    /// the width and its layer norm. With <paramref name="contextNorm"/> it also has the layer norm
+    /// <see cref="PreNormTransformerLayer"/> applies to a context. Returns the index of its first weight.
+    /// </summary>
+    internal static int AddTransformerLayer(HeadLayout layout, int width, int heads, bool contextNorm = false)
+    {
+        int first = AddAttentionBlock(layout, width, heads, Math.Max(1, width / heads));
+        AddMlp(layout, width, 2 * width, width, hiddenLayers: 1);
+        layout.LayerNorm(width);
+        if (contextNorm) layout.LayerNorm(width);
+        return first;
+    }
+
+    /// <summary>
+    /// The post-norm transformer layer <see cref="AddTransformerLayer"/> appended at <paramref name="first"/> (Vaswani
+    /// et al. 2017): <c>h = AttentionBlock(x, context)</c>, then <c>LayerNorm(h + FF(h))</c>. With
+    /// <paramref name="context"/> null the rows of <paramref name="x"/> attend to each other, otherwise only to the context.
+    /// </summary>
+    internal static Tensor<T> TransformerLayer(Tensor<T> x, Tensor<T>? context, Tensor<T>[] p, int first, int heads)
+    {
+        var attended = AttentionBlock(x, context, p, first, heads);
+        return LayerNorm(Engine.TensorAdd(attended, Mlp(attended, p, first + 7, hiddenLayers: 1)), p[first + 11], p[first + 12]);
+    }
+
+    /// <summary>
+    /// The same layer with its norms in front: <c>h = x + MultiHead(LN(x), LN(context))</c>, then <c>h + FF(LN(h))</c>. A
+    /// layer that reads a <paramref name="context"/> needs the context norm of <see cref="AddTransformerLayer"/>.
+    /// </summary>
+    internal static Tensor<T> PreNormTransformerLayer(Tensor<T> x, Tensor<T>? context, Tensor<T>[] p, int first, int heads)
+    {
+        var rows = LayerNorm(x, p[first + 5], p[first + 6]);
+        var source = context is null ? rows : LayerNorm(context, p[first + 13], p[first + 14]);
+        var attended = Engine.TensorAdd(x, MultiHeadAttention(
+            rows, source, source, p[first], p[first + 1], p[first + 2], p[first + 3], p[first + 4], heads));
+        return Engine.TensorAdd(attended, Mlp(LayerNorm(attended, p[first + 11], p[first + 12]), p, first + 7, hiddenLayers: 1));
     }
 
     /// <summary>The mean of each class's rows, <c>[classes, width]</c>, from a <c>[classes, n]</c> 0/1 membership.</summary>
