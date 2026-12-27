@@ -220,6 +220,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         // Boosting is sequential: each tree fits the residuals the trees before it left.
         for (int treeIndex = 0; treeIndex < _options.NumberOfTrees; treeIndex++)
         {
+            BuildCancellation.ThrowIfRequested();
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
             tree.TrainOnColumns(columns, residuals, sampleSize < x.Rows ? DrawRows(allRows, sampleSize) : allRows);
             _trees.Add(tree);
