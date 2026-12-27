@@ -799,8 +799,9 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                         forward: ForwardFromSlots,
                         computeLoss: ComputeLossFromSlots,
                         optimizer: _optimizer,
-                        out T _))
+                        out T fusedLoss))
                 {
+                    RecordFitLoss(fusedLoss);
                     continue;
                 }
             }
@@ -812,6 +813,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                 () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
                 () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DenoiserForward(eagerInput), eagerTarget))),
                 _optimizer);
+            RecordFitLoss(GetLastLoss());
         }
     }
 

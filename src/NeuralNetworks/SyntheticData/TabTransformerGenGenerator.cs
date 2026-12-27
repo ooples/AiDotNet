@@ -369,6 +369,7 @@ public partial class TabTransformerGenGenerator<T> : NeuralSyntheticTabularGener
                     var inputTensor = VectorToTensor(maskedRow);
                     var targetTensor = VectorToTensor(fullRow);
                     Train(inputTensor, targetTensor);
+                    RecordFitLoss(GetLastLoss());
                 }
             }
             EndFitEpoch();

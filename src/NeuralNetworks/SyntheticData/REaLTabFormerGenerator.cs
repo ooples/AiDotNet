@@ -789,6 +789,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
             () => NextTokenCrossEntropy(ids, targets, count),
             _optimizer,
             modelGradientClip: _options.MaxGradNorm);
+        RecordFitLoss(GetLastLoss(), count);
     }
 
     /// <summary>
