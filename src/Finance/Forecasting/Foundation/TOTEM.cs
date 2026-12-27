@@ -308,6 +308,13 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
 
     #region NeuralNetworkBase Overrides
 
+    /// <summary>
+    /// The default layers have their sizes from the start and do not form a chain, so there is nothing to resolve from the
+    /// architecture's input.
+    /// </summary>
+    protected override int[]? TryGetArchitectureInputShape()
+        => _encoderLayers.Count > 0 ? null : base.TryGetArchitectureInputShape();
+
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
 
