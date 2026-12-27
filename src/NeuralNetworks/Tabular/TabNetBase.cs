@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using AiDotNet.Interfaces;
 using System.Linq;
 using AiDotNet.Engines;
@@ -760,6 +761,127 @@ public abstract class TabNetBase<T>
             at.ResetState();
         }
         _outputLayer.ResetState();
+    }
+
+    private const int SerializationMagic = 0x5441424E; // "TABN"
+    private const int SerializationVersion = 1;
+
+    /// <summary>
+    /// Serializes the model's parameters, lazy layer layouts, and Ghost Batch Normalization
+    /// running statistics to a byte array.
+    /// </summary>
+    public virtual byte[] Serialize()
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+
+        writer.Write(SerializationMagic);
+        writer.Write(SerializationVersion);
+        writer.Write(InputDim);
+        writer.Write(OutputDim);
+        writer.Write(_isTraining);
+
+        _initialBN.Serialize(writer);
+
+        writer.Write(_sharedFCLayers.Count);
+        foreach (var fc in _sharedFCLayers)
+        {
+            fc.Serialize(writer);
+        }
+
+        writer.Write(_featureTransformers.Count);
+        foreach (var ft in _featureTransformers)
+        {
+            ft.Serialize(writer);
+        }
+
+        writer.Write(_attentiveTransformers.Count);
+        foreach (var at in _attentiveTransformers)
+        {
+            at.Serialize(writer);
+        }
+
+        _outputLayer.Serialize(writer);
+
+        writer.Flush();
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Restores the model's parameters, lazy layer layouts, and Ghost Batch Normalization
+    /// running statistics from a byte array produced by <see cref="Serialize"/>.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+    {
+        if (data is null)
+        {
+            throw new ArgumentNullException(nameof(data));
+        }
+
+        using var stream = new MemoryStream(data);
+        using var reader = new BinaryReader(stream);
+
+        int magic = reader.ReadInt32();
+        if (magic != SerializationMagic)
+        {
+            throw new InvalidOperationException($"Invalid TabNet serialization header: 0x{magic:X8}.");
+        }
+
+        int version = reader.ReadInt32();
+        if (version != SerializationVersion)
+        {
+            throw new InvalidOperationException($"Unsupported TabNet serialization version: {version}.");
+        }
+
+        int inputDim = reader.ReadInt32();
+        int outputDim = reader.ReadInt32();
+        if (inputDim != InputDim || outputDim != OutputDim)
+        {
+            throw new InvalidOperationException(
+                $"Serialized TabNet dimensions ({inputDim} -> {outputDim}) do not match this instance ({InputDim} -> {OutputDim}).");
+        }
+
+        bool isTraining = reader.ReadBoolean();
+
+        _initialBN.Deserialize(reader);
+
+        int sharedCount = reader.ReadInt32();
+        if (sharedCount != _sharedFCLayers.Count)
+        {
+            throw new InvalidOperationException(
+                $"Serialized shared layer count ({sharedCount}) does not match this instance ({_sharedFCLayers.Count}).");
+        }
+        foreach (var fc in _sharedFCLayers)
+        {
+            fc.Deserialize(reader);
+        }
+
+        int ftCount = reader.ReadInt32();
+        if (ftCount != _featureTransformers.Count)
+        {
+            throw new InvalidOperationException(
+                $"Serialized feature transformer count ({ftCount}) does not match this instance ({_featureTransformers.Count}).");
+        }
+        foreach (var ft in _featureTransformers)
+        {
+            ft.Deserialize(reader);
+        }
+
+        int atCount = reader.ReadInt32();
+        if (atCount != _attentiveTransformers.Count)
+        {
+            throw new InvalidOperationException(
+                $"Serialized attentive transformer count ({atCount}) does not match this instance ({_attentiveTransformers.Count}).");
+        }
+        foreach (var at in _attentiveTransformers)
+        {
+            at.Deserialize(reader);
+        }
+
+        _outputLayer.Deserialize(reader);
+
+        SetTrainingMode(isTraining);
+        ResetState();
     }
 
     #endregion

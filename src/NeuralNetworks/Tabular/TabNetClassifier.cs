@@ -429,4 +429,15 @@ public class TabNetClassifier<T> : TabNetBase<T>
 
         return NumOps.FromDouble(f1);
     }
+
+    /// <summary>
+    /// Creates a deep copy of this classifier, including all trained weights and
+    /// Ghost Batch Normalization running statistics.
+    /// </summary>
+    public TabNetClassifier<T> Clone()
+    {
+        var clone = new TabNetClassifier<T>(InputDim, _numClasses, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
 }

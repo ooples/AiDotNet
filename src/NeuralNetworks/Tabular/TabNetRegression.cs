@@ -311,4 +311,15 @@ public class TabNetRegression<T> : TabNetBase<T>
         var ratio = NumOps.Divide(ssRes, ssTot);
         return NumOps.Subtract(NumOps.One, ratio);
     }
+
+    /// <summary>
+    /// Creates a deep copy of this regressor, including all trained weights and
+    /// Ghost Batch Normalization running statistics.
+    /// </summary>
+    public TabNetRegression<T> Clone()
+    {
+        var clone = new TabNetRegression<T>(InputDim, OutputDim, Options);
+        clone.Deserialize(Serialize());
+        return clone;
+    }
 }
