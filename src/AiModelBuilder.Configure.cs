@@ -1708,7 +1708,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // META-LEARNING PATH - check if meta-learner is configured
         if (_metaLearner is not null)
         {
-            result = BuildMetaLearningInternalAsync();
+            result = BuildMetaLearningInternalAsync(cancellationToken);
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;
         }
@@ -2123,12 +2123,42 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return summary;
     }
 
+    // Runs the meta-learner's own loop. Its meta-iterations are the epochs the training callbacks see and can end.
+    private MetaTrainingResult<T> TrainMetaLearner(
+        IMetaLearner<T, TInput, TOutput> learner, CancellationToken cancellationToken, out EpochProgressBridge? bridge)
+    {
+        bridge = null;
+        _stoppingLossHistory.Clear();
+        if (learner is not ITrainingEpochReporter<T> reporter
+            || (_trainingCallbacks.Count == 0 && _trainingMonitor is null && _configuredStoppingCriterion is null))
+        {
+            return learner.Train();
+        }
+
+        int planned = learner is MetaLearning.MetaLearnerBase<T, TInput, TOutput> known ? known.PlannedMetaIterations : 0;
+        bridge = new EpochProgressBridge(
+            this, monitorSessionId: null, cancellationToken, planned, MathHelper.GetNumericOperations<T>().Zero);
+        var own = reporter.TrainingEpochCallback;
+        InvokeTrainingCallbacksBegin(planned);
+        try
+        {
+            reporter.TrainingEpochCallback = Bridged(own, bridge);
+            return learner.Train();
+        }
+        finally
+        {
+            reporter.TrainingEpochCallback = own;
+            InvokeTrainingCallbacksEnd(bridge.LastEpoch, planned, bridge.LastLoss, bridge.Elapsed);
+        }
+    }
+
     /// <summary>
     /// Internal method that performs meta-learning training.
     /// This contains all the core meta-learning logic.
     /// </summary>
+    /// <param name="cancellationToken">Ends the training after the running meta-iteration.</param>
     /// <returns>A task that represents the asynchronous operation, containing the trained meta-learner result.</returns>
-    private AiModelResult<T, TInput, TOutput> BuildMetaLearningInternalAsync()
+    private AiModelResult<T, TInput, TOutput> BuildMetaLearningInternalAsync(CancellationToken cancellationToken)
     {
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.MetaLearning);
 
@@ -2149,7 +2179,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         // Perform meta-training using parameters from config (specified during meta-learner construction)
-        var metaResult = _metaLearner.Train();
+        var metaResult = TrainMetaLearner(_metaLearner, cancellationToken, out var roundBridge);
 
         // Meta-learning has no single training-X tensor (the meta-learner
         // trains over a distribution of tasks). The shared helper throws a
@@ -2174,6 +2204,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             MetaLearner = _metaLearner,
             MetaTrainingResult = metaResult,
+            EarlyStopTriggered = roundBridge?.EarlyStopTriggered ?? false,
+            StopReason = roundBridge?.StopReason,
             PostprocessingPipeline = _postprocessingPipeline,
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),

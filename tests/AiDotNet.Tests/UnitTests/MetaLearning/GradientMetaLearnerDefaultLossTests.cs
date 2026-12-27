@@ -315,6 +315,67 @@ public class GradientMetaLearnerRelabelTests
         Assert.Equal(Math.Log(3), QueryLoss(learner, zeros, L(new[] { 0, 2 }, new[] { 0, 1, 2 }, oneHot: false)), 12);
     }
 
+    /// <summary>The outer step descends the whole loss MetaTrain reports, the penalty for overconfident queries included.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void OpenMAML_descends_the_penalty_it_reports()
+    {
+        const double Rate = 1e-3, Nudge = 1e-5;
+        (double Loss, Vector<double> After) Step(Vector<double> start)
+        {
+            var net = Net();
+            net.SetParameters(start);
+            var loss = new OpenMAMLAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new OpenMAMLOptions<double, Tensor<double>, Tensor<double>>(net)
+                    {
+                        AdaptationSteps = 0, OuterLearningRate = Rate, GradientClipThreshold = null, OpenSetTaskFraction = 1, OpenSetThreshold = 1, Seed = 7
+                    })
+                .MetaTrain(new TaskBatch<double, Tensor<double>, Tensor<double>>(new[] { Task(Relabel, oneHot: false) }));
+            return (loss, net.GetParameters());
+        }
+
+        var start = Net().GetParameters();
+        var after = Step(start).After;
+        for (int i = 0; i < start.Length; i++)
+        {
+            Vector<double> up = start.Clone(), down = start.Clone();
+            up[i] += Nudge;
+            down[i] -= Nudge;
+            Assert.Equal((Step(up).Loss - Step(down).Loss) / (2 * Nudge), (start[i] - after[i]) / Rate, 5);
+        }
+    }
+
+    /// <summary>A new task has no query labels, so the transductive steps give the same result whatever these labels say.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void Transductive_steps_do_not_read_the_query_labels()
+    {
+        var told = Task(Relabel, oneHot: false);
+        var misled = Task(Relabel, oneHot: false);
+        misled.QuerySetY = L(QueryY, new[] { 1, 2, 0 }, oneHot: false);
+
+        double[] Active(MetaLearningTask<double, Tensor<double>, Tensor<double>> task, int steps)
+        {
+            var net = Net();
+            return new ActiveTransFSLAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new ActiveTransFSLOptions<double, Tensor<double>, Tensor<double>>(net) { TransductiveRefinementSteps = steps, Seed = 7 })
+                .Refine(task, net.GetParameters()).ToArray();
+        }
+
+        double[] Bayesian(MetaLearningTask<double, Tensor<double>, Tensor<double>> task, int steps)
+        {
+            var net = Net();
+            return new BayTransProtoAlgorithm<double, Tensor<double>, Tensor<double>>(
+                    new BayTransProtoOptions<double, Tensor<double>, Tensor<double>>(net) { TransductiveSteps = steps, Seed = 7 })
+                .AdaptPosteriorMean(task, net.GetParameters(), 0.01).ToArray();
+        }
+
+        Assert.Equal(Active(told, 3), Active(misled, 3));
+        Assert.NotEqual(Active(told, 0), Active(told, 3));
+        Assert.Equal(Bayesian(told, 3), Bayesian(misled, 3));
+        Assert.NotEqual(Bayesian(told, 0), Bayesian(told, 3));
+    }
+
     /// <summary>MetaTrain reports the same query loss for class-index labels as for the equivalent one-hot labels.</summary>
     [Fact]
     [Trait("category", "unit")]
