@@ -358,6 +358,10 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     /// <param name="outputDim">Actual output dimension (data width).</param>
     private void RebuildDenoiserLayers(int[] dims, int inputDim, int outputDim)
     {
+        // The plan and its optimizer state belong to the layers that are replaced here: every trial starts on its own.
+        _fusedMultiSlotStep?.Dispose();
+        _fusedMultiSlotStep = null;
+
         if (!_usingCustomLayers)
         {
             int teDim = _options.TimestepEmbeddingDimension;
@@ -476,7 +480,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         var transformedData = _transformer.Transform(data);
 
         // Phase 1: Search over configurations
-        var bestConfig = SearchConfigurations(transformedData);
+        var bestConfig = SearchConfigurations(transformedData, epochCount, CancellationToken.None);
 
         // Phase 2: Apply best configuration and train
         _numTimesteps = bestConfig.Timesteps;
@@ -494,11 +498,12 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         {
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
-                if (!BeginFitEpoch(epoch, epochCount)) break;
+                if (!BeginFitEpoch(SearchEpochs() + epoch, SearchEpochs() + epochCount)) break;
+                var mixed = MixRows(transformedData, _random);
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(transformedData, b, end, lr);
+                    RecordBatchLoss(TrainBatch(mixed, b, end, lr), end - b);
                 }
                 EndFitEpoch();
             }
@@ -525,7 +530,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             _dataWidth = _transformer.TransformedWidth;
             var transformedData = _transformer.Transform(data);
 
-            var bestConfig = SearchConfigurations(transformedData);
+            var bestConfig = SearchConfigurations(transformedData, epochCount, ct);
 
             _numTimesteps = bestConfig.Timesteps;
             ComputeNoiseSchedule(bestConfig.Schedule, bestConfig.Timesteps);
@@ -542,12 +547,13 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
             {
                 for (int epoch = 0; epoch < epochCount; epoch++)
                 {
-                    if (!BeginFitEpoch(epoch, epochCount)) break;
+                    if (!BeginFitEpoch(SearchEpochs() + epoch, SearchEpochs() + epochCount)) break;
                     ct.ThrowIfCancellationRequested();
+                    var mixed = MixRows(transformedData, _random);
                     for (int b = 0; b < data.Rows; b += batchSize)
                     {
                         int end = Math.Min(b + batchSize, data.Rows);
-                        TrainBatch(transformedData, b, end, lr);
+                        RecordBatchLoss(TrainBatch(mixed, b, end, lr), end - b);
                     }
                     EndFitEpoch();
                 }
@@ -607,14 +613,23 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     private record struct DiffusionConfig(int Timesteps, BetaSchedule Schedule, int[] MLPDims, double Loss);
 
-    private DiffusionConfig SearchConfigurations(Matrix<T> data)
+    /// <summary>The epochs of all trials of the search, which come before the epochs of the fit itself.</summary>
+    private int SearchEpochs() => Math.Max(0, _options.SearchTrials) * Math.Max(0, _options.TrialEpochs);
+
+    /// <summary>
+    /// Tries the candidates and returns the one with the lowest loss. Its epochs count and report like those of the fit, so
+    /// a stop or a time limit ends the search too.
+    /// </summary>
+    private DiffusionConfig SearchConfigurations(Matrix<T> data, int fitEpochs, CancellationToken ct)
     {
         var configs = GenerateCandidateConfigs();
-        DiffusionConfig bestConfig = new(500, _options.BetaSchedule, _options.MLPDimensions, double.MaxValue);
+        DiffusionConfig bestConfig = new(
+            Math.Min(500, _options.MaxTimesteps), _options.BetaSchedule, _options.MLPDimensions, double.MaxValue);
 
-        foreach (var config in configs)
+        for (int trial = 0; trial < configs.Count; trial++)
         {
-            double loss = EvaluateConfig(data, config);
+            var config = configs[trial];
+            if (EvaluateConfig(data, config, trial * _options.TrialEpochs, SearchEpochs() + fitEpochs, ct) is not { } loss) break;
             if (loss < bestConfig.Loss)
             {
                 bestConfig = config with { Loss = loss };
@@ -658,11 +673,12 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
         return configs;
     }
 
-    private double EvaluateConfig(Matrix<T> data, DiffusionConfig config)
+    /// <returns>The loss, or null when the fit was stopped.</returns>
+    private double? EvaluateConfig(Matrix<T> data, DiffusionConfig config, int firstEpoch, int plannedEpochs, CancellationToken ct)
     {
-        // Quick estimate of a config's quality: build the denoiser for this config
-        // and run a few real per-row epsilon-prediction training steps, returning
-        // the resulting loss. Uses the same TrainBatch path as full training so the
+        // Quick estimate of a config's quality: build the denoiser for this config,
+        // train it for TrialEpochs epochs and return the mean loss over the rows of the
+        // last one. Uses the same TrainBatch path as full training so the
         // denoiser input dims (data width + timestep embedding) always line up.
         ComputeNoiseSchedule(config.Schedule, config.Timesteps);
         _numTimesteps = config.Timesteps;
@@ -671,22 +687,30 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
         T lr = NumOps.FromDouble(_options.LearningRate / Math.Max(1, batchSize));
+        // Without a trial epoch there is no loss to compare by.
+        double summedLoss = double.PositiveInfinity;
 
         SetTrainingMode(true);
         try
         {
             for (int epoch = 0; epoch < _options.TrialEpochs; epoch++)
             {
+                if (!BeginFitEpoch(firstEpoch + epoch, plannedEpochs)) return null;
+                ct.ThrowIfCancellationRequested();
+                var mixed = MixRows(data, _random);
+                summedLoss = 0;
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(data, b, end, lr);
+                    summedLoss += TrainBatch(mixed, b, end, lr);
                 }
+                // The next trial starts over with other weights and noise, so its loss does not continue this one's.
+                EndFitEpoch(trainsRowMaker: false);
             }
         }
         finally { SetTrainingMode(false); }
 
-        double loss = NumOps.ToDouble(GetLastLoss());
+        double loss = summedLoss / data.Rows;
         return (double.IsNaN(loss) || double.IsInfinity(loss)) ? double.MaxValue : loss;
     }
 
@@ -756,9 +780,14 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
 
     #region Training
 
-    private void TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
+    private void RecordBatchLoss(double summedLoss, int rows) => RecordFitLoss(NumOps.FromDouble(summedLoss / rows), rows);
+
+    /// <summary>Trains on the given rows and returns the sum of their losses, on the fused plan as on the eager step.</summary>
+    private double TrainBatch(Matrix<T> data, int startRow, int endRow, T lr)
     {
-        if (_alphasCumprod is null) return;
+        if (_alphasCumprod is null) throw new InvalidOperationException("Noise schedule not computed.");
+
+        double summedLoss = 0;
 
         // Cache MultiSlotFusedStep across rows so the compiled plan is built
         // once and replayed via slot-data refresh for subsequent rows. See
@@ -801,7 +830,7 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                         optimizer: _optimizer,
                         out T fusedLoss))
                 {
-                    RecordFitLoss(fusedLoss);
+                    summedLoss += NumOps.ToDouble(fusedLoss);
                     continue;
                 }
             }
@@ -813,8 +842,10 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
                 () => Training.TapeTrainingStep<T>.CollectParameters(denoiserLayers),
                 () => ReduceToScalar(Engine.TensorSquare(Engine.TensorSubtract(DenoiserForward(eagerInput), eagerTarget))),
                 _optimizer);
-            RecordFitLoss(GetLastLoss());
+            summedLoss += NumOps.ToDouble(GetLastLoss());
         }
+
+        return summedLoss;
     }
 
     #endregion

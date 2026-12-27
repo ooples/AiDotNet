@@ -460,6 +460,69 @@ public class RWKV7LanguageModelTests
             Assert.True(Math.Abs(got[i] - want[i]) <= 1e-12 * (1 + Math.Abs(want[i])), $"logit[{i}]: {got[i]:R} vs fresh {want[i]:R}");
     }
 
+    /// <summary>
+    /// Every call is a text of its own. The blocks keep their last state for the next call, and with a batch of the same size
+    /// the answer for a text depended on the text asked before it: alone, after another one and in a table differed.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task Model_Predict_DoesNotDependOnTheTextBefore()
+    {
+        await Task.Yield();
+        var model = new RWKV7LanguageModel<double>(CreateDoubleArch(32), new RWKV7Options
+        {
+            Seed = 42, VocabSize = 32, ModelDimension = 16, NumLayers = 2, NumHeads = 2, MaxSequenceLength = 8,
+        });
+        // Off the reference init, whose zero projections hide the state (see the test above).
+        var p = model.GetParameters().ToArray();
+        for (int i = 0; i < p.Length; i++) p[i] += 0.05 * Math.Sin(1.37 * i + 0.1);
+        model.SetParameters(new Vector<double>(p));
+        model.SetTrainingMode(false);
+
+        var first = new Tensor<double>(new[] { 1, 8 });
+        var second = new Tensor<double>(new[] { 1, 8 });
+        var both = new Tensor<double>(new[] { 2, 8 });
+        for (int t = 0; t < 8; t++)
+        {
+            both[new[] { 0, t }] = first[new[] { 0, t }] = (t * 7 + 3) % 32;
+            both[new[] { 1, t }] = second[new[] { 0, t }] = (t * 5 + 1) % 32;
+        }
+
+        var alone = model.Predict(first).ToArray();
+        var other = model.Predict(second).ToArray();
+        var again = model.Predict(first).ToArray();
+        var table = model.Predict(both).ToArray();
+        for (int i = 0; i < alone.Length; i++)
+        {
+            Assert.Equal(alone[i], again[i], 10);
+            Assert.Equal(alone[i], table[i], 10);
+            Assert.Equal(other[i], table[alone.Length + i], 10);
+        }
+    }
+
+    /// <summary>A stack told to carry its state gives a text in two parts the answers of the whole text.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Stack_ContinuesATextOnlyWhenAsked()
+    {
+        await Task.Yield();
+        var stack = new Rwkv7Stack<double>(2, 8, modelDimension: 8, numHeads: 2);
+        var values = Enumerable.Range(0, 64).Select(i => Math.Sin(0.9 * i + 0.3)).ToArray();
+        Tensor<double> Part(int from, int steps) =>
+            new(new[] { 1, steps, 8 }, new Vector<double>(values.Skip(from * 8).Take(steps * 8).ToArray()));
+        stack.SetTrainingMode(false);
+        _ = stack.Forward(Part(0, 8));
+        var p = stack.GetParameters().ToArray();
+        for (int i = 0; i < p.Length; i++) p[i] += 0.05 * Math.Sin(1.37 * i + 0.1);
+        stack.SetParameters(new Vector<double>(p));
+
+        var whole = stack.Forward(Part(0, 8)).ToArray();
+        Assert.Equal(whole, stack.Forward(Part(0, 8)).ToArray());
+
+        ((IStreamingStateLayer)stack).CarriesState = true;
+        _ = stack.Forward(Part(0, 4));
+        var rest = stack.Forward(Part(4, 4)).ToArray();
+        for (int i = 0; i < rest.Length; i++) Assert.Equal(whole[32 + i], rest[i], 10);
+    }
+
     #endregion
 
     #region RWKV7LanguageModel Backward Tests

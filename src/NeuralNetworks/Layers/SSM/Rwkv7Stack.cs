@@ -43,9 +43,25 @@ namespace AiDotNet.NeuralNetworks.Layers.SSM;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
-public partial class Rwkv7Stack<T> : LayerBase<T>, IShapeContract
+public partial class Rwkv7Stack<T> : LayerBase<T>, IShapeContract, IStreamingStateLayer
 {
     private readonly List<RWKV7Block<T>> _blocks;
+
+    private bool _carriesState;
+
+    /// <summary>
+    /// Whether an inference forward continues the text the previous one ended. Off, as in the other sequence layers: every
+    /// call is a text of its own.
+    /// </summary>
+    bool IStreamingStateLayer.CarriesState
+    {
+        get => _carriesState;
+        set
+        {
+            _carriesState = value;
+            ResetState();
+        }
+    }
 
     /// <summary>Construction state: the 'numLayers' the layer was built with.</summary>
     private readonly int _numLayers;
@@ -124,6 +140,10 @@ public partial class Rwkv7Stack<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
+        // A block keeps its last state and tokens for the next inference call. Without this, the answer for a text
+        // depended on the text that was asked before it.
+        if (!IsTrainingMode && !_carriesState) ResetState();
+
         var current = input;
         // null marks "you are the first layer"; the first block answers with its own value
         // projection and every later block receives and passes it along.

@@ -12,18 +12,18 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.NeuralNetworks.SyntheticData;
 
 /// <summary>
-/// FinDiff generator for synthesizing realistic financial tabular data using diffusion
-/// models with temporal correlation preservation and financial constraint enforcement.
+/// FinDiff generator for synthesizing realistic financial tabular data with a diffusion model.
 /// </summary>
 /// <remarks>
 /// <para>
-/// FinDiff augments standard diffusion with financial-specific losses:
+/// FinDiff trains on the noise-prediction loss alone (Sattarov et al. 2023, Eq. 4):
 ///
 /// <code>
-///  Standard Loss:    ||predicted_noise - actual_noise||^2
-///  + Temporal Loss:  ||autocorr(synthetic) - autocorr(real)||^2
-///  + Constraint:     max(0, -value) for positive-only columns
+///  Loss: ||predicted_noise - actual_noise||^2
 /// </code>
+///
+/// Every row is learned and made on its own, so the order of the rows is not reproduced. Use TimeGAN for rows that
+/// follow each other in time.
 ///
 /// This implementation follows the standard neural network architecture pattern with:
 /// - Proper inheritance from NeuralNetworkBase
@@ -32,11 +32,10 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// - Full autodiff and JIT compilation support
 /// </para>
 /// <para>
-/// <b>For Beginners:</b> FinDiff generates fake financial data that respects financial rules:
+/// <b>For Beginners:</b> FinDiff generates fake rows that look like your financial data:
 ///
-/// 1. Stock prices don't jump randomly — they follow trends (temporal correlation)
-/// 2. Prices are always positive (constraint enforcement)
-/// 3. Volatile periods cluster together (volatility awareness)
+/// 1. It learns how the columns of a row belong together, such as an amount and its kind of booking
+/// 2. Amounts that are never below zero in your data can be kept that way (EnforcePositive)
 ///
 /// If you provide custom layers in the architecture, those will be used directly
 /// for the denoiser MLP. If not, the network creates industry-standard
@@ -51,7 +50,6 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// var options = new FinDiffOptions&lt;double&gt;
 /// {
 ///     NumTimesteps = 500,
-///     TemporalWeight = 5.0,
 ///     EnforcePositive = true
 /// };
 /// var generator = new FinDiffGenerator&lt;double&gt;(architecture, options);
@@ -60,7 +58,7 @@ namespace AiDotNet.NeuralNetworks.SyntheticData;
 /// </code>
 /// </para>
 /// <para>
-/// Reference: "Diffusion Models for Financial Tabular Data" (2024)
+/// Reference: "FinDiff: Diffusion Models for Financial Tabular Data Generation" (Sattarov et al., 2023)
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
@@ -116,8 +114,7 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
     private double[] _alphas = Array.Empty<double>();
     private double[] _alphasCumprod = Array.Empty<double>();
 
-    // Real data statistics for temporal loss
-    private double[]? _realAutoCorr;
+
 
     /// <summary>
     /// Gets the FinDiff-specific options.
@@ -281,17 +278,17 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
         var transformedData = _transformer.Transform(data);
 
         ComputeNoiseSchedule();
-        _realAutoCorr = ComputeAutocorrelation(transformedData);
 
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
 
         for (int epoch = 0; epoch < epochCount; epoch++)
         {
             if (!BeginFitEpoch(epoch, epochCount)) break;
+            var mixed = MixRows(transformedData, _random);
             for (int b = 0; b < data.Rows; b += batchSize)
             {
                 int end = Math.Min(b + batchSize, data.Rows);
-                TrainBatch(transformedData, b, end);
+                TrainBatch(mixed, b, end);
             }
             EndFitEpoch();
         }
@@ -319,7 +316,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             var transformedData = _transformer.Transform(data);
 
             ComputeNoiseSchedule();
-            _realAutoCorr = ComputeAutocorrelation(transformedData);
 
             int batchSize = Math.Min(_options.BatchSize, data.Rows);
 
@@ -327,10 +323,11 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             {
                 if (!BeginFitEpoch(epoch, epochCount)) break;
                 ct.ThrowIfCancellationRequested();
+                var mixed = MixRows(transformedData, _random);
                 for (int b = 0; b < data.Rows; b += batchSize)
                 {
                     int end = Math.Min(b + batchSize, data.Rows);
-                    TrainBatch(transformedData, b, end);
+                    TrainBatch(mixed, b, end);
                 }
                 EndFitEpoch();
             }
@@ -365,22 +362,31 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 xt = DenoisingStep(xt, predictedNoise, t);
             }
 
-            if (_options.EnforcePositive)
-            {
-                for (int j = 0; j < _dataWidth; j++)
-                {
-                    double val = NumOps.ToDouble(xt[j]);
-                    if (val < 0) xt[j] = NumOps.FromDouble(Math.Abs(val));
-                }
-            }
-
             for (int j = 0; j < _dataWidth; j++)
             {
                 result[i, j] = xt[j];
             }
         }
 
-        return _transformer.InverseTransform(result);
+        var rows = _transformer.InverseTransform(result);
+        if (_options.EnforcePositive) KeepPositive(rows);
+        return rows;
+    }
+
+    /// <summary>
+    /// Raises the values below zero to zero in the number columns that had none in the training data. It works on the
+    /// values themselves: an encoded value is a distance to the mean of its mode, so one below zero is only below average.
+    /// </summary>
+    private void KeepPositive(Matrix<T> rows)
+    {
+        for (int column = 0; column < _columns.Count; column++)
+        {
+            if (!_columns[column].IsNumerical || _columns[column].Min < 0) continue;
+            for (int row = 0; row < rows.Rows; row++)
+            {
+                if (NumOps.LessThan(rows[row, column], NumOps.Zero)) rows[row, column] = NumOps.Zero;
+            }
+        }
     }
 
     #endregion
@@ -558,40 +564,6 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     #endregion
 
-    #region Statistics
-
-    private double[] ComputeAutocorrelation(Matrix<T> data)
-    {
-        var autoCorr = new double[data.Columns];
-
-        for (int j = 0; j < data.Columns; j++)
-        {
-            double mean = 0;
-            for (int i = 0; i < data.Rows; i++)
-                mean += NumOps.ToDouble(data[i, j]);
-            mean /= data.Rows;
-
-            double varSum = 0;
-            double covSum = 0;
-            for (int i = 0; i < data.Rows; i++)
-            {
-                double v = NumOps.ToDouble(data[i, j]) - mean;
-                varSum += v * v;
-                if (i > 0)
-                {
-                    double vPrev = NumOps.ToDouble(data[i - 1, j]) - mean;
-                    covSum += v * vPrev;
-                }
-            }
-
-            autoCorr[j] = varSum > 1e-10 ? covSum / varSum : 0;
-        }
-
-        return autoCorr;
-    }
-
-    #endregion
-
     #region Metadata and Serialization (GANDALF Pattern)
 
     /// <inheritdoc/>
@@ -618,7 +590,9 @@ public partial class FinDiffGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 { "InputSize", Architecture.CalculatedInputSize },
                 { "OutputSize", Architecture.OutputSize },
                 { "NumTimesteps", _options.NumTimesteps },
+#pragma warning disable CS0618 // Still listed for readers of the metadata; the value has no effect.
                 { "TemporalWeight", _options.TemporalWeight },
+#pragma warning restore CS0618
                 { "EnforcePositive", _options.EnforcePositive },
                 { "MLPDimensions", _options.MLPDimensions },
                 { "LayerCount", Layers.Count },

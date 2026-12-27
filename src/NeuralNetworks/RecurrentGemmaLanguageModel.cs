@@ -9,15 +9,17 @@ using AiDotNet.NeuralNetworks.Options;
 namespace AiDotNet.NeuralNetworks;
 
 /// <summary>
-/// Implements a RecurrentGemma language model: embedding + N RGLR blocks + layer norm + LM head.
+/// Implements a RecurrentGemma language model: embedding + N blocks (two RG-LRU, then one local
+/// attention) + layer norm + LM head.
 /// </summary>
 /// <remarks>
 /// <para>
 /// RecurrentGemma is Google's production recurrent language model based on the Griffin architecture.
-/// It uses Real-Gated Linear Recurrence (RGLR) blocks for O(n) complexity and O(1) per-token generation.
+/// Two Real-Gated Linear Recurrence (RG-LRU) blocks are followed by one causal attention block over the last 2048 tokens,
+/// for O(n) complexity and a bounded cost per generated token.
 /// </para>
-/// <para><b>For Beginners:</b> RecurrentGemma is Google's production model that uses recurrence instead of
-/// attention, giving O(n) complexity and constant memory per token during text generation.</para>
+/// <para><b>For Beginners:</b> RecurrentGemma is Google's production model that mostly uses recurrence and
+/// looks back with attention over a limited window only, so its memory stays bounded during text generation.</para>
 /// <para><b>Reference:</b> Botev et al., "RecurrentGemma: Moving Past Transformers for Efficient Open Language Models", 2024.</para>
 /// </remarks>
 /// <example>
@@ -48,6 +50,9 @@ public partial class RecurrentGemmaLanguageModel<T> : TokenLanguageModelLayoutBa
     private readonly int _modelDimension;
     private readonly int _numLayers;
     private readonly int _maxSeqLength;
+
+    // Botev et al. 2024, Table 1: "Local attention window size 2048" in both sizes.
+    private const int LocalAttentionWindowSize = 2048;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -97,8 +102,13 @@ public partial class RecurrentGemmaLanguageModel<T> : TokenLanguageModelLayoutBa
         }
         else
         {
-            Layers.AddRange(LayerHelper<T>.CreateRecurrentGemmaLayers(
-                _vocabSize, _modelDimension, _numLayers, _maxSeqLength));
+            // Botev et al. 2024: Griffin's architecture with an RNN as wide as the model (Table 1).
+            Layers.AddRange(LayerHelper<T>.CreateGriffinLayers(
+                _vocabSize, _modelDimension, _numLayers, _maxSeqLength,
+                recurrenceDimension: _modelDimension,
+                numHeads: _options.NumHeads,
+                attentionInterval: _options.AttentionInterval,
+                localAttentionWindowSize: LocalAttentionWindowSize));
         }
 
         // RecurrentGemma, Section 2: "multiply the input embeddings by a constant equal to the square

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet;
@@ -294,6 +295,9 @@ public class RowGeneratorBuildTests
     [InlineData("TimeGAN", 5, true)]
     [InlineData("MedGAN", 2, false)]
     [InlineData("MedGAN", 3, true)]
+    // One epoch of its search, then two of the fit. A stop did not end the search before.
+    [InlineData("AutoDiffTab", 1, false)]
+    [InlineData("AutoDiffTab", 2, true)]
     public async Task AStoppedFit_IsFittedOnlyWhenItsRowMakerLearned(string kind, int stopAfter, bool fitted)
     {
         var table = Table();
@@ -369,6 +373,221 @@ public class RowGeneratorBuildTests
 
         generator.Fit(table, Columns());
         Assert.True(generator.IsFitted);
+    }
+
+    private static object Call(object target, string method, params object[] arguments)
+        => (target.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"{target.GetType().Name} has no method '{method}'."))
+            .Invoke(target, arguments) ?? throw new InvalidOperationException($"{method} returned nothing.");
+
+    private static T Field<T>(object target, string name)
+        => (target.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)
+                ?? throw new InvalidOperationException($"{target.GetType().Name} has no field '{name}'."))
+            .GetValue(target) is T value ? value : throw new InvalidOperationException($"'{name}' is no {typeof(T).Name}.");
+
+    /// <summary>
+    /// The search compares its trials by their mean loss over the rows. It read the loss of the last eager step, which a
+    /// compiled step does not set, so every trial after such a step had the same loss and the first one won.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheSearchOfAutoDiffTab_ComparesTheMeanLossOfItsTrials()
+    {
+        await Task.Yield();
+        var table = Table().ToMatrix();
+        var generator = (AutoDiffTabGenerator<double>)Small("AutoDiffTab");
+        generator.Fit(table, Columns());
+        var encoded = Field<TabularDataTransformer<double>>(generator, "_transformer").Transform(table);
+
+        object best = Call(generator, "SearchConfigurations", encoded, 2, CancellationToken.None);
+        double loss = best.GetType().GetProperty("Loss")?.GetValue(best) is double value ? value : double.NaN;
+        Assert.InRange(loss, 1e-6, 1e6);
+        // One trial of one epoch: the last row's loss alone is not the mean of all sixty.
+        Assert.NotEqual(generator.GetLastLoss(), loss);
+    }
+
+    /// <summary>The search of AutoDiffTab is part of the fit: its epochs are counted and come first.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheSearchOfAutoDiffTab_ReportsItsEpochs()
+    {
+        await Task.Yield();
+        var generator = (AutoDiffTabGenerator<double>)Small("AutoDiffTab");
+        var seen = new List<TrainingProgress<double>>();
+        generator.FitWithProgress(() => generator.Fit(Table().ToMatrix(), Columns()), progress => { seen.Add(progress); return true; });
+
+        Assert.Equal(new[] { 0, 1, 2 }, seen.Select(progress => progress.Epoch));
+        Assert.All(seen, progress => Assert.Equal(3, progress.TotalEpochs));
+        // The trials are other networks with other noise, so only the fit itself has a loss to follow.
+        Assert.Equal(new[] { false, true, true }, seen.Select(progress => progress.NoLossReason is null));
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task ACancelledSearchOfAutoDiffTab_EndsFitAsync()
+    {
+        var generator = (AutoDiffTabGenerator<double>)Small("AutoDiffTab");
+        ((AutoDiffTabOptions<double>)generator.GetOptions()).TrialEpochs = 100_000;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => generator.FitAsync(Table().ToMatrix(), Columns(), ct: stop.Token));
+        Assert.False(generator.IsFitted);
+    }
+
+    /// <summary>
+    /// TabSyn with the published 1000 steps after one epoch each. Its network answered with the noise itself, on codes as
+    /// they were, and the codes grew about a thousandfold on the way: the decoder's tanh was then exactly 1 or -1, and all
+    /// rows of a kind had the same amount.
+    /// </summary>
+    [Theory(Timeout = 240000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task ABarelyTrainedTabSyn_StillMakesDifferentRows(int seed)
+    {
+        await Task.Yield();
+        var generator = NewTabSyn(seed);
+        generator.Fit(Table().ToMatrix(), Columns(), 1);
+
+        const int made = 12;
+        var rows = generator.Generate(made);
+        Assert.Equal(made, Enumerable.Range(0, made).Select(i => rows[i, 0]).Distinct().Count());
+    }
+
+    /// <summary>
+    /// The factors against Karras et al. 2022, Table 1, written out in the paper's own terms: x = y + s n with s = b / a,
+    /// the network sees c_in x and learns (y - c_skip x) / c_out, and the noise found from that answer is the one added.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task TabSyn_ScalesItsCodesAsThePaperDoes()
+    {
+        await Task.Yield();
+        var generator = NewTabSyn(1);
+        generator.Fit(Table().ToMatrix(), Columns(), 1);
+        var clean = new Vector<double>(new[] { 0.4, -0.7, 0.1, 0.9 });
+        var noise = new Vector<double>(new[] { 1.2, 0.3, -0.8, -1.5 });
+        double product = 1;
+        for (int t = 0; t < 1000; t++)
+        {
+            product *= 1 - (1e-4 + (0.02 - 1e-4) * t / 999);
+            if (t % 333 != 0) continue;
+            double a = Math.Sqrt(product), s = Math.Sqrt(1 - product) / a, data = 0.5;
+            double skip = data * data / (s * s + data * data), result = s * data / Math.Sqrt(s * s + data * data);
+            double scale = 1 / Math.Sqrt(s * s + data * data);
+            var noisy = new Vector<double>(clean.Length);
+            for (int i = 0; i < clean.Length; i++) noisy[i] = a * (clean[i] + s * noise[i]);
+
+            var input = (Vector<double>)Call(generator, "NetworkInput", noisy, t);
+            var target = (Vector<double>)Call(generator, "NetworkTarget", clean, noise, t);
+            var found = (Vector<double>)Call(generator, "NoiseFromAnswer", noisy, target, t);
+            for (int i = 0; i < clean.Length; i++)
+            {
+                double x = clean[i] + s * noise[i];
+                Assert.Equal(scale * x, input[i], 8);
+                Assert.Equal((clean[i] - skip * x) / result, target[i], 8);
+                Assert.Equal(noise[i], found[i], 8);
+            }
+        }
+    }
+
+    /// <summary>The shift and scale of the codes travel with a saved model.</summary>
+    [Fact(Timeout = 240000)]
+    public async Task ASavedTabSyn_KeepsTheScaleOfItsCodes()
+    {
+        await Task.Yield();
+        var generator = NewTabSyn(1);
+        generator.Fit(Table().ToMatrix(), Columns(), 1);
+        var restored = NewTabSyn(1);
+        restored.Deserialize(generator.Serialize());
+        Assert.Equal(Field<double[]>(generator, "_latentMeans"), Field<double[]>(restored, "_latentMeans"));
+        Assert.Equal(Field<double>(generator, "_latentScale"), Field<double>(restored, "_latentScale"));
+    }
+
+    private static TabSynGenerator<double> NewTabSyn(int seed) => new(
+        new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2) { RandomSeed = seed },
+        new TabSynOptions<double>
+        {
+            Seed = seed, EncoderDimensions = new[] { 32 }, DecoderDimensions = new[] { 32 }, DiffusionMLPDimensions = new[] { 32 },
+            LatentDimension = 4, TimestepEmbeddingDimension = 8, VGMModes = 2, DiffusionEpochs = 1,
+        });
+
+    /// <summary>
+    /// With every weight zero the answers are the biases of the last layers, so the made-up rows have to follow exactly
+    /// those probabilities: three quarters of the first kind. Taking the likeliest kind made every row the same.
+    /// </summary>
+    [Fact(Timeout = 240000)]
+    public async Task TabTransformerGen_DrawsFromWhatItPredicts()
+    {
+        await Task.Yield();
+        var generator = (TabTransformerGenGenerator<double>)Small("TabTransformerGen");
+        generator.Fit(Table().ToMatrix(), Columns(), 1);
+        foreach (var layer in generator.Layers) layer.SetParameters(new Vector<double>(layer.GetParameters().Length));
+        var kindDecoder = generator.Layers[generator.Layers.Count - 1];
+        var weights = new Vector<double>(kindDecoder.GetParameters().Length);
+        weights[weights.Length - 2] = 0.75;
+        weights[weights.Length - 1] = 0.25;
+        kindDecoder.SetParameters(weights);
+
+        const int made = 2000;
+        var rows = generator.Generate(made);
+        double first = Enumerable.Range(0, made).Count(i => rows[i, 1] == 0) / (double)made;
+        // Five standard deviations of a share of 0.75 in 2000 draws.
+        Assert.InRange(first, 0.70, 0.80);
+        // Numbers spread around the prediction as far as the training values did.
+        Assert.True(Enumerable.Range(0, made).Select(i => Math.Round(rows[i, 0], 6)).Distinct().Count() > made / 2);
+    }
+
+    /// <summary>Two columns that always agree in the data agree in the made-up rows, and both values keep occurring.</summary>
+    [Fact(Timeout = 240000)]
+    public async Task TabTransformerGen_KeepsColumnsThatBelongTogether()
+    {
+        await Task.Yield();
+        var table = new Matrix<double>(100, 2);
+        for (int i = 0; i < table.Rows; i++) table[i, 0] = table[i, 1] = i % 2;
+        var columns = new[]
+        {
+            new ColumnMetadata("left", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 0),
+            new ColumnMetadata("right", ColumnDataType.Categorical, new[] { "0", "1" }, columnIndex: 1),
+        };
+        var generator = (TabTransformerGenGenerator<double>)Small("TabTransformerGen");
+        generator.Fit(table, columns, 40);
+
+        const int made = 400;
+        var rows = generator.Generate(made);
+        Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == rows[i, 1]) / (double)made, 0.8, 1);
+        Assert.InRange(Enumerable.Range(0, made).Count(i => rows[i, 0] == 1) / (double)made, 0.25, 0.75);
+    }
+
+    /// <summary>
+    /// EnforcePositive keeps a column that is never below zero that way, and nothing else. It mirrored the encoded values,
+    /// which are distances to a mean, so no made-up number was ever below average.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task EnforcePositive_OnlyRaisesValuesBelowZero()
+    {
+        await Task.Yield();
+        var table = new Matrix<double>(Rows, 2);
+        for (int i = 0; i < Rows; i++)
+        {
+            table[i, 0] = i % 20;
+            table[i, 1] = i % 20 - 100;
+        }
+        var generator = new FinDiffGenerator<double>(
+            new NeuralNetworkArchitecture<double>(
+                InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2),
+            new FinDiffOptions<double>
+            {
+                Seed = 1, MLPDimensions = new[] { 8 }, NumTimesteps = 10, TimestepEmbeddingDimension = 8, BatchSize = 30,
+                VGMModes = 1, EnforcePositive = true,
+            });
+        generator.Fit(table, new[]
+        {
+            new ColumnMetadata("price", ColumnDataType.Continuous, columnIndex: 0),
+            new ColumnMetadata("change", ColumnDataType.Continuous, columnIndex: 1),
+        }, 2);
+
+        var rows = generator.Generate(200);
+        var prices = Enumerable.Range(0, rows.Rows).Select(i => rows[i, 0]).ToArray();
+        Assert.All(prices, price => Assert.True(price >= 0, $"price {price}"));
+        Assert.Contains(prices, price => price < 9);
+        Assert.Contains(Enumerable.Range(0, rows.Rows), i => rows[i, 1] < -91);
     }
 
     [Theory(Timeout = 120000)]

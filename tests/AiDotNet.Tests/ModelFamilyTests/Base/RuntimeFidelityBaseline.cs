@@ -1345,7 +1345,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.NeuralNetworks.RWKV4LanguageModel`1::MaxSequenceLength", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.RWKV4LanguageModel`1::NumHeads", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.RWKV4LanguageModel`1::StateDimension", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.NeuralNetworks.RecurrentGemmaLanguageModel`1::AttentionInterval", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.RecurrentGemmaLanguageModel`1::ExpandFactor", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.RecurrentGemmaLanguageModel`1::FfnMultiplier", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.NeuralNetworks.RecurrentGemmaLanguageModel`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
