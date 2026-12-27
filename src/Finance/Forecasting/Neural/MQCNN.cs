@@ -489,6 +489,10 @@ public partial class MQCNN<T> : ForecastingModelBase<T>, ITrainingObjectiveProvi
         }
     }
 
+    /// <inheritdoc/>
+    protected override bool AreLayersCompatible(ILayer<T> prevLayer, ILayer<T> currentLayer)
+        => CausalChannelsAgree(prevLayer, currentLayer) ?? base.AreLayersCompatible(prevLayer, currentLayer);
+
     /// <summary>
     /// Validates the MQCNN options.
     /// </summary>

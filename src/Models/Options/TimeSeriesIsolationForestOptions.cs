@@ -41,12 +41,9 @@ public class TimeSeriesIsolationForestOptions<T> : TimeSeriesRegressionOptions<T
     /// Creates a copy of the specified options.
     /// </summary>
     public TimeSeriesIsolationForestOptions(TimeSeriesIsolationForestOptions<T> other)
+        : base(other)
     {
         if (other == null) throw new ArgumentNullException(nameof(other));
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         NumTrees = other.NumTrees;
         SampleSize = other.SampleSize;
         MaxDepth = other.MaxDepth;
@@ -54,9 +51,7 @@ public class TimeSeriesIsolationForestOptions<T> : TimeSeriesRegressionOptions<T
         LagFeatures = other.LagFeatures;
         RollingWindowSize = other.RollingWindowSize;
         UseSeasonalDecomposition = other.UseSeasonalDecomposition;
-        SeasonalPeriod = other.SeasonalPeriod;
         UseTrendFeatures = other.UseTrendFeatures;
-        Seed = other.Seed;
     }
 
     /// <summary>

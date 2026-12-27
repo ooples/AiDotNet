@@ -30,12 +30,8 @@ public class WavLMSEROptions : ModelOptions
     /// <summary>Creates an independent copy of an existing option set.</summary>
     /// <param name="other">The options to copy.</param>
     public WavLMSEROptions(WavLMSEROptions other)
+        : base(other)
     {
-        if (other is null)
-        {
-            throw new ArgumentNullException(nameof(other));
-        }
-
         SampleRate = other.SampleRate;
 #pragma warning disable CS0618 // copies keep retired values
 #pragma warning restore CS0618

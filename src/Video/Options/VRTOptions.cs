@@ -19,12 +19,8 @@ public class VRTOptions : VideoHyperparameterOptions
     }
 
     /// <summary>Initializes an independent copy of another VRT configuration.</summary>
-    public VRTOptions(VRTOptions other)
+    public VRTOptions(VRTOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         CharbonnierEpsilon = other.CharbonnierEpsilon;
         NumBlocks = other.NumBlocks;

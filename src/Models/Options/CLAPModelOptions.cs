@@ -73,11 +73,9 @@ public class CLAPModelOptions : AudioNeuralNetworkOptions
     /// <paramref name="other"/> is null.
     /// </summary>
     /// <param name="other">Source options to copy. Must not be null.</param>
-    public CLAPModelOptions(CLAPModelOptions other)
+    public CLAPModelOptions(CLAPModelOptions other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         // Inherited properties — copy explicitly because none of the base classes expose a copy constructor.
-        Seed = other.Seed;
         ReturnTimestamps = other.ReturnTimestamps;
         SampleRate = other.SampleRate;
         StftWindowSize = other.StftWindowSize;

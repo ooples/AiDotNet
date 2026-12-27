@@ -15,12 +15,8 @@ public class WGANGPOptions : GanOptions
     }
 
     /// <summary>Initializes an independent copy of another configuration.</summary>
-    public WGANGPOptions(WGANGPOptions other)
+    public WGANGPOptions(WGANGPOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         Beta1 = other.Beta1;
         Beta2 = other.Beta2;
