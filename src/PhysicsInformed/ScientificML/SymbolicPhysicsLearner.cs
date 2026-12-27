@@ -80,12 +80,14 @@ namespace AiDotNet.PhysicsInformed.ScientificML
     {
         private readonly List<SymbolicUnaryOperator<T>> _unaryOperators;
         private readonly List<SymbolicBinaryOperator<T>> _binaryOperators;
+        // Both searches start here, so the same data gives the same equation.
+        private const int SearchSeed = 42;
         private readonly Random _random;
         private SymbolicExpression<T>? _discoveredEquation;
 
         public SymbolicPhysicsLearner()
         {
-            _random = RandomHelper.CreateSeededRandom(42);
+            _random = RandomHelper.CreateSeededRandom(SearchSeed);
             _unaryOperators = new List<SymbolicUnaryOperator<T>>
             {
                 new SymbolicUnaryOperator<T>("neg", x => NumOps.Negate(x), x => Engine.TensorNegate(x), value => $"-({value})"),
@@ -548,7 +550,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                 var options = new SymbolicRegressionOptions
                 {
                     PopulationSize = Math.Max(20, maxComplexity * 4),
-                    MaxGenerations = numGenerations
+                    MaxGenerations = numGenerations,
+                    Seed = SearchSeed
                 };
 
                 var regression = new SymbolicRegression<T>(options);
