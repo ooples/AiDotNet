@@ -88,4 +88,57 @@ public sealed class TotemTokenizerTests
         NetworkFaultChecks.AssertClose(first.Predict(window).ToArray(), second.Predict(window).ToArray(), 1e-9, "same seed");
         NetworkFaultChecks.AssertReopensIdentically(first, Model(), window);
     }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Every_token_becomes_the_nearest_entry_of_its_codebook()
+    {
+        const int tokens = 6, books = 2, entries = 8, width = 4;
+        var model = new TOTEM<double>(
+            new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: Context, outputSize: Horizon),
+            new TOTEMOptions<double>
+            {
+                ContextLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
+                CodebookSize = entries, CodebookDimension = width, NumCodebooks = books, DropoutRate = 0, Seed = 5,
+            });
+        double[] book = Codebook(model);
+        double[] encoded = Enumerable.Range(0, tokens * books * width).Select(i => Math.Sin(1.7 * i)).ToArray();
+        var lookup = typeof(TOTEM<double>).GetMethod("NearestCodes", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingMethodException("NearestCodes");
+        double[] codes = Assert.IsType<Tensor<double>>(lookup.Invoke(model,
+            new object[] { new Tensor<double>(new[] { 1, tokens, books * width }, new Vector<double>(encoded)) })).ToArray();
+
+        for (int part = 0; part < tokens * books; part++)
+        {
+            double[] token = encoded.Skip(part * width).Take(width).ToArray();
+            double[] nearest = Enumerable.Range(0, entries)
+                .Select(e => book.Skip((((part % books) * entries) + e) * width).Take(width).ToArray())
+                .OrderBy(entry => entry.Zip(token, (a, b) => (a - b) * (a - b)).Sum()).First();
+            for (int i = 0; i < width; i++) Assert.Equal(nearest[i], codes[(part * width) + i], 12);
+        }
+    }
+
+#if NET
+    [Fact]
+    [Trait("category", "unit")]
+    public void Looking_up_the_codes_of_a_default_batch_needs_no_table_of_all_differences()
+    {
+        // 32 windows of 512 values give 4,096 tokens. With 256 entries of 64 numbers the differences alone took 268 MB as floats.
+        var model = new TOTEM<float>(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
+                NetworkComplexity.Simple, inputSize: 512, outputSize: 96),
+            new TOTEMOptions<float> { Seed = 5 });
+        var lookup = typeof(TOTEM<float>).GetMethod("NearestCodes", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new MissingMethodException("NearestCodes");
+        var encoded = new Tensor<float>(new[] { 32, 128, 64 },
+            new Vector<float>(Enumerable.Range(0, 32 * 128 * 64).Select(i => (float)Math.Sin(1.7 * i)).ToArray()));
+
+        long before = GC.GetTotalAllocatedBytes(precise: true);
+        lookup.Invoke(model, new object[] { encoded });
+        long allocated = GC.GetTotalAllocatedBytes(precise: true) - before;
+
+        Assert.True(allocated < 100_000_000, $"The lookup allocated {allocated / 1_000_000} MB.");
+    }
+#endif
 }

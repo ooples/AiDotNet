@@ -335,14 +335,18 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     /// </remarks>
     protected override IReadOnlyList<Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
-        if (!_useNativeMode || _forecastHead is null) return null;
+        if (!_useNativeMode || _forecastHead is not { } head) return null;
         return new[]
         {
             new Training.TrainingObjective<T>(new[] { input, target }, data =>
             {
-                var forecast = ForecastRows(data[0]);
+                // Both losses read the same tokens, so they are looked up once.
+                var series = PreparedRows(data[0], out var mean, out var std);
+                var encoded = Encode(series);
+                var codes = NearestCodes(encoded);
+                var forecast = ForecastFromCodes(head, codes, mean, std);
                 var loss = LossFunction.ComputeTapeLoss(forecast, Engine.Reshape(data[1], forecast._shape));
-                return Engine.TensorAdd(Engine.Reshape(loss, new[] { 1 }), TokenizerLoss(data[0]));
+                return Engine.TensorAdd(Engine.Reshape(loss, new[] { 1 }), TokenizerLoss(series, encoded, codes));
             })
             {
                 Optimizer = _optimizer,
@@ -357,11 +361,8 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     /// The VQ-VAE loss of van den Oord et al. 2017: the reconstruction, the codebook moving to the encoder's vectors, and
     /// 0.25 times the encoder committing to the codebook.
     /// </summary>
-    private Tensor<T> TokenizerLoss(Tensor<T> input)
+    private Tensor<T> TokenizerLoss(Tensor<T> series, Tensor<T> encoded, Tensor<T> codes)
     {
-        var series = NormalizedRows(input, out _, out _);
-        var encoded = Encode(series);
-        var codes = NearestCodes(encoded);
         var decoded = Decode(StraightThrough(encoded, codes));
         var commitment = SquaredError(encoded, Engine.StopGradient(codes));
         return Engine.TensorAdd(
@@ -491,21 +492,29 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>The forecast [rows, horizon] of every window, each on its own level and scale.</summary>
     private Tensor<T> ForecastRows(Tensor<T> input)
     {
+        var series = PreparedRows(input, out var mean, out var std);
+        if (_forecastHead is { } head) return ForecastFromCodes(head, NearestCodes(Encode(series)), mean, std);
+
+        // Layers of the architecture's own run one after the other over [rows, steps, 1].
+        int rows = series.Shape[0];
+        var hidden = Engine.Reshape(series, new[] { rows, series.Shape[1], 1 });
+        foreach (var layer in Layers) hidden = layer.Forward(hidden);
+        return DenormalizeInstance(Engine.Reshape(hidden, new[] { rows, hidden.Length / rows }), mean, std);
+    }
+
+    private Tensor<T> PreparedRows(Tensor<T> input, out Tensor<T> mean, out Tensor<T> std)
+    {
         MarkTrainingForwardOutsideOwnStep();
         EnsureLayerRandomSeedsWired();
-        var series = NormalizedRows(input, out var mean, out var std);
-        int rows = series.Shape[0];
-        Tensor<T> hidden;
-        if (_forecastHead is not { } head)
-        {
-            // Layers of the architecture's own run one after the other over [rows, steps, 1].
-            hidden = Engine.Reshape(series, new[] { rows, series.Shape[1], 1 });
-            foreach (var layer in Layers) hidden = layer.Forward(hidden);
-            return DenormalizeInstance(Engine.Reshape(hidden, new[] { rows, hidden.Length / rows }), mean, std);
-        }
+        return NormalizedRows(input, out mean, out std);
+    }
 
+    /// <summary>The forecast [rows, horizon] from the tokens [rows, tokens, codebooks * width].</summary>
+    private Tensor<T> ForecastFromCodes(ILayer<T> head, Tensor<T> codes, Tensor<T> mean, Tensor<T> std)
+    {
+        int rows = codes.Shape[0];
         // The tokenizer is a fixed input of the forecaster.
-        hidden = Engine.StopGradient(NearestCodes(Encode(series)));
+        var hidden = Engine.StopGradient(codes);
         foreach (var layer in _transformerLayers) hidden = layer.Forward(hidden);
 
         // The head reads the tokens in their order; an average over them would forget it.
@@ -565,20 +574,26 @@ public partial class TOTEM<T> : TimeSeriesFoundationModelBase<T>
         if (_codebooks is null) InitializeCodebooks();
         var codebooks = _codebooks ?? throw new InvalidOperationException("The codebooks are missing.");
         int positions = encoded.Length / (_numCodebooks * _codebookDimension);
-        var head = Engine.Reshape(encoded, new[] { positions, _numCodebooks, 1, _codebookDimension });
-        var diff = Engine.TensorSubtract(head, Engine.Reshape(codebooks, new[] { 1, _numCodebooks, _codebookSize, _codebookDimension }));
-        var distances = Engine.ReduceSum(Engine.TensorMultiply(diff, diff), new[] { 3 }, keepDims: false);
+        // |x - c|^2 without |x|^2, which is the same for every entry: 2 x.c - |c|^2 is largest for the nearest. The differences
+        // themselves would be a [positions, codebooks, entries, width] table, 268 MB for a batch of 32 with the defaults.
+        var tokens = Engine.TensorPermute(
+            Engine.Reshape(Engine.StopGradient(encoded), new[] { positions, _numCodebooks, _codebookDimension }), new[] { 1, 0, 2 });
+        var entries = Engine.StopGradient(codebooks);
+        var products = Engine.TensorBatchMatMul(tokens, Engine.TensorPermute(entries, new[] { 0, 2, 1 }));
+        var lengths = Engine.Reshape(
+            Engine.ReduceSum(Engine.TensorMultiply(entries, entries), new[] { 2 }, keepDims: false), new[] { _numCodebooks, 1, _codebookSize });
+        var closeness = Engine.TensorSubtract(
+            Engine.TensorMultiplyScalar(products, NumOps.FromDouble(2)), Engine.TensorBroadcastTo(lengths, products._shape));
 
         // Nearest entry as a one-hot over the codebookSize axis (the first of equal distances, as an argmin picks), so
         // the selection is engine ops a compiled training step traces instead of indices it would have to read.
-        var closeness = Engine.TensorNegate(distances);
         var nearest = Engine.ReduceMax(closeness, new[] { 2 }, keepDims: true, out _);
-        var hits = Engine.TensorEquals(closeness, Engine.TensorBroadcastTo(nearest, distances._shape));
+        var hits = Engine.TensorEquals(closeness, Engine.TensorBroadcastTo(nearest, products._shape));
         var oneHot = Engine.StopGradient(Engine.TensorMultiply(hits, Engine.TensorEquals(Engine.TensorCumSum(hits, 2), NumOps.One)));
 
         // [codebooks, positions, entries] x [codebooks, entries, width], back to the tokens' own order.
         var codes = Engine.TensorPermute(
-            Engine.TensorBatchMatMul(Engine.TensorPermute(oneHot, new[] { 1, 0, 2 }), codebooks), new[] { 1, 0, 2 });
+            Engine.TensorBatchMatMul(oneHot, codebooks), new[] { 1, 0, 2 });
         return Engine.Reshape(codes, encoded._shape);
     }
 
