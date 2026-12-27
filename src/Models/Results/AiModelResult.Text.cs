@@ -58,7 +58,8 @@ public partial class AiModelResult<T, TInput, TOutput>
         if (TextVectorizer is null)
         {
             throw new InvalidOperationException(
-                "This model was not trained on text. Call ConfigureTextVectorizer(...) before BuildAsync(), " +
+                "This result has no text vectorizer: it was not trained on text, or it was opened from a file, which does " +
+                "not hold one. Call ConfigureTextVectorizer(...) before BuildAsync() or DeserializeModel(...), " +
                 "or use Predict(...) with already-vectorized features.");
         }
 

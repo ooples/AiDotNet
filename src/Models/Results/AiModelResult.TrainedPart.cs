@@ -24,20 +24,35 @@ public partial class AiModelResult<T, TInput, TOutput>
         if (network.TrySerializeTrainedPart(publishedTokenizer, out reference) is not { } data || reference is null) return null;
 
         reference.Tokenization = TokenizationConfig;
-        var notices = new List<string>
-        {
+        TrainingNotices = TrainingNotices.Append(
             $"{SavedInPart} Opening the file needs {reference} with "
-            + string.Join(", ", reference.Files.Select(file => $"{file.Name} (SHA-256 {file.Sha256})")) + ".",
-        };
-        // No saved result holds these. Without a word, the opened one would answer differently or not at all.
-        if (Tokenizer is not null && !publishedTokenizer) notices.Add(NotSaved("tokenizer"));
-        if (TextVectorizer is not null) notices.Add(NotSaved("text vectorizer"));
-        if (PostprocessingPipeline is not null) notices.Add(NotSaved("postprocessing"));
-        TrainingNotices = TrainingNotices.Union(notices).ToArray();
+            + string.Join(", ", reference.Files.Select(file => $"{file.Name} (SHA-256 {file.Sha256})")) + ".").ToArray();
         return data;
     }
 
-    private static string NotSaved(string part) => $"The {part} is not in the saved file and has to be configured again after opening it.";
+    /// <summary>
+    /// Refuses postprocessing that could not be opened again, since <see cref="Predict(TInput)"/> would answer without it, and
+    /// notes the parts no file holds. The methods that need those throw until they are configured again.
+    /// </summary>
+    private void CheckPartsBesideTheModel()
+    {
+        if (PostprocessingPipeline?.Transformers.FirstOrDefault(
+            step => !AiDotNet.Serialization.SafeSerializationBinder.CanBeOpened(step.GetType())) is { } unknown)
+        {
+            throw new NotSupportedException(
+                $"The postprocessing step {unknown.GetType().Name} cannot be restored from a file: only AiDotNet's own "
+                + "transformers can. Leave it out of the build and apply it to what Predict returns.");
+        }
+
+        var notices = new List<string>();
+        if (Tokenizer is not null && PublishedWeights is not { TokenizerFiles.Count: > 0 })
+            notices.Add(NotSaved("tokenizer with its settings", "ConfigureTokenizer"));
+        if (TextVectorizer is not null) notices.Add(NotSaved("fitted text vectorizer", "ConfigureTextVectorizer"));
+        if (notices.Count > 0) TrainingNotices = TrainingNotices.Union(notices).ToArray();
+    }
+
+    private static string NotSaved(string part, string method)
+        => $"The {part} is not in the saved file. Give it to {method} of the builder that opens the file.";
 
     private IFullModel<T, TInput, TOutput> OpenTrainedPart(PublishedReference reference, IFullModel<T, TInput, TOutput>? configured)
     {

@@ -403,7 +403,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// the transformation themselves on the value returned by
     /// <c>Predict</c>, or wait for a future widened API.
     /// </remarks>
-    [JsonIgnore]
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     internal AiDotNet.Postprocessing.PostprocessingPipeline<T, TOutput, TOutput>? PostprocessingPipeline { get; private set; }
 
     /// <summary>
@@ -4416,6 +4416,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             OptimizationResult = updatedOptimizationResult,
             PreprocessingInfo = PreprocessingInfo,
+            PostprocessingPipeline = PostprocessingPipeline,
+            TextVectorizer = TextVectorizer,
             BiasDetector = BiasDetector,
             FairnessEvaluator = FairnessEvaluator,
             RagRetriever = RagRetriever,
@@ -6197,6 +6199,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             OptimizationResult = clonedOptimizationResult,
             PreprocessingInfo = PreprocessingInfo,
+            PostprocessingPipeline = PostprocessingPipeline,
+            TextVectorizer = TextVectorizer,
             BiasDetector = BiasDetector,
             FairnessEvaluator = FairnessEvaluator,
             RagRetriever = RagRetriever,
@@ -6384,6 +6388,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 }
             }
 
+            CheckPartsBesideTheModel();
+
             // Create JSON settings with custom converters and safe type binding
             // Use TypeNameHandling.Auto instead of All to minimize type info exposure
             // Auto only emits type info when actual type differs from declared type
@@ -6522,6 +6528,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 _cachedEvaluation = null;
                 _clusteringScores = deserializedObject._clusteringScores;
                 PreprocessingInfo = deserializedObject.PreprocessingInfo;
+                PostprocessingPipeline = deserializedObject.PostprocessingPipeline;
                 ModelMetaData = deserializedObject.ModelMetaData;
                 BiasDetector = deserializedObject.BiasDetector;
                 FairnessEvaluator = deserializedObject.FairnessEvaluator;

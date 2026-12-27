@@ -1,5 +1,7 @@
 using AiDotNet.Interfaces;
+using AiDotNet.Preprocessing;
 using AiDotNet.Validation;
+using Newtonsoft.Json;
 
 namespace AiDotNet.Postprocessing;
 
@@ -24,10 +26,17 @@ namespace AiDotNet.Postprocessing;
 /// <typeparam name="T">The numeric type for calculations.</typeparam>
 /// <typeparam name="TInput">The input data type.</typeparam>
 /// <typeparam name="TOutput">The output data type.</typeparam>
+[JsonObject(MemberSerialization.OptIn)]
 public class PostprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TInput, TOutput>
 {
-    private readonly List<(string Name, IDataTransformer<T, TInput, TInput> Transformer)> _steps;
+    // Saved with a result, as the steps of a preprocessing pipeline are.
+    [JsonProperty]
+    private readonly List<PipelineStep<T, TInput>> _steps;
+
+    [JsonProperty(TypeNameHandling = TypeNameHandling.Auto)]
     private IDataTransformer<T, TInput, TOutput>? _finalTransformer;
+
+    [JsonProperty]
     private bool _isFitted;
 
     /// <summary>
@@ -73,14 +82,19 @@ public class PostprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TI
     /// <summary>
     /// Gets the named steps in the pipeline.
     /// </summary>
-    public IReadOnlyList<(string Name, IDataTransformer<T, TInput, TInput> Transformer)> Steps => _steps.AsReadOnly();
+    public IReadOnlyList<(string Name, IDataTransformer<T, TInput, TInput> Transformer)> Steps =>
+        _steps.Select(step => (step.Name, step.Transformer)).ToList().AsReadOnly();
+
+    /// <summary>The transformers in the order they are applied.</summary>
+    internal IEnumerable<object> Transformers
+        => _finalTransformer is null ? _steps.Select(step => step.Transformer) : _steps.Select(step => (object)step.Transformer).Append(_finalTransformer);
 
     /// <summary>
     /// Creates a new empty postprocessing pipeline.
     /// </summary>
     public PostprocessingPipeline()
     {
-        _steps = new List<(string, IDataTransformer<T, TInput, TInput>)>();
+        _steps = new List<PipelineStep<T, TInput>>();
         _isFitted = false;
     }
 
@@ -121,7 +135,7 @@ public class PostprocessingPipeline<T, TInput, TOutput> : IDataTransformer<T, TI
             }
         }
 
-        _steps.Add((name, transformer));
+        _steps.Add(new PipelineStep<T, TInput>(name, transformer));
         _isFitted = false;
 
         return this;

@@ -90,6 +90,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result.AttachGraphComponents(_knowledgeGraph, _graphStore, _hybridGraphRetriever);
         }
 
+        if (_configuredTextVectorizer is not null) result.AttachTextVectorizer(_configuredTextVectorizer);
+
         // Reattach tokenizer if configured
         if (_tokenizer != null)
         {

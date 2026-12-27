@@ -129,6 +129,9 @@ public class SafeSerializationBinder : ISerializationBinder
             : null;
     }
 
+    /// <summary>Whether a file may name this type, so that something saved with it can be opened again.</summary>
+    internal static bool CanBeOpened(Type type) => IsAllowedType(type);
+
     /// <summary>
     /// Checks if a resolved type is allowed for deserialization.
     /// This method recursively validates generic type arguments, array elements, and nullable types.
