@@ -106,7 +106,7 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     // Column tokenization. A column with at most NumBins distinct training values (every categorical column, and
     // numerical ones such as small integer counts) gets one token per observed value (_tokenValues, decoded exactly,
     // as REaLTabFormer reproduces observed values); a wider numerical column gets NumBins quantile bins (_binEdges,
-    // decoded to the bin centre). Exactly one of the two arrays of a column is non-empty.
+    // decoded by uniform sampling within the bin). Exactly one of the two arrays of a column is non-empty.
     private readonly List<double[]> _binEdges = new();
     private readonly List<double[]> _tokenValues = new();
     private int _seqLength; // Number of columns
@@ -627,9 +627,16 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
         var levels = _tokenValues[col];
         if (levels.Length > 0) return levels[token];
 
-        // Bin centre
+        // Uniform within-bin dequantization
         var edges = _binEdges[col];
-        return token + 1 < edges.Length ? (edges[token] + edges[token + 1]) / 2.0 : edges[^1];
+        if (token + 1 < edges.Length)
+        {
+            double lo = edges[token];
+            double hi = edges[token + 1];
+            return lo + _random.NextDouble() * (hi - lo);
+        }
+
+        return edges[^1];
     }
 
     private Matrix<T> Detokenize(int[] tokens, int rows)
