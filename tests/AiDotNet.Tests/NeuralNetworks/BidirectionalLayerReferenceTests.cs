@@ -47,10 +47,22 @@ public class BidirectionalLayerReferenceTests
             Assert.True(Math.Abs(expected[i] - actual[i]) < 1e-10, $"{what}[{i}]: expected {expected[i]:R}, got {actual[i]:R}");
     }
 
+    // The recurrent layer's fixture is torch's own order, time before batch; AiDotNet's layers read the batch first.
+    private static Tensor<double> BatchFirst(string name, JToken values, JToken shape)
+    {
+        var recorded = new Tensor<double>(Values(values), Shape(shape));
+        if (name != "rnn") return recorded;
+
+        var axes = Enumerable.Range(0, recorded.Rank).ToArray();
+        int time = recorded.Rank - 3;
+        (axes[time], axes[time + 1]) = (time + 1, time);
+        return AiDotNetEngine.Current.TensorPermute(recorded, axes).Contiguous();
+    }
+
     private static Tensor<double> Input(string name)
     {
         var data = Get(Fixture.Value, name);
-        return new Tensor<double>(Values(Get(data, "input")), Shape(Get(data, "input_shape")));
+        return BatchFirst(name, Get(data, "input"), Get(data, "input_shape"));
     }
 
     // torch's weights in both directions, and zeros for the biases torch's cells do not have here.
@@ -89,13 +101,14 @@ public class BidirectionalLayerReferenceTests
         var expected = Get(Get(Fixture.Value, name), merge ? "sum" : "stack");
         var layer = Layer(name, merge);
         var output = layer.Forward(Input(name));
-        Assert.Equal(Shape(Get(expected, "shape")), output.Shape.ToArray());
-        Same(Values(Get(expected, "output")), output.ToArray(), "output");
+        var reference = BatchFirst(name, Get(expected, "output"), Get(expected, "shape"));
+        Assert.Equal(reference.Shape.ToArray(), output.Shape.ToArray());
+        Same(reference.ToArray(), output.ToArray(), "output");
 
         layer = Layer(name, merge);
         layer.SetTrainingMode(true);
         var engine = AiDotNetEngine.Current;
-        var target = new Tensor<double>(Values(Get(expected, "target")), Shape(Get(expected, "shape")));
+        var target = BatchFirst(name, Get(expected, "target"), Get(expected, "shape"));
         var weights = TapeTrainingStep<double>.CollectParameters(new ILayer<double>[] { layer }, structureVersion: -1);
         double rate = (double)Get(Fixture.Value, "learning_rate");
         using (var tape = new GradientTape<double>())
@@ -129,7 +142,8 @@ public class BidirectionalLayerReferenceTests
         var engine = AiDotNetEngine.Current;
         var layer = Layer(name, merge);
         var input = Input(name);
-        int batchAxis = name == "rnn" ? 1 : 0, outputAxis = batchAxis + (merge ? 0 : 1);
+        const int batchAxis = 0;
+        int outputAxis = merge ? 0 : 1;
 
         Tensor<double> Read(Tensor<double> samples)
         {
@@ -157,6 +171,7 @@ public class BidirectionalLayerReferenceTests
     [InlineData("gru_final")]
     [InlineData("gru")]
     [InlineData("lstm")]
+    [InlineData("rnn")]
     public void SeveralBatchAxes_AreReadAsOne(string name)
     {
         var engine = AiDotNetEngine.Current;
@@ -165,6 +180,44 @@ public class BidirectionalLayerReferenceTests
         var expected = layer.Forward(input).ToArray();
         layer.ResetState();
         Same(expected, layer.Forward(engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1], input.Shape[2] })).ToArray(), "output");
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void ARecurrentClassifier_ReadsTheBatchFirst_InPredictionAndTraining(int batch)
+    {
+        const int steps = 5, features = 3, classes = 2;
+        var random = new Random(13);
+        var values = Enumerable.Range(0, batch * steps * features).Select(_ => random.NextDouble() * 2 - 1).ToArray();
+        using var model = new RecurrentNeuralNetwork<double>(new NeuralNetworkArchitecture<double>(InputType.TwoDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, NetworkComplexity.Medium, inputHeight: steps, inputWidth: features,
+            outputSize: classes) { RandomSeed = 5 });
+        var input = new Tensor<double>(values, new[] { batch, steps, features });
+        var target = new Tensor<double>(new[] { batch, classes });
+        for (int b = 0; b < batch; b++) target[b, b % classes] = 1.0;
+
+        void EachRowIsReadAlone()
+        {
+            var all = model.Predict(input);
+            Assert.Equal(new[] { batch, classes }, all.Shape.ToArray());
+            for (int b = 0; b < batch; b++)
+            {
+                var row = values.Skip(b * steps * features).Take(steps * features).ToArray();
+                var expected = all.ToArray().Skip(b * classes).Take(classes).ToArray();
+                Same(expected, model.Predict(new Tensor<double>(row, new[] { 1, steps, features })).ToArray(), $"row {b}");
+                Same(expected, model.Predict(new Tensor<double>(row, new[] { steps, features })).ToArray(), $"unbatched row {b}");
+            }
+        }
+
+        EachRowIsReadAlone();
+
+        // The first step runs eagerly and later ones may replay a compiled plan: the batch is learned either way.
+        model.Train(input, target);
+        double first = model.GetLastLoss();
+        for (int step = 0; step < 60; step++) model.Train(input, target);
+        Assert.True(model.GetLastLoss() < first, $"The loss went from {first:R} to {model.GetLastLoss():R}.");
+        EachRowIsReadAlone();
     }
 
     [Fact]
