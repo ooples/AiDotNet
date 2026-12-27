@@ -290,6 +290,14 @@ public static class DeserializationHelper
             additionalParams["ResetAfter"] = bool.FalseString;
         }
 
+        // A T-Net saved before its layers were normalized holds other layers, and its values would land in the wrong ones.
+        if (genericDefForValidation == typeof(AiDotNet.PointCloud.Layers.TNetLayer<>)
+            && additionalParams?.ContainsKey(AiDotNet.PointCloud.Layers.TNetLayer<T>.NormalizedKey) != true)
+        {
+            throw new NotSupportedException(
+                "This T-Net was saved before PointNet had the batch normalization of its paper. Train and save the model again.");
+        }
+
         // Rebuild from saved constructor state when the layer declares it via [LayerState]. This
         // calls the layer's real constructor with the values it was originally given, so nothing is
         // inferred from inputShape -- which is what let a dynamic (-1) axis reach a constructor and

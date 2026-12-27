@@ -41,9 +41,8 @@ namespace AiDotNet.PointCloud.Layers;
 /// - T-Net learns: "Rotate this cloud 45 degrees to align it"
 /// - Output: Aligned point cloud in standard orientation
 /// </remarks>
-// Rank 2 [points, features] - the form the constructor declares, base([0, numFeatures],
-// [0, numFeatures]), and the only rank ApplyTransformation can read: it slices [points, features]
-// along axis 1 and multiplies [points, K] by the [K, K] transform.
+// One cloud as [points, features] - the form the constructor declares, base([0, numFeatures], [0, numFeatures]) - or a batch
+// of them as [clouds, points, features]. Every cloud of a batch gets its own transform.
 //
 // The point axis is Length rather than Time: the ordering of points in a cloud carries no temporal
 // meaning, and nothing here masks or recurs over it.
@@ -51,13 +50,13 @@ namespace AiDotNet.PointCloud.Layers;
 // SHAPE-PRESERVING despite the name "transformation network". The predicted matrix is
 // _transformDim x _transformDim and is applied to the LEADING _transformDim features only; the
 // remaining features (numFeatures > transformDim) are concatenated back unchanged. So
-// ApplyTransformation returns [numPoints, numFeatures] - the input's own dimensions. _transformDim sizes an internal matrix, not the output, which is why it does not appear
+// ApplyTransformation returns the input's own dimensions. _transformDim sizes an internal matrix, not the output, which is why it does not appear
 // in this contract. Matching layouts let the generator derive Same(role) for both axes.
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
-    Note = "Point cloud as [numPoints, numFeatures]; the first _transformDim features are the transformed coordinates.")]
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input, BatchOptional = true,
+    Note = "Point clouds as [clouds, numPoints, numFeatures], or one as [numPoints, numFeatures]; the first _transformDim features are the transformed coordinates.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 [AutoParameters]
-public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
+public partial class TNetLayer<T> : LayerBase<T>, ILayerSerializationExtras<T>, IShapeContract
 {
     private readonly int _transformDim; // Dimension of transformation (e.g., 3 for XYZ, 64 for features)
     private readonly int _numFeatures;
@@ -123,7 +122,9 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
         int inputChannels = numFeatures;
         foreach (var outChannels in _mlpChannels)
         {
-            _mlpLayers.Add(new PointConvolutionLayer<T>(inputChannels, outChannels, new ReLUActivation<T>()));
+            _mlpLayers.Add(new PointConvolutionLayer<T>(inputChannels, outChannels, new IdentityActivation<T>()));
+            _mlpLayers.Add(PointNormalization.Create<T>(outChannels));
+            _mlpLayers.Add(new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()));
             inputChannels = outChannels;
         }
 
@@ -132,7 +133,9 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
         int fcInput = inputChannels;
         foreach (var hidden in _fcChannels)
         {
-            _fcLayers.Add(new DenseLayer<T>(hidden, activationFunction: new ReLUActivation<T>()));
+            _fcLayers.Add(new DenseLayer<T>(hidden, activationFunction: new IdentityActivation<T>()));
+            _fcLayers.Add(PointNormalization.Create<T>(hidden));
+            _fcLayers.Add(new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>()));
             fcInput = hidden;
         }
 
@@ -176,7 +179,10 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
         return term;
     }
 
-    /// <summary>The transform matrix the most recent forward applied, <c>[transformDim, transformDim]</c>.</summary>
+    /// <summary>
+    /// The transform matrix the most recent forward applied: <c>[transformDim, transformDim]</c> for one cloud,
+    /// <c>[clouds, transformDim, transformDim]</c> for a batch.
+    /// </summary>
     internal Tensor<T>? LastTransform => _transformMatrix;
 
     /// <inheritdoc />
@@ -198,7 +204,7 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
             transformVector = layer.Forward(transformVector);
         }
 
-        var transform = BuildTransformMatrix(transformVector);
+        var transform = BuildTransformMatrix(transformVector, isBatch: input.Rank == 3);
         _transformMatrix = transform;
         _pendingOrthogonalityLoss = IsTrainingMode ? OrthogonalityRegularizer(transform) : null;
 
@@ -215,26 +221,44 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     /// multiplied in scalar loops into a fresh array. Neither step was recorded on the tape, so after a
     /// training step both T-Nets AND every layer in front of the feature T-Net moved by exactly 0.
     /// </remarks>
-    private Tensor<T> BuildTransformMatrix(Tensor<T> transformVector)
+    private Tensor<T> BuildTransformMatrix(Tensor<T> transformVector, bool isBatch)
     {
         int expected = _transformDim * _transformDim;
-        if (transformVector.Length != expected)
+        int clouds = isBatch ? transformVector.Shape[0] : 1;
+        if (transformVector.Length != clouds * expected)
         {
             throw new InvalidOperationException("Transform vector has unexpected length.");
         }
 
-        var matrix = Engine.Reshape(transformVector, [_transformDim, _transformDim]);
-        return Engine.TensorAdd(matrix, CreateIdentity(_transformDim));
+        return isBatch
+            ? Engine.TensorAdd(Engine.Reshape(transformVector, [clouds, _transformDim, _transformDim]), CreateIdentities(clouds))
+            : Engine.TensorAdd(Engine.Reshape(transformVector, [_transformDim, _transformDim]), CreateIdentity(_transformDim));
     }
 
-    /// <summary><c>||I - A A^T||_F^2</c> on the tape, as a one-element tensor.</summary>
+    /// <summary>
+    /// <c>||I - A A^T||_F^2</c> on the tape, as a one-element tensor. A batch gives the average over its clouds, as the
+    /// classification loss does, so the weight of the term does not depend on the batch size.
+    /// </summary>
     private Tensor<T> OrthogonalityRegularizer(Tensor<T> transform)
     {
+        if (transform.Rank == 3)
+        {
+            int clouds = transform.Shape[0];
+            var grams = Engine.BatchMatMul(transform, Engine.TensorPermute(transform, [0, 2, 1]));
+            var deviations = Engine.TensorSubtract(CreateIdentities(clouds), grams);
+            var sum = Engine.ReduceSum(Engine.TensorMultiply(deviations, deviations), [0, 1, 2], keepDims: false);
+            return Engine.TensorMultiplyScalar(Engine.Reshape(sum, [1]), NumOps.FromDouble(1.0 / clouds));
+        }
+
         var gram = Engine.TensorMatMul(transform, Engine.TensorTranspose(transform));
         var deviation = Engine.TensorSubtract(CreateIdentity(_transformDim), gram);
         var squared = Engine.TensorMultiply(deviation, deviation);
         return Engine.Reshape(Engine.ReduceSum(squared, [0, 1], keepDims: false), [1]);
     }
+
+    /// <summary>One identity matrix per cloud, <c>[clouds, transformDim, transformDim]</c>.</summary>
+    private Tensor<T> CreateIdentities(int clouds) => Engine.TensorBroadcastTo(
+        Engine.Reshape(CreateIdentity(_transformDim), [1, _transformDim, _transformDim]), [clouds, _transformDim, _transformDim]);
 
     private static Tensor<T> CreateIdentity(int size)
     {
@@ -255,6 +279,16 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private Tensor<T> ApplyTransformation(Tensor<T> input, Tensor<T> transform)
     {
+        if (input.Rank == 3)
+        {
+            var (clouds, points, width) = (input.Shape[0], input.Shape[1], input.Shape[2]);
+            if (width == _transformDim) return Engine.BatchMatMul(input, transform);
+
+            var moved = Engine.TensorSlice(input, [0, 0, 0], [clouds, points, _transformDim]);
+            var kept = Engine.TensorSlice(input, [0, 0, _transformDim], [clouds, points, width - _transformDim]);
+            return Engine.Concat([Engine.BatchMatMul(moved, transform), kept], 2);
+        }
+
         int numPoints = input.Shape[0];
         int numFeatures = input.Shape[1];
         if (numFeatures == _transformDim)
@@ -338,6 +372,47 @@ public partial class TNetLayer<T> : LayerBase<T>, IShapeContract
 
         _maxPooling.ResetState();
     }
+
+    /// <summary>
+    /// The metadata key that says the MLP and fully connected layers are normalized. A T-Net saved before they were has
+    /// another set of layers, so its values would land in the wrong ones; reading one without this key is refused.
+    /// </summary>
+    internal const string NormalizedKey = "TNet_BatchNormalization";
+
+    /// <inheritdoc />
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata[NormalizedKey] = bool.TrueString;
+        return metadata;
+    }
+
+    // The running statistics of the batch normalizations are not trainable, so the parameter vector does not carry them.
+    // Without them a saved or copied T-Net would answer differently from the trained one.
+    int ILayerSerializationExtras<T>.ExtraParameterCount => Statistics().Sum(s => s.ExtraParameterCount);
+
+    Vector<T> ILayerSerializationExtras<T>.GetExtraParameters() =>
+        new(Statistics().SelectMany(s => s.GetExtraParameters().ToArray()).ToArray());
+
+    void ILayerSerializationExtras<T>.SetExtraParameters(Vector<T> extraParameters)
+    {
+        int expected = Statistics().Sum(s => s.ExtraParameterCount);
+        if (extraParameters.Length != expected)
+        {
+            throw new ArgumentException($"A T-Net of this size has {expected} running statistics, but {extraParameters.Length} were given.", nameof(extraParameters));
+        }
+
+        int offset = 0;
+        foreach (var layer in Statistics())
+        {
+            int count = layer.ExtraParameterCount;
+            layer.SetExtraParameters(extraParameters.SubVector(offset, count));
+            offset += count;
+        }
+    }
+
+    private IEnumerable<ILayerSerializationExtras<T>> Statistics() =>
+        _mlpLayers.Concat(_fcLayers).OfType<BatchNormalizationLayer<T>>();
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
