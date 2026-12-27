@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Models.Options;
@@ -106,7 +105,7 @@ public sealed class DiffusionStepEmbeddingTests
         byte[] saved = model.Serialize();
 
         // An older file has no layout entry: rename this one, so the reader does not find it.
-        byte[] name = Encoding.UTF8.GetBytes(type + ".$denoiserLayout");
+        byte[] name = System.Text.Encoding.UTF8.GetBytes(type + ".$denoiserLayout");
         int at = Enumerable.Range(0, saved.Length - name.Length).Single(i => saved.Skip(i).Take(name.Length).SequenceEqual(name));
         saved[at] = (byte)'x';
 
