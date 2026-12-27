@@ -26,6 +26,7 @@ public class HamiltonianNeuralNetworkOptions : PhysicsInformedOptions
         WeightDecay = other.WeightDecay;
         SymplecticSolverMaxIterations = other.SymplecticSolverMaxIterations;
         SymplecticSolverTolerance = other.SymplecticSolverTolerance;
+        Seed = other.Seed;
     }
 
     /// <summary>Gets or sets the number of tanh hidden layers.</summary>
