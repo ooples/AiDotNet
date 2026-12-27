@@ -61,15 +61,11 @@ public class TimeMachineOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public TimeMachineOptions(TimeMachineOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         ContextLength = other.ContextLength;
         ForecastHorizon = other.ForecastHorizon;
         ModelDimension = other.ModelDimension;

@@ -20,6 +20,24 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// </remarks>
 public abstract class GanOptions : ModelHyperparameterOptions
 {
+    /// <summary>Initializes the shared adversarial network settings with their defaults.</summary>
+    protected GanOptions()
+    {
+    }
+
+    /// <summary>Copies the shared adversarial network settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected GanOptions(GanOptions other) : base(other)
+    {
+        LatentSize = other.LatentSize;
+        GeneratorChannels = other.GeneratorChannels;
+        DiscriminatorChannels = other.DiscriminatorChannels;
+        ImageChannels = other.ImageChannels;
+        CriticIterations = other.CriticIterations;
+        InitialLearningRate = other.InitialLearningRate;
+    }
+
     /// <summary>
     /// Gets or sets the length of the random noise vector the generator starts from.
     /// </summary>

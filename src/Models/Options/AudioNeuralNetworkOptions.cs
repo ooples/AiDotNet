@@ -18,6 +18,19 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class AudioNeuralNetworkOptions : ModelHyperparameterOptions
 {
+    /// <summary>Initializes the shared audio settings with their defaults.</summary>
+    public AudioNeuralNetworkOptions()
+    {
+    }
+
+    /// <summary>Copies the shared audio settings and the inherited model settings.</summary>
+    /// <param name="other">The source options.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
+    protected AudioNeuralNetworkOptions(AudioNeuralNetworkOptions other) : base(other)
+    {
+        ReturnTimestamps = other.ReturnTimestamps;
+    }
+
     /// <summary>
     /// Throws if a value this model requires has been left unset.
     /// </summary>

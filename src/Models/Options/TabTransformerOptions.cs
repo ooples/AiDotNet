@@ -60,14 +60,8 @@ public class TabTransformerOptions<T> : RiskModelOptions<T>
     /// other. A null source stays null rather than becoming an empty collection.
     /// </para>
     /// </remarks>
-    public TabTransformerOptions(TabTransformerOptions<T> other)
+    public TabTransformerOptions(TabTransformerOptions<T> other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
-
         // BEFORE CategoricalCardinalities: that property's setter validates the two against each
         // other, so assigning the cardinalities first rejects a perfectly valid source.
         NumCategoricalFeatures = other.NumCategoricalFeatures;

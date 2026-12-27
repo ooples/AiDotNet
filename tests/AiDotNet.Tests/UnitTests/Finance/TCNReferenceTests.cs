@@ -120,6 +120,22 @@ public class TCNReferenceTests
 
     [Fact]
     [Trait("category", "unit")]
+    public void LayersWhoseChannelsDisagreeAreRefused()
+    {
+        int features = Fixture.Size("features"), horizon = Fixture.Size("horizon");
+        var architecture = ForecasterReferenceFixture.Architecture(features, horizon);
+        architecture.Layers.AddRange(new ILayer<double>[]
+        {
+            new DenseLayer<double>(5), new Conv1DLayer<double>(inputChannels: 4, outputChannels: 4, kernelSize: 3, padding: 0), new DenseLayer<double>(horizon),
+        });
+        Assert.Throws<ArgumentException>(() => new TCN<double>(architecture, new TCNOptions<double>
+        {
+            LookbackWindow = Fixture.Size("steps"), ForecastHorizon = horizon, NumChannels = 4, KernelSize = 3, NumLayers = 1,
+        }));
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
     public void AnOlderNetworkGivenAsLayersKeepsRunning()
     {
         // The network this class built before: input projection, plain convolutions, output projection.

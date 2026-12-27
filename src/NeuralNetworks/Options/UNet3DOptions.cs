@@ -26,19 +26,11 @@ public class UNet3DOptions : VoxelModelOptions
     /// <summary>Initializes a new instance by copying another instance.</summary>
     /// <param name="other">The instance to copy.</param>
     /// <exception cref="ArgumentNullException">Thrown when <paramref name="other"/> is null.</exception>
-    public UNet3DOptions(UNet3DOptions other)
+    public UNet3DOptions(UNet3DOptions other) : base(other)
     {
-        if (other is null)
-        {
-            throw new ArgumentNullException(nameof(other));
-        }
-
-        Seed = other.Seed;
         VoxelResolution = other.VoxelResolution;
         NumEncoderBlocks = other.NumEncoderBlocks;
         BaseFilters = other.BaseFilters;
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
     }
 
     /// <summary>
