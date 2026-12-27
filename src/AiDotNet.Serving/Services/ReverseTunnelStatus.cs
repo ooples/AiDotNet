@@ -47,13 +47,18 @@ public sealed class ReverseTunnelStatus : IReverseTunnelStatus
         }
     }
 
-    internal void MarkStarted(DateTimeOffset startedAtUtc)
+    internal void MarkStarted(DateTimeOffset startedAtUtc, bool incrementRestart = false)
     {
         lock (_sync)
         {
             _isRunning = true;
             _startedAtUtc = startedAtUtc;
             _lastError = null;
+            _publicUrl = null;
+            if (incrementRestart)
+            {
+                _restartCount++;
+            }
         }
     }
 
@@ -65,7 +70,7 @@ public sealed class ReverseTunnelStatus : IReverseTunnelStatus
         }
     }
 
-    internal void MarkStopped(string? error = null, bool incrementRestart = false)
+    internal void MarkStopped(string? error = null)
     {
         lock (_sync)
         {
@@ -74,10 +79,6 @@ public sealed class ReverseTunnelStatus : IReverseTunnelStatus
             if (error is not null)
             {
                 _lastError = error;
-            }
-            if (incrementRestart)
-            {
-                _restartCount++;
             }
         }
     }

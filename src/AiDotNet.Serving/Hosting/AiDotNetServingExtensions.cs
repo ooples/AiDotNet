@@ -313,9 +313,14 @@ public static class AiDotNetServingExtensions
         builder.Services.AddHostedService<ModelStartupService>();
 
         // Register optional managed reverse tunnel status and background host
+        builder.Services.TryAddSingleton(new ServingEffectivePort(port));
         builder.Services.TryAddSingleton<ReverseTunnelStatus>();
         builder.Services.TryAddSingleton<IReverseTunnelStatus>(sp => sp.GetRequiredService<ReverseTunnelStatus>());
-        builder.Services.AddHostedService<ReverseTunnelHostedService>();
+        builder.Services.AddHostedService(sp => new ReverseTunnelHostedService(
+            sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<ServingOptions>>(),
+            sp.GetRequiredService<ReverseTunnelStatus>(),
+            sp.GetRequiredService<ILogger<ReverseTunnelHostedService>>(),
+            sp.GetService<ServingEffectivePort>()));
 
         // Add controllers (including the AiDotNet.Serving assembly explicitly so external hosts discover them).
         builder.Services.AddControllers()

@@ -62,6 +62,9 @@ public sealed class ReverseTunnelAndServingCompatibilityTests
             new ServingReverseTunnelOptions { Enabled = true, Provider = ReverseTunnelProvider.None }.Validate());
 
         Assert.Throws<InvalidOperationException>(() =>
+            new ServingReverseTunnelOptions { Enabled = true, Provider = (ReverseTunnelProvider)99 }.Validate());
+
+        Assert.Throws<InvalidOperationException>(() =>
             new ServingReverseTunnelOptions { Enabled = true, Provider = ReverseTunnelProvider.Custom, BinaryPath = " " }.Validate());
 
         Assert.Throws<InvalidOperationException>(() =>
@@ -87,16 +90,17 @@ public sealed class ReverseTunnelAndServingCompatibilityTests
             ExtraArguments = new List<string> { "--protocol", "http2" }
         };
 
-        var (fileName, args) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
+        var (fileName, args, env) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
 
         Assert.Equal("cloudflared", fileName);
         Assert.Equal(
             new[] { "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:52432", "--protocol", "http2" },
             args);
+        Assert.Empty(env);
     }
 
     [Fact]
-    public void BuildProcessArguments_CloudflaredNamedTunnel_UsesTokenAndRedactsInLogs()
+    public void BuildProcessArguments_CloudflaredNamedTunnel_PassesTokenViaEnvironmentAndRedactsCliSecrets()
     {
         var options = new ServingReverseTunnelOptions
         {
@@ -106,16 +110,49 @@ public sealed class ReverseTunnelAndServingCompatibilityTests
             TunnelToken = "eyJ_test_secret_token_value"
         };
 
-        var (fileName, args) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
+        var (fileName, args, env) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
 
         Assert.Equal("/usr/local/bin/cloudflared", fileName);
-        Assert.Equal(
-            new[] { "tunnel", "--no-autoupdate", "run", "--token", "eyJ_test_secret_token_value" },
-            args);
+        Assert.Equal(new[] { "tunnel", "--no-autoupdate", "run" }, args);
+        Assert.DoesNotContain("eyJ_test_secret_token_value", args);
+        Assert.Equal("eyJ_test_secret_token_value", env["TUNNEL_TOKEN"]);
 
-        string safeLog = ReverseTunnelHostedService.RedactSensitiveArguments(args);
-        Assert.DoesNotContain("eyJ_test_secret_token_value", safeLog, StringComparison.Ordinal);
+        string safeLog = ReverseTunnelHostedService.RedactSensitiveArguments(new[]
+        {
+            "run", "--token", "tok1", "-t", "tok2", "--api-key", "k1", "--secret", "s1", "--access-token", "a1", "--password=pw1"
+        });
+        Assert.DoesNotContain("tok1", safeLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("tok2", safeLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("k1", safeLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("s1", safeLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("a1", safeLog, StringComparison.Ordinal);
+        Assert.DoesNotContain("pw1", safeLog, StringComparison.Ordinal);
         Assert.Contains("--token ***", safeLog, StringComparison.Ordinal);
+        Assert.Contains("-t ***", safeLog, StringComparison.Ordinal);
+        Assert.Contains("--api-key ***", safeLog, StringComparison.Ordinal);
+        Assert.Contains("--secret ***", safeLog, StringComparison.Ordinal);
+        Assert.Contains("--access-token ***", safeLog, StringComparison.Ordinal);
+        Assert.Contains("--password=***", safeLog, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ReverseTunnelStatus_MarkStarted_ClearsStalePublicUrlAndTracksRestartsAccurately()
+    {
+        var status = new ReverseTunnelStatus();
+        status.MarkConfigured(true, ReverseTunnelProvider.Cloudflared);
+        status.MarkStarted(DateTimeOffset.UtcNow, incrementRestart: false);
+        status.SetPublicUrl("https://first-run.trycloudflare.com");
+        Assert.Equal("https://first-run.trycloudflare.com", status.PublicUrl);
+        Assert.Equal(0, status.RestartCount);
+
+        status.MarkStopped("exited");
+        Assert.False(status.IsRunning);
+        Assert.Equal(0, status.RestartCount);
+
+        status.MarkStarted(DateTimeOffset.UtcNow, incrementRestart: true);
+        Assert.True(status.IsRunning);
+        Assert.Null(status.PublicUrl);
+        Assert.Equal(1, status.RestartCount);
     }
 
     [Fact]
@@ -130,10 +167,11 @@ public sealed class ReverseTunnelAndServingCompatibilityTests
             ExtraArguments = new List<string> { "http", "{local_url}", "--log=stdout" }
         };
 
-        var (fileName, args) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
+        var (fileName, args, env) = ReverseTunnelHostedService.BuildProcessArguments(options, fallbackPort: 52432);
 
         Assert.Equal("ngrok", fileName);
         Assert.Equal(new[] { "http", "http://127.0.0.1:8080", "--log=stdout" }, args);
+        Assert.Empty(env);
     }
 
     [Theory]

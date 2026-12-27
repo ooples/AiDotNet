@@ -124,7 +124,7 @@ public sealed class ServingReverseTunnelOptions
             return;
         }
 
-        if (Provider == ReverseTunnelProvider.None)
+        if (Provider is not (ReverseTunnelProvider.Cloudflared or ReverseTunnelProvider.Custom))
         {
             throw new InvalidOperationException(
                 $"{configurationPath}:{nameof(Provider)} must be set to Cloudflared or Custom when Enabled is true.");
