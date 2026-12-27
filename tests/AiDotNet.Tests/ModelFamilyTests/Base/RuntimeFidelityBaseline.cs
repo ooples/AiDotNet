@@ -1096,7 +1096,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Finance.Trading.Agents.FinancialA2CAgent`1::Tau", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialA2CAgent`1::TransactionCost", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialA2CAgent`1::UseRiskAdjustedReward", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Finance.Trading.Agents.FinancialA2CAgent`1::ValueCoefficient", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialA2CAgent`1::VariancePenalty", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialDQNAgent`1::AutoTuneAlpha", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Finance.Trading.Agents.FinancialDQNAgent`1::ContinuousActions", OptionSensitivityOutcome.Insensitive },
