@@ -91,7 +91,7 @@ public class MoCoV2<T> : MoCo<T>
         int queueSize = 65536)
     {
         // Create projectors
-        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
+        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim, seed: HeadSeed(encoder));
         var momentumProjector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
 
         // Copy projector parameters

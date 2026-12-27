@@ -54,7 +54,6 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
     private readonly IProjectorHead<T>? _momentumProjector;
     private readonly IMemoryBank<T> _memoryBank;
     private readonly InfoNCELoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
     private readonly double _baseMomentum;
     private readonly double _temperature;
 
@@ -115,7 +114,6 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
         var temperature = _config.Temperature ?? 0.07;
         _temperature = temperature;
         _loss = new InfoNCELoss<T>(temperature);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
 
     /// <summary>
@@ -137,7 +135,7 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
         Guard.NotNull(encoder);
         Guard.NotNull(createEncoderCopy);
 
-        var projector = new LinearProjector<T>(encoderOutputDim, projectionDim);
+        var projector = new LinearProjector<T>(encoderOutputDim, projectionDim, seed: HeadSeed(encoder));
         var momentumProjector = new LinearProjector<T>(encoderOutputDim, projectionDim);
         ProjectorParameterTransfer<T>.Copy(projector, momentumProjector);
 
@@ -178,6 +176,9 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
             Engine.ReduceSum(positiveLogProb, null, keepDims: false), NumOps.FromDouble(n)));
     }
 
+    /// <inheritdoc />
+    private protected override IMomentumEncoder<T>? GetTargetEncoder() => _momentumEncoder;
+
     private Tensor<T> ProjectOnline(Tensor<T> features) => _projector is null ? features : _projector.Project(features);
 
     /// <summary>The momentum branch's keys for a view: its encoder, then its projector when it has one.</summary>
@@ -213,7 +214,7 @@ public partial class MoCo<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyMoCoV2(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplyMoCoV2(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with SGD (momentum 0.9, learning rate 0.03, Sec. 4).</remarks>

@@ -1448,8 +1448,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="cancellationToken">A token that cancels the build. It is checked before any work starts. What it
     /// does after that depends on the training path: the supervised and streaming paths stop at the next epoch
-    /// boundary and return the model trained so far (they do not throw), and data loading observes it. The
-    /// self-supervised and image-only paths throw at the next epoch boundary, and the evolution path passes it to the
+    /// boundary and return the model trained so far (they do not throw), and data loading observes it. A method from
+    /// <c>ConfigureSelfSupervisedLearning</c> stops before its next training step and returns the encoder trained so far.
+    /// The self-supervised model (diffusion) and image-only paths throw at the next epoch boundary, and the evolution path passes it to the
     /// evolution run. The reinforcement-learning and meta-learning paths, and the AutoML inner search, do not observe
     /// it once training has started.</param>
     /// <returns>A task whose result is the trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
@@ -1537,6 +1538,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ThrowIfStreamingTrainingConfigured("BuildAsync without a streaming data loader");
         RefuseTransformedDataLoader();
         ResetTrainingReport();
+        ResetSelfSupervisedPretraining();
         ResetPerBuildRobustnessState();
 
         // The scope flows through every build route and its workers. Only the result retains the engine on success.
@@ -1644,6 +1646,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return result;
         }
 
+        // SELF-SUPERVISED METHOD PATH - a method that learns from pictures without labels (BYOL, MoCo, DINO, MAE, ...) and
+        // no model to fit afterwards: its encoder is trained and returned.
+        if (TrainsSelfSupervisedEncoder)
+        {
+            result = await BuildSelfSupervisedEncoderAsync(cancellationToken).ConfigureAwait(false);
+            await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
+            return result;
+        }
+
         // DATA LOADER PATH - check if data loader is configured and provides input/output data
         if (_dataLoader is IInputOutputDataLoader<T, TInput, TOutput> inputOutputLoader)
         {
@@ -1700,6 +1711,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     ReleaseModelOptimizer();
                 }
             }, streaming: true).ConfigureAwait(false);
+            if (_selfSupervisedLearningPretrainingResult is not null)
+                result.SetSelfSupervisedLearningPretrainingResult(_selfSupervisedLearningPretrainingResult);
 
             await RunBenchmarksIfConfiguredAsync(result).ConfigureAwait(false);
             return result;

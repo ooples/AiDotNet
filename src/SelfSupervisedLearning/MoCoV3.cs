@@ -57,7 +57,6 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
     private readonly IProjectorHead<T>? _predictor;
     private readonly InfoNCELoss<T> _loss;
     private readonly double _temperature;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
 
     /// <inheritdoc />
     public override string Name => "MoCo v3";
@@ -103,7 +102,6 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
         var temperature = _config.Temperature ?? 0.2; // MoCo v3 uses higher temperature
         _temperature = temperature;
         _loss = new InfoNCELoss<T>(temperature);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
 
     /// <summary>
@@ -125,11 +123,12 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
         Guard.NotNull(encoder);
         Guard.NotNull(createEncoderCopy);
 
-        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
+        int? seed = HeadSeed(encoder);
+        var projector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim, seed: seed);
         var momentumProjector = new MLPProjector<T>(encoderOutputDim, hiddenDim, projectionDim);
         ProjectorParameterTransfer<T>.Copy(projector, momentumProjector);
 
-        var predictor = new MLPProjector<T>(projectionDim, hiddenDim / 4, projectionDim);
+        var predictor = new MLPProjector<T>(projectionDim, hiddenDim / 4, projectionDim, seed: unchecked(seed + 1));
 
         var encoderCopy = createEncoderCopy(encoder);
         var momentumEncoder = new MomentumEncoder<T>(encoderCopy, 0.99);
@@ -169,6 +168,9 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
         return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(2 * _temperature));
     }
 
+    /// <inheritdoc />
+    private protected override IMomentumEncoder<T>? GetTargetEncoder() => _momentumEncoder;
+
     private Tensor<T> Query(Tensor<T> view)
     {
         var z = EncodeForTraining(view);
@@ -202,7 +204,7 @@ public partial class MoCoV3<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyBYOL(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplyBYOL(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains ViT backbones with AdamW (Sec. 4).</remarks>

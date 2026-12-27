@@ -158,7 +158,7 @@ public class DINO<T> : TeacherStudentSSL<T>
     {
         // Create projectors with DINO-specific output dimension
         var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
+            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
         var teacherProjector = new MLPProjector<T>(
             encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
 

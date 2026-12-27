@@ -94,7 +94,7 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
         SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch)
     {
-        var (globalViews, localViews) = Augmentation.ApplyDINO(batch, 2, NumLocalCrops);
+        var (globalViews, localViews) = policies.ApplyDINO(batch, 2, NumLocalCrops);
         LocalViews = localViews;
         return (globalViews[0], globalViews[1]);
     }
@@ -102,6 +102,19 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     /// <inheritdoc />
     /// <remarks>The teacher (encoder and projector) follows the student by EMA.</remarks>
     protected override void AfterOptimizerStep() => UpdateTeacher();
+
+    /// <inheritdoc />
+    private protected override IMomentumEncoder<T>? GetTargetEncoder() => TeacherEncoder;
+
+    /// <inheritdoc />
+    private protected override (Tensor<T> View1, Tensor<T> View2) PrepareViews(Tensor<T> view1, Tensor<T> view2)
+    {
+        if (LocalViews.Count > 0) LocalViews = LocalViews.Select(PrepareView).ToArray();
+        return base.PrepareViews(view1, view2);
+    }
+
+    /// <summary>The projection head's output for the encoder's.</summary>
+    private protected virtual Tensor<T> ProjectRows(IProjectorHead<T> head, Tensor<T> encoded) => head.Project(encoded);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with AdamW (Sec. 4).</remarks>
@@ -145,7 +158,7 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     {
         var h = EncodeForTraining(view);
         var projector = _projector ?? throw new InvalidOperationException("Projector has not been initialized.");
-        return projector.Project(h);
+        return ProjectRows(projector, h);
     }
 
     /// <summary>
@@ -154,7 +167,7 @@ public abstract partial class TeacherStudentSSL<T> : SelfSupervisedLearningMetho
     protected virtual Tensor<T> ForwardTeacher(Tensor<T> view)
     {
         var h = TeacherEncoder.Encode(view);
-        var z = TeacherProjector.Project(h);
+        var z = ProjectRows(TeacherProjector, h);
         return StopGradient<T>.Detach(z);
     }
 

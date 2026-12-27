@@ -50,7 +50,6 @@ namespace AiDotNet.SelfSupervisedLearning;
 public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
 {
     private readonly BYOLLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
 
     /// <summary>
     /// Gets the typed symmetric projector.
@@ -89,7 +88,6 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
             throw new ArgumentException("Projector must have a predictor head", nameof(projector));
 
         _loss = new BYOLLoss<T>();
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
 
     private static SelfSupervisedLearningConfig<T> CreateSimSiamConfig()
@@ -122,7 +120,7 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplySimCLR(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplySimCLR(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with SGD (momentum 0.9, Sec. 4).</remarks>
@@ -145,7 +143,7 @@ public partial class SimSiam<T> : SelfSupervisedLearningMethodBase<T>
         int predictorHiddenDim = 512)
     {
         var projector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim);
+            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim, HeadSeed(encoder));
 
         return new SimSiam<T>(encoder, projector);
     

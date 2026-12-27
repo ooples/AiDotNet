@@ -2250,40 +2250,35 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <item><b>MAE:</b> Masked autoencoding for ViT pretraining</item>
     /// </list>
     ///
-    /// <para><b>Example - Basic SSL pretraining:</b></para>
+    /// <para><b>Example - An encoder from pictures without labels:</b></para>
     /// <code>
-    /// var result = builder
-    ///     .ConfigureModel(encoder)
-    ///     .ConfigureSelfSupervisedLearning()  // Uses SimCLR by default
-    ///     .Build(unlabeledImages);
-    /// </code>
-    ///
-    /// <para><b>Example - Custom SSL configuration:</b></para>
-    /// <code>
-    /// var result = builder
-    ///     .ConfigureModel(encoder)
+    /// // No ConfigureModel: the method's encoder is what is trained and returned. The labels of the loader are not read.
+    /// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+    ///     .ConfigureDataLoader(pictures)  // [batch, channels, height, width], values from 0 to 1; in memory or streaming
     ///     .ConfigureSelfSupervisedLearning(ssl =>
     ///     {
-    ///         ssl.Method = MoCoV3&lt;double&gt;.Create(encoder, createEncoderCopy, encoderOutputDim);
+    ///         ssl.Method = BYOL&lt;float&gt;.Create(encoder, createEncoderCopy, encoderOutputDim);
     ///         ssl.PretrainingEpochs = 300;
-    ///         ssl.Temperature = 0.2;
-    ///         ssl.ProjectorOutputDimension = 256;
-    ///         ssl.MoCo = new MoCoConfig { Momentum = 0.99 };
+    ///         ssl.Seed = 1;
     ///     })
-    ///     .Build(unlabeledImages);
+    ///     .BuildAsync();
+    /// var features = result.Predict(newPictures);
     /// </code>
     ///
-    /// <para><b>Example - BYOL without negative samples:</b></para>
+    /// <para><b>Example - Pretraining before a supervised fit:</b></para>
     /// <code>
-    /// var result = builder
-    ///     .ConfigureModel(encoder)
-    ///     .ConfigureSelfSupervisedLearning(ssl =>
-    ///     {
-    ///         ssl.Method = BYOL&lt;double&gt;.Create(encoder, createEncoderCopy, encoderOutputDim);
-    ///         ssl.BYOL = new BYOLConfig { Momentum = 0.996 };
-    ///     })
-    ///     .Build(unlabeledImages);
+    /// // With ConfigureModel, the method trains first and the model is then fitted to the labels.
+    /// var result = await new AiModelBuilder&lt;float, Tensor&lt;float&gt;, Tensor&lt;float&gt;&gt;()
+    ///     .ConfigureModel(network)
+    ///     .ConfigureDataLoader(labeledPictures)
+    ///     .ConfigureSelfSupervisedLearning(ssl => ssl.Method = SimSiam&lt;float&gt;.Create(network, outputDim))
+    ///     .BuildAsync();
     /// </code>
+    /// <para>
+    /// The epochs, batch size, rate, warm-up, decay, optimizer and seed set here apply to the method. What it reads when it
+    /// is made (temperature, queue size, momentum, crops, mask ratio) goes to its constructor; the result's training
+    /// notices name a setting that had no effect.
+    /// </para>
     /// </remarks>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureSelfSupervisedLearning(
         Action<SelfSupervisedLearning.SelfSupervisedLearningConfig<T>>? configure = null)

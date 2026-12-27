@@ -14,8 +14,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// holds. Every configured one is named in the same error.
     /// </summary>
     /// <remarks>
-    /// LoRA, knowledge distillation, fine-tuning, the training pipeline, curriculum learning and regularization
-    /// are not in this list: the streaming path applies them.
+    /// LoRA, knowledge distillation, fine-tuning, the training pipeline, curriculum learning, regularization and
+    /// self-supervised pretraining are not in this list: the streaming path applies them. Pretraining reads the loader
+    /// once per epoch, as the fit does.
     /// </remarks>
     /// <exception cref="NotSupportedException">One or more of the options is configured.</exception>
     private void RejectTrainingConfigurationUnsupportedOnStreaming()
@@ -42,13 +43,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"{nameof(ConfigureContinualLearning)}: the continual learner takes the task as an indexable " +
                 "dataset that it subsets, shuffles and revisits (replay memory, importance estimates over the " +
                 "task), and a stream has no index to revisit.");
-        }
-
-        if (_selfSupervisedLearningPretrainAction is not null || _selfSupervisedLearningConfig?.Method is not null)
-        {
-            refused.Add(
-                $"{nameof(ConfigureSelfSupervisedLearning)}: pretraining makes its own passes over all the " +
-                "unlabeled inputs before the supervised fit starts.");
         }
 
         if (_dataPreparationPipeline is { Count: > 0 })

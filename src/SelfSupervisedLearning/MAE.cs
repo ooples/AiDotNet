@@ -113,6 +113,19 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
     private Random? _maskRandom;
 
     /// <inheritdoc />
+    private protected override void RestartRun()
+    {
+        base.RestartRun();
+        _maskRandom = null;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The encoder reads patches, so pictures [batch, channels, height, width] are cut up first: all patches,
+    /// none masked, as the paper encodes after pretraining.</remarks>
+    private protected override Tensor<T> ToEncoderInput(Tensor<T> input) =>
+        input.Rank == 4 ? SplitIntoPatches(input, _patchSize) : input;
+
+    /// <inheritdoc />
     /// <remarks>MAE learns from one view: reconstruction, not a comparison of two views.</remarks>
     protected override (Tensor<T> View1, Tensor<T> View2) CreateViews(
         Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext) => (batch, batch);
@@ -292,12 +305,36 @@ public partial class MAE<T> : SelfSupervisedLearningMethodBase<T>
             return new Tensor<T>(new[] { batchSize, numPatchesActual, patchDim });
         }
 
+        return SplitIntoPatches(grid, _patchSize);
+    }
+
+    /// <summary>
+    /// The patches [B, patches, C * p * p] of pictures [B, C, H, W], row by row. Pixels past the last whole patch are
+    /// left out.
+    /// </summary>
+    internal static Tensor<T> SplitIntoPatches(Tensor<T> pictures, int patchSize)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int batch = pictures.Shape[0], channels = pictures.Shape[1];
+        int rows = pictures.Shape[2] / patchSize, columns = pictures.Shape[3] / patchSize;
+        if (rows == 0 || columns == 0)
+        {
+            throw new ArgumentException(
+                $"Pictures of {pictures.Shape[2]} x {pictures.Shape[3]} hold no patch of {patchSize} pixels.", nameof(pictures));
+        }
+
+        if (rows * patchSize != pictures.Shape[2] || columns * patchSize != pictures.Shape[3])
+        {
+            pictures = engine.TensorSlice(
+                pictures, new[] { 0, 0, 0, 0 }, new[] { batch, channels, rows * patchSize, columns * patchSize });
+        }
+
         // [B, C, rows, p, cols, p] -> [B, rows, cols, C, p, p] -> [B, patches, C * p * p]
-        var blocks = grid.Contiguous().Reshape(
-            batchSize, numChannels, patchesPerCol, _patchSize, patchesPerRow, _patchSize);
-        return Engine.TensorPermute(blocks, new[] { 0, 2, 4, 1, 3, 5 })
+        var blocks = pictures.Contiguous().Reshape(batch, channels, rows, patchSize, columns, patchSize);
+        return engine.TensorPermute(blocks, new[] { 0, 2, 4, 1, 3, 5 })
             .Contiguous()
-            .Reshape(batchSize, numPatchesActual, patchDim);
+            .Reshape(batch, rows * columns, channels * patchSize * patchSize);
     }
 
     /// <summary>

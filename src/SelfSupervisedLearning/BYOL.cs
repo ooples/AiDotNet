@@ -59,7 +59,6 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
     [FrozenParameter]
     private readonly SymmetricProjector<T> _targetProjector;
     private readonly BYOLLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
     private readonly double _baseMomentum;
 
     /// <inheritdoc />
@@ -104,8 +103,10 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
         _baseMomentum = byolConfig.BaseMomentum ?? 0.996;
 
         _loss = new BYOLLoss<T>();
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
+
+    /// <inheritdoc />
+    private protected override IMomentumEncoder<T>? GetTargetEncoder() => _targetEncoder;
 
     private void UpdateTargetProjector()
     {
@@ -139,7 +140,7 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyBYOL(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplyBYOL(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with LARS (Sec. 3.3).</remarks>
@@ -178,7 +179,7 @@ public partial class BYOL<T> : SelfSupervisedLearningMethodBase<T>
     {
         // Create projectors
         var onlineProjector = new SymmetricProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: hiddenDim);
+            encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: hiddenDim, seed: HeadSeed(encoder));
         var targetProjector = new SymmetricProjector<T>(
             encoderOutputDim, hiddenDim, projectionDim, predictorHiddenDim: 0);
 

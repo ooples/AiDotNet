@@ -120,6 +120,44 @@ public class iBOT<T> : TeacherStudentSSL<T>
     [Scratch]
     private Random? _maskRandom;
 
+    // How many tokens the encoder makes of a picture of this size.
+    [Scratch]
+    private (int Height, int Width, int Tokens)? _pictureTokens;
+
+    /// <inheritdoc />
+    private protected override void RestartRun()
+    {
+        base.RestartRun();
+        _maskRandom = null;
+        _stepState = null;
+        _pictureTokens = null;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The masks are drawn here, outside the recorded objective.</remarks>
+    private protected override void PrepareStep(Tensor<T> view1, Tensor<T> view2)
+    {
+        base.PrepareStep(view1, view2);
+        _stepState = DrawMasks(view1, view2);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The head is shared by the class token and the patches, so it reads every token as a row.</remarks>
+    private protected override Tensor<T> ProjectRows(IProjectorHead<T> head, Tensor<T> encoded)
+    {
+        if (encoded.Rank != 3) return base.ProjectRows(head, encoded);
+        int batch = encoded.Shape[0], tokens = encoded.Shape[1];
+        var projected = head.Project(Engine.Reshape(encoded, new[] { batch * tokens, encoded.Shape[2] }));
+        return Engine.Reshape(projected, new[] { batch, tokens, projected.Shape[1] });
+    }
+
+    private StepMaskState DrawMasks(Tensor<T> view1, Tensor<T> view2)
+    {
+        var (keep1, rows1) = BuildPatchMaskLeaves(view1);
+        var (keep2, rows2) = BuildPatchMaskLeaves(view2);
+        return new StepMaskState(view1, view2, keep1, keep2, rows1, rows2);
+    }
+
     /// <inheritdoc />
     /// <remarks>
     /// <para>
@@ -129,9 +167,10 @@ public class iBOT<T> : TeacherStudentSSL<T>
     /// loss's center advances once per step.
     /// </para>
     /// <para>
-    /// The masked term needs per-token inputs and outputs, [batch, tokens, dim] with the class token first. A generic
-    /// encoder has no learnable [MASK] embedding to substitute, so a masked input token is zeroed; on [batch, dim]
-    /// outputs only the class term applies.
+    /// The masked term needs per-token outputs, [batch, tokens, dim] with the class token first. A generic encoder has no
+    /// learnable [MASK] embedding to substitute, so a masked input token is zeroed; of pictures [batch, channels, height,
+    /// width] the pixels of the masked patch are zeroed, when the patch tokens form a square grid over the picture. On
+    /// [batch, dim] outputs only the class term applies.
     /// </para>
     /// </remarks>
     protected override Tensor<T> ComputeObjective(Tensor<T> view1, Tensor<T> view2)
@@ -145,9 +184,7 @@ public class iBOT<T> : TeacherStudentSSL<T>
         }
         else
         {
-            var (k1, r1) = BuildPatchMaskLeaves(view1);
-            var (k2, r2) = BuildPatchMaskLeaves(view2);
-            state = new StepMaskState(view1, view2, k1, k2, r1, r2);
+            state = DrawMasks(view1, view2);
             _stepState = state;
         }
 
@@ -207,15 +244,41 @@ public class iBOT<T> : TeacherStudentSSL<T>
                 new[] { output.Shape[0], output.Shape[2] })
             : output;
 
-    // Builds external-leaf keep masks [batch, tokens, 1] and flattened masked row indices [batch * toMask]
-    // so compiled closure plans have a fixed graph topology across random per-step patch masks.
+    // The tokens of a picture, class token included, or 0 when the encoder does not make a square grid of patches of it.
+    private int PictureTokens(Tensor<T> view)
+    {
+        int height = view.Shape[2], width = view.Shape[3];
+        if (_pictureTokens is { } known && known.Height == height && known.Width == width) return known.Tokens;
+
+        int tokens = 0;
+        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        {
+            var encoded = TeacherEncoder.Encode(view);
+            if (encoded.Rank == 3)
+            {
+                int side = GridSide(encoded.Shape[1]);
+                if (side > 0 && side * side == encoded.Shape[1] - 1 && height % side == 0 && width % side == 0)
+                    tokens = encoded.Shape[1];
+            }
+        }
+
+        _pictureTokens = (height, width, tokens);
+        return tokens;
+    }
+
+    // The side of the square grid the patch tokens form next to the class token.
+    private static int GridSide(int tokens) => (int)Math.Round(Math.Sqrt(tokens - 1));
+
+    // Builds external-leaf keep masks ([batch, tokens, 1], or [batch, 1, height, width] for pictures) and flattened
+    // masked row indices [batch * toMask] so compiled closure plans have a fixed graph topology across random per-step patch masks.
     private (Tensor<T>? Keep, Tensor<T>? Rows) BuildPatchMaskLeaves(Tensor<T> view)
     {
-        if (view.Rank != 3 || view.Shape[1] < 2) return (null, null);
+        int tokens = view.Rank == 3 ? view.Shape[1] : view.Rank == 4 ? PictureTokens(view) : 0;
+        if (tokens < 2) return (null, null);
         var rng = _maskRandom ??= _config.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_config.Seed.Value)
             : RandomHelper.CreateSecureRandom();
-        int batch = view.Shape[0], tokens = view.Shape[1];
+        int batch = view.Shape[0];
         int toMask = Math.Max(1, (int)Math.Round((tokens - 1) * _maskRatio));
         var keepValues = new double[batch * tokens];
         for (int i = 0; i < keepValues.Length; i++) keepValues[i] = 1.0;
@@ -231,9 +294,21 @@ public class iBOT<T> : TeacherStudentSSL<T>
             }
         }
 
-        var keep = new Tensor<double>(new[] { batch, tokens, 1 }, new Vector<double>(keepValues)).Cast<T>();
+        var tokenKeep = new Tensor<double>(new[] { batch, tokens, 1 }, new Vector<double>(keepValues));
+        var keep = (view.Rank == 4 ? PixelKeep(tokenKeep, view.Shape[2], view.Shape[3]) : tokenKeep).Cast<T>();
         var rows = new Tensor<double>(new[] { batch * toMask }, new Vector<double>(rowIndices)).Cast<T>();
         return (keep, rows);
+    }
+
+    // [batch, tokens, 1] -> [batch, 1, height, width]: every pixel gets the value of its patch.
+    private static Tensor<double> PixelKeep(Tensor<double> tokenKeep, int height, int width)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
+        var engine = AiDotNet.Tensors.Engines.AiDotNetEngine.Current;
+        int batch = tokenKeep.Shape[0], patches = tokenKeep.Shape[1] - 1, side = GridSide(tokenKeep.Shape[1]);
+        var grid = engine.TensorSlice(tokenKeep, new[] { 0, 1, 0 }, new[] { batch, patches, 1 })
+            .Contiguous().Reshape(batch, 1, side, side);
+        return engine.TensorRepeatInterleave(engine.TensorRepeatInterleave(grid, height / side, 2), width / side, 3);
     }
 
     private Tensor<T> GatherMaskedRows(Tensor<T> sequence, Tensor<T> flatRowIndices)
@@ -256,7 +331,7 @@ public class iBOT<T> : TeacherStudentSSL<T>
         double maskRatio = 0.4)
     {
         var studentProjector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
+            encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
         var teacherProjector = new MLPProjector<T>(
             encoderOutputDim, hiddenDim, outputDim, useBatchNormOnOutput: true);
 

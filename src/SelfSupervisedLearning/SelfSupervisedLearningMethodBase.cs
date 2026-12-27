@@ -143,6 +143,8 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     protected virtual SelfSupervisedLearningStepResult<T> TrainStepCore(Tensor<T> batch, SelfSupervisedLearningAugmentationContext<T>? augmentationContext)
     {
         var (view1, view2) = CreateViews(batch, augmentationContext);
+        (view1, view2) = PrepareViews(view1, view2);
+        PrepareStep(view1, view2);
         _lastStepView1 = view1;
         _lastStepView2 = view2;
         var optimizer = _trainingOptimizer ??= CreateOptimizer();
@@ -255,10 +257,14 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
     protected Tensor<T> EncodeForTraining(Tensor<T> input) => EncodeForTraining(_encoder, input);
 
     /// <summary>A network's training forward, recorded on the gradient tape.</summary>
-    protected static Tensor<T> EncodeForTraining(INeuralNetwork<T> network, Tensor<T> input) =>
-        network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> trainable
+    protected static Tensor<T> EncodeForTraining(INeuralNetwork<T> network, Tensor<T> input)
+    {
+        // A step encodes several views (DINO: ten); a cancelled build stops before the next one, with nothing updated.
+        BuildCancellation.ThrowIfRequested();
+        return network is AiDotNet.NeuralNetworks.NeuralNetworkBase<T> trainable
             ? trainable.ForwardForTraining(input)
             : network.ForwardWithMemory(input);
+    }
 
     /// <summary>The trainable tensors of an encoder network, the live objects its forward reads.</summary>
     /// <exception cref="NotSupportedException">The encoder is not a network whose tensors can be stepped.</exception>
@@ -324,7 +330,7 @@ public abstract partial class SelfSupervisedLearningMethodBase<T> : ModelBase<T,
         _encoder.SetTrainingMode(false);
 
         // Get encoder output
-        var encoded = _encoder.Predict(input);
+        var encoded = _encoder.Predict(ToEncoderInput(input));
 
         return encoded;
     }

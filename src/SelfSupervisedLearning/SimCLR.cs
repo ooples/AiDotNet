@@ -48,7 +48,6 @@ namespace AiDotNet.SelfSupervisedLearning;
 public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
 {
     private readonly NTXentLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
 
     /// <inheritdoc />
     public override string Name => "SimCLR";
@@ -76,7 +75,6 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
     {
         var temperature = _config.Temperature ?? 0.1;
         _loss = new NTXentLoss<T>(temperature);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
 
     /// <inheritdoc />
@@ -89,7 +87,7 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
 
     /// <inheritdoc />
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplySimCLR(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplySimCLR(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with LARS (Sec. 2.2).</remarks>
@@ -110,7 +108,7 @@ public class SimCLR<T> : SelfSupervisedLearningMethodBase<T>
         int hiddenDim = 2048)
     {
         var projector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim);
+            encoderOutputDim, hiddenDim, projectionDim, seed: HeadSeed(encoder));
 
         return new SimCLR<T>(encoder, projector);
     

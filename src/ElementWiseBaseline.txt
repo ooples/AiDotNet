@@ -2083,7 +2083,6 @@
 1	ADNELEM002|AiDotNet.SelfSupervisedLearning.LinearProjector<T>.LinearProjector(int, int, bool, int?)
 1	ADNELEM002|AiDotNet.SelfSupervisedLearning.MLPProjector<T>.InitializeWeight(int, int, System.Random)
 1	ADNELEM002|AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningFineTuningPipeline<T>.SelfSupervisedLearningFineTuningPipeline(AiDotNet.Interfaces.INeuralNetwork<T>, int, int)
-1	ADNELEM002|AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run<T>(AiDotNet.SelfSupervisedLearning.ISelfSupervisedLearningMethod<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Vector<T>?, int, int, double)
 2	ADNELEM002|AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningSession<T>.ComputeKNNAccuracy(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, int[], int)
 1	ADNELEM002|AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningSession<T>.FromCheckpoint(string, AiDotNet.Interfaces.INeuralNetwork<T>, System.Func<AiDotNet.Interfaces.INeuralNetwork<T>, AiDotNet.SelfSupervisedLearning.ISelfSupervisedLearningMethod<T>>)
 1	ADNELEM002|AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningSession<T>.SaveParameters(string, AiDotNet.Tensors.LinearAlgebra.Vector<T>)

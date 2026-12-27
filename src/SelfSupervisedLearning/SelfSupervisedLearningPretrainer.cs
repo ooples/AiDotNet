@@ -11,69 +11,106 @@ namespace AiDotNet.SelfSupervisedLearning;
 /// </summary>
 internal static class SelfSupervisedLearningPretrainer
 {
+    /// <summary>The most features the linear probe solves for; its system has their square in entries.</summary>
+    private const int MaxProbeFeatures = 4096;
+
     /// <summary>
-    /// Pretrains <paramref name="method"/> on <paramref name="data"/> for the given epochs, watching for
-    /// representation collapse and (when <paramref name="targets"/> is supplied) probing representation
-    /// quality with a ridge linear model.
+    /// Pretrains <paramref name="method"/> for the given epochs on the batches of <paramref name="batchesOfEpoch"/>,
+    /// watching for representation collapse. It ends early when <paramref name="onEpoch"/> returns false or the token is
+    /// cancelled: the step at hand is dropped, the epoch is reported and the encoder keeps what it learned.
     /// </summary>
-    public static SelfSupervisedLearningPretrainingResult<T> Run<T>(
+    /// <param name="method">The method to train.</param>
+    /// <param name="batchesOfEpoch">The batches of an epoch (zero-based), each [rows, ...] in the data's own shape.</param>
+    /// <param name="prepareInput">What an encoder input gets before the encoder, or null.</param>
+    /// <param name="epochs">The number of passes over the data.</param>
+    /// <param name="onEpoch">Gets every epoch with its mean loss, or null when no step of it was completed.</param>
+    /// <param name="linearProbe">Scores the finished encoder, or null. A run that ended early is not scored.</param>
+    /// <param name="cancellationToken">Ends the training.</param>
+    /// <param name="collapseThreshold">The spread below which the representations count as collapsed.</param>
+    public static async Task<SelfSupervisedLearningPretrainingResult<T>> RunAsync<T>(
         ISelfSupervisedLearningMethod<T> method,
-        Tensor<T> data,
-        Vector<T>? targets,
+        Func<int, IAsyncEnumerable<Tensor<T>>> batchesOfEpoch,
+        Func<Tensor<T>, Tensor<T>>? prepareInput,
         int epochs,
-        int batchSize,
+        Func<int, double?, bool>? onEpoch,
+        Func<double?>? linearProbe,
+        CancellationToken cancellationToken,
         double collapseThreshold = 1e-3)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
-        int n = data.Shape[0];
-        int d = data.Length / n;
-        int b = Math.Max(1, Math.Min(batchSize, n));
-
         var epochLosses = new List<double>(epochs);
         int steps = 0;
+        int epochsRun = 0;
+        bool stopped = false;
+        Tensor<T>? firstBatch = null;
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        for (int epoch = 0; epoch < epochs && !stopped; epoch++)
         {
-            double epochLoss = 0;
+            double lossSum = 0;
             int batches = 0;
-            for (int start = 0; start < n; start += b)
+            // The warm-up, cosine and momentum schedules advance by epoch.
+            method.OnEpochStart(epoch);
+            try
             {
-                int count = Math.Min(b, n - start);
-                var batch = Slice(data, start, count, d, numOps);
-                var stepResult = method.TrainStep(batch);
-                epochLoss += numOps.ToDouble(stepResult.Loss);
-                batches++;
-                steps++;
+                await foreach (var batch in batchesOfEpoch(epoch).WithCancellation(cancellationToken).ConfigureAwait(false))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    firstBatch ??= batch;
+                    lossSum += StepLoss(method, batch, numOps);
+                    batches++;
+                    steps++;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                stopped = true;
             }
 
-            epochLosses.Add(batches > 0 ? epochLoss / batches : 0.0);
+            if (batches == 0 && !stopped)
+            {
+                throw new InvalidOperationException("Self-supervised training has no data: the data loader gave no batch.");
+            }
+
+            method.OnEpochEnd(epoch);
+            if (!stopped) epochsRun++;
+            double? loss = batches > 0 ? lossSum / batches : null;
+            if (loss is { } mean) epochLosses.Add(mean);
+            if (onEpoch is not null && !onEpoch(epoch, loss)) stopped = true;
         }
 
         // Collapse check: spread of the encoder's representations across a batch.
-        double repStd = RepresentationStdDev(method, Slice(data, 0, Math.Min(b, n), d, numOps), numOps);
-        bool collapsed = repStd < collapseThreshold;
-
-        // Linear probe: how well the learned representations linearly predict the targets (in-sample).
-        double? probeR2 = targets is null ? null : LinearProbeR2(method, data, targets, numOps);
+        double repStd = 0;
+        bool collapsed = false;
+        if (firstBatch is not null)
+        {
+            repStd = RepresentationStdDev(method, prepareInput is null ? firstBatch : prepareInput(firstBatch), numOps);
+            collapsed = firstBatch.Shape[0] > 1 && repStd < collapseThreshold;
+        }
 
         return new SelfSupervisedLearningPretrainingResult<T>
         {
             MethodName = method.Name,
-            EpochsRun = epochs,
+            EpochsRun = epochsRun,
             StepsRun = steps,
             FinalLoss = epochLosses.Count > 0 ? epochLosses[^1] : 0.0,
             EpochLosses = epochLosses,
             CollapseDetected = collapsed,
             RepresentationStdDev = repStd,
-            LinearProbeR2 = probeR2,
+            LinearProbeR2 = stopped ? null : linearProbe?.Invoke(),
         };
     }
 
-    private static Tensor<T> Slice<T>(Tensor<T> data, int start, int count, int d, INumericOperations<T> numOps)
+    private static double StepLoss<T>(ISelfSupervisedLearningMethod<T> method, Tensor<T> batch, INumericOperations<T> numOps) =>
+        numOps.ToDouble(method.TrainStep(batch).Loss);
+
+    /// <summary>Rows [start, start + count) of the data, in the data's own shape.</summary>
+    internal static Tensor<T> Slice<T>(Tensor<T> data, int start, int count)
     {
-        // Rows [start, start + count) of the data viewed as [n, d]
-        var batch = new Tensor<T>(new[] { count, d });
-        data.Contiguous().AsSpan().Slice(start * d, count * d).CopyTo(batch.AsWritableSpan());
+        int stride = data.Length / data.Shape[0];
+        var shape = data.Shape.ToArray();
+        shape[0] = count;
+        var batch = new Tensor<T>(shape);
+        data.Contiguous().AsSpan().Slice(start * stride, count * stride).CopyTo(batch.AsWritableSpan());
 
         return batch;
     }
@@ -107,18 +144,36 @@ internal static class SelfSupervisedLearningPretrainer
         return engine.TensorMean(engine.TensorSqrt(variance));
     }
 
-    private static double LinearProbeR2<T>(ISelfSupervisedLearningMethod<T> method, Tensor<T> data, Vector<T> targets, INumericOperations<T> numOps)
+    /// <summary>
+    /// How well the learned representations linearly predict the targets (in-sample), encoded batch by batch, or null with
+    /// the reason when the probe would not fit in memory.
+    /// </summary>
+    internal static (double? R2, string? Skipped) LinearProbeR2<T>(
+        ISelfSupervisedLearningMethod<T> method, Tensor<T> data, Vector<T> targets, int batchSize)
     {
         int n = data.Shape[0];
-        int d = data.Length / n;
-        var features = method.Encode(Slice(data, 0, n, d, numOps));
-        int k = features.Length / n;
-        if (k == 0 || n < 2)
+        var encoded = new List<Tensor<T>>();
+        int k = 0;
+        for (int start = 0; start < n; start += batchSize)
         {
-            return 0.0;
+            int count = Math.Min(batchSize, n - start);
+            var features = method.Encode(Slice(data, start, count));
+            k = features.Length / count;
+            if (k > MaxProbeFeatures)
+            {
+                return (null, $"the encoder gives {k} values per sample and the probe handles {MaxProbeFeatures}");
+            }
+
+            encoded.Add(features.Contiguous().Reshape(count, k));
         }
 
-        return RidgeR2(features.Contiguous().Reshape(n, k), targets.AsTensor().Reshape(targets.Length, 1));
+        if (k == 0 || n < 2)
+        {
+            return (0.0, null);
+        }
+
+        var all = encoded.Count == 1 ? encoded[0] : AiDotNetEngine.Current.TensorConcatenate(encoded.ToArray(), 0);
+        return (RidgeR2(all, targets.AsTensor().Reshape(targets.Length, 1)), null);
     }
 
     /// <summary>

@@ -1610,46 +1610,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Runs the default self-supervised pretraining loop when a method was configured without an explicit
-    /// pretrain action: pretrains over the unlabeled inputs, watches for representation collapse, and
-    /// probes representation quality. Returns the report. A failure stops the build: the caller asked for
-    /// a pretrained model.
-    /// </summary>
-    private SelfSupervisedLearning.SelfSupervisedLearningPretrainingResult<T>? RunDefaultSelfSupervisedLearningPretraining(
-        SelfSupervisedLearning.SelfSupervisedLearningConfig<T> config, TInput x, TOutput y)
-    {
-        var method = config.Method;
-        if (method is null)
-        {
-            // Only settings were stored, for a pretraining step the caller runs.
-            return null;
-        }
-
-        if (x is not Tensor<T> data)
-        {
-            throw new NotSupportedException(
-                $"default self-supervised pretraining requires Tensor inputs (got {typeof(TInput).Name}).");
-        }
-
-        // Targets feed the optional linear probe; only use them when they line up one-per-sample.
-        Tensors.LinearAlgebra.Vector<T>? targets = null;
-        try
-        {
-            var candidate = ConversionsHelper.ConvertToVector<T, TOutput>(y);
-            if (candidate.Length == data.Shape[0]) targets = candidate;
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            ReportMissing("The linear probe of the self-supervised pretraining", ex);
-        }
-
-        int epochs = config.PretrainingEpochs ?? 5;
-        int batchSize = config.BatchSize ?? 32;
-        return SelfSupervisedLearning.SelfSupervisedLearningPretrainer.Run(
-            method, data, targets, epochs, batchSize);
-    }
-
-    /// <summary>
     /// Surfaces the configured model explainer on the result and auto-audits explanation faithfulness —
     /// whether the features the explanation highlights actually drive the model's output.
     /// </summary>
@@ -3526,7 +3486,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 CurrentIteration = epoch,
                 LossHistory = _stoppingLossHistory,
-                ElapsedTime = elapsed,
+                ElapsedTime = elapsed + _selfSupervisedPretrainingTime,
             };
 
             if (_configuredStoppingCriterion.ShouldStop(stoppingContext))
@@ -3645,6 +3605,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw new InvalidOperationException(
                 "Streaming training requires a model to be configured. Use ConfigureModel() before calling BuildAsync().");
         }
+
+        await PretrainBeforeStreamingFitAsync(streamingLoader, cancellationToken).ConfigureAwait(false);
+        if (_model is null)
+            throw new InvalidOperationException("Self-supervised pretraining left the build without a model.");
 
         // Push configured training components into the model/optimizer, exactly as the in-memory path does.
         // The streaming path previously skipped this, so ConfigureLossFunction / ConfigureLearningRateScheduler
@@ -6423,26 +6387,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The single-argument overload (Action<SelfSupervisedLearningConfig<T>>) stores configuration
         // without running any pretraining stage — that path is config-only.
         // ============================================================================
-        if (_selfSupervisedLearningPretrainAction is not null)
-        {
-            if (_selfSupervisedLearningConfig is null)
-                throw new InvalidOperationException(
-                    "_selfSupervisedLearningPretrainAction was set without _selfSupervisedLearningConfig — internal builder invariant violated.");
-            _model = await _selfSupervisedLearningPretrainAction(_model, _selfSupervisedLearningConfig, CancellationToken.None).ConfigureAwait(false);
-            if (_model is null)
-                throw new InvalidOperationException(
-                    "ConfigureSelfSupervisedLearning's pretrainAction returned null. " +
-                    "The hook must return a non-null IFullModel<T, TInput, TOutput> for main training to proceed.");
-        }
-        else if (_selfSupervisedLearningConfig?.Method is not null)
-        {
-            // An SSL method configured without an explicit pretrain action still runs: a default loop
-            // pretrains the method on the unlabeled inputs, watching for representation collapse and
-            // probing representation quality. If the method was built around the model's encoder, the
-            // model is pretrained in place; otherwise the pretrained encoder is on the method
-            // (GetEncoder). The result is surfaced on AiModelResult.SelfSupervisedLearningPretrainingResult.
-            _selfSupervisedLearningPretrainingResult = RunDefaultSelfSupervisedLearningPretraining(_selfSupervisedLearningConfig, x, y);
-        }
+        // An SSL method configured without an explicit pretrain action still runs: a default loop
+        // pretrains the method on the unlabeled inputs, watching for representation collapse and
+        // probing representation quality. If the method was built around the model's encoder, the
+        // model is pretrained in place; otherwise the pretrained encoder is on the method
+        // (GetEncoder). The result is surfaced on AiModelResult.SelfSupervisedLearningPretrainingResult.
+        await PretrainBeforeFitAsync(x, y, cancellationToken).ConfigureAwait(false);
+        if (_model is null)
+            throw new InvalidOperationException("Self-supervised pretraining left the build without a model.");
 
         // Wire instance-level preprocessing/postprocessing onto DocumentNeuralNetworkBase models.
         // This replaces the former static PreprocessingRegistry/PostprocessingRegistry approach,

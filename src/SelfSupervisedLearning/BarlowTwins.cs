@@ -52,7 +52,6 @@ namespace AiDotNet.SelfSupervisedLearning;
 public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
 {
     private readonly BarlowTwinsLoss<T> _loss;
-    private readonly SelfSupervisedLearningAugmentationPolicies<T> _augmentation;
 
     /// <inheritdoc />
     public override string Name => "Barlow Twins";
@@ -87,7 +86,6 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
         var lambda = btConfig.Lambda ?? 0.0051; // Default from paper
 
         _loss = new BarlowTwinsLoss<T>(lambda);
-        _augmentation = new SelfSupervisedLearningAugmentationPolicies<T>(_config.Seed);
     }
 
     /// <inheritdoc />
@@ -101,7 +99,7 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
     /// <inheritdoc />
     /// <remarks>Barlow Twins uses BYOL's augmentation pipeline (Sec. 4).</remarks>
     protected override (Tensor<T> View1, Tensor<T> View2) AugmentViews(
-        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => _augmentation.ApplyBYOL(batch);
+        SelfSupervisedLearningAugmentationPolicies<T> policies, Tensor<T> batch) => policies.ApplyBYOL(batch);
 
     /// <inheritdoc />
     /// <remarks>The paper trains with LARS (Sec. 4).</remarks>
@@ -125,7 +123,7 @@ public class BarlowTwins<T> : SelfSupervisedLearningMethodBase<T>
     {
         // Barlow Twins uses a 3-layer projector with large dimensions
         var projector = new MLPProjector<T>(
-            encoderOutputDim, hiddenDim, projectionDim, useBatchNormOnOutput: true);
+            encoderOutputDim, hiddenDim, projectionDim, useBatchNormOnOutput: true, seed: HeadSeed(encoder));
 
         var config = new SelfSupervisedLearningConfig<T>
         {

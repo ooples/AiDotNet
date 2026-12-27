@@ -1896,10 +1896,10 @@ public interface IAiModelBuilder<T, TInput, TOutput>
         CurriculumLearningOptions<T, TInput, TOutput>? options = null);
 
     /// <summary>
-    /// Configures self-supervised pretraining (configuration-only — SSL settings
-    /// are stored but no pretraining stage runs). Use the two-argument overload
-    /// to attach a typed pretrainAction that BuildAsync invokes before main
-    /// training.
+    /// Configures self-supervised learning. With a method set, BuildAsync trains it on the
+    /// loader's inputs: without a configured model its encoder is the result, with one it runs
+    /// before main training. Without a method the settings are only stored. Use the
+    /// two-argument overload to attach a typed pretrainAction instead.
     /// </summary>
     IAiModelBuilder<T, TInput, TOutput> ConfigureSelfSupervisedLearning(
         Action<AiDotNet.SelfSupervisedLearning.SelfSupervisedLearningConfig<T>>? configure = null);
