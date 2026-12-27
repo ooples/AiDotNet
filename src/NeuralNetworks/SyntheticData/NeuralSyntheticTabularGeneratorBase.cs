@@ -52,9 +52,20 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
     private bool _rowMakerTrained;
 
     // Whether a fit has trained these weights, even one that was cancelled or failed. A copy or a saved model keeps it.
+    // RegisterState declares it, since nothing is generated for this class.
     private bool _fitHasTrained;
 
+    // The generators save it as their IsFitted.
     private bool _canMakeRows;
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        const string fitHasTrained = "NeuralSyntheticTabularGeneratorBase._fitHasTrained";
+        state.DeclareBoolean(fitHasTrained, () => _fitHasTrained, value => _fitHasTrained = value);
+        state.ResetWhenAbsent(fitHasTrained, () => _fitHasTrained = false);
+    }
 
     /// <summary>
     /// Whether the generator can make rows: the value behind every generator's <c>IsFitted</c>. The first epoch of a fit

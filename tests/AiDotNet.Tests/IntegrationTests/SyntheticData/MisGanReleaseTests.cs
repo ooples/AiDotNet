@@ -164,8 +164,11 @@ public class MisGanReleaseTests
                 return true;
             }));
         Assert.False(model.IsFitted);
-        // A copy has the half-trained weights too.
-        foreach (var next in new[] { (MisGANGenerator<double>)model.Clone(), model })
+        // A copy and a loaded model have the half-trained weights too.
+        var loaded = Create(6, Small());
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+            loaded.Deserialize(model.Serialize());
+        foreach (var next in new[] { (MisGANGenerator<double>)model.Clone(), loaded, model })
         {
             var halfTrained = Network(next, "_dataDiscLayers")[0];
             next.Fit(data, columns, epochs: 1);

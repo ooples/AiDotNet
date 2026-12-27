@@ -49,7 +49,8 @@ public class AudioTrainingInputTests
     [InlineData(3, true)]
     public void TheEmotionModel_TrainsOnAWaveformAndOnAReadyMadeSpectrogram(int recordings, bool withChannelAxis)
     {
-        const int frames = 32, mels = 64;
+        // As many frames as the waveform gives (one per 256 samples and one more): trained weights refuse another length.
+        const int frames = Samples / 256 + 1, mels = 64;
         var random = new Random(4);
         var spectrogram = new Tensor<double>(
             withChannelAxis ? new[] { recordings, 1, frames, mels } : new[] { recordings, frames, mels },
