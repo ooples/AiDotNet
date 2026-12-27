@@ -64,7 +64,7 @@ public class ClassifierToxicityDetector<T> : TextSafetyModuleBase<T>
     /// <param name="threshold">Classification threshold (0-1). Default: 0.5.</param>
     public ClassifierToxicityDetector(double threshold = 0.5)
     {
-        if (threshold < 0 || threshold > 1)
+        if (double.IsNaN(threshold) || threshold < 0 || threshold > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(threshold),
                 "Threshold must be between 0 and 1.");

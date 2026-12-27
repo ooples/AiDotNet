@@ -55,7 +55,7 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
     /// <param name="threshold">Ensemble threshold (0-1). Default: 0.5.</param>
     public EnsembleToxicityDetector(double threshold = 0.5)
     {
-        if (threshold < 0 || threshold > 1)
+        if (double.IsNaN(threshold) || threshold < 0 || threshold > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(threshold),
                 "Threshold must be between 0 and 1.");
@@ -89,7 +89,7 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
         {
             throw new ArgumentException("Number of detectors must match number of weights.");
         }
-        if (threshold < 0 || threshold > 1)
+        if (double.IsNaN(threshold) || threshold < 0 || threshold > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(threshold),
                 "Threshold must be between 0 and 1.");
@@ -100,7 +100,10 @@ public class EnsembleToxicityDetector<T> : TextSafetyModuleBase<T>
         }
         for (int i = 0; i < weights.Length; i++)
         {
-            if (weights[i] < 0) throw new ArgumentException($"Weight at index {i} is negative.", nameof(weights));
+            if (double.IsNaN(weights[i]) || double.IsInfinity(weights[i]) || weights[i] < 0)
+            {
+                throw new ArgumentException($"Weight at index {i} must be a finite non-negative number.", nameof(weights));
+            }
         }
         double weightSum = 0;
         for (int i = 0; i < weights.Length; i++) weightSum += weights[i];
