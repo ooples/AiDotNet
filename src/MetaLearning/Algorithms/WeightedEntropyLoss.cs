@@ -15,7 +15,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// It never reads a target, so it can be minimized on unlabeled queries. Every step is an engine op, so a live tape
 /// differentiates it.
 /// </remarks>
-internal sealed class PredictionEntropyLoss<T> : ILossFunction<T>
+internal sealed class WeightedEntropyLoss<T> : ILossFunction<T>
 {
     // Below this a probability adds nothing to p log p. Half still represents it.
     private const double Tiny = 1e-7;
@@ -30,7 +30,7 @@ internal sealed class PredictionEntropyLoss<T> : ILossFunction<T>
     /// <param name="probabilities">Whether the outputs are probabilities already rather than raw scores.</param>
     /// <param name="conditionalWeight">The weight of H(Y|X).</param>
     /// <param name="marginalWeight">The weight of H(Y).</param>
-    internal PredictionEntropyLoss(int rows, bool probabilities, double conditionalWeight, double marginalWeight)
+    internal WeightedEntropyLoss(int rows, bool probabilities, double conditionalWeight, double marginalWeight)
     {
         if (rows <= 0) throw new ArgumentOutOfRangeException(nameof(rows));
         _rows = rows;
