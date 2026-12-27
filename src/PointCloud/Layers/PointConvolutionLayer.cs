@@ -30,7 +30,7 @@ namespace AiDotNet.PointCloud.Layers;
 /// - Learning shape patterns in point clouds
 /// - Building blocks for PointNet / DGCNN-style architectures
 /// </remarks>
-// Rank 2 [points, channels], the shape the base constructor declares - [0, inputChannels] in,
+// [points, channels] for one cloud and [clouds, points, channels] for a batch of them. Rank 2 is the shape the base constructor declares - [0, inputChannels] in,
 // [0, outputChannels] out - and the shape ForwardTraced computes: TensorMatMul(input, _weights) with
 // _weights sized [inputChannels, outputChannels] only types against a rank-2 [N, In] input.
 //
@@ -38,9 +38,9 @@ namespace AiDotNet.PointCloud.Layers;
 // doc is explicit that a point cloud is an unordered set - "must be invariant to point order" - so calling
 // it a sequence position would name it something it is not. Other is the escape hatch for exactly that:
 // the axis is real and passes through, but it carries no shared role a downstream layer could check.
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
-    Note = "Leading axis is the point count; a point cloud is unordered, so it takes no sequence role.")]
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input, BatchOptional = true,
+    Note = "The axis before the channels is the point count; a point cloud is unordered, so it takes no sequence role.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 [AutoParameters]
 public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -65,13 +65,13 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || _outputChannels <= 0) return null;
+        if (inputRank is not (2 or 3) || _outputChannels <= 0) return null;
 
-        return new[]
-        {
-            new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
-            new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels)),
-        };
+        var points = new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other));
+        var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels));
+        return inputRank == 2
+            ? new[] { points, channels }
+            : new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), points, channels };
     }
 
     // Trainable parameters as registered Tensors so the autodiff tape trains them.
@@ -143,6 +143,14 @@ public partial class PointConvolutionLayer<T> : LayerBase<T>, IShapeContract
         // EdgeConv, PointNet) had frozen conv weights and could not learn. All ops below
         // are tape-tracked, so the gradient reaches the registered _weights / _biases and
         // flows on to the input.
+        // The map is the same for every point, so the points of a batch of clouds are simply more points.
+        if (input.Rank == 3)
+        {
+            var (clouds, points) = (input.Shape[0], input.Shape[1]);
+            var mapped = ForwardTraced(Engine.Reshape(input, [clouds * points, _inputChannels]));
+            return Engine.Reshape(mapped, [clouds, points, _outputChannels]);
+        }
+
         var matmul = Engine.TensorMatMul(input, _weights);                               // [N, Out]
         var biased = Engine.TensorAdd(matmul, Engine.Reshape(_biases, [1, _outputChannels]));
         return ApplyActivation(biased);

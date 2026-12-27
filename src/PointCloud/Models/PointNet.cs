@@ -68,8 +68,7 @@ namespace AiDotNet.PointCloud.Models;
 [TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
 [TensorLayout(TensorAxis.Classes, Direction = TensorLayoutDirection.Output)]
-[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Classes,
-    Direction = TensorLayoutDirection.Output, BatchOptional = true)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Classes, Direction = TensorLayoutDirection.Output)]
 public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPointCloudClassification<T>
 {
     private readonly PointNetOptions _options;
@@ -226,7 +225,8 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
             AddLayerToCollection(new PointConvolutionLayer<T>(
                 inputChannels,
                 outChannels,
-                new ReLUActivation<T>()));
+                new IdentityActivation<T>()));
+            AddNormalizedActivation(outChannels);
             inputChannels = outChannels;
         }
 
@@ -244,7 +244,8 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
             AddLayerToCollection(new PointConvolutionLayer<T>(
                 inputChannels,
                 outChannels,
-                new ReLUActivation<T>()));
+                new IdentityActivation<T>()));
+            AddNormalizedActivation(outChannels);
             inputChannels = outChannels;
         }
 
@@ -265,9 +266,10 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
         {
             var dense = new DenseLayer<T>(
                 hidden,
-                activationFunction: new ReLUActivation<T>());
+                activationFunction: new IdentityActivation<T>());
             AddLayerToCollection(dense);
             _classificationHeadLayers.Add(dense);
+            _classificationHeadLayers.AddRange(AddNormalizedActivation(hidden));
             classifierInput = hidden;
 
             if (_useDropout && _dropoutRate > 0.0)
@@ -285,13 +287,46 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
         _classificationHeadLayers.Add(output);
     }
 
-    /// <inheritdoc />
+    /// <summary>
+    /// Adds the batch normalization and the ReLU that follow every layer but the last in the paper ("All layers, except the
+    /// last one, include ReLU and batch normalization", Qi et al. 2017, Fig. 2), and returns them.
+    /// </summary>
+    private ILayer<T>[] AddNormalizedActivation(int channels)
+    {
+        ILayer<T>[] added =
+        [
+            PointNormalization.Create<T>(channels),
+            new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>())
+        ];
+        foreach (var layer in added) AddLayerToCollection(layer);
+        return added;
+    }
+
+    /// <summary>Refuses anything but one cloud <c>[points, features]</c> or a batch of them <c>[clouds, points, features]</c>.</summary>
+    private void ThrowIfNoClouds(Tensor<T> input, string name)
+    {
+        if (input.Rank is not (2 or 3) || input.Shape[input.Rank - 1] != _inputFeatureDim)
+        {
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [B, N, {_inputFeatureDim}].", name);
+        }
+    }
+
+    /// <summary>One vector can only describe one cloud, so a batch of several is refused.</summary>
+    private static void ThrowIfSeveralClouds(Tensor<T> pointCloud)
+    {
+        if (pointCloud.Rank == 3 && pointCloud.Shape[0] != 1)
+        {
+            throw new ArgumentException($"Expected one point cloud, but got {pointCloud.Shape[0]}. Use Predict for a batch.", nameof(pointCloud));
+        }
+    }
+
+    /// <summary>
+    /// Scores the classes of one cloud <c>[points, features]</c>, as <c>[1, classes]</c>, or of a batch of clouds
+    /// <c>[clouds, points, features]</c>, as <c>[clouds, classes]</c>.
+    /// </summary>
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputFeatureDim)
-        {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
-        }
+        ThrowIfNoClouds(input, nameof(input));
 
         Tensor<T> x = input;
 
@@ -314,6 +349,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public Vector<T> ExtractGlobalFeatures(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         bool originalMode = IsTrainingMode;
         SetTrainingMode(false);
 
@@ -337,10 +373,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public Tensor<T> ExtractPointFeatures(Tensor<T> pointCloud)
     {
-        if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
-        {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
-        }
+        ThrowIfNoClouds(pointCloud, nameof(pointCloud));
 
         Tensor<T> x = pointCloud;
 
@@ -362,6 +395,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     /// <inheritdoc />
     public Vector<T> ClassifyPointCloud(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         var output = Predict(pointCloud);
 
         // The head emits raw logits ([1, numClasses]); the contract returns class probabilities summing to 1.

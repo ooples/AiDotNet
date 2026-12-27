@@ -82,9 +82,17 @@ public class PointCloudReferenceRegressionTests
 
         pn.Train(x, target);
 
-        // Layers 0-3 are the input T-Net, the two input MLP layers and the feature T-Net: all changed by 0 before.
-        for (int layer = 0; layer <= 3; layer++)
+        // The input T-Net, the input MLP and the feature T-Net: all changed by 0 before. The activations have no weights.
+        int featureTNet = pn.Layers.FindLastIndex(l => l is TNetLayer<double>);
+        Assert.Equal(new[] { 2, 2, 2 }, new[]
         {
+            pn.Layers.OfType<TNetLayer<double>>().Count(),
+            pn.Layers.Take(featureTNet).OfType<PointConvolutionLayer<double>>().Count(),
+            pn.Layers.Take(featureTNet).OfType<BatchNormalizationLayer<double>>().Count(),
+        });
+        for (int layer = 0; layer <= featureTNet; layer++)
+        {
+            if (pn.Layers[layer] is ActivationLayer<double>) continue;
             var after = pn.Layers[layer].GetParameters().ToArray();
             double delta = 0;
             for (int i = 0; i < after.Length; i++) delta = Math.Max(delta, Math.Abs(after[i] - before[layer][i]));

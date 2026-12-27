@@ -53,7 +53,7 @@ namespace AiDotNet.PointCloud.Models;
 /// 1. Multiple EdgeConv layers with increasing feature dimensions
 /// 2. Each layer rebuilds k-NN graph based on current features
 /// 3. Concatenate features from all EdgeConv layers
-/// 4. Max pooling for global features
+/// 4. A shared layer of 1024 channels, then maximum and average pooling for global features
 /// 5. Fully connected layers for classification/segmentation
 /// </para>
 /// <para>
@@ -93,8 +93,7 @@ namespace AiDotNet.PointCloud.Models;
 [ResearchPaper("Dynamic Graph CNN for Learning on Point Clouds", "https://doi.org/10.1145/3326362", Year = 2019, Authors = "Yue Wang, Yongbin Sun, Ziwei Liu, Sanjay E. Sarma, Michael M. Bronstein, Justin M. Solomon")]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features,
     Direction = TensorLayoutDirection.Input, BatchOptional = true)]
-[TensorLayout(TensorAxis.Classes, Direction = TensorLayoutDirection.Output)]
-[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Classes,
+[TensorLayout(TensorAxis.Batch, TensorAxis.Classes,
     Direction = TensorLayoutDirection.Output, BatchOptional = true)]
 public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPointCloudClassification<T>, IPointCloudSegmentation<T>
 {
@@ -109,8 +108,9 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     private double _dropoutRate;
     private T _learningRate;
 
-    private readonly List<EdgeConvLayer<T>> _edgeConvLayers;
-    private readonly List<ILayer<T>> _classificationHeadLayers;
+    /// <summary>Channels of the shared layer that joins the features of every EdgeConv layer (Wang et al. 2019, Sec. 4.1).</summary>
+    private const int EmbeddingChannels = 1024;
+
     [Scratch]
     private Vector<T>? _globalFeatures;
 
@@ -170,8 +170,6 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         _dropoutRate = options.DropoutRate;
         _learningRate = NumOps.FromDouble(options.LearningRate);
 
-        _edgeConvLayers = [];
-        _classificationHeadLayers = [];
         InitializeLayers();
     }
 
@@ -200,8 +198,6 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     protected override void InitializeLayers()
     {
         ClearLayers();
-        _edgeConvLayers.Clear();
-        _classificationHeadLayers.Clear();
 
         if (Architecture?.Layers != null && Architecture.Layers.Count > 0)
         {
@@ -219,7 +215,6 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         foreach (var outChannels in _edgeConvChannels)
         {
             var edgeConvLayer = new EdgeConvLayer<T>(inputChannels, outChannels, _knnK);
-            _edgeConvLayers.Add(edgeConvLayer);
             AddLayerToCollection(edgeConvLayer);
 
             inputChannels = outChannels;
@@ -228,10 +223,13 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         // Concatenate features from all EdgeConv layers
         int totalFeatures = _edgeConvChannels.Sum();
 
-        // Global feature aggregation
-        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(totalFeatures));
+        AddLayerToCollection(new PointConvolutionLayer<T>(totalFeatures, EmbeddingChannels, new IdentityActivation<T>()));
+        AddNormalizedActivation(EmbeddingChannels);
 
-        int classifierInput = totalFeatures;
+        // Global feature aggregation. The forward pass puts the average of every channel beside its maximum.
+        AddLayerToCollection(new AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>(EmbeddingChannels));
+
+        int classifierInput = 2 * EmbeddingChannels;
         if (_classifierChannels.Length == 0)
         {
             // Raw-logit classification head: DGCNN's loss is CrossEntropyWithLogitsLoss (see ctor),
@@ -242,8 +240,8 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
             var outputLayer = new DenseLayer<T>(
                 _numClasses,
                 activationFunction: new IdentityActivation<T>());
+            outputLayer.ResolveShapesOnly([1, classifierInput]);
             AddLayerToCollection(outputLayer);
-            _classificationHeadLayers.Add(outputLayer);
             return;
         }
 
@@ -251,19 +249,17 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         {
             var dense = new DenseLayer<T>(
                 hidden,
-                // The reference DGCNN head uses a leaky rectifier. A hard ReLU can turn a
-                // deterministic small-fixture initialization into an all-zero classifier,
-                // making every point cloud produce the zero logit vector.
-                activationFunction: new LeakyReLUActivation<T>());
+                activationFunction: new IdentityActivation<T>());
+            // The pooling layer alone names half of this width.
+            dense.ResolveShapesOnly([1, classifierInput]);
             AddLayerToCollection(dense);
-            _classificationHeadLayers.Add(dense);
+            AddNormalizedActivation(hidden);
             classifierInput = hidden;
 
             if (_useDropout && _dropoutRate > 0.0)
             {
                 var dropout = new DropoutLayer<T>(_dropoutRate);
                 AddLayerToCollection(dropout);
-                _classificationHeadLayers.Add(dropout);
             }
         }
 
@@ -273,7 +269,35 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
             _numClasses,
             activationFunction: new IdentityActivation<T>());
         AddLayerToCollection(output);
-        _classificationHeadLayers.Add(output);
+    }
+
+    /// <summary>
+    /// Adds the batch normalization and the leaky ReLU that follow every layer but the last in the paper. A hard ReLU can
+    /// turn a deterministic small-fixture initialization into an all-zero classifier, making every point cloud produce the
+    /// zero logit vector.
+    /// </summary>
+    private void AddNormalizedActivation(int channels)
+    {
+        AddLayerToCollection(PointNormalization.Create<T>(channels));
+        AddLayerToCollection(new ActivationLayer<T>((IActivationFunction<T>)new LeakyReLUActivation<T>(0.2)));
+    }
+
+    /// <summary>Refuses anything but one cloud <c>[points, features]</c> or a batch of them <c>[clouds, points, features]</c>.</summary>
+    private void ThrowIfNoClouds(Tensor<T> input, string name)
+    {
+        if (input.Rank is not (2 or 3) || input.Shape[input.Rank - 1] != _inputFeatureDim)
+        {
+            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}] or [clouds, N, {_inputFeatureDim}].", name);
+        }
+    }
+
+    /// <summary>The methods that answer with one vector take one cloud.</summary>
+    private static void ThrowIfSeveralClouds(Tensor<T> input)
+    {
+        if (input.Rank == 3 && input.Shape[0] != 1)
+        {
+            throw new ArgumentException("This method takes one point cloud. Use Predict for a batch.", nameof(input));
+        }
     }
 
     /// <summary>
@@ -290,39 +314,53 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     /// <inheritdoc />
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != _inputFeatureDim)
+        ThrowIfNoClouds(input, nameof(input));
+
+        var x = JoinEdgeFeatures(input, out int next);
+        bool withAverage = PoolsAverage(next);
+
+        // Continue through the shared layer, the pooling and the classification head
+        for (int i = next; i < Layers.Count; i++)
         {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
+            if (Layers[i] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T> pooling)
+            {
+                x = Layers[i].Forward(x);
+                continue;
+            }
+
+            var maximum = pooling.Forward(x);
+            x = withAverage
+                ? Engine.Concat(new[] { maximum, Engine.ReduceMean(x, new[] { x.Rank - 2 }, keepDims: x.Rank == 2) }, 1)
+                : maximum;
+
+            // Capture global features after pooling
+            _globalFeatures = new Vector<T>(x.Data.ToArray());
         }
 
-        var edgeFeatures = new List<Tensor<T>>();
-        Tensor<T> x = input;
+        return x;
+    }
 
-        // Process through EdgeConv layers and collect features
-        foreach (var edgeConvLayer in _edgeConvLayers)
+    /// <summary>Runs the EdgeConv layers, which come first, and joins what each of them found.</summary>
+    /// <param name="next">The index of the first layer after them.</param>
+    private Tensor<T> JoinEdgeFeatures(Tensor<T> input, out int next)
+    {
+        var edgeFeatures = new List<Tensor<T>>();
+        var x = input;
+        for (next = 0; next < Layers.Count && Layers[next] is EdgeConvLayer<T> edgeConvLayer; next++)
         {
             x = edgeConvLayer.Forward(x);
             edgeFeatures.Add(x);
         }
 
-        // Concatenate all edge features
-        x = ConcatenateFeatures(edgeFeatures);
-
-        // Continue through remaining layers (max pooling and classification head)
-        int startIdx = _edgeConvLayers.Count;
-        for (int i = startIdx; i < Layers.Count; i++)
-        {
-            x = Layers[i].Forward(x);
-
-            // Capture global features after max pooling
-            if (Layers[i] is AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>)
-            {
-                _globalFeatures = new Vector<T>(x.Data.ToArray());
-            }
-        }
-
-        return x;
+        return ConcatenateFeatures(edgeFeatures);
     }
+
+    /// <summary>
+    /// Whether the average of the points goes to the head beside their maximum. A network saved before it had the shared
+    /// layer of 1024 channels pools right after the EdgeConv layers, and its head only knows the maximum.
+    /// </summary>
+    private bool PoolsAverage(int next) =>
+        next < Layers.Count && Layers[next] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>;
 
     private Tensor<T> ConcatenateFeatures(List<Tensor<T>> features)
     {
@@ -335,12 +373,13 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         // Engine.Concat. The prior scalar-loop copy into a fresh new Tensor severed the
         // autodiff tape, blocking the gradient from flowing back into the EdgeConv layers
         // (DGCNN's multi-scale skip aggregation, Wang et al. 2019).
-        return features.Count == 1 ? features[0] : Engine.Concat(features, 1);
+        return features.Count == 1 ? features[0] : Engine.Concat(features, features[0].Rank - 1);
     }
 
     /// <inheritdoc />
     public Vector<T> ExtractGlobalFeatures(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         bool originalMode = IsTrainingMode;
         SetTrainingMode(false);
 
@@ -364,26 +403,14 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     /// <inheritdoc />
     public Tensor<T> ExtractPointFeatures(Tensor<T> pointCloud)
     {
-        if (pointCloud.Shape.Length != 2 || pointCloud.Shape[1] != _inputFeatureDim)
-        {
-            throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(pointCloud));
-        }
-
-        var edgeFeatures = new List<Tensor<T>>();
-        Tensor<T> x = pointCloud;
-
-        foreach (var edgeConvLayer in _edgeConvLayers)
-        {
-            x = edgeConvLayer.Forward(x);
-            edgeFeatures.Add(x);
-        }
-
-        return ConcatenateFeatures(edgeFeatures);
+        ThrowIfNoClouds(pointCloud, nameof(pointCloud));
+        return JoinEdgeFeatures(pointCloud, out _);
     }
 
     /// <inheritdoc />
     public Vector<T> ClassifyPointCloud(Tensor<T> pointCloud)
     {
+        ThrowIfSeveralClouds(pointCloud);
         var output = Predict(pointCloud);
 
         // The head emits raw logits (it trains with CrossEntropyWithLogitsLoss); the contract returns class
@@ -400,11 +427,14 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
 
         try
         {
-            var pointFeatures = ExtractPointFeatures(pointCloud);
-            Tensor<T> x = pointFeatures;
-            foreach (var layer in _classificationHeadLayers)
+            ThrowIfNoClouds(pointCloud, nameof(pointCloud));
+            var x = JoinEdgeFeatures(pointCloud, out int next);
+            bool withAverage = PoolsAverage(next);
+            for (int i = next; i < Layers.Count; i++)
             {
-                x = layer.Forward(x);
+                // Every point goes through the head as a cloud of its own: it is its own maximum and average.
+                if (Layers[i] is not AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>) x = Layers[i].Forward(x);
+                else if (withAverage) x = Engine.Concat(new[] { x, x }, x.Rank - 1);
             }
 
             return x;
@@ -549,9 +579,11 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
 // POINTS of an unordered set, so naming it Length or Time would claim a sequence position the data
 // does not have. It survives here despite the k-NN graph because the aggregation is a max over the
 // neighbour axis alone, which is exactly DGCNN's permutation invariance.
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
-    Note = "Leading axis is the point count; a point cloud is unordered, so it takes no sequence role.")]
-[TensorLayout(TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output)]
+// A batch of clouds of the same size has one more axis in front. Points only find neighbors in their own cloud.
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Input,
+    BatchOptional = true, Note = "The point axis counts the points of an unordered cloud, so it takes no sequence role.")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Other, TensorAxis.Channels, Direction = TensorLayoutDirection.Output,
+    BatchOptional = true)]
 [AutoParameters]
 public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<T>, IShapeContract
 {
@@ -574,13 +606,13 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2 || _outputChannels <= 0) return null;
+        if (inputRank is not (2 or 3) || _outputChannels <= 0) return null;
 
-        return new[]
-        {
-            new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other)),
-            new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels))
-        };
+        var points = new OutputAxisContract(TensorAxis.Other, AxisRelation.Same(TensorAxis.Other));
+        var channels = new OutputAxisContract(TensorAxis.Channels, AxisRelation.Fixed(_outputChannels));
+        return inputRank == 2
+            ? new[] { points, channels }
+            : new[] { new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)), points, channels };
     }
 
     private readonly int _inputChannels;
@@ -617,10 +649,15 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        int numPoints = input.Shape[0];
+        // From here on the points of all clouds are one list. Only the graph keeps the clouds apart.
+        bool isBatch = input.Rank == 3;
+        int clouds = isBatch ? input.Shape[0] : 1;
+        int perCloud = input.Shape[input.Rank - 2];
+        int numPoints = clouds * perCloud;
+        if (isBatch) input = Engine.Reshape(input, [numPoints, _inputChannels]);
 
         // Build k-NN graph based on current features
-        _knnIndices = BuildKNNGraph(input, _k);
+        _knnIndices = clouds == 1 ? BuildKNNGraph(input, _k) : BuildKNNGraphs(input, clouds, perCloud);
 
         // Edge features [x_i, x_j - x_i] -> shared MLP -> BatchNorm -> ReLU, then max-pool
         // over the k neighbors. All tape-tracked; the sub-layers are trained via the tape.
@@ -633,7 +670,24 @@ public partial class EdgeConvLayer<T> : LayerBase<T>, ILayerSerializationExtras<
         var activated = Engine.LeakyReLU(normalized, NumOps.FromDouble(0.2)); // tape-tracked
         var output = AggregateEdgeFeatures(activated, numPoints);  // [P, outC] max over k
 
-        return output;
+        return isBatch ? Engine.Reshape(output, [clouds, perCloud, _outputChannels]) : output;
+    }
+
+    /// <summary>The graph of every cloud, with the places of its points in the list of all points.</summary>
+    private int[,] BuildKNNGraphs(Tensor<T> points, int clouds, int perCloud)
+    {
+        int k = Math.Min(_k, perCloud);
+        var all = new int[clouds * perCloud, k];
+        for (int cloud = 0; cloud < clouds; cloud++)
+        {
+            int first = cloud * perCloud;
+            var graph = BuildKNNGraph(Engine.TensorSlice(points, [first, 0], [perCloud, _inputChannels]), k);
+            for (int point = 0; point < perCloud; point++)
+                for (int neighbor = 0; neighbor < k; neighbor++)
+                    all[first + point, neighbor] = first + graph[point, neighbor];
+        }
+
+        return all;
     }
 
     private int[,] BuildKNNGraph(Tensor<T> features, int k)

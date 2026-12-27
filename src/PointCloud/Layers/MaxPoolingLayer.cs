@@ -30,41 +30,38 @@ namespace AiDotNet.PointCloud.Layers;
 ///
 /// This is a key component in PointNet for making the network invariant to point order.
 /// </remarks>
-// Rank 2 only: ForwardTraced reads input.Shape[0] as the point count and reduces axis 0, so there is
-// no batch axis and no unbatched variant to be optional about. [numPoints, numFeatures] is named
-// [Length, Features] to match TNetLayer, the sibling that feeds this layer and declares the same
-// layout - Length rather than Time because a point cloud's ordering carries no meaning (that
-// permutation invariance is the whole point of pooling here).
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
-    Note = "Point cloud as [numPoints, numFeatures].")]
-[TensorLayout(TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
-    Note = "Global feature vector as [1, numFeatures]; the point axis survives, collapsed to one.")]
+// One cloud as [numPoints, numFeatures] or a batch of them as [clouds, numPoints, numFeatures]. The maximum is taken over
+// the points of each cloud, so what is left is one row of features per cloud: [1, numFeatures] or [clouds, numFeatures].
+// The point axis is Length, as in TNetLayer, the sibling that feeds this layer - Length rather than Time because a point
+// cloud's ordering carries no meaning (that permutation invariance is the whole point of pooling here).
+[TensorLayout(TensorAxis.Batch, TensorAxis.Length, TensorAxis.Features, Direction = TensorLayoutDirection.Input, BatchOptional = true,
+    Note = "Point clouds as [clouds, numPoints, numFeatures], or one cloud as [numPoints, numFeatures].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
+    Note = "One global feature vector per cloud; a single cloud gives one row.")]
 public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// Straight off <c>ForwardTraced</c>: <c>Engine.ReduceMax(input, [0], true, out _)</c>. The
-    /// reduction is over axis 0 with keepDims = true, so the point axis survives at extent 1 - the
-    /// <c>[1, numFeatures]</c> output shape the constructor also declares via
-    /// <c>base([0, numFeatures], [1, numFeatures])</c>. The 1 is structural to a keep-dims reduction,
-    /// not a configured size, which is why it is the one literal in this contract.
+    /// Straight off <c>ForwardTraced</c>, which reduces the point axis away. A single cloud keeps one row, the
+    /// <c>[1, numFeatures]</c> output shape the constructor also declares via <c>base([0, numFeatures], [1, numFeatures])</c>.
+    /// The 1 is structural, not a configured size, which is why it is the one literal in this contract.
     /// </para>
     /// <para>
     /// THE FEATURE AXIS IS <c>Same</c>, NOT <c>Fixed(_numFeatures)</c>. <c>ReduceMax</c> touches only
-    /// axis 0 and hands back whatever width arrived; nothing in the forward pass ever compares
-    /// <c>input.Shape[1]</c> against <c>_numFeatures</c>, which is used solely to declare the base
+    /// the points and hands back whatever width arrived; nothing in the forward pass ever compares
+    /// the input's width against <c>_numFeatures</c>, which is used solely to declare the base
     /// shapes. Declaring the field would state a constraint the layer does not enforce and would be
     /// wrong for any caller that pools a differently-sized cloud.
     /// </para>
     /// </remarks>
     public IReadOnlyList<OutputAxisContract>? OutputAxesFor(int inputRank)
     {
-        if (inputRank != 2) return null;
+        if (inputRank is not (2 or 3)) return null;
 
         return new[]
         {
-            new OutputAxisContract(TensorAxis.Length, AxisRelation.Fixed(1)),
+            new OutputAxisContract(TensorAxis.Batch, inputRank == 2 ? AxisRelation.Fixed(1) : AxisRelation.Same(TensorAxis.Batch)),
             _leadingChannelsDropped == 0
                 ? new OutputAxisContract(TensorAxis.Features, AxisRelation.Same(TensorAxis.Features))
                 : new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(_numFeatures)),
@@ -84,6 +81,7 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// The number of features determines the output size:
     /// - If input is [N, 64], output will be [1, 64]
     /// - If input is [N, 128], output will be [1, 128]
+    /// - If input is [B, N, 128], a batch of B clouds, output will be [B, 128]
     ///
     /// This layer has no trainable parameters - it's a fixed operation that
     /// selects the maximum value for each feature across all points.
@@ -137,22 +135,28 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// <inheritdoc />
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
-        _numPoints = input.Shape[0];
+        bool isBatch = input.Rank == 3;
+        int pointAxis = isBatch ? 1 : 0;
+        _numPoints = input.Shape[pointAxis];
         if (_leadingChannelsDropped > 0)
-            input = Engine.TensorSlice(input, [0, _leadingChannelsDropped],
-                [input.Shape[0], input.Shape[1] - _leadingChannelsDropped]);
+        {
+            int kept = input.Shape[pointAxis + 1] - _leadingChannelsDropped;
+            input = isBatch
+                ? Engine.TensorSlice(input, [0, 0, _leadingChannelsDropped], [input.Shape[0], _numPoints, kept])
+                : Engine.TensorSlice(input, [0, _leadingChannelsDropped], [_numPoints, kept]);
+        }
 
         // Select the discrete winning point per feature (the first of equal maxima, as ReduceMax's index does), then
         // express the exact selected value as detached-mask * input followed by a tape-tracked sum. This preserves
         // max-pooling forward semantics and avoids the package ReduceMax backward's incorrect routing for the
         // point-cloud reduction shapes exercised by DGCNN finite differences. The mask is built from engine ops, so a
         // compiled training step traces it; reading ReduceMax's indices on the host read a traced value.
-        var maxima = Engine.ReduceMax(input, [0], true, out _);
+        var maxima = Engine.ReduceMax(input, [pointAxis], true, out _);
         var hits = Engine.TensorEquals(input, Engine.TensorBroadcastTo(maxima, input._shape));
-        var maxMask = Engine.StopGradient(Engine.TensorMultiply(hits, Engine.TensorEquals(Engine.TensorCumSum(hits, 0), NumOps.One)));
+        var maxMask = Engine.StopGradient(Engine.TensorMultiply(hits, Engine.TensorEquals(Engine.TensorCumSum(hits, pointAxis), NumOps.One)));
 
         var pooledOutput = Engine.ReduceSum(
-            Engine.TensorMultiply(input, maxMask), [0], keepDims: true);
+            Engine.TensorMultiply(input, maxMask), [pointAxis], keepDims: !isBatch);
 
         return pooledOutput;
     }
