@@ -165,7 +165,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Audio.MusicAnalysis.MelodyExtractor`1::NumMels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.MusicAnalysis.MelodyExtractor`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.MusicAnalysis.MelodyExtractor`1::VoicingThreshold", OptionSensitivityOutcome.Insensitive },
-            { "AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzer`1::NumMels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.MusicAnalysis.MusicTaggingTransformer`1::NumMels", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.MusicAnalysis.MusicTaggingTransformer`1::SampleRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Audio.SourceSeparation.DannaSep`1::ChunkSize", OptionSensitivityOutcome.Insensitive },

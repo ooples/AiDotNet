@@ -20895,7 +20895,7 @@ public static partial class LayerHelper<T>
         var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
 
         // Mel projection
-        yield return new DenseLayer<T>(hiddenDim, geluActivation);
+        yield return new FullyConnectedLayer<T>(numMels, hiddenDim, geluActivation);
         yield return new LayerNormalizationLayer<T>();
 
         // Self-similarity Transformer encoder

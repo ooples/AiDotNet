@@ -6486,6 +6486,20 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.Audio.MusicAnalysis.MelodyExtractorOptions { " +
                     "HiddenDim = 32, NumLayers = 1, NumPitchBins = 32, NumMels = 32 })";
             }
+            else if (model.ClassName == "MusicStructureAnalyzer" && model.TypeParameterCount == 1
+                     && typeName.StartsWith("AiDotNet.Audio.MusicAnalysis.", System.StringComparison.Ordinal))
+            {
+                // Keep NumMels in lockstep with the emitted InputShape's [1, 64, 32] mel probe rather than the
+                // paper default 128, so the first mel projection and MelSpectrogram front-end agree on 32 mels.
+                // Production defaults in MusicStructureAnalyzerOptions are untouched.
+                pinInitSeed = true;
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 8), " +
+                    "new AiDotNet.Audio.MusicAnalysis.MusicStructureAnalyzerOptions { " +
+                    "HiddenDim = 32, NumLayers = 1, NumAttentionHeads = 2, NumMels = 32 })";
+            }
             else if (model.ClassName == "MeloTTS" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.TextToSpeech.EndToEnd.", System.StringComparison.Ordinal))
             {

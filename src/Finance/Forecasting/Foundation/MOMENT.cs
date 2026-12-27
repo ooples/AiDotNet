@@ -159,6 +159,13 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     [Scratch]
     private int _maskDraws;
 
+    /// <inheritdoc />
+    internal override void ResetTrainingRandomState()
+    {
+        base.ResetTrainingRandomState();
+        _maskDraws = 0;
+    }
+
     #endregion
 
     #region Properties
