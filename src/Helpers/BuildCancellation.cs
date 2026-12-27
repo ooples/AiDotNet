@@ -25,6 +25,21 @@ internal static class BuildCancellation
     /// <summary>Ends the work with an <see cref="OperationCanceledException"/> when the build was cancelled.</summary>
     internal static void ThrowIfRequested() => Ambient.Value.ThrowIfCancellationRequested();
 
+    /// <summary>
+    /// <c>CpuParallelSettings.ParallelForOrSerial</c> that skips the iterations left
+    /// when the build is cancelled and then throws a bare <see cref="OperationCanceledException"/>.
+    /// </summary>
+    /// <remarks>Throwing inside the loop would raise one exception per iteration left, wrapped by the parallel path.</remarks>
+    internal static void ParallelForOrSerial(int from, int to, long work, Action<int> body)
+    {
+        var token = Token;
+        CpuParallelSettings.ParallelForOrSerial(from, to, work, i =>
+        {
+            if (!token.IsCancellationRequested) body(i);
+        });
+        token.ThrowIfCancellationRequested();
+    }
+
     /// <summary>Whether <paramref name="error"/> reports the cancellation of <paramref name="token"/> and no other failure.</summary>
     internal static bool Caused(AggregateException error, CancellationToken token)
         => token.IsCancellationRequested && error.Flatten().InnerExceptions is { Count: > 0 } all

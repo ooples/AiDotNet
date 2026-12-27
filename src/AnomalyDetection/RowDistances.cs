@@ -145,11 +145,12 @@ internal sealed class RowDistances
 
     /// <summary>
     /// Runs <paramref name="score"/> for every query row with a buffer that holds its distances to the fitted rows.
+    /// A cancelled build ends it between two rows.
     /// </summary>
     public double[] Score(Query query, Func<int, double[], double> score)
     {
         var result = new double[query.Count];
-        CpuParallelSettings.ParallelForOrSerial(0, query.Count, (long)query.Count * Count * Columns, i =>
+        BuildCancellation.ParallelForOrSerial(0, query.Count, (long)query.Count * Count * Columns, i =>
         {
             var distances = ArrayPool<double>.Shared.Rent(Count);
             try
