@@ -281,8 +281,63 @@ public class ClassicNetworkOptionTests
         var weights = smallest.Layers[2].GetParameters().ToArray();
         double square = hidden.Sum(h => h * h);
         for (int i = 0; i < 6; i++) Assert.Equal(hidden[i] / square, weights[i], 1e-9);
-        Assert.Equal(0.0, new ExtremeLearningMachineOptions().Regularization);
+        Assert.Equal(0.01, new ExtremeLearningMachineOptions().Regularization);
         Assert.Throws<ArgumentOutOfRangeException>(() => Machine(6, -1.0));
+    }
+
+    [Theory(Timeout = 60000)]
+    [InlineData(60)]
+    [InlineData(100)]
+    public async Task ExtremeLearningMachine_SmallTableDefaultRegularization_GeneralizesAndReloads(int nTrain)
+    {
+        await Task.Yield();
+        const int nTest = 80, d = 4;
+        var rng = new Random(42);
+        var xTrain = new Tensor<double>([nTrain, d]);
+        var yTrain = new Tensor<double>([nTrain, 1]);
+        var xTest = new Tensor<double>([nTest, d]);
+        var yTest = new Tensor<double>([nTest, 1]);
+
+        void Fill(Tensor<double> x, Tensor<double> y, int rows)
+        {
+            for (int i = 0; i < rows; i++)
+            {
+                double x0 = rng.NextDouble() * 4.0 - 2.0;
+                double x1 = rng.NextDouble() * 4.0 - 2.0;
+                double x2 = rng.NextDouble() * 4.0 - 2.0;
+                double x3 = rng.NextDouble() * 4.0 - 2.0;
+                x[i, 0] = x0;
+                x[i, 1] = x1;
+                x[i, 2] = x2;
+                x[i, 3] = x3;
+                y[i, 0] = 0.5 * x0 + 0.3 * x1 * x1 - 0.4 * x2 + 0.1 * (rng.NextDouble() * 2.0 - 1.0);
+            }
+        }
+
+        Fill(xTrain, yTrain, nTrain);
+        Fill(xTest, yTest, nTest);
+
+        var arch = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputSize: d,
+            outputSize: 1);
+        using var elm = new ExtremeLearningMachine<double>(arch, 100, options: new ExtremeLearningMachineOptions { Seed = 5 });
+        var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(elm)
+            .BuildAsync(xTrain, yTrain);
+
+        var pred = result.Predict(xTest).ToArray();
+        var truth = yTest.ToArray();
+        double meanY = truth.Average();
+        double ssTot = truth.Sum(v => (v - meanY) * (v - meanY));
+        double ssRes = pred.Zip(truth, (p, t) => (p - t) * (p - t)).Sum();
+        double r2 = 1.0 - ssRes / ssTot;
+        Assert.True(r2 > 0.6, $"Expected small-table ELM test R^2 > 0.6 for N={nTrain}, got {r2:F4}.");
+
+        using var restored = new ExtremeLearningMachine<double>(arch, 100, options: new ExtremeLearningMachineOptions { Seed = 5 });
+        restored.Deserialize(elm.Serialize());
+        Assert.Equal(pred, restored.Predict(xTest).ToArray());
     }
 
     // Files written by scripts/reference-fixtures/released_classic_networks.

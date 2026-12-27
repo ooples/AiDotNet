@@ -184,4 +184,56 @@ public class SymbolicRegressionComponentTests
         Assert.Equal(10, capped.Labelsets.Count);
         Assert.Equal(10, capped.Labelsets.Select(s => string.Join(",", s)).Distinct().Count());
     }
+
+    [Fact(Timeout = 60000)]
+    [Trait("category", "unit")]
+    public async Task Generalizes_on_unseen_extrapolated_rows_and_reloads_identically()
+    {
+        const int nTrain = 120, nTest = 30, d = 3;
+        var rng = new Random(7);
+        var xTrain = new Matrix<double>(nTrain, d);
+        var yTrain = new Vector<double>(nTrain);
+        var xTest = new Matrix<double>(nTest, d);
+        var yTest = new Vector<double>(nTest);
+
+        for (int i = 0; i < nTrain; i++)
+        {
+            double sl = 4.3 + rng.NextDouble() * 3.6;
+            double sw = 2.0 + rng.NextDouble() * 2.4;
+            double pl = 1.0 + rng.NextDouble() * 5.9;
+            xTrain[i, 0] = sl;
+            xTrain[i, 1] = sw;
+            xTrain[i, 2] = pl;
+            yTrain[i] = 0.415 * pl - 0.207 * sl + 0.222 * sw - 0.24 + 0.18 * (rng.NextDouble() * 2.0 - 1.0);
+        }
+
+        for (int i = 0; i < nTest; i++)
+        {
+            double sl = 4.1 + rng.NextDouble() * 4.0;
+            double sw = 1.8 + rng.NextDouble() * 2.8;
+            double pl = 0.8 + rng.NextDouble() * 6.3;
+            xTest[i, 0] = sl;
+            xTest[i, 1] = sw;
+            xTest[i, 2] = pl;
+            yTest[i] = 0.415 * pl - 0.207 * sl + 0.222 * sw - 0.24 + 0.18 * (rng.NextDouble() * 2.0 - 1.0);
+        }
+
+        var options = new SymbolicRegressionOptions { Seed = 5, PopulationSize = 60, MaxGenerations = 150 };
+        var model = new SymbolicRegression<double>(options);
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(model)
+            .BuildAsync(xTrain, yTrain);
+
+        var pred = result.Predict(xTest).ToArray();
+        var truth = yTest.ToArray();
+        double meanY = truth.Average();
+        double ssTot = truth.Sum(v => (v - meanY) * (v - meanY));
+        double ssRes = pred.Zip(truth, (p, t) => (p - t) * (p - t)).Sum();
+        double r2 = 1.0 - ssRes / ssTot;
+        Assert.True(r2 > 0.7, $"Expected SymbolicRegression unseen test R^2 > 0.7, got {r2:F4}.");
+
+        var restored = new SymbolicRegression<double>(options);
+        restored.Deserialize(model.Serialize());
+        Assert.Equal(pred, restored.Predict(xTest).ToArray());
+    }
 }

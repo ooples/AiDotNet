@@ -8,14 +8,15 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class ExtremeLearningMachineOptions : NeuralNetworkOptions
 {
     /// <summary>
-    /// Gets or sets the ridge strength of the output layer's least-squares fit. Default: <c>0</c>.
+    /// Gets or sets the ridge strength of the output layer's least-squares fit. Default: <c>0.01</c>.
     /// </summary>
     /// <remarks>
-    /// <para>Zero solves with the Moore-Penrose pseudoinverse, as in Huang et al. 2006. A positive value is the regularized
-    /// form of Huang et al. 2012. Releases up to 0.237.1 always used 0.01; models they saved keep it when trained again.</para>
-    /// <para><b>For Beginners:</b> A larger value keeps the learned weights smaller, which helps with noisy data.</para>
+    /// <para>A positive value solves the regularized ELM normal equations <c>(H'H + λI)β = H'T</c> of Huang et al. (2012),
+    /// which prevents ill-conditioned pseudoinverse blow-up on small tables where the row count is near or below the hidden
+    /// layer width. Set to <c>0</c> for the unregularized Moore-Penrose pseudoinverse of Huang et al. (2006).</para>
+    /// <para><b>For Beginners:</b> A larger value keeps the learned weights smaller, which helps with noisy or small tables.</para>
     /// </remarks>
-    public double Regularization { get; set; }
+    public double Regularization { get; set; } = 0.01;
 
     /// <summary>
     /// Throws when a value on this instance cannot produce a working model.

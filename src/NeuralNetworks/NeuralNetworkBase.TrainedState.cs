@@ -76,7 +76,16 @@ public abstract partial class NeuralNetworkBase<T>
     }
 
     /// <summary>Makes the weights writable, or says why they are not.</summary>
-    internal void BeginTrainedStateRestore() => GuardParameterMutation();
+    internal void BeginTrainedStateRestore()
+    {
+        if (!SupportsParameterMutation && !SupportsTraining)
+        {
+            GuardParameterMutation();
+            return;
+        }
+
+        EnsureStreamedWeightsWritable();
+    }
 
     /// <summary>Drops the compiled plans and every cached form of the weights that were just written in place.</summary>
     internal void EndTrainedStateRestore() => InvalidateCachesAfterParameterWrite();

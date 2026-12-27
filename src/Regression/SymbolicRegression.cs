@@ -324,6 +324,18 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
     /// <summary>Koza's (1992) depth limit on offspring; a deeper child is replaced by a copy of its parent.</summary>
     private const int MaxTreeDepth = 17;
 
+    /// <summary>Node-count cap that prevents exponential depth-17 bloat while keeping deep skewed expressions allowed.</summary>
+    private const int MaxTreeNodes = 63;
+
+    /// <summary>Light parsimony pressure (Poli et al. 2008) that prefers compact generalizing trees over bloated ones.</summary>
+    private const double ParsimonyCoefficient = 1e-4;
+
+    /// <summary>Stop evolution early when the best penalized fitness has not improved for this many generations.</summary>
+    private const int StagnationGenerations = 100;
+
+    /// <summary>Safety margin added around training feature ranges for interval-arithmetic pole rejection.</summary>
+    private const double IntervalMarginFraction = 0.2;
+
     /// <summary>Largest depth of the random subtree a mutation grafts in.</summary>
     private const int MutationSubtreeDepth = 4;
 
@@ -344,6 +356,8 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         public GpNode Clone() => new GpNode { Type = Type, Value = Value, Left = Left?.Clone(), Right = Right?.Clone() };
 
         public int Depth => 1 + Math.Max(Left?.Depth ?? 0, Right?.Depth ?? 0);
+
+        public int NodeCount => 1 + (Left?.NodeCount ?? 0) + (Right?.NodeCount ?? 0);
 
         public void Collect(List<GpNode> nodes)
         {
@@ -455,16 +469,55 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
         var population = new GpNode[size];
         for (int i = 0; i < size; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int depth = MinInitialDepth + i % (MaxInitialDepth - MinInitialDepth + 1);
             population[i] = RandomTree(random, features, depth, full: i % 2 == 0);
         }
 
-        var ranges = Array.ConvertAll(columns, column => (Low: column.Min(), High: column.Max()));
-        var fitness = population.Select(tree => Fitness(tree, columns, ranges, target).Mse).ToArray();
+        // Expand training feature intervals by a safety margin so Keijzer's (2003) interval check rejects
+        // rational expressions with a division-by-zero pole just outside the training bounding box.
+        var ranges = Array.ConvertAll(columns, column =>
+        {
+            double low = column.Min();
+            double high = column.Max();
+            double span = high > low ? high - low : Math.Max(1.0, Math.Abs(low));
+            double pad = IntervalMarginFraction * span;
+            return (Low: low - pad, High: high + pad);
+        });
+        double parsimonyScale = ParsimonyCoefficient * varianceY;
+        var rawMse = new double[size];
+        var selectionFitness = new double[size];
+        void ScorePopulation()
+        {
+            for (int i = 0; i < size; i++)
+            {
+                double mse = Fitness(population[i], columns, ranges, target).Mse;
+                rawMse[i] = mse;
+                selectionFitness[i] = double.IsPositiveInfinity(mse)
+                    ? double.PositiveInfinity
+                    : mse + parsimonyScale * population[i].NodeCount;
+            }
+        }
+
+        ScorePopulation();
+        double bestSeen = selectionFitness[ArgMin(selectionFitness)];
+        double improvementFloor = 1e-9 * Math.Max(1.0, varianceY);
+        int stagnantGenerations = 0;
         for (int generation = 0; generation < _options.MaxGenerations; generation++)
         {
-            int elite = ArgMin(fitness);
-            if (fitness[elite] <= _options.FitnessThreshold * varianceY)
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            int elite = ArgMin(selectionFitness);
+            if (rawMse[elite] <= _options.FitnessThreshold * varianceY)
+            {
+                break;
+            }
+
+            if (selectionFitness[elite] + improvementFloor < bestSeen)
+            {
+                bestSeen = selectionFitness[elite];
+                stagnantGenerations = 0;
+            }
+            else if (++stagnantGenerations >= StagnationGenerations)
             {
                 break;
             }
@@ -473,12 +526,13 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
             next[0] = population[elite].Clone();
             for (int i = 1; i < size; i++)
             {
-                var parent = population[Tournament(random, fitness)];
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                var parent = population[Tournament(random, selectionFitness)];
                 double draw = random.NextDouble();
                 GpNode child;
                 if (draw < _options.CrossoverRate)
                 {
-                    var donor = population[Tournament(random, fitness)];
+                    var donor = population[Tournament(random, selectionFitness)];
                     child = Replace(parent, RandomNode(random, parent), RandomNode(random, donor).Clone());
                 }
                 else if (draw < _options.CrossoverRate + _options.MutationRate)
@@ -491,14 +545,14 @@ public partial class SymbolicRegression<T> : NonLinearRegressionBase<T>
                     child = parent.Clone();
                 }
 
-                next[i] = child.Depth > MaxTreeDepth ? parent.Clone() : child;
+                next[i] = child.Depth > MaxTreeDepth || child.NodeCount > MaxTreeNodes ? parent.Clone() : child;
             }
 
             population = next;
-            fitness = population.Select(tree => Fitness(tree, columns, ranges, target).Mse).ToArray();
+            ScorePopulation();
         }
 
-        int best = ArgMin(fitness);
+        int best = ArgMin(selectionFitness);
         var (_, intercept, slope) = Fitness(population[best], columns, ranges, target);
 
         // The configured regularization shrinks the scaling slope b of a + b f(x) (the intercept is not penalized,
