@@ -99224,4 +99224,25 @@
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.VisionTransformer`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.NeuralNetworks.Options.VisionTransformerOptions)</Target><Left>lib/net10.0/AiDotNet.dll</Left><Right>lib/net10.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.VisionTransformer`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.NeuralNetworks.Options.VisionTransformerOptions)</Target><Left>lib/net471/AiDotNet.dll</Left><Right>lib/net471/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
   <Suppression><DiagnosticId>CP0002</DiagnosticId><Target>M:AiDotNet.NeuralNetworks.VisionTransformer`1.#ctor(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture{`0},System.Int32,System.Int32,System.Int32,System.Int32,System.Int32,AiDotNet.Interfaces.ILossFunction{`0},AiDotNet.NeuralNetworks.Options.VisionTransformerOptions)</Target><Left>lib/net8.0/AiDotNet.dll</Left><Right>lib/net8.0/AiDotNet.dll</Right><IsBaselineSuppression>true</IsBaselineSuppression></Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.OnlineLearning.OnlineSGDClassifier`1.#ctor(System.Double,AiDotNet.OnlineLearning.LearningRateSchedule,System.Double,System.Double,System.Boolean)</Target>
+    <Left>lib/net10.0/AiDotNet.dll</Left>
+    <Right>lib/net10.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.OnlineLearning.OnlineSGDClassifier`1.#ctor(System.Double,AiDotNet.OnlineLearning.LearningRateSchedule,System.Double,System.Double,System.Boolean)</Target>
+    <Left>lib/net471/AiDotNet.dll</Left>
+    <Right>lib/net471/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:AiDotNet.OnlineLearning.OnlineSGDClassifier`1.#ctor(System.Double,AiDotNet.OnlineLearning.LearningRateSchedule,System.Double,System.Double,System.Boolean)</Target>
+    <Left>lib/net8.0/AiDotNet.dll</Left>
+    <Right>lib/net8.0/AiDotNet.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
 </Suppressions>

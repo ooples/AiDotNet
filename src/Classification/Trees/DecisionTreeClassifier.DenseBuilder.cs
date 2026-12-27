@@ -123,6 +123,8 @@ public partial class DecisionTreeClassifier<T>
 
     private DecisionNode<T> BuildDenseNode(int start, int count, int depth)
     {
+        if (!DeepRecursion.HasRoom()) return DeepRecursion.OnNewStack(() => BuildDenseNode(start, count, depth));
+
         BuildCancellation.ThrowIfRequested();
         var counts = new int[NumClasses];
         for (int r = start; r < start + count; r++)

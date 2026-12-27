@@ -9,7 +9,7 @@ namespace AiDotNet.Tests.ModelFamilyTests.Classification;
 
 public class StackingClassifierTests : ClassificationModelTestBase
 {
-    protected override string Reference => "sklearn.ensemble.StackingClassifier(estimators=[('gnb', sklearn.naive_bayes.GaussianNB(var_smoothing=0.0))], final_estimator=sklearn.neighbors.KNeighborsClassifier(n_neighbors=5), cv=5, stack_method='predict_proba')";
+    protected override string Reference => "sklearn.ensemble.StackingClassifier(estimators=[('gnb', sklearn.naive_bayes.GaussianNB(var_smoothing=1e-09))], final_estimator=sklearn.neighbors.KNeighborsClassifier(n_neighbors=5), cv=5, stack_method='predict_proba')";
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel()
         => new StackingClassifier<double>(
