@@ -1537,7 +1537,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                 {
                     sb.AppendLine($"        if ({param.Name} != null && {param.Name}.Length > 0)");
                     sb.AppendLine("        {");
-                    sb.AppendLine($"            AiDotNet.Tensors.Helpers.TensorAllocator.Return({param.Name});");
+                    sb.AppendLine($"            global::AiDotNet.Helpers.CopyOnWriteCloneHelper.ReturnUnlessShared({param.Name});");
                     sb.AppendLine("        }");
                 }
                 else
@@ -1548,7 +1548,7 @@ public class TrainableParameterGenerator : IIncrementalGenerator
                     sb.AppendLine($"        foreach (var __parameter in {values})");
                     sb.AppendLine("        {");
                     sb.AppendLine("            if (__parameter.Length > 0)");
-                    sb.AppendLine("                AiDotNet.Tensors.Helpers.TensorAllocator.Return(__parameter);");
+                    sb.AppendLine("                global::AiDotNet.Helpers.CopyOnWriteCloneHelper.ReturnUnlessShared(__parameter);");
                     sb.AppendLine("        }");
                 }
             }

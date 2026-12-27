@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -164,6 +164,82 @@ public sealed class TrainedPartSaveTests : IDisposable
         first.Layers[0].SetParameters(new Vector<float>(new float[before.Length]));
         Assert.Equal(before, second.Layers[0].GetParameters().ToArray());
         Assert.Equal(before, third.Layers[0].GetParameters().ToArray());
+    }
+
+    [Theory(Timeout = 120000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisposingOrTrainingOneOpenedResult_LeavesTheOthersAsTheyWere(bool dispose)
+    {
+        byte[] saved = (await Train(Checkpoint("published", 0f), TrainedLayerScope.LastLayer)).Serialize();
+        var (x, y) = Data();
+        var first = new Builder().DeserializeModel(saved);
+        var second = new Builder().DeserializeModel(saved);
+        var expected = second.Predict(x).ToArray();
+        var weights = NetworkOf(second).Layers.Select(layer => layer.GetParameters().ToArray()).ToList();
+        first.Predict(x);
+        var body = NetworkOf(first).Layers[0].GetParameters().ToArray();
+
+        if (dispose) first.Dispose();
+        else
+        {
+            NetworkOf(first).SetTrainedLayers(TrainedLayerScope.AllLayers);
+            for (int step = 0; step < 3; step++) NetworkOf(first).Train(x, y);
+            Assert.NotEqual(body, NetworkOf(first).Layers[0].GetParameters().ToArray());
+        }
+
+        OverwritePool();
+        for (int i = 0; i < weights.Count; i++) Assert.Equal(weights[i], NetworkOf(second).Layers[i].GetParameters().ToArray());
+        Assert.Equal(expected, second.Predict(x).ToArray());
+        Assert.Equal(expected, new Builder().DeserializeModel(saved).Predict(x).ToArray());
+    }
+
+    // The original owns the pooled arrays its copy reads.
+    [Fact]
+    public void DisposingANetwork_LeavesItsCopyAsItWas()
+    {
+        var network = Network(Classes);
+        network.Predict(Data().X);
+        var copy = Assert.IsType<FeedForwardNeuralNetwork<float>>(network.DeepCopy());
+        var expected = copy.Layers.Select(layer => layer.GetParameters().ToArray()).ToList();
+
+        network.Dispose();
+        OverwritePool();
+
+        for (int i = 0; i < expected.Count; i++) Assert.Equal(expected[i], copy.Layers[i].GetParameters().ToArray());
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TheSharedWeights_AreReleasedAfterTheLastResult()
+    {
+        byte[] saved = (await Train(Checkpoint("published", 0f), TrainedLayerScope.LastLayer)).Serialize();
+
+        var shared = OpenTwoAndDispose(saved);
+        for (int i = 0; i < 5 && shared.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(shared.IsAlive);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference OpenTwoAndDispose(byte[] saved)
+    {
+        using var first = new Builder().DeserializeModel(saved);
+        using var second = new Builder().DeserializeModel(saved);
+        var published = NetworkOf(first).PublishedOrigin?.Published;
+        Assert.NotNull(published);
+        Assert.Same(published, NetworkOf(second).PublishedOrigin?.Published);
+        return new WeakReference(published);
+    }
+
+    // Takes back whatever a dispose gave to the pool, in the sizes of the network's weights.
+    private static void OverwritePool()
+    {
+        foreach (int[] shape in new[] { new[] { Inputs, Hidden }, new[] { Hidden }, new[] { Hidden, Classes }, new[] { Classes } })
+            for (int i = 0; i < 8; i++) AiDotNet.Tensors.Helpers.TensorAllocator.Rent<float>(shape).Fill(9f);
     }
 
     // The ordinary save has the layout it had before, so this is also what an earlier file looks like.

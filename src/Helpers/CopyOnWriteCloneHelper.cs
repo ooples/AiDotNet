@@ -84,6 +84,16 @@ internal static class CopyOnWriteCloneHelper
             : (Tensor<T>)source.CloneShared();
     }
 
+    /// <summary>
+    /// Returns a disposed layer's parameter to the pool, unless a copy-on-write copy still reads its values: the pool
+    /// would hand them out to be overwritten. The garbage collector then frees them after the last copy.
+    /// </summary>
+    internal static void ReturnUnlessShared<T>(Tensor<T> tensor)
+    {
+        if (tensor.IsCowShared && tensor._storage.RefCount > 1) return;
+        AiDotNet.Tensors.Helpers.TensorAllocator.Return(tensor);
+    }
+
     [ThreadStatic]
     private static bool t_sharesWithMany;
 
