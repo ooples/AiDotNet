@@ -72,7 +72,82 @@ public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IModelWit
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+
+        // A file written before these entries existed has none of them: reset, so that a model loaded over a fitted one
+        // never predicts from the rows of the earlier fit.
+        state.Declare(ReferenceState + "Scores", CurrentReferenceScores, scores => _referenceScores = scores);
+        state.ResetWhenAbsent(ReferenceState + "Scores", () => _referenceScores = null);
+        state.Declare(ReferenceState + "Treatment", () => _referenceTreatment, treatment => _referenceTreatment = treatment);
+        state.ResetWhenAbsent(ReferenceState + "Treatment", () => _referenceTreatment = null);
+        state.Declare(ReferenceState + "Outcome", () => _referenceOutcome, outcome => _referenceOutcome = outcome);
+        state.ResetWhenAbsent(ReferenceState + "Outcome", () => _referenceOutcome = null);
+        state.Declare(ReferenceState + "Features", () => _referenceFeatures, features => _referenceFeatures = features);
+        state.LeaveOutOfFiles(ReferenceState + "Features");
+        state.ResetWhenAbsent(ReferenceState + "Features", () => _referenceFeatures = null);
     }
+
+    private const string ReferenceState = "CausalModelBase.Reference";
+
+    // The training rows that a model compares new rows with, set by KeepReferenceRows and declared in RegisterState.
+    // Prediction needs the propensity score, the treatment and the outcome of each row, so every saved file has those
+    // three values per row. The covariates only serve to score the rows again after SetParameters: copies in memory keep
+    // them, and files leave them out unless the training data is asked for.
+    [AiDotNet.Attributes.Scratch]
+    private Matrix<T>? _referenceFeatures;
+
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T>? _referenceScores;
+
+    [AiDotNet.Attributes.Scratch]
+    private Vector<int>? _referenceTreatment;
+
+    [AiDotNet.Attributes.Scratch]
+    private Vector<T>? _referenceOutcome;
+
+    /// <summary>
+    /// Keeps the training rows for a model that predicts by comparing propensity scores with them. Called when the fit is
+    /// complete, because saving the model scores these rows.
+    /// </summary>
+    /// <param name="x">The covariates of the training rows.</param>
+    /// <param name="treatment">1 for the treated rows, 0 for the controls.</param>
+    /// <param name="outcome">The outcomes, or null after a fit of the propensity model alone.</param>
+    private protected void KeepReferenceRows(Matrix<T> x, Vector<int> treatment, Vector<T>? outcome)
+    {
+        _referenceFeatures = x;
+        _referenceScores = null;
+        _referenceTreatment = treatment;
+        _referenceOutcome = outcome;
+    }
+
+    /// <summary>The propensity score, treatment and outcome of every training row.</summary>
+    /// <param name="purpose">What the caller needs them for, completing "The model cannot ...".</param>
+    /// <exception cref="InvalidOperationException">
+    /// The model is not fitted, was fitted without outcomes, or comes from a file that does not have the rows.
+    /// </exception>
+    private protected (Tensor<T> Scores, Vector<int> Treatment, Vector<T> Outcome) RequireReferenceRows(string purpose)
+    {
+        EnsureFitted();
+        var scores = CurrentReferenceScores();
+        if (scores is null || _referenceTreatment is null)
+        {
+            throw new InvalidOperationException(
+                $"The model cannot {purpose}: it was loaded from a file of an earlier version, which left out the " +
+                "propensity scores, treatments and outcomes of the training rows. Fit the model again and save it.");
+        }
+
+        if (_referenceOutcome is null)
+        {
+            throw new InvalidOperationException(
+                $"The model cannot {purpose}: it must be fitted with outcome data. " +
+                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
+        }
+
+        return (scores.AsTensor(), _referenceTreatment, _referenceOutcome);
+    }
+
+    // Scored by the current parameters while the covariates are here, and as saved otherwise.
+    private Vector<T>? CurrentReferenceScores()
+        => IsFitted && _referenceFeatures is { } features ? EstimatePropensityScoresCore(features) : _referenceScores;
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
     /// <remarks>
@@ -803,8 +878,13 @@ public abstract partial class CausalModelBase<T> : IRowIndicatorModel, IModelWit
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(
-                DeclaredState, SerializeInternalUnchecked());
+            byte[] serialized;
+            // A copy in memory passes nothing on, so it keeps the training covariates that files leave out.
+            using (AiDotNet.Helpers.SavedTrainingRows.Include())
+            {
+                serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
+            }
+
             var copy = CreateNewInstance();
             if (copy is CausalModelBase<T> copyBase)
             {

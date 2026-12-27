@@ -20,6 +20,12 @@ namespace AiDotNet.Models.Options;
 /// a multivariate one. A saved time-series model therefore discloses the observations it was trained on to anyone
 /// who can read the file. Do not share it where those observations may not go.
 /// </para>
+/// <para>
+/// <b>Models that compare new rows with their training rows</b> keep what that comparison needs as well. Causal models
+/// that match or weight by propensity score keep the propensity score, treatment and outcome of every training row, but
+/// not its covariates. A full Gaussian process keeps its training inputs and targets; a sparse one keeps its inducing
+/// points.
+/// </para>
 /// <para><b>For Beginners:</b> Saving a model is like publishing a recipe. By default you publish the recipe only.
 /// <see cref="IncludeTrainingData"/> also packs the ingredients you practised with, which helps when debugging a
 /// training run and is exactly what you do not want when the data is private. A forecasting model is different: its

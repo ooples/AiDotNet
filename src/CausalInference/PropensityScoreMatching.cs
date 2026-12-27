@@ -117,22 +117,10 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     private Random _random;
 
     /// <summary>
-    /// Cached treatment vector from fitting.
+    /// Starts the matching order of the effect that predictions return, so that this model, a copy and a reopened file
+    /// give the same effect even when matching without replacement, where the order decides the pairs. Set by each fit.
     /// </summary>
-    [Scratch]
-    private Vector<int>? _cachedTreatment;
-
-    /// <summary>
-    /// Cached outcome vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<T>? _cachedOutcome;
-
-    /// <summary>
-    /// Cached feature matrix from fitting.
-    /// </summary>
-    [Scratch]
-    private Matrix<T>? _cachedFeatures;
+    private int _effectOrderSeed;
 
     /// <summary>
     /// Gets the model type.
@@ -212,11 +200,9 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         // Fit logistic regression for propensity scores
         _propensityCoefficients = FitLogisticRegression(x, treatment);
 
-        // Cache data for later predictions
-        _cachedFeatures = x;
-        _cachedTreatment = treatment;
-        _cachedOutcome = null; // Clear stale outcomes from prior fits
-
+        // Kept for predictions, without the outcomes of an earlier fit
+        KeepReferenceRows(x, treatment, outcome: null);
+        _effectOrderSeed = AiDotNet.Helpers.FitSeed.Choose(RandomSeed);
         IsFitted = true;
     }
 
@@ -237,7 +223,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         // Convert treatment vector to int with validation
         var treatmentInt = RoundBinaryTreatment(treatment);
 
-        // Validate outcome alignment before caching
+        // Validate outcome alignment before fitting
         if (features.Rows != outcome.Length)
         {
             throw new ArgumentException(
@@ -245,11 +231,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 nameof(outcome));
         }
 
-        // Call the original fit method first (this clears _cachedOutcome for fresh fits)
         Fit(features, treatmentInt);
-
-        // Cache outcome AFTER the base Fit call, since Fit(x, treatment) nulls _cachedOutcome
-        _cachedOutcome = outcome;
+        KeepReferenceRows(features, treatmentInt, outcome);
     }
 
     /// <summary>
@@ -266,19 +249,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> EstimateTreatmentEffect(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException(
-                "Model must be fitted with outcome data to estimate treatment effects. " +
-                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
-        }
-
-        // PSM doesn't naturally produce heterogeneous effects
-        // We return the estimated ATE for all individuals
-        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
-        return Constant(features.Rows, ate);
+        return Constant(features.Rows, FittedEffect());
     }
 
     /// <summary>
@@ -294,15 +265,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictTreated(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException("Model must be fitted with outcome data for treated predictions.");
-        }
-
         // Inverse-distance weighted outcomes of the treated individuals within the caliper
-        return CaliperWeightedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 1, "treated");
+        return CaliperWeightedOutcome(features, 1, "treated");
     }
 
     /// <summary>
@@ -318,35 +282,26 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictControl(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException("Model must be fitted with outcome data for control predictions.");
-        }
-
         // Inverse-distance weighted outcomes of the control individuals within the caliper
-        return CaliperWeightedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 0, "control");
+        return CaliperWeightedOutcome(features, 0, "control");
     }
 
     /// <summary>
-    /// For each query row, the outcomes of the cached rows in <paramref name="group"/> whose propensity score is
+    /// For each query row, the outcomes of the training rows in <paramref name="group"/> whose propensity score is
     /// within the caliper, weighted by 1 / (distance + ε) with ε the larger of 1e-8 and T's resolution.
     /// </summary>
-    private Vector<T> CaliperWeightedOutcome(
-        Matrix<T> features, Matrix<T> cachedFeatures, Vector<int> cachedTreatment, Vector<T> cachedOutcome,
-        int group, string groupName)
+    private Vector<T> CaliperWeightedOutcome(Matrix<T> features, int group, string groupName)
     {
+        var (referenceScores, treatment, outcome) = RequireReferenceRows("predict outcomes");
         var queryScores = EstimatePropensityScores(features).AsTensor();
-        var referenceScores = EstimatePropensityScores(cachedFeatures).AsTensor();
         int m = queryScores.Length;
         int n = referenceScores.Length;
         if (m == 0)
             return new Vector<T>(0);
 
-        var inGroup = Engine.Reshape(Engine.TensorEquals(cachedTreatment.AsTensor(), group).Cast<T>(), new[] { 1, n });
-        T outcomeScale = PeakMagnitude(cachedOutcome.AsTensor());
-        var scaledOutcome = Engine.Reshape(Engine.TensorDivideScalar(cachedOutcome.AsTensor(), outcomeScale), new[] { n, 1 });
+        var inGroup = Engine.Reshape(Engine.TensorEquals(treatment.AsTensor(), group).Cast<T>(), new[] { 1, n });
+        T outcomeScale = PeakMagnitude(outcome.AsTensor());
+        var scaledOutcome = Engine.Reshape(Engine.TensorDivideScalar(outcome.AsTensor(), outcomeScale), new[] { n, 1 });
         var reference = Engine.Reshape(referenceScores, new[] { 1, n });
         T caliper = NumOps.FromDouble(_caliper);
         T epsilon = NumOps.FromDouble(Math.Max(1e-8, Math.Pow(2.0, -NumOps.PrecisionBits)));
@@ -440,13 +395,14 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     }
 
     private T EstimateATEInternal(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
-    {
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        => EstimateATEInternal(EstimatePropensityScores(x).AsTensor(), treatment, outcome, _random);
 
+    private T EstimateATEInternal(Tensor<T> propensityScores, Vector<int> treatment, Vector<T> outcome, Random order)
+    {
         // Treated matched to controls give the ATT, controls matched to treated the ATC; the ATE is their average
         // weighted by the matched units of each group (DoWhy's propensity-score matching estimator).
-        var att = MatchedEffect(propensityScores, treatment, outcome, 1);
-        var atc = MatchedEffect(propensityScores, treatment, outcome, 0);
+        var att = MatchedEffect(propensityScores, treatment, outcome, 1, order);
+        var atc = MatchedEffect(propensityScores, treatment, outcome, 0, order);
         int matchedUnits = att.MatchedUnits + atc.MatchedUnits;
         if (matchedUnits == 0)
         {
@@ -464,7 +420,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// <summary>The ATT from matching each treated individual to controls.</summary>
     private T EstimateATTInternal(Matrix<T> x, Vector<int> treatment, Vector<T> outcome)
     {
-        var att = MatchedEffect(EstimatePropensityScores(x).AsTensor(), treatment, outcome, 1);
+        var att = MatchedEffect(EstimatePropensityScores(x).AsTensor(), treatment, outcome, 1, _random);
         if (att.MatchedUnits == 0)
         {
             throw new InvalidOperationException(
@@ -480,10 +436,10 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// individuals, treated outcome minus control outcome (the matches' outcomes averaged first).
     /// </summary>
     private (T Effect, int MatchedUnits, Tensor<T> UnitEffect, Tensor<T> Matched) MatchedEffect(
-        Tensor<T> propensityScores, Vector<int> treatment, Vector<T> outcome, int group)
+        Tensor<T> propensityScores, Vector<int> treatment, Vector<T> outcome, int group, Random order)
     {
         int n = treatment.Length;
-        var (sources, targets) = PerformMatching(propensityScores, treatment, group);
+        var (sources, targets) = PerformMatching(propensityScores, treatment, group, order);
 
         var y = outcome.AsTensor();
         T scale = PeakMagnitude(y);
@@ -557,8 +513,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         ValidateCausalData(x, treatment, outcome);
 
         var propensityScores = EstimatePropensityScores(x).AsTensor();
-        var treatedSide = MatchedEffect(propensityScores, treatment, outcome, 1);
-        var controlSide = MatchedEffect(propensityScores, treatment, outcome, 0);
+        var treatedSide = MatchedEffect(propensityScores, treatment, outcome, 1, _random);
+        var controlSide = MatchedEffect(propensityScores, treatment, outcome, 0, _random);
 
         // Average effect for the unmatched
         T avgEffect = EstimateATEInternal(x, treatment, outcome);
@@ -582,19 +538,18 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictTreatmentEffect(Matrix<T> x)
     {
-        EnsureFitted();
+        return Constant(x.Rows, FittedEffect());
+    }
 
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException(
-                "Model must be fitted with outcome data to predict treatment effects. " +
-                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
-        }
-
-        // PSM doesn't model heterogeneous effects well
-        // Return a constant effect (the ATE from training data)
-        T ate = EstimateATEInternal(_cachedFeatures, _cachedTreatment, _cachedOutcome);
-        return Constant(x.Rows, ate);
+    /// <summary>
+    /// The average treatment effect in the training data, which is what this model predicts for everyone: matching does
+    /// not model effects that differ between individuals.
+    /// </summary>
+    private T FittedEffect()
+    {
+        var rows = RequireReferenceRows("predict treatment effects");
+        return EstimateATEInternal(
+            rows.Scores, rows.Treatment, rows.Outcome, RandomHelper.CreateSeededRandom(_effectOrderSeed));
     }
 
     /// <summary>
@@ -609,7 +564,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </para>
     /// </remarks>
     private (Tensor<int> Sources, Tensor<int> Targets) PerformMatching(
-        Tensor<T> propensityScores, Vector<int> treatment, int group)
+        Tensor<T> propensityScores, Vector<int> treatment, int group, Random order)
     {
         // Get indices of the matched group and of the other group
         var assignment = treatment.AsTensor();
@@ -619,7 +574,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
 
         // Shuffle the sources for random matching order (one draw per source, as before)
-        var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
+        var shuffled = sourceIndices.ToArray().OrderBy(_ => order.Next()).ToArray();
         var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
         var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
 
@@ -810,7 +765,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         }
 
         var propensityScores = EstimatePropensityScores(x).AsTensor();
-        return PerformMatching(propensityScores, treatment, 1).Sources.Length;
+        return PerformMatching(propensityScores, treatment, 1, _random).Sources.Length;
     }
 
     /// <summary>
@@ -834,7 +789,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         }
 
         var propensityScores = EstimatePropensityScores(x).AsTensor();
-        var (sources, targets) = PerformMatching(propensityScores, treatment, 1);
+        var (sources, targets) = PerformMatching(propensityScores, treatment, 1, _random);
         int n = x.Rows;
 
         // SMD is scale-free, so the covariates are scaled into [-1, 1] per column first (nothing squared overflows)

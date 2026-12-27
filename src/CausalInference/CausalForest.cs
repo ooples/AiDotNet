@@ -143,24 +143,6 @@ public partial class CausalForest<T> : CausalModelBase<T>
     private Vector<T>? _propensityCoefficients;
 
     /// <summary>
-    /// Cached treatment vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<int>? _cachedTreatment;
-
-    /// <summary>
-    /// Cached outcome vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<T>? _cachedOutcome;
-
-    /// <summary>
-    /// Cached feature matrix from fitting.
-    /// </summary>
-    [Scratch]
-    private Matrix<T>? _cachedFeatures;
-
-    /// <summary>
     /// Gets the model type.
     /// </summary>
 
@@ -256,11 +238,6 @@ public partial class CausalForest<T> : CausalModelBase<T>
         NumFeatures = x.Columns;
         int n = x.Rows;
 
-        // Cache data for predictions
-        _cachedFeatures = x;
-        _cachedTreatment = treatment;
-        _cachedOutcome = outcome;
-
         // Fit propensity model for overlap adjustment
         _propensityCoefficients = FitLogisticRegression(x, treatment);
 
@@ -300,6 +277,8 @@ public partial class CausalForest<T> : CausalModelBase<T>
             _trees.Add(tree);
         }
 
+        // The control predictions weigh these rows by how close their propensity scores are
+        KeepReferenceRows(x, treatment, outcome);
         IsFitted = true;
     }
 
@@ -475,18 +454,12 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictControl(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException("Model must be fitted with outcome data for control predictions.");
-        }
+        var rows = RequireReferenceRows("predict outcomes");
 
         // Kernel-weighted outcomes of the control individuals with similar propensity scores (0 where none weigh in)
-        var control = Engine.TensorEquals(_cachedTreatment.AsTensor(), 0).Cast<T>();
+        var control = Engine.TensorEquals(rows.Treatment.AsTensor(), 0).Cast<T>();
         var (mean, _) = PropensityKernelMean(
-            EstimatePropensityScores(features).AsTensor(), EstimatePropensityScores(_cachedFeatures).AsTensor(),
-            control, _cachedOutcome);
+            EstimatePropensityScores(features).AsTensor(), rows.Scores, control, rows.Outcome);
         return mean.ToVector();
     }
 
