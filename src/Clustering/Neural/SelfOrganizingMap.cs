@@ -324,6 +324,7 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         // Return stored labels for in-sample prediction (preserves merge results)
         if (Labels is not null && ReferenceEquals(x, TrainingDataRef))

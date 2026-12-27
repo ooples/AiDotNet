@@ -372,6 +372,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         var centers = _subclusterCenters;
         var labels = _subclusterLabels;

@@ -149,6 +149,18 @@ public class MultivariateRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        if (Coefficients.Length > 0 && input.Columns != Coefficients.Length)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {Coefficients.Length} features.",
+                nameof(input));
+        }
+
         // Multiply input by coefficients and add intercept
         var predictions = input.Multiply(Coefficients);
         if (Options.UseIntercept)
