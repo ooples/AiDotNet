@@ -109,6 +109,8 @@ public partial class BIRCH<T> : ClusteringBase<T>
             throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
         }
 
+        IsTrained = false; // a fit that is stopped must not answer with parts of an earlier one
+
         // Build the CF tree point by point (Zhang et al. 1996, as scikit-learn's Birch builds it): a point joins the
         // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
         // farthest subclusters, and a split propagates up to the root
@@ -116,6 +118,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
         var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
         {
+            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var point = new double[d];
             Array.Copy(rows, i * d, point, 0, d);
             tree.Insert(point);
