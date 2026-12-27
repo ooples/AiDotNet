@@ -149,17 +149,18 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         // Group dense units into clusters
         _subspaceClustersInternal = MergeIntoSubspaceClusters(allDenseUnits);
 
-        // Labels are the clusters of the deepest space searched (the full space unless MaxSubspaceDimensions stops
-        // earlier, as pyclustering's CLIQUE labels points); a point in none of them is noise. Clusters of
-        // lower-dimensional subspaces stay in SubspaceClusters: they may overlap, so they cannot be one label per point.
-        _labelDimensions = maxDim;
+        // Labels are the clusters in the subspaces of maximum dimensionality (Agrawal et al. 1998): the full space when it has
+        // dense units, as pyclustering's CLIQUE labels points, else the deepest subspaces that have any. A point in none of
+        // them is noise, and one in several gets the first. Clusters of lower dimensionality stay in SubspaceClusters.
+        _labelDimensions = _subspaceClustersInternal.Select(c => c.Dimensions.Length).DefaultIfEmpty(maxDim).Max();
         var labelClusters = LabelClusters();
-        _clusterLabels = Enumerable.Range(0, labelClusters.Count).ToArray();
-        var labelIds = AssignLabels(n, labelClusters, _clusterLabels);
+        var labelIds = AssignLabels(n, labelClusters, Enumerable.Range(0, labelClusters.Count).ToArray());
+        // Subspaces overlap, so earlier clusters can hold every point of a later one. The labels in use are numbered without gaps.
+        var used = labelIds.Where(label => label >= 0).Distinct().OrderBy(label => label).ToArray();
+        _clusterLabels = Enumerable.Range(0, labelClusters.Count).Select(c => Array.IndexOf(used, c)).ToArray();
+        labelIds = labelIds.Select(label => Array.IndexOf(used, label)).ToArray();
         Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
-
-        // Count unique clusters
-        NumClusters = labelIds.Where(label => label >= 0).Distinct().Count();
+        NumClusters = used.Length;
 
         // Compute cluster centers
         ComputeClusterCenters(x);
@@ -491,7 +492,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         return diffCount == 1;
     }
 
-    /// <summary>The clusters that label points: those of the deepest space searched, in order of discovery.</summary>
+    /// <summary>The clusters that label points: those of the deepest subspaces with dense units, in order of discovery.</summary>
     private List<SubspaceClusterInternal> LabelClusters()
         => (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>())
             .Where(c => c.Dimensions.Length == _labelDimensions)
