@@ -80,12 +80,17 @@ namespace AiDotNet.PhysicsInformed.ScientificML
     {
         private readonly List<SymbolicUnaryOperator<T>> _unaryOperators;
         private readonly List<SymbolicBinaryOperator<T>> _binaryOperators;
+        // Both searches start here, so the same data gives the same equation.
+        private const int SearchSeed = 42;
         private readonly Random _random;
         private SymbolicExpression<T>? _discoveredEquation;
 
+        // How many columns the training rows had; 0 for a file that does not say.
+        private int _trainedFeatures;
+
         public SymbolicPhysicsLearner()
         {
-            _random = RandomHelper.CreateSeededRandom(42);
+            _random = RandomHelper.CreateSeededRandom(SearchSeed);
             _unaryOperators = new List<SymbolicUnaryOperator<T>>
             {
                 new SymbolicUnaryOperator<T>("neg", x => NumOps.Negate(x), x => Engine.TensorNegate(x), value => $"-({value})"),
@@ -548,7 +553,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                 var options = new SymbolicRegressionOptions
                 {
                     PopulationSize = Math.Max(20, maxComplexity * 4),
-                    MaxGenerations = numGenerations
+                    MaxGenerations = numGenerations,
+                    Seed = SearchSeed
                 };
 
                 var regression = new SymbolicRegression<T>(options);
@@ -740,18 +746,10 @@ namespace AiDotNet.PhysicsInformed.ScientificML
         /// </summary>
         public override void Train(Matrix<T> input, Vector<T> expectedOutput)
         {
-            if (input.Rows != expectedOutput.Length)
-            {
-                throw new ArgumentException("Input and output sample counts must match.");
-            }
-
-            if (input.Columns == 0)
-            {
-                throw new ArgumentException("Inputs must have at least one feature.");
-            }
-
+            RegressionTrainingRows.Validate(input, expectedOutput);
             _discoveredEquation = DiscoverEquation(
                 Tensor<T>.FromMatrix(input), Tensor<T>.FromVector(expectedOutput), maxComplexity: 10, numGenerations: 100);
+            _trainedFeatures = input.Columns;
         }
 
         /// <summary>
@@ -762,6 +760,7 @@ namespace AiDotNet.PhysicsInformed.ScientificML
             if (_discoveredEquation is null)
                 throw new InvalidOperationException("Model has not been trained. Call Train() first.");
 
+            RegressionTrainingRows.ValidateQuery(input, fitted: true, _trainedFeatures);
             return _discoveredEquation.Evaluate(Tensor<T>.FromMatrix(input), Engine).ToVector();
         }
 
@@ -783,6 +782,8 @@ namespace AiDotNet.PhysicsInformed.ScientificML
                 "SymbolicPhysicsLearner.DiscoveredEquation",
                 () => _discoveredEquation is null ? null : EncodeEquation(_discoveredEquation.Root),
                 tokens => _discoveredEquation = tokens is null ? null : new SymbolicExpression<T>(DecodeEquation(tokens)));
+            state.DeclareInt32("SymbolicPhysicsLearner.TrainedFeatures", () => _trainedFeatures, count => _trainedFeatures = count);
+            state.ResetWhenAbsent("SymbolicPhysicsLearner.TrainedFeatures", () => _trainedFeatures = 0);
         }
 
         private string[] EncodeEquation(SymbolicExpressionNode<T> root)

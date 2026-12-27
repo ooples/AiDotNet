@@ -314,6 +314,20 @@ public class QuantizationConfiguration
     public bool EnableLayerSensitivityProfiling { get; set; } = false;
 
     /// <summary>
+    /// Gets or sets whether sensitivity-guided per-layer bit allocation uses the exact Multiple-Choice Knapsack
+    /// Problem (MCKP) solver (<see cref="Calibration.MixedPrecisionKnapsackSolver.SolveExact"/>) instead of the
+    /// greedy heuristic when <see cref="EnableLayerSensitivityProfiling"/> is enabled (default: false).
+    /// </summary>
+    public bool UseExactKnapsackBitAllocation { get; set; } = false;
+
+    /// <summary>
+    /// Gets or sets whether to run a quantized dequant-GEMV roofline micro-benchmark during quantization and
+    /// attach the results to
+    /// <see cref="Models.Results.AiModelResult{T, TInput, TOutput}.QuantizationRooflineReport"/> (default: false).
+    /// </summary>
+    public bool EnableRooflineBenchmark { get; set; } = false;
+
+    /// <summary>
     /// Gets or sets whether to run post-quantization retention attribution and residual spectral diagnostics
     /// and attach a <see cref="Diagnostics.QuantizationRetentionReport"/> to
     /// <see cref="Models.Results.AiModelResult{T, TInput, TOutput}.QuantizationRetentionReport"/>
