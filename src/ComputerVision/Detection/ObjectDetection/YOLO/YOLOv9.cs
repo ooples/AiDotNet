@@ -90,6 +90,7 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     /// Creates a new YOLOv9 detector with the specified options.
     /// </summary>
     /// <param name="options">Detection options; <see cref="ObjectDetectionOptions{T}.Size"/> selects t/s/m/c/e.</param>
+    [Newtonsoft.Json.JsonConstructor]
     public YOLOv9(ObjectDetectionOptions<T> options) : base(options)
     {
         if (options.Backbone is { } backboneType && backboneType != BackboneType.CSPDarknet)
@@ -109,7 +110,10 @@ public partial class YOLOv9<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     private YOLOv9Backbone<T> EnsureYoloV9Backbone => EnsureBackbone as YOLOv9Backbone<T>
         ?? throw new InvalidOperationException("YOLOv9 requires its own YOLOv9Backbone.");
 
-    /// <summary>The reference trainer's default batch (train_dual.py: <c>--batch-size 16</c>).</summary>
+    /// <summary>
+    /// The authors' batch on one GPU (WongKinYiu/yolov9 README: <c>train_dual.py --device 0 --batch 16</c>; 128 on eight).
+    /// The paper's table of hyperparameters (appendix A) names none.
+    /// </summary>
     private protected override int SampleBatchSize => 16;
 
     /// <summary>Trains both heads with task-aligned assignment, BCE classification, CIoU and distribution focal loss.</summary>

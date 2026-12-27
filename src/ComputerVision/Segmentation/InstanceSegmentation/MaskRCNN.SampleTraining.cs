@@ -14,6 +14,10 @@ public partial class MaskRCNN<T> :
 {
     int ISampleBatchObjectiveModel<T, (Tensor<T> Image, IReadOnlyList<InstanceSegmentationTrainingTarget<T>> Objects)>.MinimumBatchSize => 1;
 
+    /// <remarks>
+    /// The paper trains 2 images on each of 8 GPUs at the learning rate 0.02 (He et al. 2017, Sec. 3.1). This is 1, because
+    /// the model's optimizer scales that rate to one image (0.02 / 16); 2 would need twice the rate.
+    /// </remarks>
     int ISampleBatchObjectiveModel<T, (Tensor<T> Image, IReadOnlyList<InstanceSegmentationTrainingTarget<T>> Objects)>.BatchSize => 1;
 
     T ISampleObjectiveModel<T, (Tensor<T> Image, IReadOnlyList<InstanceSegmentationTrainingTarget<T>> Objects)>.Train(

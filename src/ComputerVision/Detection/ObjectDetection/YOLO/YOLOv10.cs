@@ -54,6 +54,8 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
     [AiDotNet.Attributes.Scratch]
     private bool _auxHeadShapesResolved;
     private readonly int[] _strides;
+    // Saved under the constructor parameter's name: a reopened result rebuilds the model from its constructor's arguments.
+    [Newtonsoft.Json.JsonProperty("useNmsFree")]
     private readonly bool _useNmsFree;
 
     /// <inheritdoc/>
@@ -89,8 +91,11 @@ public partial class YOLOv10<T> : ObjectDetectorBase<T>, IDetectionTrainingModel
             _head.RegMax, options.TaskAlignedLoss ?? new AiDotNet.ComputerVision.Detection.Losses.TaskAlignedLossOptions());
     }
 
-    /// <summary>The reference trainer's default batch (default.yaml: <c>batch: 16</c>).</summary>
-    private protected override int SampleBatchSize => 16;
+    /// <summary>
+    /// One GPU's share of the authors' batch (THU-MIG/yolov10 README: <c>batch=256</c> on eight GPUs), because the model trains
+    /// on one device. The paper names the eight GPUs but no batch (appendix, Table 14).
+    /// </summary>
+    private protected override int SampleBatchSize => 32;
 
     /// <summary>Trains both heads with YOLOv10's consistent dual assignments.</summary>
     /// <remarks>

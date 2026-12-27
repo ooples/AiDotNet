@@ -54,6 +54,12 @@ public partial class FasterRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingMo
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
         => new ReferenceSgdOptimizer<T>(this, 0.02 / 16, 0.9, 0.0001);
 
+    /// <summary>
+    /// The paper's mini-batch (Ren et al. 2015, Sec. 3.1.3: "each mini-batch arises from a single image"), the batch
+    /// <see cref="CreateTrainingOptimizer"/> scales the learning rate to.
+    /// </summary>
+    private protected override int SampleBatchSize => 1;
+
     [AiDotNet.Attributes.Scratch]
     private Random? _trainingRandom;
     private readonly TwoStageDetectionLossOptions _lossOptions;

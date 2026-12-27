@@ -124,7 +124,10 @@ public partial class RTDETR<T> : ObjectDetectorBase<T>, IDetectionTrainingModel<
     /// <summary>The pre-update outputs, denoising plan and recorded loss of the last <see cref="TrainDetections"/> step.</summary>
     internal DetrTrainingRecord<T>? LastTrainingRecord { get; private set; }
 
-    /// <summary>The authors' batch on one device (coco_detection.yml: <c>batch_size: 4</c>).</summary>
+    /// <summary>
+    /// One GPU's share of the paper's batch, because the model trains on one device (Zhao et al. 2024: 16 images on four GPUs;
+    /// rtdetr_pytorch configs/rtdetr/include/dataloader.yml: <c>batch_size: 4</c>).
+    /// </summary>
     private protected override int SampleBatchSize => 4;
 
     /// <inheritdoc/>

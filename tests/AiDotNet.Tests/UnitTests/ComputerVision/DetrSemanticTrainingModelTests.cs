@@ -4,9 +4,14 @@ using AiDotNet.ComputerVision.Detection.ObjectDetection;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.DETR;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN;
 using AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO;
+using AiDotNet.ComputerVision.Detection.TextDetection;
+using AiDotNet.ComputerVision.OCR;
+using AiDotNet.ComputerVision.OCR.Recognition;
+using AiDotNet.ComputerVision.Segmentation.InstanceSegmentation;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Models.Parameters;
+using AiDotNet.Models.Results;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
@@ -209,15 +214,71 @@ public sealed class DetrSemanticTrainingModelTests
         (target.CenterX + (target.Width / 2)) * 64, (target.CenterY + (target.Height / 2)) * 64);
 
     private static ObjectDetectorBase<float> CreateDetector(Type definition)
+        => Assert.IsAssignableFrom<ObjectDetectorBase<float>>(CreateModel(definition));
+
+    // The smallest variant on 64 x 64 pictures with two classes; setting is the constructor's argument after the options.
+    private static IFullModel<float, Tensor<float>, Tensor<float>> CreateModel(Type definition, object? setting = null)
     {
-        var options = definition == typeof(DETR<>)
-            ? ObjectDetectionPositiveFixture<float>.CreateDetrOptions()
-            : ObjectDetectionPositiveFixture<float>.CreateOptions();
+        object options;
+        if (definition == typeof(MaskRCNN<>))
+            options = new InstanceSegmentationOptions<float> { InputSize = new[] { 64, 64 }, NumClasses = 2, ConfidenceThreshold = 0, MaxDetections = 5 };
+        else if (definition == typeof(CRNN<>))
+            options = new OCROptions<float>();
+        else if (definition == typeof(CRAFT<>) || definition == typeof(DBNet<>) || definition == typeof(EAST<>))
+            options = new TextDetectionOptions<float> { InputSize = new[] { 64, 64 }, Size = ModelSize.Nano, BinaryThreshold = 0 };
+        else
+            options = definition == typeof(DETR<>)
+                ? ObjectDetectionPositiveFixture<float>.CreateDetrOptions()
+                : ObjectDetectionPositiveFixture<float>.CreateOptions();
+
         var constructor = definition.MakeGenericType(typeof(float)).GetConstructors()
-            .Single(candidate => candidate.GetParameters()[0].ParameterType == typeof(ObjectDetectionOptions<float>));
-        var arguments = constructor.GetParameters().Select((parameter, i) => i == 0 ? options : parameter.DefaultValue).ToArray();
-        return Assert.IsAssignableFrom<ObjectDetectorBase<float>>(constructor.Invoke(arguments));
+            .Single(candidate => candidate.GetParameters()[0].ParameterType == options.GetType());
+        var arguments = constructor.GetParameters().Select((parameter, i) => i == 0 ? options : setting ?? parameter.DefaultValue).ToArray();
+        return Assert.IsAssignableFrom<IFullModel<float, Tensor<float>, Tensor<float>>>(constructor.Invoke(arguments));
     }
+
+    // One training step on one picture, through the builder, with the sample the model learns from.
+    private static AiModelResult<float, Tensor<float>, Tensor<float>> TrainOneStep(
+        IFullModel<float, Tensor<float>, Tensor<float>> model, Tensor<float> picture)
+    {
+        var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 1, ValidationFraction = 0 });
+        var box = DetectionTrainingTarget<float>.FromPixelXywh(0, 6, 8, 48, 40, 64, 64);
+        switch (model)
+        {
+            case ObjectDetectorBase<float>:
+                IReadOnlyList<DetectionTrainingTarget<float>> objects = new[] { box };
+                return builder.Build(new[] { (Image: picture, Objects: objects) });
+            case MaskRCNN<float>:
+                var mask = new Tensor<float>(new[] { 64, 64 });
+                for (int y = 8; y < 48; y++)
+                    for (int x = 6; x < 54; x++)
+                        mask[y, x] = 1;
+                IReadOnlyList<InstanceSegmentationTrainingTarget<float>> instances = new[] { new InstanceSegmentationTrainingTarget<float>(box, mask) };
+                return builder.Build(new[] { (Image: picture, Objects: instances) });
+            case TextDetectorBase<float>:
+                IReadOnlyList<TextPolygonTarget> texts = new[] { TextPolygonTarget.FromBox(6, 8, 54, 48, "HI") };
+                return builder.Build(new[] { (Image: picture, Texts: texts) });
+            case OCRBase<float>:
+                return builder.Build(new[] { (Image: picture, Text: "HI") });
+            default:
+                throw new ArgumentException($"No sample for {model.GetType().Name}.", nameof(model));
+        }
+    }
+
+    // What the model finds in a picture: classes, confidences and boxes, with the masks or the text where it has them.
+    private static object[] Findings(IFullModel<float, Tensor<float>, Tensor<float>> model, Tensor<float> picture) => model switch
+    {
+        ObjectDetectorBase<float> detector => detector.Detect(picture, 0.0, 0.45).Detections
+            .Select(found => (object)(found.ClassId, found.Confidence, found.Box.ToXYXY())).ToArray(),
+        MaskRCNN<float> segmenter => segmenter.Segment(picture).Instances
+            .Select(found => (object)(found.ClassId, found.Confidence, found.Box.ToXYXY(), string.Join(" ", found.Mask.ToArray()))).ToArray(),
+        TextDetectorBase<float> detector => detector.Detect(picture, 0.0).TextRegions
+            .Select(found => (object)(found.Confidence, found.RotationAngle, string.Join(" ", found.Polygon))).ToArray(),
+        OCRBase<float> recognizer => new object[] { recognizer.RecognizeText(picture) },
+        _ => throw new ArgumentException($"No findings for {model.GetType().Name}.", nameof(model)),
+    };
 
     /// <summary>
     /// Members reach the detectors through <c>Build(samples)</c> only: the loss falls, the boxes on pictures the model never saw
@@ -303,6 +364,57 @@ public sealed class DetrSemanticTrainingModelTests
         Assert.Equal(lastLoss, model.GetLastLoss());
     }
 
+    /// <summary>
+    /// Every model that trains on pictures through the builder is saved with its result and reopened from the file alone: it
+    /// finds the same boxes, masks or text. A constructor setting other than the default comes back too.
+    /// </summary>
+    [Theory(Timeout = 600000)]
+    [InlineData(typeof(YOLOv8<>), null)]
+    [InlineData(typeof(YOLOv9<>), null)]
+    [InlineData(typeof(YOLOv10<>), null)]
+    [InlineData(typeof(YOLOv10<>), false)]
+    [InlineData(typeof(YOLOv11<>), null)]
+    [InlineData(typeof(DETR<>), null)]
+    [InlineData(typeof(DINO<>), null)]
+    [InlineData(typeof(RTDETR<>), null)]
+    [InlineData(typeof(FasterRCNN<>), null)]
+    [InlineData(typeof(CascadeRCNN<>), null)]
+    [InlineData(typeof(CascadeRCNN<>), 2)]
+    [InlineData(typeof(MaskRCNN<>), null)]
+    [InlineData(typeof(CRAFT<>), null)]
+    [InlineData(typeof(DBNet<>), null)]
+    [InlineData(typeof(DBNet<>), 40.0)]
+    [InlineData(typeof(EAST<>), null)]
+    [InlineData(typeof(EAST<>), false)]
+    [InlineData(typeof(CRNN<>), null)]
+    public async Task BuildSamples_EveryModelReopensAndFindsTheSame(Type definition, object? setting)
+    {
+        await Task.Yield();
+        var model = CreateModel(definition, setting);
+        var picture = new Tensor<float>(new[] { 1, 3, 64, 64 });
+        SyntheticTextImages.Draw(picture, 0, "HI", 6, 8, 4, 255);
+        var untrained = model.Predict(picture).ToArray();
+
+        var result = TrainOneStep(model, picture);
+        var reopened = new AiModelResult<float, Tensor<float>, Tensor<float>>();
+        using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
+            reopened.Deserialize(result.Serialize());
+
+        Assert.NotNull(reopened.Model);
+        Assert.NotSame(model, reopened.Model);
+        Assert.IsType(model.GetType(), reopened.Model);
+        var trained = model.Predict(picture).ToArray();
+        Assert.NotEqual(untrained, trained);
+        Assert.Equal(trained, reopened.Model.Predict(picture).ToArray());
+
+        var findings = Findings(model, picture);
+        // CRAFT's decoder has fixed score thresholds, which one step need not reach; its score maps are compared above.
+        if (model is not CRAFT<float>) Assert.NotEmpty(findings);
+        Assert.Equal(findings, Findings(reopened.Model, picture));
+        (reopened.Model as IDisposable)?.Dispose();
+        (model as IDisposable)?.Dispose();
+    }
+
     [Fact(Timeout = 300000)]
     public async Task BuildSamples_StopsBeforeTheNextStep()
     {
@@ -315,7 +427,7 @@ public sealed class DetrSemanticTrainingModelTests
             // The first step runs a warm-up forward and a training forward; the third is the second of an epoch's four steps.
             if (++forwards == 3) stop.Cancel();
         };
-        var samples = Enumerable.Range(0, 8).Select(_ => (Image: new Tensor<double>(new[] { 3, 64, 64 }),
+        var samples = Enumerable.Range(0, 16).Select(_ => (Image: new Tensor<double>(new[] { 3, 64, 64 }),
             Objects: (IReadOnlyList<DetectionTrainingTarget<double>>)Array.Empty<DetectionTrainingTarget<double>>())).ToList();
 
         var result = await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
