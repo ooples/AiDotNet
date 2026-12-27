@@ -62,8 +62,8 @@ public class DeclaredObjectiveFacadeTests
 
     private static readonly string[] Names =
     {
-        "CCDM", "TEST", "TFC", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT", "LSTNet",
-        "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
+        "CCDM", "TEST", "TFC", "TS2Vec", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
+        "LSTNet", "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
     };
 
     public static TheoryData<string> ModelNames()
@@ -91,6 +91,10 @@ public class DeclaredObjectiveFacadeTests
         {
             ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 16, ProjectionDimension = 8, NumTimeLayers = 1,
             NumFreqLayers = 1, DropoutRate = 0.0, Seed = 42,
+        }), new[] { 16, 1 }, new[] { 4 }),
+        "TS2Vec" => (new TS2Vec<double>(Series(16, 4), new TS2VecOptions<double>
+        {
+            ContextLength = 16, ForecastHorizon = 4, HiddenDimension = 8, OutputDimension = 8, NumLayers = 2, DropoutRate = 0.0, Seed = 42,
         }), new[] { 16, 1 }, new[] { 4 }),
         "TSDiff" => (new TSDiff<double>(Series(16, 4), new TSDiffOptions<double>
         {
