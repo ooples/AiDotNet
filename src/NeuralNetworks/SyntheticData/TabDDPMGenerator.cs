@@ -342,7 +342,6 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
         // Step 5: Training loop
         int batchSize = Math.Min(_options.BatchSize, data.Rows);
-        int numBatches = Math.Max(1, data.Rows / batchSize);
         T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
 
         SetTrainingMode(true);
@@ -351,11 +350,13 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             for (int epoch = 0; epoch < epochCount; epoch++)
             {
                 if (!BeginFitEpoch(epoch, epochCount)) break;
-                for (int batch = 0; batch < numBatches; batch++)
+                var order = MixedOrder(data.Rows, _random);
+                var mixedNumerical = TakeRows(numericalData, order);
+                var mixedCategorical = TakeRows(categoricalData, order);
+                for (int startRow = 0; startRow < data.Rows; startRow += batchSize)
                 {
-                    int startRow = batch * batchSize;
                     int endRow = Math.Min(startRow + batchSize, data.Rows);
-                    TrainBatch(numericalData, categoricalData, startRow, endRow, scaledLr);
+                    TrainBatch(mixedNumerical, mixedCategorical, startRow, endRow, scaledLr);
                 }
                 EndFitEpoch();
             }
@@ -393,7 +394,6 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
             BuildFromConstructionSequence(() => RebuildLayersWithActualDimensions());
 
             int batchSize = Math.Min(_options.BatchSize, data.Rows);
-            int numBatches = Math.Max(1, data.Rows / batchSize);
             T scaledLr = NumOps.FromDouble(_options.LearningRate / batchSize);
 
             SetTrainingMode(true);
@@ -403,11 +403,13 @@ public partial class TabDDPMGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
                 {
                     if (!BeginFitEpoch(epoch, epochCount)) break;
                     ct.ThrowIfCancellationRequested();
-                    for (int batch = 0; batch < numBatches; batch++)
+                    var order = MixedOrder(data.Rows, _random);
+                    var mixedNumerical = TakeRows(numericalData, order);
+                    var mixedCategorical = TakeRows(categoricalData, order);
+                    for (int startRow = 0; startRow < data.Rows; startRow += batchSize)
                     {
-                        int startRow = batch * batchSize;
                         int endRow = Math.Min(startRow + batchSize, data.Rows);
-                        TrainBatch(numericalData, categoricalData, startRow, endRow, scaledLr);
+                        TrainBatch(mixedNumerical, mixedCategorical, startRow, endRow, scaledLr);
                     }
                     EndFitEpoch();
                 }

@@ -170,6 +170,42 @@ public abstract class NeuralSyntheticTabularGeneratorBase<T> : NeuralNetworkBase
         if (!epochEnded(progress) && _fitEpoch + 1 < _fitEpochs) _fitStopped = true;
     }
 
+    /// <summary>
+    /// The rows of <paramref name="table"/> in a new random order, for one epoch. Each epoch goes through all of them in
+    /// batches, the last one smaller when they do not divide evenly.
+    /// </summary>
+    /// <remarks>
+    /// The data loaders of the reference code do the same: TabDDPM's FastTensorDataLoader (yandex-research/tab-ddpm,
+    /// lib/data.py) takes <c>torch.randperm</c> each pass and adds a batch for the remainder, and TabSyn's training scripts
+    /// (amazon-science/tabsyn, tabsyn/main.py and tabsyn/vae/main.py) use <c>DataLoader(shuffle = True)</c>, whose
+    /// <c>drop_last</c> is false. Leaving out the rows after the last full batch kept them from ever being learned.
+    /// </remarks>
+    private protected static Matrix<T> MixRows(Matrix<T> table, Random random) => TakeRows(table, MixedOrder(table.Rows, random));
+
+    /// <summary>The given rows of <paramref name="table"/>, in the given order.</summary>
+    private protected static Matrix<T> TakeRows(Matrix<T> table, int[] rows)
+    {
+        // A table without columns of this kind stays as it is.
+        if (table.Columns == 0) return table;
+        var taken = new Matrix<T>(rows.Length, table.Columns);
+        for (int i = 0; i < rows.Length; i++) taken.SetRow(i, table.GetRow(rows[i]));
+        return taken;
+    }
+
+    /// <summary>The numbers 0 to <paramref name="count"/> - 1 in a random order (Fisher-Yates).</summary>
+    private protected static int[] MixedOrder(int count, Random random)
+    {
+        var order = new int[count];
+        for (int i = 0; i < count; i++) order[i] = i;
+        for (int i = count - 1; i > 0; i--)
+        {
+            int j = random.Next(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+
+        return order;
+    }
+
     /// <summary>Gives layers that run one after another the input widths they will see, without drawing weights.</summary>
     /// <returns>The width the last layer answers with; 0 when a layer does not say it.</returns>
     private protected static int ResolveChain(IEnumerable<ILayer<T>> layers, int width)
