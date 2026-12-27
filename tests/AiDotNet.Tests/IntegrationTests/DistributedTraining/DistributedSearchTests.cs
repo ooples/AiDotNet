@@ -25,8 +25,9 @@ public class DistributedSearchTests : IDisposable
     private const int Rows = 60;
     private const int GlobalBatch = 12;
 
-    // One that learns, one that hardly moves and one that overshoots.
-    private static readonly object[] Rates = { 0.03, 1e-6, 30.0 };
+    // One that learns, one that hardly moves and one that overshoots. A much larger rate ends at an error of 1e9, where
+    // the rounding of the last digit already changes the sixth.
+    private static readonly object[] Rates = { 0.03, 1e-6, 1.0 };
 
     private readonly IEngine _savedEngine = AiDotNetEngine.Current;
 
