@@ -65,6 +65,7 @@ public class GridSearchOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBa
             int trialNumber = 0;
             foreach (var parameters in combinationsToTry)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var trial = new HyperparameterTrial<T>(trialNumber++);
 
                 // Evaluate with safe exception handling
