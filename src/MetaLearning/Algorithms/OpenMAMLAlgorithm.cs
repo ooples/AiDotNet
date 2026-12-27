@@ -127,29 +127,26 @@ public partial class OpenMAMLAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
             // Open-set confidence penalty: for a fraction of tasks, penalize overconfident
             // predictions to encourage calibrated outputs for OOD detection at test time
             double lossVal = NumOps.ToDouble(queryLoss);
+            var queryGradient = ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput);
             if (_openMAMLOptions.OpenSetTaskFraction > 0 &&
                 RandomGenerator.NextDouble() < _openMAMLOptions.OpenSetTaskFraction)
             {
                 var queryFeatures = ConvertToVector(queryPred);
                 if (queryFeatures != null && queryFeatures.Length > 0)
                 {
-                    // Entropy regularization via Engine.Softmax (SIMD)
-                    var probs = Softmax(queryFeatures);
-                    double entropy = 0;
-                    for (int i = 0; i < probs.Length; i++)
-                    {
-                        double p = NumOps.ToDouble(probs[i]);
-                        if (p > 1e-10)
-                            entropy -= p * Math.Log(p);
-                    }
-                    // Penalize low entropy (reward high entropy for open-set tasks)
-                    double maxEntropy = Math.Log(Math.Max(queryFeatures.Length, 2));
-                    double entropyPenalty = (1.0 - entropy / Math.Max(maxEntropy, 1e-10)) * _openMAMLOptions.OpenSetThreshold;
-                    lossVal += entropyPenalty;
+                    // threshold * (1 - H / log(classes)), H being the mean entropy of one query's class probabilities.
+                    // The outer step descends the same penalty the loss reports.
+                    int rows = ClassifierOutputs<T>.RowCount(task.QueryInput);
+                    double maxEntropy = Math.Log(Math.Max(queryFeatures.Length / Math.Max(rows, 1), 2));
+                    double threshold = _openMAMLOptions.OpenSetThreshold;
+                    var penalty = PredictionEntropy(rows, conditionalWeight: -threshold / maxEntropy, marginalWeight: 0);
+                    lossVal += threshold + NumOps.ToDouble(penalty.CalculateLoss(queryFeatures, queryFeatures));
+                    queryGradient = Engine.Add(
+                        queryGradient, ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput, penalty));
                 }
             }
             losses.Add(NumOps.FromDouble(lossVal));
-            metaGradients.Add(ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput)));
+            metaGradients.Add(ClipGradients(queryGradient));
         }
 
         // Outer loop update

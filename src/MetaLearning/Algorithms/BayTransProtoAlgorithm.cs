@@ -20,7 +20,7 @@ namespace AiDotNet.MetaLearning.Algorithms;
 /// BayTransProto combines Bayesian posterior sampling with transductive refinement.
 /// After standard inner-loop adaptation, the algorithm samples multiple parameter vectors
 /// from a Gaussian posterior centered on the adapted params. Transductive refinement
-/// then uses query-set gradients to iteratively update the posterior mean, leveraging
+/// then updates the posterior mean step by step with the objective of TIM, leveraging
 /// unlabeled query data to improve adaptation.
 /// </para>
 /// <para><b>Algorithm:</b>
@@ -32,8 +32,8 @@ namespace AiDotNet.MetaLearning.Algorithms;
 ///
 /// Transductive refinement (T steps):
 ///   For each step:
-///     Evaluate ensemble on query → ensemble loss
-///     θ_adapted ← θ_adapted - TransductiveLR * ∇_query(ensemble_loss)
+///     L_trans = 0.1 * CE(support) - H(Y_query) + 0.1 * H(Y_query|X_query), without the query labels
+///     θ_adapted ← θ_adapted - TransductiveLR * ∇L_trans
 ///
 /// KL regularization: KL(q || N(θ_init, I))
 /// L_meta = mean(ensemble_loss) + KLWeight * KL
@@ -165,9 +165,9 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 
     /// <summary>
     /// Adapts the posterior mean to a task: inner-loop steps on the support set, then transductive steps on the
-    /// query set. Leaves the model holding the last parameters it evaluated.
+    /// queries, whose labels they do not read. Leaves the model holding the last parameters it evaluated.
     /// </summary>
-    private Vector<T> AdaptPosteriorMean(IMetaLearningTask<T, TInput, TOutput> task, Vector<T> initParams, T transductiveLR)
+    internal Vector<T> AdaptPosteriorMean(IMetaLearningTask<T, TInput, TOutput> task, Vector<T> initParams, T transductiveLR)
     {
         var adaptedMean = initParams.Clone();
 
@@ -180,9 +180,8 @@ public partial class BayTransProtoAlgorithm<T, TInput, TOutput> : MetaLearnerBas
 
         for (int tStep = 0; tStep < _algoOptions.TransductiveSteps; tStep++)
         {
-            // Use query gradients to refine posterior mean
             ParamModel.SetParameters(adaptedMean);
-            var queryGrad = ClipGradients(ComputeGradients(MetaModel, task.QueryInput, task.QueryOutput));
+            var queryGrad = ClipGradients(TransductiveGradient(task));
             adaptedMean = Engine.Subtract(adaptedMean, Engine.Multiply(queryGrad, transductiveLR));
         }
 
