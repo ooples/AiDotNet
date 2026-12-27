@@ -292,8 +292,33 @@ public class ClassifierDefaultsReferenceTests
     [Fact]
     public void RandomSurvivalForest_OfDecimals_KeepsEveryDigitOfItsThresholds()
     {
+        var (model, x, times) = DecimalForest(0.0000000000000000001m);
+        var before = Curves(model, x, times);
+        Assert.NotEqual(before.Take(x.Rows), before.Skip((x.Rows - 1) * x.Rows));
+
+        model.SetParameters(model.GetParameters());
+        Assert.Equal(before, Curves(model, x, times));
+    }
+
+    /// <summary>A saved file also holds the thresholds as doubles, so whole numbers here: finer decimals are refused on loading.</summary>
+    [Fact]
+    public void RandomSurvivalForest_OfDecimals_AnswersTheSameAfterLoadingAndCopying()
+    {
+        var (model, x, times) = DecimalForest(1m);
+        var before = Curves(model, x, times);
+
+        var loaded = new RandomSurvivalForest<decimal>();
+        loaded.Deserialize(model.Serialize());
+        Assert.Equal(before, Curves(loaded, x, times));
+        Assert.Equal(before, Curves((RandomSurvivalForest<decimal>)model.DeepCopy(), x, times));
+    }
+
+    private static decimal[] Curves(RandomSurvivalForest<decimal> forest, Matrix<decimal> x, Vector<decimal> times)
+        => forest.PredictSurvivalProbability(x, times).ToRowVector().ToArray();
+
+    private static (RandomSurvivalForest<decimal> Model, Matrix<decimal> X, Vector<decimal> Times) DecimalForest(decimal step)
+    {
         const int n = 24;
-        const decimal step = 0.0000000000000000001m;
         var x = new Matrix<decimal>(n, 1);
         var times = new Vector<decimal>(n);
         var events = new Vector<int>(n);
@@ -306,17 +331,7 @@ public class ClassifierDefaultsReferenceTests
 
         var model = new RandomSurvivalForest<decimal>(new RandomSurvivalForestOptions { NumTrees = 3, Seed = 1 });
         model.FitSurvival(x, times, events);
-        decimal[] Curves(RandomSurvivalForest<decimal> forest) => forest.PredictSurvivalProbability(x, times).ToRowVector().ToArray();
-        var before = Curves(model);
-        Assert.NotEqual(before.Take(n), before.Skip((n - 1) * n));
-
-        var loaded = new RandomSurvivalForest<decimal>();
-        loaded.Deserialize(model.Serialize());
-        Assert.Equal(before, Curves(loaded));
-        Assert.Equal(before, Curves((RandomSurvivalForest<decimal>)model.DeepCopy()));
-
-        model.SetParameters(model.GetParameters());
-        Assert.Equal(before, Curves(model));
+        return (model, x, times);
     }
 
     /// <summary>
