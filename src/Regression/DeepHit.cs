@@ -66,9 +66,40 @@ namespace AiDotNet.Regression;
 [ResearchPaper("DeepHit: A Deep Learning Approach to Survival Analysis with Competing Risks", "https://ojs.aaai.org/index.php/AAAI/article/view/11842", Year = 2018, Authors = "Changhee Lee, William R. Zame, Jinsung Yoon, Mihaela van der Schaar")]
 public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 {
+    /// <summary>
+    /// True for a model fitted by 0.237.1 or earlier, whose network had no output for "no event by the end": its
+    /// probabilities sum to one over the time bins.
+    /// </summary>
+    private bool _lacksEventFreeOutput;
+
+    /// <summary>
+    /// True for a model from a file without the format header. Its expected times keep the rule they had there: the mean
+    /// time of the subjects that do have an event.
+    /// </summary>
+    private bool _timesGivenAnEvent;
+
     /// <inheritdoc/>
-    private protected override string? EarlierVersionProblem =>
-        "Its expected times left out the chance of having no event, so subjects were ranked without regard to it.";
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+
+        // No release up to 0.237.1 wrote the seed of the fit; every one that did had the output.
+        state.StageWhenAbsent("DeepHit._lacksEventFreeOutput", saved =>
+        {
+            bool lacks = saved is not null && !saved.Contains(nameof(UsedSeed));
+            return () => _lacksEventFreeOutput = lacks;
+        });
+        state.ResetWhenAbsent("DeepHit._timesGivenAnEvent", () => _timesGivenAnEvent = false);
+
+        // Those networks had the batch-normalization option but no such layers.
+        state.ResetWhenAbsent("DeepHit._bnGamma", () => _bnGamma = new List<Vector<T>>());
+        state.ResetWhenAbsent("DeepHit._bnBeta", () => _bnBeta = new List<Vector<T>>());
+        state.ResetWhenAbsent("DeepHit._bnRunningMean", () => _bnRunningMean = new List<Vector<T>>());
+        state.ResetWhenAbsent("DeepHit._bnRunningVariance", () => _bnRunningVariance = new List<Vector<T>>());
+    }
+
+    /// <inheritdoc/>
+    private protected override void RestoreEarlierVersion() => _timesGivenAnEvent = true;
 
     /// <summary>
     /// Shared network weights.
@@ -177,7 +208,7 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
     /// <summary>
     /// Random number generator.
     /// </summary>
-    private readonly Random _random;
+    private Random _random;
 
     /// <inheritdoc/>
     public override int NumberOfTrees => 1;
@@ -282,6 +313,12 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
                 nameof(events));
         }
 
+        // Every fit starts its own stream from the seed in the options. Drawn once in the constructor, the stream missed the
+        // seed a load restores and went on where the last fit stopped, so a loaded model trained differently from the original.
+        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        UsedSeed = usedSeed;
+        _lacksEventFreeOutput = false;
+        _timesGivenAnEvent = false;
         _numFeatures = x.Columns;
         ComputeFeatureStandardization(x);
         InitializeTimeBins(times);
@@ -377,6 +414,14 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
 
         var weighted = Engine.TensorMatMul(mass, new Tensor<T>(new[] { centers.Length, 1 }, centers)).Reshape(n);
         var totalProb = Engine.ReduceSum(mass, new[] { 1 }, keepDims: false);
+
+        if (_timesGivenAnEvent)
+        {
+            return Engine.TensorWhere(
+                Engine.TensorGreaterThan(totalProb, NumOps.Zero),
+                Engine.TensorDivide(weighted, totalProb),
+                Tensor<T>.CreateDefault(new[] { n }, centers[centers.Length - 1])).ToVector();
+        }
 
         // The rest of the probability is that of having no event by the end of the training data. Dividing by totalProb
         // instead would give the time of those who do have one, and rank subjects without regard to how many that is.
@@ -921,11 +966,12 @@ public partial class DeepHit<T> : AsyncDecisionTreeRegressionBase<T>
         T tiny = NumOps.FromDouble(1e-10);
 
         // Subtract the row max (taken over the padding cell's zero logit too) for numerical stability
-        var maxLogit = Engine.TensorMax(Engine.ReduceMax(logits, new[] { 1 }, keepDims: false), NumOps.Zero).ToVector();
+        var largest = Engine.ReduceMax(logits, new[] { 1 }, keepDims: false);
+        var maxLogit = (_lacksEventFreeOutput ? largest : Engine.TensorMax(largest, NumOps.Zero)).ToVector();
         var exps = Engine.TensorExp(Engine.TensorSubtract(logits, SurvivalNetworkOps.BroadcastColumn(maxLogit, cells)));
-        var paddingExp = Engine.TensorExp(Engine.TensorNegate(maxLogit.AsTensor()));
-        var denominator = Engine.TensorAddScalar(
-            Engine.TensorAdd(Engine.ReduceSum(exps, new[] { 1 }, keepDims: false), paddingExp), tiny).ToVector();
+        var total = Engine.ReduceSum(exps, new[] { 1 }, keepDims: false);
+        if (!_lacksEventFreeOutput) total = Engine.TensorAdd(total, Engine.TensorExp(Engine.TensorNegate(maxLogit.AsTensor())));
+        var denominator = Engine.TensorAddScalar(total, tiny).ToVector();
         return Engine.TensorDivide(exps, SurvivalNetworkOps.BroadcastColumn(denominator, cells));
     }
 

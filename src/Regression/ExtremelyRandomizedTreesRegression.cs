@@ -177,6 +177,8 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
 
     private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots) => ReplaceRoots(_trees, roots);

@@ -21,6 +21,12 @@ public class RandomForestRegressionTests : RegressionModelTestBase
 
     protected override string? Reference => "sklearn.ensemble.RandomForestRegressor(n_estimators=100, max_depth=10, max_features=1.0)";
 
+    private const string AtDefaults = "sklearn.ensemble.RandomForestRegressor() defaults: 100 trees, no depth limit";
+
+    protected override IEnumerable<string> FurtherReferences => new[] { AtDefaults };
+
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
-        => new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
+        => reference.Reference == AtDefaults
+            ? new RandomForestRegression<double>(new RandomForestRegressionOptions { Seed = seed })
+            : new RandomForestRegression<double>(new RandomForestRegressionOptions { NumberOfTrees = 100, MaxDepth = 10, MaxFeatures = 1.0, Seed = seed });
 }
