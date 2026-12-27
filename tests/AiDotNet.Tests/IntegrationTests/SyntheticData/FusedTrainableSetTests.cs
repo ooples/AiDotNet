@@ -61,8 +61,8 @@ public class FusedTrainableSetTests
     }
 
     /// <summary>
-    /// Every row takes one step in every epoch, also the rows after the last full batch: 60 rows in batches of 25 are 60
-    /// steps, not 50. The reference loaders keep the smaller last batch (tab-ddpm's FastTensorDataLoader, and TabSyn's
+    /// Every row is learned in every epoch, also the rows after the last full batch: with a step per row, 60 rows in
+    /// batches of 25 are 60 steps, not 50. The reference loaders keep the smaller last batch (tab-ddpm's FastTensorDataLoader, and TabSyn's
     /// DataLoader without drop_last).
     /// </summary>
     [Theory]
@@ -85,8 +85,10 @@ public class FusedTrainableSetTests
 
         var optimizer = Assert.IsAssignableFrom<AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
             generator.GetType().GetField("_optimizer", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(generator));
+        // TabTransformerGen takes one step per batch: two of 25 rows and one with the 10 that are left.
         // TabSyn trains its autoencoder first and then its diffusion network, each for these epochs.
-        Assert.Equal(TableRows * Epochs * (kind == "TabSyn" ? 2 : 1), optimizer.TapeStepCount);
+        int stepsPerEpoch = kind switch { "TabTransformerGen" => 3, "TabSyn" => 2 * TableRows, _ => TableRows };
+        Assert.Equal(stepsPerEpoch * Epochs, optimizer.TapeStepCount);
     }
 
     /// <summary>FitAsync has its own loop, and learns the same rows in the same order as Fit.</summary>
