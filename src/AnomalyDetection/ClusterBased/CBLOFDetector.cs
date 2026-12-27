@@ -172,6 +172,7 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         if (X.Rows < _nClusters)
         {

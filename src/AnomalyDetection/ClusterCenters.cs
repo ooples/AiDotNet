@@ -1,3 +1,4 @@
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 
@@ -24,6 +25,7 @@ internal static class ClusterCenters
         double bestInertia = double.PositiveInfinity;
         for (int run = 0; run < nInit; run++)
         {
+            BuildCancellation.ThrowIfRequested();
             var (centers, labels, inertia) = Lloyd(points, n, d, k, maxIterations,
                 PlusPlus(points, n, d, k, random));
             if (run == 0 || inertia < bestInertia)
@@ -104,6 +106,7 @@ internal static class ClusterCenters
         var scores = new double[data.Rows];
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * k * d, i =>
         {
+            BuildCancellation.ThrowIfRequested();
             int own = Nearest(rows, i * d, points, k, d, null, out double distance);
             int measured = large is null || large[own] ? own : Nearest(rows, i * d, points, k, d, large, out distance);
             scores[i] = score(own, measured, distance);
@@ -191,6 +194,7 @@ internal static class ClusterCenters
         bool settled = false;
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             Assign(points, n, d, k, centers, labels, distances);
             settled = labels.AsSpan().SequenceEqual(previous);
             if (settled) break;

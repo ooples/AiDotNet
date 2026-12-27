@@ -163,6 +163,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
         var probabilistic = new double[n];
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             double sum = 0.0;
             for (int j = i * _k; j < (i + 1) * _k; j++) sum += nearest[j] * nearest[j];
             probabilistic[i] = Math.Sqrt(sum / _k);
@@ -175,6 +176,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
         double squares = 0.0;
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             double expected = 0.0;
             for (int j = i * _k; j < (i + 1) * _k; j++) expected += probabilistic[neighbors[j]];
             double plof = Plof(probabilistic[i], expected / _k);

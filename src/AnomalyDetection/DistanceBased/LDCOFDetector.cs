@@ -145,6 +145,7 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
         var counts = new int[k];
         for (int i = 0; i < X.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             int c = ClusterCenters.Nearest(rows, i * X.Columns, centers, k, X.Columns, null, out double distance);
             if (first[c] < 0) first[c] = i;
             for (int j = 0; j < X.Columns && !varies[c]; j++)

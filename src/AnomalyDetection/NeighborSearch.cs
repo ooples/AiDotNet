@@ -1,4 +1,5 @@
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.AnomalyDetection;
@@ -103,6 +104,7 @@ internal sealed class NeighborSearch
         long work = (long)m * d * (useTree ? Math.Min(n, visited) : n);
         CpuParallelSettings.ParallelForOrSerial(0, m, work, i =>
         {
+            BuildCancellation.ThrowIfRequested();
             var nearest = new Nearest(query, i * d, distances, rows, i * k, k, excludeSelf ? i : -1);
             if (useTree)
             {
