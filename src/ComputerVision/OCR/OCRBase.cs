@@ -206,9 +206,11 @@ public enum TextRecognitionModel
 /// Base class for OCR models.
 /// </summary>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.IRecognitionTrainingModel<T>
+public abstract partial class OCRBase<T> : VisionTaskModelBase<T>, AiDotNet.Interfaces.IRecognitionTrainingModel<T>
 {
     // Engine and NumOps inherited from ModelBase
+    // The result facade rebuilds the model from its constructor's arguments before it reads the saved weights.
+    [Newtonsoft.Json.JsonProperty]
     protected readonly OCROptions<T> Options;
 
     /// <summary>

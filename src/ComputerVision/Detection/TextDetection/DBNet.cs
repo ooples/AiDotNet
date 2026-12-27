@@ -116,6 +116,9 @@ public partial class DBNet<T> : TextDetectorBase<T>
     /// <summary>The threshold map's target range, [0.3, 0.7] in the reference.</summary>
     internal const double ThresholdMin = 0.3, ThresholdMax = 0.7;
 
+    /// <summary>The paper's batch (Liao et al. 2020, Section 4.2).</summary>
+    private protected override int SampleBatchSize => 16;
+
     /// <summary>The paper's optimizer (Liao et al. 2020, Section 4.2): SGD with momentum 0.9 at learning rate 0.007.</summary>
     protected override AiDotNet.Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? CreateTrainingOptimizer()
         => PaperSgdMomentum(0.007, 0.9);
