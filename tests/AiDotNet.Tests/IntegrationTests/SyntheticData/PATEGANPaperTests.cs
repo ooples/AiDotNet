@@ -114,7 +114,7 @@ public class PATEGANPaperTests
             // An iteration that the budget ends before the generator's step is none, and is not reported as one.
             int reported = 0;
             generator.FitWithProgress(
-                () => generator.Fit(data, columns, epochs: 1000), (epoch, _) => { Assert.Equal(reported++, epoch); return true; });
+                () => generator.Fit(data, columns, epochs: 1000), progress => { Assert.Equal(reported++, progress.Epoch); return true; });
             Assert.Equal(generator.IterationsTrained, reported);
             spent = generator.PrivacySpent;
             return generator.IterationsTrained;

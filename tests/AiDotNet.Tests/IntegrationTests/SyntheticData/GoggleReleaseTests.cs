@@ -193,7 +193,7 @@ public class GoggleReleaseTests
         var model = Create(2);
         using var stop = new System.Threading.CancellationTokenSource();
         using (AiDotNet.Helpers.BuildCancellation.Enter(stop.Token))
-            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 4), (_, _) =>
+            Assert.ThrowsAny<OperationCanceledException>(() => model.FitWithProgress(() => model.Fit(data, columns, epochs: 4), _ =>
             {
                 stop.Cancel();
                 return true;
