@@ -87,6 +87,7 @@ public partial class MbPAAdaptedModel<T, TInput, TOutput> : MetaLearningModelBas
     [Scratch] private Vector<T>? _rekeyedEmbeddingParameters;
     [Scratch] private long _rekeyedMemoryVersion;
     [AiDotNet.Attributes.TrainableParameter]
+    [AiDotNet.Attributes.RequiredState]
     private Vector<T> _trainedOutputParams;
 
     /// <summary>

@@ -573,8 +573,15 @@ public class ModelStateGenerator : IIncrementalGenerator
                or "_declaredStateRegistered" or "_stateRegistered";
 
     /// <summary>Whether this hierarchy persists trainable storage outside declared model state.</summary>
+    /// <remarks>
+    /// A model wrapper has a parameter registry but its payload is the wrapped model's plus the declared state, so
+    /// the wrapper's own parameters are carried only when they are declared. Counting the registry as persistence
+    /// left them out: a reopened adapted meta-model answered with the parameters it was loaded into.
+    /// </remarks>
     private static bool PersistsParametersSeparately(INamedTypeSymbol type)
     {
+        if (InheritsFrom(type, "AiDotNet.Models.ModelWrapperBase<")) return false;
+
         for (var current = type; current is not null; current = current.BaseType)
         {
             if (current.GetMembers("RegisterGeneratedParameterComponents")

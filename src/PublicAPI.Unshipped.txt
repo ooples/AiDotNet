@@ -36812,3 +36812,4 @@ override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.CopyGeneratedTra
 override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.GetExtraTrainableTensors() -> System.Collections.Generic.IEnumerable<AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.Finance.Forecasting.Transformers.ETSformer<T>.TryGetArchitectureInputShape() -> int[]?
 override AiDotNet.Finance.Forecasting.Foundation.TOTEM<T>.TryGetArchitectureInputShape() -> int[]?
+override AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
