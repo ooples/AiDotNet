@@ -93,7 +93,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         if (network.ReadsRawValues && options.Trend is not (AiDotNet.Enums.AutoRegressiveTrend.Auto or AiDotNet.Enums.AutoRegressiveTrend.None))
             throw new ArgumentException(
                 $"{network.GetType().Name} reads the raw series, so {nameof(options.Trend)} = {options.Trend} would have no " +
-                "effect. Set the trend on the network's own options.", nameof(options));
+                "effect. Leave it at Auto.", nameof(options));
         if (network.ReadsRawValues && LearnsChanges)
             throw new ArgumentException(
                 $"{network.GetType().Name} reads and forecasts the raw series, so it cannot learn " +

@@ -95,15 +95,36 @@ public sealed class HarRvModel<T> : RegressionBase<T>
     public void FitRealizedVariance(IReadOnlyList<T> realizedVariance)
     {
         var (x, y) = BuildHarDesign(realizedVariance);
+        if (y.Length == 0)
+        {
+            throw new ArgumentException(
+                $"HAR-RV needs at least {MonthlyWindow + 1} realized variances (a full month and the day after it); " +
+                $"got {realizedVariance.Count}.", nameof(realizedVariance));
+        }
+
         Train(x, y);
     }
 
     /// <summary>Forecasts next-period realized VARIANCE from the latest history. Clamped to ≥ 0.</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="realizedVariance"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="realizedVariance"/> is empty.</exception>
+    /// <exception cref="InvalidOperationException">The model is not fitted on the three HAR components.</exception>
     public T ForecastNextVariance(IReadOnlyList<T> realizedVariance)
     {
-        if (realizedVariance is null || realizedVariance.Count == 0 || Coefficients is null || Coefficients.Length < 3)
+        if (realizedVariance is null)
         {
-            return NumOps.Zero;
+            throw new ArgumentNullException(nameof(realizedVariance));
+        }
+
+        if (realizedVariance.Count == 0)
+        {
+            throw new ArgumentException("At least one realized variance is needed to forecast.", nameof(realizedVariance));
+        }
+
+        if (Coefficients.Length != 3)
+        {
+            throw new InvalidOperationException(
+                "Fit the model on a realized-variance series (or its [daily, weekly, monthly] components) before forecasting.");
         }
 
         // [daily, weekly, monthly] at the last point; short histories average what there is.

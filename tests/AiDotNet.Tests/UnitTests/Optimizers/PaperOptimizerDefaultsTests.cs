@@ -535,7 +535,7 @@ public class PaperOptimizerDefaultsTests
     [InlineData(typeof(AiDotNet.Finance.Graph.STGNN<double>), new[] { 0, 4, 5, 14, 30 },
         new[] { 0.001, 0.001, 0.0007, 0.00049, 0.00011764899999999998 })]
     [InlineData(typeof(AiDotNet.Finance.Forecasting.Transformers.Crossformer<double>), new[] { 0, 1, 2, 5, 30 },
-        new[] { 0.001, 0.001, 0.00098, 0.0009603999999999999, 0.0007385691026454036 })]
+        new[] { 0.0001, 0.0001, 0.00005, 0.000025, 0.000003125 })]
     [InlineData(typeof(AiDotNet.NeuralNetworks.MobileNetV3Network<double>), new[] { 0, 2, 3, 8, 30 },
         new[] { 0.1, 0.1, 0.099, 0.09801, 0.09043820750088044 })]
     [InlineData(typeof(AiDotNet.Document.PixelToSequence.Nougat<double>), new[] { 0, 14, 15, 1500, 80000 },
