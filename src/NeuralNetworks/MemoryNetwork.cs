@@ -54,7 +54,8 @@ namespace AiDotNet.NeuralNetworks;
 [ModelTask(ModelTask.Classification)]
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
-[ModelInputShapeConstraint(ExactRank = 1)]
+// One question [words] or a batch of them [questions, words].
+[ModelInputShapeConstraint(MinimumRank = 1, MaximumRank = 2)]
 [ResearchPaper("Memory Networks", "https://arxiv.org/abs/1410.3916", Year = 2015, Authors = "Jason Weston, Sumit Chopra, Antoine Bordes")]
 [PaperOptimizer(OptimizerKind.Sgd, LearningRate = 0.01,
                 Source = "Weston et al. 2015, Sec. 4: memory networks are trained by stochastic "
