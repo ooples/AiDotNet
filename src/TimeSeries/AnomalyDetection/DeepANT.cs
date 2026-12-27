@@ -97,15 +97,8 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
             RegisterParameterComponent($"deepant.layer{i}", _layers[i]);
     }
 
-    // (x − min) / (max − min) of every element.
-    private Tensor<T> ScaleAll(Tensor<T> values)
-        => Engine.TensorDivideScalar(Engine.TensorSubtractScalar(values, _numOps.FromDouble(_scaleMin)),
-            _numOps.FromDouble(_scaleRange));
-
-    // x · (max − min) + min of every element.
-    private Tensor<T> UnscaleAll(Tensor<T> values)
-        => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(values, _numOps.FromDouble(_scaleRange)),
-            _numOps.FromDouble(_scaleMin));
+    // (x − min) / (max − min) of every value, rounded to T only once it is scaled.
+    private Vector<T> ScaleAll(double[] values) => TimeSeriesEngineOps<T>.StandardizeInDouble(values, _scaleMin, _scaleRange);
 
     /// <summary>
     /// Trains the predictor on windows of WindowSize values and the ForecastHorizon values after each. A one-column
@@ -120,7 +113,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         // Each sample is a row of [samples, WindowSize + ForecastHorizon]: its window, then its targets.
         // Allocate dataset and per-batch tensors outside the base training TensorArena so per-step tape resets
         // and forward-pass arena ring reuse never overwrite or reshape them.
-        Tensor<T> samples;
+        Tensor<double> samples;
         Tensor<T> scaledSamples;
         using (TensorArena.Suspend())
         {
@@ -133,8 +126,8 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
                 // The predictor is trained on the series less its fitted trend
                 // (TimeSeriesRegressionOptions.Trend; None leaves the series as it is): it is scaled to the range
                 // it was trained on, and could not follow a series past that range.
-                var detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-                samples = Engine.TensorUnfold(Tensor<T>.FromVector(detrended), 0, w + horizon, 1);
+                var detrended = new Vector<double>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
+                samples = Engine.TensorUnfold(Tensor<double>.FromVector(detrended), 0, w + horizon, 1);
             }
             else
             {
@@ -148,14 +141,14 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
                 {
                     Tensor<T>.FromMatrix(x),
                     Tensor<T>.FromVector(y.GetSubVector(0, x.Rows), new[] { x.Rows, 1 }),
-                }, 1);
+                }, 1).Cast<double>();
             }
 
             _trainingSeries = y.Clone();
             ModelParameters = new Vector<T>(1);
             ModelParameters[0] = _numOps.FromDouble(y.Length);
             FitScaler(samples);
-            scaledSamples = ScaleAll(samples);
+            scaledSamples = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(samples, _scaleMin), _scaleRange).Cast<T>();
         }
 
         var optimizer = new StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(null,
@@ -197,15 +190,15 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     }
 
     // The minimum and maximum over every window and target value; NaN is skipped, as a running comparison skips it.
-    private void FitScaler(Tensor<T> samples)
+    private void FitScaler(Tensor<double> samples)
     {
         double min = double.PositiveInfinity, max = double.NegativeInfinity;
         if (samples.Length > 0)
         {
-            min = _numOps.ToDouble(Engine.TensorMinValue(
-                AiDotNet.Helpers.NanToNumHelper.Apply(Engine, samples, double.PositiveInfinity, double.PositiveInfinity, double.NegativeInfinity)));
-            max = _numOps.ToDouble(Engine.TensorMaxValue(
-                AiDotNet.Helpers.NanToNumHelper.Apply(Engine, samples, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity)));
+            min = Engine.TensorMinValue(
+                AiDotNet.Helpers.NanToNumHelper.Apply(Engine, samples, double.PositiveInfinity, double.PositiveInfinity, double.NegativeInfinity));
+            max = Engine.TensorMaxValue(
+                AiDotNet.Helpers.NanToNumHelper.Apply(Engine, samples, double.NegativeInfinity, double.PositiveInfinity, double.NegativeInfinity));
         }
         _scaleMin = min;
         // sklearn's MinMaxScaler leaves a constant feature unscaled (range treated as 1).
@@ -224,7 +217,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         return (history, target);
     }
 
-    // The scaled predictions [B, ForecastHorizon] of the values after each row of [B, WindowSize] raw windows.
+    // The scaled predictions [B, ForecastHorizon] of the values after each row of [B, WindowSize] scaled windows.
     // Every window is forecast independently (no layer mixes the batch, and dropout is off).
     private Tensor<T> ScaledForecast(Tensor<T> windows)
     {
@@ -232,7 +225,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         int w = _options.WindowSize;
         if (windows.Shape[1] != w)
             throw new ArgumentException($"DeepAnT predicts from a window of WindowSize ({w}) values; got {windows.Shape[1]}.", nameof(windows));
-        var input = Engine.Reshape(ScaleAll(windows), new[] { windows.Shape[0], w, 1 });
+        var input = Engine.Reshape(windows, new[] { windows.Shape[0], w, 1 });
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         return _network.Forward(input, training: false, _random);
     }
@@ -244,7 +237,7 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
     /// </summary>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        if (TryForecastTimeIndex(input, _trainingSeries, _options.WindowSize, NextStep, out var forecasts))
+        if (TryForecastTimeIndexInDouble(input, _trainingSeries, _options.WindowSize, NextStep, out var forecasts))
             return forecasts;
         return TimeSeriesEngineOps<T>.PredictRows(input, PredictSingle);
     }
@@ -255,15 +248,15 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         // A window on its own ends where training ended (or where it ends itself, when it is longer).
         if (input is null) throw new ArgumentNullException(nameof(input));
         int end = Math.Max(_trainingSeries.Length, input.Length);
-        return WithTrend(new Vector<T>(new[] { NextStep(WithoutTrend(input, end)) }), end)[0];
+        return WithTrend(new[] { NextStep(WithoutTrend(input, end)) }, end)[0];
     }
 
     // The predicted value after a window that is already in the predictor's own terms (the fitted trend and
     // season taken out), in the same terms.
-    private T NextStep(Vector<T> window)
+    private double NextStep(double[] window)
     {
-        var prediction = UnscaleAll(ScaledForecast(Tensor<T>.FromVector(window, new[] { 1, window.Length })));
-        return Engine.TensorSlice(prediction, new[] { 0, 0 }, new[] { 1, 1 }).ToVector()[0];
+        var scaled = ScaledForecast(Tensor<T>.FromVector(ScaleAll(window), new[] { 1, window.Length }));
+        return _numOps.ToDouble(scaled[0, 0]) * _scaleRange + _scaleMin;
     }
 
     /// <summary>
@@ -280,17 +273,15 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
         // The last WindowSize values, extended to the left by repeating the first; each forecast then shifts in.
         // The history ends where training ended, or runs past it when it is longer: the trend of its times comes
         // out, and that of the forecast times goes back on at the end.
-        var window = TimeSeriesEngineOps<T>.Gather(WithoutTrend(history, EndOf(history.Length)),
-            Enumerable.Range(history.Length - w, w).Select(t => Math.Max(0, t)));
-        var forecasts = new List<T>(steps);
+        double[] observed = WithoutTrend(history, EndOf(history.Length));
+        double[] window = Enumerable.Range(history.Length - w, w).Select(t => observed[Math.Max(0, t)]).ToArray();
+        var forecasts = new double[steps];
         for (int s = 0; s < steps; s++)
         {
-            var next = NextStep(window);
-            forecasts.Add(next);
-            var shifted = new Vector<T>(new[] { next });
-            window = w == 1 ? shifted : Vector<T>.Concatenate(window.GetSubVector(1, w - 1), shifted);
+            forecasts[s] = NextStep(window);
+            window = window.Skip(1).Append(forecasts[s]).ToArray();
         }
-        return WithTrend(new Vector<T>(forecasts), EndOf(history.Length));
+        return WithTrend(forecasts, EndOf(history.Length));
     }
 
     /// <summary>
@@ -307,10 +298,10 @@ public partial class DeepANT<T> : TimeSeriesModelBase<T>
 
         // The data ends where training ended, or runs past it when it is longer; the predictor sees it less the
         // fitted trend, and the observation it is compared with is taken the same way.
-        var series = Tensor<T>.FromVector(WithoutTrend(data, EndOf(data.Length)));
+        var series = Tensor<T>.FromVector(ScaleAll(WithoutTrend(data, EndOf(data.Length))));
         var windows = Engine.TensorSlice(Engine.TensorUnfold(series, 0, w, 1), new[] { 0, 0 }, new[] { count, w });
         var predicted = Engine.TensorSlice(ScaledForecast(windows), new[] { 0, 0 }, new[] { count, 1 });
-        var actual = ScaleAll(Engine.Reshape(Engine.TensorSlice(series, new[] { w }, new[] { count }), new[] { count, 1 }));
+        var actual = Engine.Reshape(Engine.TensorSlice(series, new[] { w }, new[] { count }), new[] { count, 1 });
         return Engine.TensorAbs(Engine.TensorSubtract(actual, predicted)).ToVector();
     }
 

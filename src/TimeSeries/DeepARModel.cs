@@ -160,11 +160,26 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
         // forecast of a rising series was flat.
         // Counts are left as they are: taking a trend out of them leaves values the negative binomial has no
         // probability for.
-        Vector<T> detrended = y;
+        double[] detrended = ArimaEstimation.ToDoubles(y);
         if (_likelihood == DeepARLikelihood.NegativeBinomial) KeepSeriesAsIs();
-        else detrended = ArimaEstimation.ToVector<T>(RemoveFittedTrend(ArimaEstimation.ToDoubles(y)));
-        var series = Engine.TensorUnfold(
-            Engine.TensorConcatenate(new[] { new Tensor<T>(new[] { 1 }), Tensor<T>.FromVector(detrended) }, 0), 0, steps + 1, 1);
+        else detrended = RemoveFittedTrend(detrended);
+        // Each window is divided by its scale ν in double and only then rounded to T. The Gaussian and Student-t
+        // likelihoods of z under parameters ν scales are those of z / ν under the unscaled ones, less log ν, which has
+        // no gradient. The negative binomial's are not, so its counts reach the network as they are.
+        bool scaled = _likelihood != DeepARLikelihood.NegativeBinomial;
+        var unfolded = Engine.TensorUnfold(Tensor<double>.FromVector(new Vector<double>(new[] { 0.0 }.Concat(detrended).ToArray())), 0, steps + 1, 1);
+        var logScales = new double[windows];
+        Tensor<T> series;
+        if (scaled)
+        {
+            var scales = _network.WindowScales(Engine.TensorSlice(unfolded, new[] { 0, 1 }, new[] { windows, conditioning }));
+            logScales = Array.ConvertAll(scales.ToArray(), Math.Log);
+            series = Engine.TensorDivide(unfolded, Engine.TensorBroadcastTo(scales, new[] { windows, steps + 1 })).Cast<T>();
+        }
+        else
+        {
+            series = unfolded.Contiguous().Cast<T>();
+        }
         Matrix<T> covariateSource = x ?? new Matrix<T>(0, 0);
 
         _ageMean = (n - 1) / 2.0;
@@ -227,8 +242,8 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
                 // The window's likelihood, the backward and the Adam update: one fused compiled plan when it applies
                 // (CPU or GPU), the eager tape otherwise.
                 T loss = TrainTapeBatch(Array.Empty<ITrainableLayer<T>>(), data, data,
-                    step => WindowLoss(step, conditioning), static (value, _) => value, optimizer, extraParameters: parameters);
-                lossSum += NumOps.ToDouble(loss);
+                    step => WindowLoss(step, conditioning, scaled), static (value, _) => value, optimizer, extraParameters: parameters);
+                lossSum += NumOps.ToDouble(loss) + new ArraySegment<int>(order, start, batch).Average(s => logScales[s]);
                 batches++;
             }
             if (batches == 0) continue;
@@ -239,12 +254,12 @@ public partial class DeepARModel<T> : TimeSeriesModelBase<T>
     }
 
     // The mean negative log-likelihood of packed windows [B, T + 1, 1 + C] (see TrainCore).
-    private Tensor<T> WindowLoss(Tensor<T> data, int conditioning)
+    private Tensor<T> WindowLoss(Tensor<T> data, int conditioning, bool scaled)
     {
         int batch = data.Shape[0], length = data.Shape[1];
         var window = Engine.Reshape(Engine.TensorSlice(data, new[] { 0, 0, 0 }, new[] { batch, length, 1 }), new[] { batch, length });
         var covariates = Covariates > 0 ? Engine.TensorSlice(data, new[] { 0, 1, 1 }, new[] { batch, length - 1, Covariates }) : null;
-        return _network.Loss(window, covariates, conditioning, training: true, _random);
+        return _network.Loss(window, covariates, conditioning, training: true, _random, windowIsScaled: scaled);
     }
 
     // ------------------------------------------------------------------ forecasting
