@@ -75,11 +75,13 @@ public class BackwardElimination<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, 
 
         while (remaining.Count > nToSelect)
         {
+            BuildCancellation.ThrowIfRequested();
             int worstFeature = -1;
             T bestScoreAfterRemoval = NumOps.MinValue;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = remaining.Where(x => x != candidate).ToArray();
                 T score = EvaluateSubset(data, target, testSet);
 

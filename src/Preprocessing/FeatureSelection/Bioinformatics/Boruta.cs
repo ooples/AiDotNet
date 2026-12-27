@@ -120,6 +120,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Create shadow features: column j shuffled by its own random permutation
             for (int j = 0; j < p; j++)
             {
@@ -404,6 +405,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
 
             for (int iter = 0; iter < _maxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double maxShadow = double.NegativeInfinity;
                 for (int j = 0; j < p; j++)
                 {

@@ -75,11 +75,13 @@ public class ForwardSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
 
         while (selected.Count < nToSelect && remaining.Count > 0)
         {
+            BuildCancellation.ThrowIfRequested();
             int bestFeature = -1;
             T bestScore = NumOps.MinValue;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = selected.Concat(new[] { candidate }).ToArray();
                 T score = EvaluateSubset(data, target, testSet);
 

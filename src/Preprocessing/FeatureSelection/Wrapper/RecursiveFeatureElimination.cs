@@ -91,6 +91,7 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
 
         while (remaining.Count > numToSelect)
         {
+            BuildCancellation.ThrowIfRequested();
             // Get subset of data with remaining features
             var subsetData = ExtractColumns(data, remaining);
 
