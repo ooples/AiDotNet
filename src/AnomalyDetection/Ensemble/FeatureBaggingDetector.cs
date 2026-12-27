@@ -71,6 +71,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     private readonly CombinationMethod _combination;
     private List<IAnomalyDetector<T>>? _baseDetectors;
     private List<int[]>? _featureSubsets;
+    private int _inputFeatureCount;
 
     /// <summary>
     /// Gets the number of estimators.
@@ -133,6 +134,7 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         int nFeatures = X.Columns;
+        _inputFeatureCount = nFeatures;
         int largest = Math.Max(1, Math.Min(nFeatures - 1, (int)(nFeatures * _maxFeatures)));
         int smallest = Math.Min(largest, Math.Max(1, nFeatures / 2));
 
@@ -179,6 +181,13 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
 
         var featureSubsets = _featureSubsets ?? throw new InvalidOperationException("_featureSubsets has not been initialized.");
         var baseDetectors = _baseDetectors ?? throw new InvalidOperationException("_baseDetectors has not been initialized.");
+
+        if (_inputFeatureCount > 0 && X.Columns != _inputFeatureCount)
+        {
+            throw new ArgumentException(
+                $"Input data has {X.Columns} columns, but model was fitted with {_inputFeatureCount} features.",
+                nameof(X));
+        }
 
         // Validate feature indices are within bounds of input data
         foreach (var subset in featureSubsets)
