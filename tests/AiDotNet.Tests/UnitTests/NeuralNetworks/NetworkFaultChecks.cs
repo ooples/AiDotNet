@@ -60,6 +60,22 @@ internal static class NetworkFaultChecks
         Assert.Equal(expected, fresh.Predict(input).ToArray());
     }
 
+    /// <summary>An older file lacks the marker: rename it in the file, so the reader does not find it.</summary>
+    internal static void AssertRefusesAFileWithout(string marker, NeuralNetworkBase<double> trained, NeuralNetworkBase<double> fresh)
+    {
+        byte[] saved = trained.Serialize();
+        byte[] name = System.Text.Encoding.UTF8.GetBytes(marker);
+        int at = Enumerable.Range(0, saved.Length - name.Length + 1)
+            .Single(i => saved.AsSpan(i, name.Length).SequenceEqual(name));
+        saved[at] = (byte)'x';
+        double[] before = fresh.GetParameters().ToArray();
+
+        var error = Assert.Throws<System.IO.InvalidDataException>(() => fresh.Deserialize(saved));
+
+        Assert.Contains("Train the model again", error.Message);
+        Assert.Equal(before, fresh.GetParameters().ToArray());
+    }
+
     internal static void AssertClose(double[] expected, double[] actual, double tolerance, string what)
     {
         Assert.Equal(expected.Length, actual.Length);

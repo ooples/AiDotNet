@@ -675,6 +675,20 @@ public partial class ScoreGrad<T> : ForecastingModelBase<T>, ITrainingObjectiveP
     /// </remarks>
 
 
+    // 1: a Langevin step grows from the lowest noise level, as published. 0: it shrank from the highest one.
+    private const int StepScaleVersion = 1;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (!_useNativeMode) return;
+        state.DeclareLayoutVersion("ScoreGrad.$stepScale", StepScaleVersion, _ => { });
+        state.RefuseLayoutsBelow("ScoreGrad.$stepScale", StepScaleVersion, _ =>
+            "This ScoreGrad was saved by an older version, whose sampling steps were sized from the highest noise level instead of "
+            + "the lowest, so its forecasts hardly used what it had learned. Its StepSize means another step now. Train the model again.");
+    }
+
     #endregion
 
     #region IForecastingModel Implementation

@@ -93,4 +93,16 @@ public sealed class ScoreGradSamplerTests
         NetworkFaultChecks.AssertBatchEqualsRows(model.Predict, Windows(3, 0, Length));
         NetworkFaultChecks.AssertReopensIdentically(model, Model(), Windows(1, 0, Length));
     }
+
+    /// <summary>Its steps would be up to 10,000 times larger than when it was saved.</summary>
+    [Fact]
+    [Trait("category", "unit")]
+    public void A_file_from_before_the_repair_is_refused()
+    {
+        var model = Model();
+        model.Predict(Windows(1, 0, Length));
+        var fresh = Model();
+        fresh.Predict(Windows(1, 0, Length));
+        NetworkFaultChecks.AssertRefusesAFileWithout("ScoreGrad.$stepScale", model, fresh);
+    }
 }
