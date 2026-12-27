@@ -36808,3 +36808,4 @@ AiDotNet.NeuralNetworks.Options.GanOptions.GanOptions(AiDotNet.NeuralNetworks.Op
 AiDotNet.Models.Options.AudioNeuralNetworkOptions.AudioNeuralNetworkOptions(AiDotNet.Models.Options.AudioNeuralNetworkOptions! other) -> void
 AiDotNet.Models.Options.PanopticSegmentationOptions.PanopticSegmentationOptions(AiDotNet.Models.Options.PanopticSegmentationOptions! other) -> void
 AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomBackboneSegmentationOptions(AiDotNet.Models.Options.CustomBackboneSegmentationOptions! other) -> void
+override AiDotNet.Classification.MultiLabel.LabelPowerset<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
