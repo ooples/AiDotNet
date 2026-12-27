@@ -49,12 +49,9 @@ namespace AiDotNet.NeuralNetworks.Layers;
 //
 // ONLY RANK 2 IS DECLARED, and that is a deliberate refusal rather than an omission. ForwardTraced hands
 // the input STRAIGHT to _forwardLayer, so the axis roles named here must be the roles the wrapped
-// recurrent layer reads - and at rank 3 the candidates disagree irreconcilably: RecurrentLayer declares
-// time-major [Time, Batch, Features] while LSTMLayer and GRULayer declare batch-major
-// [Batch, Time, Features]. One type-level layout cannot be both, and picking either would resolve the
-// OTHER family's delegated Same(Time)/Same(Batch) against transposed extents - a confidently wrong shape,
-// which is worse than none. At rank 2 all three agree on [Time, Features], so rank 2 is safe, and it is
-// also the rank this layer is exercised at (TestInputShape = "1, 4").
+// recurrent layer reads. All of them take [Batch, Time, Features] at rank 3, but the rank of what they return
+// there depends on the wrapped layer's own configuration, which a type-level layout cannot see. Rank 2 is the
+// rank this layer is exercised at (TestInputShape = "1, 4").
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input,
     Note = "Handed to the wrapped layer unchanged; reversing for the backward direction preserves shape.")]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output,
@@ -385,12 +382,9 @@ public partial class BidirectionalLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     private Tensor<T> ReverseTime(Tensor<T> sequence)
     {
-        // The time axis the wrapped layer reads (see the layout note on this class): [Time, Features] at rank 2 for every
-        // recurrent family; above that RecurrentLayer is time-major, and LSTM/GRU take every axis before the last two as
-        // batch. A rank-1 tensor is a single step, which has no order to reverse.
+        // Every recurrent family reads [..., Time, Features] and takes the axes before time as batch. A rank-1 tensor is a single step, which has no order to reverse.
         if (sequence.Shape.Length < 2) return sequence;
-        int timeAxis = _forwardLayer is RecurrentLayer<T> ? 0 : sequence.Shape.Length - 2;
-        return Engine.TensorFlip(sequence, new[] { timeAxis });
+        return Engine.TensorFlip(sequence, new[] { sequence.Shape.Length - 2 });
     }
 
     /// <summary>

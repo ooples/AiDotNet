@@ -17367,34 +17367,52 @@ public static partial class LayerHelper<T>
         IVectorActivationFunction<T>? hiddenVectorActivation = null,
         double deltaMin = 0.001,
         double deltaMax = 0.1)
-    {
-        // Feature tokenization: embed each feature into its OWN learnable token, producing a
-        // [features, embedding] sequence that the Mamba blocks scan. Mambular (Thielmann et al.
-        // 2024, "Mambular: A Sequential Model for Tabular Deep Learning") treats the features as
-        // the sequence dimension of a Mamba model.
-        yield return new FeatureTokenizerLayer<T>(numFeatures, embeddingDimension);
-
-        // Real Mamba blocks (selective SSM): input projection + depthwise Conv1D + selective scan
-        // (S6) + output gating, each with a residual connection. Replaces the previous
-        // dense+gating "approximation" (which was not a state-space model and trained unstably —
-        // MoreData_ShouldNotDegrade diverged). The features are the sequence (length = numFeatures).
-        for (int i = 0; i < numLayers; i++)
+        => CreateDefaultMambularLayers(architecture, numFeatures, new AiDotNet.Models.Options.MambularOptions<T>
         {
-            yield return new MambaBlock<T>(
-                sequenceLength: numFeatures,
-                modelDimension: embeddingDimension,
-                stateDimension: stateDimension,
-                deltaMin: deltaMin,
-                deltaMax: deltaMax);
-        }
+            EmbeddingDimension = embeddingDimension,
+            StateDimension = stateDimension,
+            NumLayers = numLayers,
+            DropoutRate = dropoutRate,
+            MLPHiddenDimensions = [64],
+            HiddenActivation = new GELUActivation<T>(),
+            HiddenVectorActivation = hiddenVectorActivation,
+            DeltaMin = deltaMin,
+            DeltaMax = deltaMax,
+            UseBidirectional = false,
+        }, numClasses);
 
-        // Mambular (Thielmann et al. 2024) pools the scanned sequence into one vector per row (average
-        // pooling, its default) before the MLP head, so the network returns [batch, outputs].
+    /// <summary>Creates the layers of a Mambular network from its options.</summary>
+    /// <param name="architecture">The network architecture, whose task sets the last activation.</param>
+    /// <param name="columns">The number of columns of the table; the categorical ones come last.</param>
+    /// <param name="options">The settings.</param>
+    /// <param name="outputs">The number of outputs.</param>
+    internal static IEnumerable<ILayer<T>> CreateDefaultMambularLayers(
+        NeuralNetworkArchitecture<T> architecture,
+        int columns,
+        AiDotNet.Models.Options.MambularOptions<T> options,
+        int outputs)
+    {
+        // Feature tokenization: every column gets a token of its own. Mambular (Thielmann et al. 2024, "Mambular: A
+        // Sequential Model for Tabular Deep Learning") treats the columns as the sequence dimension of a Mamba model.
+        yield return new TabularTokenizerLayer<T>(columns, options.EmbeddingDimension,
+            categoricalCardinalities: options.CategoricalCardinalities,
+            initializationScale: options.InitScale, normalInitialization: true);
+
+        yield return new MambularEncoderLayer<T>(columns, options.EmbeddingDimension, options.NumLayers, options.StateDimension,
+            options.ExpansionFactor, options.ConvKernelSize, options.DeltaMin, options.DeltaMax, options.UseBidirectional);
+
+        // Mambular pools the scanned sequence into one vector per row (average pooling, its default) before the MLP head,
+        // so the network returns [batch, outputs].
         yield return new GlobalPoolingLayer<T>(PoolingType.Average);
 
-        // MLP head (GELU readout). Final activation is task-dependent (GetTabularOutputActivation).
-        yield return TabularHiddenDense(64, hiddenVectorActivation, new GELUActivation<T>());
-        yield return new DenseLayer<T>(numClasses, GetTabularOutputActivation(architecture));
+        foreach (int width in options.MLPHiddenDimensions)
+        {
+            yield return TabularHiddenDense(width, options.HiddenVectorActivation, options.HiddenActivation ?? new ReLUActivation<T>());
+            if (options.DropoutRate > 0) yield return new DropoutLayer<T>(options.DropoutRate);
+        }
+
+        // Final activation is task-dependent (GetTabularOutputActivation).
+        yield return new DenseLayer<T>(outputs, GetTabularOutputActivation(architecture));
     }
 
     /// <summary>
@@ -17590,9 +17608,13 @@ public static partial class LayerHelper<T>
         // d-dim representation and projects to the output. TabR (Gorishniy et al. 2023, "TabR:
         // Tabular Deep Learning Meets Nearest Neighbors") embeds each object to one vector (not a
         // per-feature token sequence), then a retrieval module enriches it with similar objects
-        // from the candidate pool; with the single-sample training/inference path that module
-        // reduces to this encoder + predictor backbone (see RetrievalModule<T> / ContextEncoder<T>
-        // for the retrieval components used when a candidate pool is supplied).
+        // from the candidate pool.
+        //
+        // These layers are ONLY that encoder and predictor: a layer list sees one batch and has no candidate rows, so
+        // TabRNetwork<T> has no retrieval and is a plain MLP. Missing here are the pool of training rows with their
+        // targets, the search for the nearest encoded rows (without the row itself in training), and the value module
+        // that adds their mixed targets to the encoding. TabRBase<T> has all three: use TabRClassifier<T> or
+        // TabRRegression<T> for the paper's model.
         //
         // No LayerNorm and no dropout in the backbone:
         //   * Stacked LayerNorm strips the per-sample magnitude, so constant inputs differing only

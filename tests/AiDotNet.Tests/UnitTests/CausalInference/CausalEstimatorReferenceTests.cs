@@ -601,4 +601,104 @@ public class CausalEstimatorReferenceTests
         Assert.Contains("refit", ex.Message);
         Assert.IsType<ArgumentException>(ex.InnerException);
     }
+
+    private static CausalModelBase<double> Create(string name, bool configured) => name switch
+    {
+        "forest" => configured ? new CausalForest<double>(numTrees: 6, minSamplesLeaf: 2, seed: 3) : new CausalForest<double>(),
+        "ipw" => configured
+            ? new InverseProbabilityWeighting<double>(trimMin: 0.05, trimMax: 0.95, randomSeed: 3)
+            : new InverseProbabilityWeighting<double>(),
+        "psm" => configured ? new PropensityScoreMatching<double>(caliper: 1.0, seed: 3) : new PropensityScoreMatching<double>(),
+        // The order of the matches decides the pairs here, so an unseeded order must be saved too.
+        "psm without replacement" => configured
+            ? new PropensityScoreMatching<double>(caliper: 1.0, withReplacement: false)
+            : new PropensityScoreMatching<double>(),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    private static void AssertPredictsLike(CausalModelBase<double> expected, CausalModelBase<double> actual, Matrix<double> x)
+    {
+        Assert.Equal(expected.Predict(x), actual.Predict(x));
+        Assert.Equal(expected.EstimateTreatmentEffect(x), actual.EstimateTreatmentEffect(x));
+        Assert.Equal(expected.PredictTreated(x), actual.PredictTreated(x));
+        Assert.Equal(expected.PredictControl(x), actual.PredictControl(x));
+        Assert.Equal(expected.EstimatePropensityScores(x), actual.EstimatePropensityScores(x));
+    }
+
+    [Theory]
+    [InlineData("forest")]
+    [InlineData("ipw")]
+    [InlineData("psm")]
+    [InlineData("psm without replacement")]
+    public void AReopenedModelAndACopy_PredictLikeTheOriginal(string name)
+    {
+        var (x, t, y) = Data();
+        var model = Create(name, configured: true);
+        model.Fit(x, AsDouble(t), y);
+
+        var restored = Create(name, configured: false);
+        restored.Deserialize(model.Serialize());
+        AssertPredictsLike(model, restored, x);
+
+        var copy = Assert.IsAssignableFrom<CausalModelBase<double>>(model.DeepCopy());
+        AssertPredictsLike(model, copy, x);
+
+        // A reopened model has the scores of its rows but not their covariates, and must pass the scores on.
+        var again = Create(name, configured: false);
+        again.Deserialize(restored.Serialize());
+        AssertPredictsLike(model, again, x);
+        AssertPredictsLike(model, Assert.IsAssignableFrom<CausalModelBase<double>>(restored.DeepCopy()), x);
+    }
+
+    [Theory]
+    [InlineData("ipw")]
+    [InlineData("psm")]
+    public void AFileWithoutTheTrainingRows_ExplainsWhyItHasNoEffect(string name)
+    {
+        var (x, t, y) = Data();
+        var model = Create(name, configured: true);
+        model.Fit(x, AsDouble(t), y);
+
+        // Without its state block the payload is one from before the block existed: [payload][block][length][magic].
+        byte[] file = model.Serialize();
+        int block = BitConverter.ToInt32(file, file.Length - 8);
+        byte[] earlier = file.Take(file.Length - 8 - block).ToArray();
+
+        // Loaded over a fitted model, which must not answer from the rows of its own fit.
+        var restored = Create(name, configured: true);
+        restored.Fit(x, AsDouble(t), y);
+        restored.Deserialize(earlier);
+
+        Assert.Equal(model.Predict(x), restored.Predict(x));
+        var ex = Assert.Throws<InvalidOperationException>(() => restored.EstimateTreatmentEffect(x));
+        Assert.Contains("earlier version", ex.Message);
+        Assert.Throws<InvalidOperationException>(() => restored.PredictControl(x));
+    }
+
+    [Fact]
+    public void AFile_LeavesOutTheCovariatesOfTheTrainingRows()
+    {
+        var (x, t, y) = Data();
+        const double marker = 23.456789012345;
+        x[0, 0] = marker;
+        var model = Create("ipw", configured: true);
+        model.Fit(x, AsDouble(t), y);
+
+        byte[] pattern = BitConverter.GetBytes(marker);
+        byte[] file = model.Serialize();
+        Assert.DoesNotContain(
+            Enumerable.Range(0, file.Length - pattern.Length + 1),
+            at => new ArraySegment<byte>(file, at, pattern.Length).SequenceEqual(pattern));
+    }
+
+    [Fact]
+    public void AModelFittedWithoutOutcomes_SaysThatItNeedsThem()
+    {
+        var (x, t, _) = Data();
+        var model = new InverseProbabilityWeighting<double>();
+        model.Fit(x, t);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => model.EstimateTreatmentEffect(x));
+        Assert.Contains("fitted with outcome data", ex.Message);
+    }
 }

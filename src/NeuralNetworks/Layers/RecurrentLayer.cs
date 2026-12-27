@@ -46,23 +46,18 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerTask(LayerTask.SequenceModeling)]
 [LayerTask(LayerTask.TemporalProcessing)]
 [LayerProperty(IsTrainable = true, IsStateful = true, HasTrainingMode = true, ChangesShape = true, TestInputShape = "1, 4", TestConstructorArgs = "8, (AiDotNet.Interfaces.IActivationFunction<double>?)null")]
-// TIME-MAJOR, not batch-major, and the declaration has to say so or every reader will assume the usual
-// order. ForwardTraced's rank-3 branch is explicit: "Standard 3D: [sequenceLength, batchSize, inputSize]"
-// - sequence is the LEADING axis and batch sits in the middle. The rank-2 branch drops batch rather than
-// time ("2D: [sequenceLength, inputSize] -> add batch dim"), which is why Batch is not marked optional
-// here: it is not the leading axis, and an optional axis in the middle cannot be resolved by rank.
+// Batch first, as LSTMLayer, GRULayer and the sequence networks (SequenceModelLayoutBase) read it. A rank-2 input is one
+// sequence without a batch axis.
 //
 // Rank 1 is declared because the layer accepts it - "1D: [inputSize] -> treat as single timestep, single
-// batch" - and returns [hiddenSize]. Rank 4+ also runs, collapsing the middle axes into batch, but each
+// batch" - and returns [hiddenSize]. Rank 4+ also runs, collapsing the axes before time into batch, but each
 // collapsed axis would need its own role to be named and there is no second batch-like role to give it.
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
-[TensorLayout(TensorAxis.Time, TensorAxis.Batch, TensorAxis.Features,
-    Direction = TensorLayoutDirection.Input,
-    Note = "Time-major: [sequenceLength, batchSize, inputSize].")]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [TensorLayout(TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
-[TensorLayout(TensorAxis.Time, TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 [AutoParameters]
 public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
 {
@@ -74,7 +69,7 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
     /// <remarks>
     /// <para>
     /// One axis changes and it is always the last one. <c>ForwardTraced</c> stacks the per-step hidden
-    /// states into <c>[sequenceLength, batchSize, hiddenSize]</c> and then restores the caller's rank -
+    /// states into <c>[batchSize, sequenceLength, hiddenSize]</c> and then restores the caller's rank -
     /// <c>Reshape(output, new[] { sequenceLength, hiddenSize })</c> for rank 2 and
     /// <c>Reshape(output, new[] { hiddenSize })</c> for rank 1. So the trailing feature axis becomes
     /// <c>Fixed(_hiddenSize)</c> and everything before it is carried.
@@ -101,8 +96,8 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
             },
             3 => new[]
             {
-                new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
                 new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                new OutputAxisContract(TensorAxis.Time, AxisRelation.Same(TensorAxis.Time)),
                 features,
             },
             _ => null,
@@ -333,8 +328,10 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
     /// <summary>
     /// Performs the forward pass of the recurrent layer.
     /// </summary>
-    /// <param name="input">The input tensor to process, with shape [sequenceLength, batchSize, inputSize].</param>
-    /// <returns>The output tensor after recurrent processing, with shape [sequenceLength, batchSize, hiddenSize].</returns>
+    /// <param name="input">The input tensor to process, with shape [batchSize, sequenceLength, inputSize], or
+    /// [sequenceLength, inputSize] for one sequence.</param>
+    /// <returns>The output tensor after recurrent processing, with shape [batchSize, sequenceLength, hiddenSize], or
+    /// [sequenceLength, hiddenSize] for one sequence.</returns>
     /// <remarks>
     /// <para>
     /// This method implements the forward pass of the recurrent layer. It processes each element in the input sequence
@@ -388,29 +385,29 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
             sequenceLength = input.Shape[0];
             batchSize = 1;
             int inputSize = input.Shape[1];
-            input3D = Engine.Reshape(input, new[] { sequenceLength, 1, inputSize });
+            input3D = Engine.Reshape(input, new[] { 1, sequenceLength, inputSize });
         }
         else if (rank == 3)
         {
-            // Standard 3D: [sequenceLength, batchSize, inputSize]
-            sequenceLength = input.Shape[0];
-            batchSize = input.Shape[1];
+            // Standard 3D: [batchSize, sequenceLength, inputSize]
+            batchSize = input.Shape[0];
+            sequenceLength = input.Shape[1];
             input3D = input;
         }
         else
         {
-            // Higher-rank: collapse middle dims into batch
-            sequenceLength = input.Shape[0];
+            // Higher-rank: collapse the dims before time into batch
+            sequenceLength = input.Shape[rank - 2];
             int flatBatch = 1;
-            for (int d = 1; d < rank - 1; d++)
+            for (int d = 0; d < rank - 2; d++)
                 flatBatch *= input.Shape[d];
             batchSize = flatBatch;
             int inputSize = input.Shape[rank - 1];
-            input3D = Engine.Reshape(input, new[] { sequenceLength, flatBatch, inputSize });
+            input3D = Engine.Reshape(input, new[] { flatBatch, sequenceLength, inputSize });
         }
 
         int hiddenSize = _inputWeights.Shape[0];
-        int actualInputSize = input3D.Shape[2]; // [seqLen, batch, inputSize]
+        int actualInputSize = input3D.Shape[2]; // [batch, seqLen, inputSize]
         int expectedInputSize = _inputWeights.Shape[1];
 
         if (actualInputSize != expectedInputSize)
@@ -422,7 +419,7 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
 
         // CRITICAL: build per-timestep outputs into a flat array and stack at
         // the end (an Engine.TensorStack op that records on the autodiff
-        // tape) instead of allocating raw `new Tensor<T>(seq, batch, hidden)`
+        // tape) instead of allocating raw `new Tensor<T>(batch, seq, hidden)`
         // buffers and mutating them in-place via TensorSetSliceAxis. The
         // in-place pattern produces an output tensor with NO GradFn —
         // tape.ComputeGradients walks the backward chain from `loss` and
@@ -456,7 +453,7 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
         for (int t = 0; t < sequenceLength; t++)
         {
             // Extract input slice for time step t: [batchSize, inputSize]
-            var inputAtT = Engine.TensorSliceAxis(input3D, 0, t);
+            var inputAtT = Engine.TensorSliceAxis(input3D, 1, t);
 
             // Compute: h_t = activation(input @ W_input^T + h_{t-1} @ W_hidden^T + biases)
             // Tape-tracked matmul (was .MatrixMultiply which bypasses the tape).
@@ -474,22 +471,19 @@ public partial class RecurrentLayer<T> : LayerBase<T>, IShapeContract
             prevHidden = newHidden; // recurrent feedback — keeps GradFn chain intact
         }
 
-        // Stack per-step outputs into [sequenceLength, batchSize, hiddenSize].
+        // Stack per-step outputs into [batchSize, sequenceLength, hiddenSize].
         // TensorStack records on the autodiff tape (with StackBackward), so the
         // backward pass can split gradients back to each stepOutputs[t] and from
         // there to the per-step matmuls + biases.
-        var output = Engine.TensorStack(stepOutputs, axis: 0);
+        var output = Engine.TensorStack(stepOutputs, axis: 1);
 
         // Restore original batch dimensions for any-rank support — via Engine
         // for tape recording.
         if (_originalInputShape != null && _originalInputShape.Length > 3)
         {
-            // Output shape: [sequenceLength, ...middleDims, hiddenSize]
-            int[] newShape = new int[_originalInputShape.Length];
-            newShape[0] = sequenceLength;
-            for (int d = 1; d < _originalInputShape.Length - 1; d++)
-                newShape[d] = _originalInputShape[d];
-            newShape[_originalInputShape.Length - 1] = hiddenSize;
+            // Output shape: [...batchDims, sequenceLength, hiddenSize]
+            var newShape = (int[])_originalInputShape.Clone();
+            newShape[newShape.Length - 1] = hiddenSize;
             output = Engine.Reshape(output, newShape);
         }
         else if (_originalInputShape != null && _originalInputShape.Length == 2)

@@ -486,11 +486,13 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
     {
         if (numPoints >= X.Rows)
         {
+            // Every row is an inducing point: nothing is drawn, so there is no seed to report
+            UsedSeed = null;
             return X.Clone();
         }
 
         var indices = new List<int>();
-        var random = RandomHelper.CreateSecureRandom();
+        var random = StartFitRandom();
 
         while (indices.Count < numPoints)
         {

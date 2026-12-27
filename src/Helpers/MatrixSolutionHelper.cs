@@ -38,20 +38,30 @@ public static class MatrixSolutionHelper
     /// </remarks>
     public static Vector<T> SolveLinearSystem<T>(Matrix<T> A, Vector<T> b, MatrixDecompositionType decompositionType)
     {
+        return Factor(A, decompositionType)(b);
+    }
+
+    /// <summary>
+    /// Factors <paramref name="A"/> once and returns the solver for any number of right-hand sides. Each of them gets the
+    /// same answer as from <see cref="SolveLinearSystem{T}(Matrix{T}, Vector{T}, MatrixDecompositionType)"/>.
+    /// </summary>
+    /// <remarks>Cramer's rule has no factor to reuse and solves the whole system for every right-hand side.</remarks>
+    internal static Func<Vector<T>, Vector<T>> Factor<T>(Matrix<T> A, MatrixDecompositionType decompositionType)
+    {
         return decompositionType switch
         {
-            MatrixDecompositionType.Lu => new LuDecomposition<T>(A).Solve(b),
-            MatrixDecompositionType.Cholesky => new CholeskyDecomposition<T>(A).Solve(b),
-            MatrixDecompositionType.Qr => new QrDecomposition<T>(A).Solve(b),
-            MatrixDecompositionType.Svd => new SvdDecomposition<T>(A).Solve(b),
-            MatrixDecompositionType.Cramer => SolveCramer(A, b),
-            MatrixDecompositionType.GramSchmidt => SolveGramSchmidt(A, b),
-            MatrixDecompositionType.Normal => SolveNormal(A, b),
-            MatrixDecompositionType.Lq => new LqDecomposition<T>(A).Solve(b),
+            MatrixDecompositionType.Lu => new LuDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Cholesky => new CholeskyDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Qr => new QrDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Svd => new SvdDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Cramer => b => SolveCramer(A, b),
+            MatrixDecompositionType.GramSchmidt => new GramSchmidtDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Normal => FactorNormal(A),
+            MatrixDecompositionType.Lq => new LqDecomposition<T>(A).Solve,
             MatrixDecompositionType.Takagi => throw new NotSupportedException("Takagi decomposition is not suitable for solving linear systems."),
-            MatrixDecompositionType.Hessenberg => SolveHessenberg(A, b),
-            MatrixDecompositionType.Schur => SolveSchur(A, b),
-            MatrixDecompositionType.Eigen => SolveEigen(A, b),
+            MatrixDecompositionType.Hessenberg => new HessenbergDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Schur => new SchurDecomposition<T>(A).Solve,
+            MatrixDecompositionType.Eigen => new EigenDecomposition<T>(A).Solve,
             _ => throw new ArgumentException("Unsupported decomposition type", nameof(decompositionType))
         };
     }
@@ -115,34 +125,11 @@ public static class MatrixSolutionHelper
     }
 
     /// <summary>
-    /// Solves a linear system using the Gram-Schmidt decomposition.
+    /// Factors a linear system using the normal equations approach.
     /// </summary>
     /// <typeparam name="T">The numeric type used in the matrices and vectors.</typeparam>
     /// <param name="A">The coefficient matrix of the linear system.</param>
-    /// <param name="b">The constant vector of the linear system.</param>
-    /// <returns>The solution vector x that satisfies Ax = b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> The Gram-Schmidt process converts a set of vectors into a set of
-    /// orthogonal vectors (vectors at right angles to each other). This decomposition
-    /// is similar to QR decomposition and is useful for solving linear systems because
-    /// orthogonal vectors make calculations simpler. It's particularly useful in machine
-    /// learning for feature selection and dimensionality reduction.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> SolveGramSchmidt<T>(Matrix<T> A, Vector<T> b)
-    {
-        var gs = new GramSchmidtDecomposition<T>(A);
-        return gs.Solve(b);
-    }
-
-    /// <summary>
-    /// Solves a linear system using the normal equations approach.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used in the matrices and vectors.</typeparam>
-    /// <param name="A">The coefficient matrix of the linear system.</param>
-    /// <param name="b">The constant vector of the linear system.</param>
-    /// <returns>The solution vector x that satisfies Ax = b.</returns>
+    /// <returns>The solver, which gives the vector x that satisfies Ax = b for each b.</returns>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> The normal equations approach transforms the original system Ax = b
@@ -156,85 +143,11 @@ public static class MatrixSolutionHelper
     /// ill-conditioned (has a high condition number).
     /// </para>
     /// </remarks>
-    private static Vector<T> SolveNormal<T>(Matrix<T> A, Vector<T> b)
+    private static Func<Vector<T>, Vector<T>> FactorNormal<T>(Matrix<T> A)
     {
-        var ATA = A.Transpose().Multiply(A);
-        var ATb = A.Transpose().Multiply(b);
+        var transposed = A.Transpose();
+        var normal = new CholeskyDecomposition<T>(transposed.Multiply(A));
 
-        return new CholeskyDecomposition<T>(ATA).Solve(ATb);
-    }
-
-    /// <summary>
-    /// Solves a linear system using Hessenberg decomposition.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used in the matrices and vectors.</typeparam>
-    /// <param name="A">The coefficient matrix of the linear system.</param>
-    /// <param name="b">The constant vector of the linear system.</param>
-    /// <returns>The solution vector x that satisfies Ax = b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Hessenberg decomposition transforms a matrix into a form that's
-    /// almost triangular (zeros below the first subdiagonal). This is often an intermediate
-    /// step in eigenvalue calculations and can be used to solve linear systems more efficiently
-    /// than working with the original matrix. It's particularly useful for certain types of
-    /// structured matrices that appear in control theory and differential equations.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> SolveHessenberg<T>(Matrix<T> A, Vector<T> b)
-    {
-        var hessenberg = new HessenbergDecomposition<T>(A);
-        return hessenberg.Solve(b);
-    }
-
-    /// <summary>
-    /// Solves a linear system using Schur decomposition.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used in the matrices and vectors.</typeparam>
-    /// <param name="A">The coefficient matrix of the linear system.</param>
-    /// <param name="b">The constant vector of the linear system.</param>
-    /// <returns>The solution vector x that satisfies Ax = b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Schur decomposition factors a matrix A into Q·T·Q^H, where Q is unitary
-    /// (its inverse equals its conjugate transpose), T is upper triangular, and Q^H is the
-    /// conjugate transpose of Q. This decomposition is useful for calculating eigenvalues and
-    /// can be used to solve linear systems. It's particularly valuable in stability analysis
-    /// of dynamical systems and in certain machine learning algorithms.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> SolveSchur<T>(Matrix<T> A, Vector<T> b)
-    {
-        var schur = new SchurDecomposition<T>(A);
-        return schur.Solve(b);
-    }
-
-    /// <summary>
-    /// Solves a linear system using Eigenvalue decomposition.
-    /// </summary>
-    /// <typeparam name="T">The numeric type used in the matrices and vectors.</typeparam>
-    /// <param name="A">The coefficient matrix of the linear system.</param>
-    /// <param name="b">The constant vector of the linear system.</param>
-    /// <returns>The solution vector x that satisfies Ax = b.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> Eigenvalue decomposition breaks down a matrix into special vectors (eigenvectors) 
-    /// and values (eigenvalues) that represent the matrix's fundamental characteristics. 
-    /// Think of it like finding the "natural directions" and "stretching factors" of the matrix.
-    /// </para>
-    /// <para>
-    /// When we solve a system using eigenvalue decomposition, we're essentially transforming the problem 
-    /// into a coordinate system where the solution becomes much simpler to calculate. This method is 
-    /// particularly useful for understanding dynamic systems, principal component analysis in data science, 
-    /// and many physics applications.
-    /// </para>
-    /// <para>
-    /// While powerful, eigenvalue decomposition is typically more computationally intensive than other methods
-    /// and works best for square matrices that have a complete set of eigenvectors.
-    /// </para>
-    /// </remarks>
-    private static Vector<T> SolveEigen<T>(Matrix<T> A, Vector<T> b)
-    {
-        var _eigenDecomposition = new EigenDecomposition<T>(A);
-        return _eigenDecomposition.Solve(b);
+        return b => normal.Solve(transposed.Multiply(b));
     }
 }

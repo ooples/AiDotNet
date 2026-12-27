@@ -41,6 +41,10 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// k-nearest-neighbors (using local structure), often achieving SOTA results.
 /// </para>
 /// <para>
+/// <b>Not in this class yet:</b> the retrieval itself. The network is the encoder and the predictor of the paper, so it does
+/// not look up training rows. <see cref="TabRClassifier{T}"/> and <see cref="TabRRegression{T}"/> do.
+/// </para>
+/// <para>
 /// Reference: "TabR: Tabular Deep Learning Meets Nearest Neighbors" (2023)
 /// </para>
 /// </remarks>

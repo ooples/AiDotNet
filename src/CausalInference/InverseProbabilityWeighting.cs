@@ -100,24 +100,6 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     private bool _stabilizedWeights;
 
     /// <summary>
-    /// Cached treatment vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<int>? _cachedTreatment;
-
-    /// <summary>
-    /// Cached outcome vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<T>? _cachedOutcome;
-
-    /// <summary>
-    /// Cached feature matrix from fitting.
-    /// </summary>
-    [Scratch]
-    private Matrix<T>? _cachedFeatures;
-
-    /// <summary>
     /// Gets the model type.
     /// </summary>
 
@@ -181,14 +163,11 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         ValidateFitData(x, treatment);
         NumFeatures = x.Columns;
 
-        // Cache data for predictions
-        _cachedFeatures = x;
-        _cachedTreatment = treatment;
-        _cachedOutcome = null; // Clear stale outcomes from prior fits
-
         // Fit logistic regression for propensity scores
         _propensityCoefficients = FitLogisticRegression(x, treatment);
 
+        // Kept for predictions, without the outcomes of an earlier fit
+        KeepReferenceRows(x, treatment, outcome: null);
         IsFitted = true;
     }
 
@@ -210,7 +189,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         // Convert treatment vector to int with validation
         var treatmentInt = RoundBinaryTreatment(treatment);
 
-        // Validate outcome alignment before caching
+        // Validate outcome alignment before fitting
         if (features.Rows != outcome.Length)
         {
             throw new ArgumentException(
@@ -218,11 +197,8 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
                 nameof(outcome));
         }
 
-        // Call the original fit method first (this clears _cachedOutcome for fresh fits)
         Fit(features, treatmentInt);
-
-        // Cache outcome AFTER the base Fit call, since Fit(x, treatment) nulls _cachedOutcome
-        _cachedOutcome = outcome;
+        KeepReferenceRows(features, treatmentInt, outcome);
     }
 
     /// <summary>
@@ -239,18 +215,11 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> EstimateTreatmentEffect(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException(
-                "Model must be fitted with outcome data to estimate treatment effects. " +
-                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
-        }
+        var rows = RequireReferenceRows("estimate treatment effects");
 
         // IPW doesn't model heterogeneous effects
         // Return the estimated ATE for all individuals
-        T ate = ComputeIPWEstimate(_cachedFeatures, _cachedTreatment, _cachedOutcome, EstimateType.ATE);
+        T ate = ComputeIPWEstimate(rows.Scores, rows.Treatment, rows.Outcome, EstimateType.ATE);
         return Constant(features.Rows, ate);
     }
 
@@ -268,15 +237,8 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictTreated(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException("Model must be fitted with outcome data for treated predictions.");
-        }
-
         // Kernel-weighted outcomes of the treated individuals with similar propensity scores
-        return KernelSmoothedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 1, "treated");
+        return KernelSmoothedOutcome(features, 1, "treated");
     }
 
     /// <summary>
@@ -293,29 +255,20 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictControl(Matrix<T> features)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException("Model must be fitted with outcome data for control predictions.");
-        }
-
         // Kernel-weighted outcomes of the control individuals with similar propensity scores
-        return KernelSmoothedOutcome(features, _cachedFeatures, _cachedTreatment, _cachedOutcome, 0, "control");
+        return KernelSmoothedOutcome(features, 0, "control");
     }
 
     /// <summary>
-    /// For each query row, the outcomes of the cached rows in <paramref name="group"/> averaged with Gaussian weights
+    /// For each query row, the outcomes of the training rows in <paramref name="group"/> averaged with Gaussian weights
     /// <c>exp(-(e_query - e_ref)² / 0.1)</c> on the propensity scores.
     /// </summary>
-    private Vector<T> KernelSmoothedOutcome(
-        Matrix<T> features, Matrix<T> cachedFeatures, Vector<int> cachedTreatment, Vector<T> cachedOutcome,
-        int group, string groupName)
+    private Vector<T> KernelSmoothedOutcome(Matrix<T> features, int group, string groupName)
     {
-        var inGroup = Engine.TensorEquals(cachedTreatment.AsTensor(), group).Cast<T>();
+        var rows = RequireReferenceRows("predict outcomes");
+        var inGroup = Engine.TensorEquals(rows.Treatment.AsTensor(), group).Cast<T>();
         var (mean, sumWeight) = PropensityKernelMean(
-            EstimatePropensityScores(features).AsTensor(), EstimatePropensityScores(cachedFeatures).AsTensor(),
-            inGroup, cachedOutcome);
+            EstimatePropensityScores(features).AsTensor(), rows.Scores, inGroup, rows.Outcome);
 
         var empty = Engine.TensorNonzero(Engine.TensorEquals(sumWeight, NumOps.Zero));
         if (empty.Length > 0)
@@ -462,9 +415,10 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     private enum EstimateType { ATE, ATT }
 
     private T ComputeIPWEstimate(Matrix<T> x, Vector<int> treatment, Vector<T> outcome, EstimateType type)
-    {
-        var propensityScores = EstimatePropensityScores(x).AsTensor();
+        => ComputeIPWEstimate(EstimatePropensityScores(x).AsTensor(), treatment, outcome, type);
 
+    private T ComputeIPWEstimate(Tensor<T> propensityScores, Vector<int> treatment, Vector<T> outcome, EstimateType type)
+    {
         Tensor<T> treatedWeight;
         Tensor<T> controlWeight;
         if (type == EstimateType.ATE)
@@ -532,17 +486,10 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </remarks>
     public override Vector<T> PredictTreatmentEffect(Matrix<T> x)
     {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException(
-                "Model must be fitted with outcome data to predict treatment effects. " +
-                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
-        }
+        var rows = RequireReferenceRows("predict treatment effects");
 
         // IPW doesn't model heterogeneous effects - return constant ATE
-        T ate = ComputeIPWEstimate(_cachedFeatures, _cachedTreatment, _cachedOutcome, EstimateType.ATE);
+        T ate = ComputeIPWEstimate(rows.Scores, rows.Treatment, rows.Outcome, EstimateType.ATE);
         return Constant(x.Rows, ate);
     }
 

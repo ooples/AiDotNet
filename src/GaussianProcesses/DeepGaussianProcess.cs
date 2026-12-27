@@ -305,15 +305,16 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
         _y = engine.TensorSubtractScalar(targets, targetMean).ToVector();
 
         // Initialize each layer
+        var inducingRandom = StartFitRandom();
         int inputDim = X.Columns;
         for (int l = 0; l < _layers.Count; l++)
         {
-            _layers[l].Initialize(inputDim, X.Rows);
+            _layers[l].Initialize(inputDim, X.Rows, inducingRandom);
             inputDim = _layers[l].OutputDim;
         }
 
         // Initialize inducing inputs for first layer from data
-        _layers[0].InitializeInducingInputs(X);
+        _layers[0].InitializeInducingInputs(X, inducingRandom);
 
         // Compute Kuu for ALL layers
         for (int l = 0; l < _layers.Count; l++)
@@ -793,13 +794,12 @@ internal class DGPLayer<T>
         _Kuu = Matrix<T>.Empty();
     }
 
-    public void Initialize(int inputDim, int numDataPoints)
+    public void Initialize(int inputDim, int numDataPoints, Random random)
     {
         int m = Math.Min(_numInducingPoints, numDataPoints);
 
         // Initialize inducing inputs randomly
         _inducingInputs = new Matrix<T>(m, inputDim);
-        var random = RandomHelper.CreateSecureRandom();
         for (int i = 0; i < m; i++)
         {
             for (int j = 0; j < inputDim; j++)
@@ -813,10 +813,9 @@ internal class DGPLayer<T>
         _variationalCovCholesky = AiDotNetEngine.Current.TensorEye<T>(m).ToMatrix();
     }
 
-    public void InitializeInducingInputs(Matrix<T> X)
+    public void InitializeInducingInputs(Matrix<T> X, Random random)
     {
         int m = Math.Min(_numInducingPoints, X.Rows);
-        var random = RandomHelper.CreateSecureRandom();
         var indices = new List<int>();
 
         while (indices.Count < m)

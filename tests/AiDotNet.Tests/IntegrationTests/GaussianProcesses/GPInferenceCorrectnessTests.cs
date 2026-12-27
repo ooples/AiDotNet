@@ -131,6 +131,114 @@ public class GPInferenceCorrectnessTests
         Assert.True(lsStd >= 0, "Lengthscale std should be non-negative");
     }
 
+    private static (Matrix<double> X, Vector<double> Y) Wave(double frequency)
+    {
+        var X = new Matrix<double>(12, 1);
+        var y = new Vector<double>(12);
+        for (int i = 0; i < 12; i++)
+        {
+            X[i, 0] = i * 0.25;
+            y[i] = Math.Sin(frequency * X[i, 0]);
+        }
+
+        return (X, y);
+    }
+
+    private static GPWithMCMC<double> Sampled(
+        double sigma, double logLengthscalePriorMean, double frequency, int numSamples = 40, int burnIn = 40)
+    {
+        var (X, y) = Wave(frequency);
+        var gp = new GPWithMCMC<double>(new GaussianKernel<double>(sigma), numSamples: numSamples, burnIn: burnIn, thinning: 1,
+            logLengthscalePriorMean: logLengthscalePriorMean, seed: 11);
+        gp.Fit(X, y);
+        return gp;
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GPWithMCMC_Lengthscale_FollowsTheData()
+    {
+        await Task.Yield();
+        // Not a frequency of 6: at four points per period these priors explain most of that wave as noise, so its exact
+        // posterior mean, 1.466, is longer than the slow wave's 1.038 (see the test below). At 3 it is 0.540.
+        double fast = Sampled(1.0, 0.0, frequency: 3.0).GetPosteriorStatistics()["lengthscale"].Mean;
+        double slow = Sampled(1.0, 0.0, frequency: 1.0).GetPosteriorStatistics()["lengthscale"].Mean;
+        Assert.True(fast < slow, $"A faster wave needs a shorter lengthscale: {fast} against {slow}.");
+    }
+
+    // The exact posterior mean of the log lengthscale, from numerical integration over a grid of the three log
+    // hyperparameters (numpy, outside the library). Each tolerance is about five times the standard deviation that this
+    // mean had over eight chains of 2000 samples of an independent slice sampler.
+    [Theory(Timeout = 120000)]
+    [InlineData(1.0, -0.0209, 0.08)]
+    [InlineData(2.0, -0.2747, 0.045)]
+    [InlineData(3.0, -0.6612, 0.06)]
+    [InlineData(6.0, -0.3656, 0.36)]
+    public async Task GPWithMCMC_Lengthscale_MatchesTheExactPosterior(double frequency, double expected, double tolerance)
+    {
+        await Task.Yield();
+        var samples = Sampled(1.0, 0.0, frequency, numSamples: 2000, burnIn: 200).GetSamples();
+        double actual = samples.Average(sample => Math.Log(sample[0]));
+        Assert.True(Math.Abs(actual - expected) <= tolerance, $"Expected {expected}, got {actual}.");
+    }
+
+    // A kernel twice as wide with half the sampled lengthscale is the same model.
+    [Fact(Timeout = 120000)]
+    public async Task GPWithMCMC_Lengthscale_MultipliesTheKernels()
+    {
+        await Task.Yield();
+        var one = Sampled(1.0, Math.Log(2.0), frequency: 2.0);
+        var two = Sampled(2.0, 0.0, frequency: 2.0);
+        var x = new Vector<double>(new[] { 1.1 });
+        Assert.Equal(one.Predict(x).mean, two.Predict(x).mean, 6);
+        Assert.Equal(one.Predict(x).variance, two.Predict(x).variance, 6);
+        Assert.Equal(one.GetSamples()[0][0], 2.0 * two.GetSamples()[0][0], 6);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GPWithMCMC_SameSeedRefitAndReopened_PredictTheSame()
+    {
+        await Task.Yield();
+        var gp = Sampled(1.0, 0.0, frequency: 2.0);
+        var x = new Vector<double>(new[] { 1.1 });
+        var expected = gp.Predict(x);
+        Assert.Equal(expected, Sampled(1.0, 0.0, frequency: 2.0).Predict(x));
+        Assert.Equal(11, gp.UsedSeed);
+
+        var reopened = new GPWithMCMC<double>(new GaussianKernel<double>(1.0));
+        reopened.Deserialize(gp.Serialize());
+        Assert.Equal(expected, reopened.Predict(x));
+
+        var (X, y) = Wave(2.0);
+        gp.Fit(X, y);
+        Assert.Equal(expected, gp.Predict(x));
+    }
+
+    private sealed class EarlierGp : GPWithMCMC<double>
+    {
+        public EarlierGp() : base(new GaussianKernel<double>(1.0), numSamples: 5, burnIn: 5, thinning: 1, seed: 3) { }
+
+        public void ReadAsAnEarlierFile()
+        {
+            var state = new AiDotNet.Models.ModelStateRegistry<double>();
+            RegisterState(state);
+            state.RestoreAbsentAfterParameters();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task GPWithMCMC_FileFromBeforeLengthscalesWereUsed_KeepsTheKernelAsGiven()
+    {
+        await Task.Yield();
+        var gp = new EarlierGp();
+        var (X, y) = Wave(2.0);
+        gp.Fit(X, y);
+        var before = gp.GetSamples();
+        gp.ReadAsAnEarlierFile();
+        var after = gp.GetSamples();
+        Assert.All(after, sample => Assert.Equal(1.0, sample[0]));
+        Assert.Equal(before.Select(sample => sample[1]), after.Select(sample => sample[1]));
+    }
+
     [Fact(Timeout = 120000)]
     public async Task GPWithMCMC_GetSamples_ReturnsCorrectCount()
     {
