@@ -32,14 +32,20 @@ public sealed partial class BertTextEncoder<T> : ISavedWithOwner
         int maxLength = reader.ReadInt32();
         if (maxLength is < 2 or > 512) throw new InvalidDataException($"The saved BERT reads {maxLength} tokens; it must be 2 to 512.");
         var tokenizer = Tokenization.TokenizerState.FromBytes(reader.ReadBytes(reader.ReadInt32())).ToTokenizer();
-        return (maxLength, tokenizer, new BertConfiguration
+        var configuration = new BertConfiguration
         {
             VocabSize = reader.ReadInt32(),
             Hidden = reader.ReadInt32(),
             Layers = reader.ReadInt32(),
             Heads = reader.ReadInt32(),
             Intermediate = reader.ReadInt32(),
-        });
+        };
+        if (configuration.VocabSize < 1 || configuration.Hidden < 1 || configuration.Layers < 1
+            || configuration.Heads < 1 || configuration.Intermediate < 1)
+            throw new InvalidDataException("The saved BERT dimensions must be positive.");
+        if (configuration.Hidden % configuration.Heads != 0)
+            throw new InvalidDataException("The saved BERT hidden width must be divisible by its head count.");
+        return (maxLength, tokenizer, configuration);
     }
 
     private void ReadWeights(BinaryReader reader)

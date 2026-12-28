@@ -88,10 +88,16 @@ public class SavedDiffusionPartsTests
         using var model = StableDiffusion(Encoder("triple", 1));
         using var other = StableDiffusion(Shared(7), seed: 9);
         var before = Text(other.Conditioner);
+        var ownerWeights = other.GetParameterChunks().Select(chunk => chunk.ToArray()).ToArray();
+        var scheduler = other.Scheduler;
         var refusal = Assert.Throws<InvalidOperationException>(() => other.Deserialize(model.Serialize()));
         Assert.Contains("clipGEncoder", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("two separate CLIPTextConditioner", refusal.Message, StringComparison.Ordinal);
         Assert.Equal(before, Text(other.Conditioner));
+        Assert.Same(scheduler, other.Scheduler);
+        var after = other.GetParameterChunks().ToArray();
+        Assert.Equal(ownerWeights.Length, after.Length);
+        for (int i = 0; i < ownerWeights.Length; i++) Assert.Equal(ownerWeights[i], after[i].ToArray());
         Assert.Equal(9, other.UsedSeed);
 
         // One encoder in both places, or two with the same weights, do fit.

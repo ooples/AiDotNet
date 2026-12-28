@@ -196,7 +196,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     private static NeuralNetworkBase<T> CreateBackboneForArchitecture(NeuralNetworkArchitecture<T> arch)
     {
         if (arch.InputType == InputType.TwoDimensional || arch.InputType == InputType.ThreeDimensional)
-            return new ConvolutionalNeuralNetwork<T>(arch);
+            return new ConvolutionalNeuralNetwork<T>(arch, lossFunction: NeuralNetworkHelper<T>.GetRawScoreLoss(arch));
         return new FeedForwardNeuralNetwork<T>(arch);
     }
 
@@ -629,7 +629,7 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     /// </summary>
     public Tensor<T> GenerateRandomLatentCodes(int batchSize)
     {
-        var random = RandomHelper.ThreadSafeRandom;
+        var random = Random;
         var codes = new Tensor<T>(new int[] { batchSize, _latentCodeSize });
         int width = _options.CategoricalCodeDimension;
         int continuousStart = _options.NumCategoricalCodes * width;

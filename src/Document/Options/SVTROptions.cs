@@ -14,13 +14,8 @@ public class SVTROptions : DocumentNeuralNetworkOptions
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public SVTROptions(SVTROptions other)
+    public SVTROptions(SVTROptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         InputHeight = other.InputHeight;
         InputWidth = other.InputWidth;
         EmbedDimensions = (int[])other.EmbedDimensions.Clone();

@@ -30,6 +30,66 @@ public class AutoregressiveTrendForecastTests
         360, 342, 406, 396, 420, 472, 548, 559, 463, 407, 362, 405, 417, 391, 419, 461, 472, 535, 622, 606, 508, 461, 390, 432,
     };
 
+    /// <summary>
+    /// An AR file of release 0.236.1 or 0.237.1 holds the mean of the series where later files hold an intercept. It
+    /// forecasts by that release's equation, y[t] = mean + phi (y[t-1] - mean), written out here.
+    /// </summary>
+    [Theory]
+    [InlineData(0.95)]
+    [InlineData(0.6)]
+    [InlineData(-0.4)]
+    public void An_ar_file_with_a_series_mean_forecasts_as_the_release_that_saved_it(double phi)
+    {
+        const double Mean = 270.0;
+        var model = (ARModel<double>)Trained("AR");
+        void Set(string field, object value) => typeof(ARModel<double>)
+            .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(model, value);
+        Set("_arCoefficients", new Vector<double>(new[] { phi }));
+        Set("_seriesMean", Mean);
+
+        // The entries those releases did not have get a name nothing reads, as if they were absent.
+        string text = System.Text.Encoding.GetEncoding(28591).GetString(model.Serialize());
+        foreach (string later in new[] { "_intercept", "_trendSlope", "_seasonalEffects", "_timeIndexKnown", "_timeIndexStart", "_timeIndexStep" })
+        {
+            Assert.Contains("ARModel." + later, text);
+            text = text.Replace("ARModel." + later, "ARModel." + later.Replace('_', '-'));
+        }
+
+        // Read by a model with another fit, of which nothing may stay
+        var loaded = (ARModel<double>)Trained("AR");
+        loaded.Deserialize(System.Text.Encoding.GetEncoding(28591).GetBytes(text));
+        var copy = new ARModel<double>();
+        copy.Deserialize(loaded.Serialize());
+
+        foreach (var saved in new[] { loaded, copy })
+        {
+            var series = new Vector<double>(Airline.Take(TrainLength).ToArray());
+            var next = new Matrix<double>(6, 1);
+            for (int h = 0; h < 6; h++) next[h, 0] = TrainLength + h;
+            var ownEnd = saved.Predict(next);
+            var history = saved.Forecast(series, 6);
+            var lastValue = saved.Forecast(new Vector<double>(new[] { 500.0 }), 6);
+            double a = Airline[TrainLength - 1], b = 500.0;
+            for (int h = 0; h < 6; h++)
+            {
+                a = Mean + phi * (a - Mean);
+                b = Mean + phi * (b - Mean);
+                Assert.Equal(a, ownEnd[h], 8);
+                Assert.Equal(a, history[h], 8);
+                Assert.Equal(b, lastValue[h], 8);
+            }
+        }
+
+        // Trained again it is an ordinary model with the settings of its file
+        var x = new Matrix<double>(TrainLength, 1);
+        for (int i = 0; i < TrainLength; i++) x[i, 0] = i;
+        var y = new Vector<double>(Airline.Take(TrainLength).ToArray());
+        var fresh = DataChosenAr();
+        fresh.Train(x, y);
+        copy.Train(x, y);
+        Assert.Equal(fresh.Forecast(y, 6).ToArray(), copy.Forecast(y, 6).ToArray());
+    }
+
     public static IEnumerable<object[]> Models() => new[]
     {
         // name, the largest MAPE accepted: at or below the statsmodels reference for the same model family
@@ -40,13 +100,19 @@ public class AutoregressiveTrendForecastTests
 
     private static IFullModel<double, Matrix<double>, Vector<double>> Create(string name) => name switch
     {
-        "AR" => new ARModel<double>(),
+        "AR" => DataChosenAr(),
         "ARIMA" => DataChosenArima(),
         _ => new SARIMAModel<double>(new SARIMAOptions<double>
         {
             P = 1, D = 1, Q = 1, SeasonalP = 1, SeasonalD = 1, SeasonalQ = 1, SeasonalPeriod = 12,
         }),
     };
+
+    // The trend and the season are read off the data; the default is a constant alone, as statsmodels' AutoReg has it.
+    private static ARModel<double> DataChosenAr() => new(new ARModelOptions<double>
+    {
+        Trend = AutoRegressiveTrend.Auto, AutoDetectSeasonality = true,
+    });
 
     // One of everything, with the differencing and the season read off the data.
     private static ARIMAModel<double> DataChosenArima() => new(new ARIMAOptions<double>
@@ -234,11 +300,11 @@ public class AutoregressiveTrendForecastTests
 
         var constant = new ARModel<double>(new ARModelOptions<double> { Trend = AutoRegressiveTrend.Constant, AutoDetectSeasonality = false });
         constant.Train(x, y);
-        var automatic = new ARModel<double>();
+        var automatic = DataChosenAr();
         automatic.Train(x, y);
 
-        // Two years out, a level-only AR(1) has moved from the last value toward the training mean; the default
-        // keeps rising with the series.
+        // Two years out, a level-only AR(1) has moved from the last value toward the training mean; the data-chosen
+        // trend keeps rising with the series.
         double levelOnly = PredictAt(constant, Airline.Length - 1);
         Assert.InRange(levelOnly, mean, Airline[TrainLength - 1]);
         Assert.True(PredictAt(automatic, Airline.Length - 1) > Airline[TrainLength - 1]);
@@ -254,7 +320,7 @@ public class AutoregressiveTrendForecastTests
         // one row per step (TimeSeriesRegression) got that observation's prediction for every step.
         var y = new Vector<double>(TrainLength);
         for (int i = 0; i < TrainLength; i++) y[i] = Airline[i];
-        var model = new ARModel<double>();
+        var model = DataChosenAr();
         model.Train(new Matrix<double>(TrainLength, 1), y);
         var forecast = model.Forecast(y, 3);
 

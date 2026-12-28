@@ -21,8 +21,24 @@ namespace AiDotNet.Models.Options;
 /// This class lets you configure how quickly the model "forgets" old data and how it handles trends
 /// and seasonal patterns.</para>
 /// </remarks>
-public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>
+public class ExponentialSmoothingOptions<T> : TimeSeriesRegressionOptions<T>, AiDotNet.Models.ISavedOptionsUpgrade
 {
+    /// <summary>
+    /// A file that does not name <see cref="TrendComponent"/> is of an earlier version, whose unset <see cref="FitHorizon"/>
+    /// meant one season. It keeps that. Its season was one only with a period, and a trend was on by default; a fitted
+    /// model then takes both from its fit.
+    /// </summary>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        if (savedNames is null) throw new ArgumentNullException(nameof(savedNames));
+        if (savedNames.Contains(nameof(TrendComponent))) return;
+        if (FitHorizon < 1) FitHorizon = Math.Max(SeasonalPeriod, 1);
+        if (SeasonalPeriod < 2) Seasonality = null;
+        TrendComponent = AiDotNet.Enums.TrendComponent.Additive;
+        DampedTrend = UseBoxCox = false;
+        BoxCoxLambda = null;
+    }
+
     /// <summary>
     /// Gets or sets the initial smoothing factor (alpha) that controls the weight given to recent observations.
     /// </summary>

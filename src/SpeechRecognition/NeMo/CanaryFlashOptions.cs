@@ -19,10 +19,8 @@ public class CanaryFlashOptions : ModelOptions
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public CanaryFlashOptions(CanaryFlashOptions other)
+        : base(other)
     {
-        if (other == null)
-            throw new ArgumentNullException(nameof(other));
-
         SampleRate = other.SampleRate;
         MaxAudioLengthSeconds = other.MaxAudioLengthSeconds;
         NumMels = other.NumMels;
@@ -31,7 +29,7 @@ public class CanaryFlashOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         NumDecoderLayers = other.NumDecoderLayers;
         DecoderFeedForwardDim = other.DecoderFeedForwardDim;
         MaxTextLength = other.MaxTextLength;
@@ -71,9 +69,9 @@ public class CanaryFlashOptions : ModelOptions
     /// <summary>Depthwise convolution kernel (Fast Conformer, section 3.1: 9).</summary>
     public int ConvKernel { get; set; } = 9;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for the paper's relative
-    /// sinusoidal encoding (section 2.1).</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Transformer decoder layers.</summary>
     public int NumDecoderLayers { get; set; } = 4;
@@ -102,7 +100,7 @@ public class CanaryFlashOptions : ModelOptions
     /// <summary>Output vocabulary size, blank (token 0) included (Canary: four 1024-token language tokenizers and 32 special tokens).</summary>
     public int VocabSize { get; set; } = 4128;
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 
@@ -118,7 +116,7 @@ public class CanaryFlashOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         Decoder = ConformerAsrDecoder.Attention, AttentionDecoderLayers = NumDecoderLayers, AttentionDecoderFeedForward = DecoderFeedForwardDim, CtcWeight = 0, LabelSmoothing = 0, Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = SubsamplingChannels, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };

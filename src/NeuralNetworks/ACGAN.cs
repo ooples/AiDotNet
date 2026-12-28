@@ -564,7 +564,7 @@ public partial class ACGAN<T> : ImageGeneratorModelLayoutBase<T>
         else
         {
             // Bare noise: draw the classes to generate.
-            var random = RandomHelper.ThreadSafeRandom;
+            var random = Random;
             var fakeLabelIndices = new int[batchSize];
             for (int i = 0; i < batchSize; i++)
             {

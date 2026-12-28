@@ -60,14 +60,8 @@ public class TabTransformerOptions<T> : RiskModelOptions<T>
     /// other. A null source stays null rather than becoming an empty collection.
     /// </para>
     /// </remarks>
-    public TabTransformerOptions(TabTransformerOptions<T> other)
+    public TabTransformerOptions(TabTransformerOptions<T> other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
-
         // BEFORE CategoricalCardinalities: that property's setter validates the two against each
         // other, so assigning the cardinalities first rejects a perfectly valid source.
         NumCategoricalFeatures = other.NumCategoricalFeatures;
@@ -140,8 +134,10 @@ public class TabTransformerOptions<T> : RiskModelOptions<T>
     /// <b>For Beginners:</b> This is the width of the internal representations.
     /// Larger values can capture more complex patterns but cost more to train.
     /// </para>
+    /// <para>The default is the paper's (Huang et al. 2020, section 3): hidden (embedding) dimension 32, 6 layers and 8
+    /// attention heads.</para>
     /// </remarks>
-    public int HiddenDimension { get; set; } = 128;
+    public int HiddenDimension { get; set; } = 32;
 
     /// <summary>
     /// Number of attention heads. Must evenly divide <see cref="EmbeddingDimension"/>.

@@ -175,7 +175,7 @@ public class RealESRGANLoss<T> : LossFunctionBase<T>
             var predictedFeatures = _featureExtractor(predictedTensor);
             var actualFeatures = _featureExtractor(actualTensor);
 
-            // Calculate L2 distance in feature space
+            // Calculate L1 distance in feature space
             perceptualLoss = CalculateFeatureLoss(predictedFeatures, actualFeatures);
         }
         T weightedPerceptual = NumOps.Multiply(perceptualLoss, NumOps.FromDouble(_perceptualWeight));
@@ -264,7 +264,7 @@ public class RealESRGANLoss<T> : LossFunctionBase<T>
     }
 
     /// <summary>
-    /// Calculates the L2 distance between feature tensors.
+    /// The mean absolute difference between feature tensors (the release's perceptual_opt has criterion l1).
     /// </summary>
     private T CalculateFeatureLoss(Tensor<T> predictedFeatures, Tensor<T> actualFeatures)
     {
@@ -272,7 +272,7 @@ public class RealESRGANLoss<T> : LossFunctionBase<T>
         var flatShape = new[] { predictedFeatures.Length };
         var diff = Engine.TensorSubtract(
             Engine.Reshape(predictedFeatures, flatShape), Engine.Reshape(actualFeatures, flatShape));
-        T sum = Engine.TensorSum(Engine.TensorMultiply(diff, diff));
+        T sum = Engine.TensorSum(Engine.TensorAbs(diff));
 
         return NumOps.Divide(sum, NumOps.FromDouble(predictedFeatures.Length));
     }
@@ -309,8 +309,9 @@ public class RealESRGANLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     /// <remarks>
     /// Computes the composite Real-ESRGAN loss:
-    /// L = l1_weight * L1(pred, target) + perceptual_weight * MSE(features(pred), features(target))
-    ///     + gan_weight * (-mean(discriminator(pred)))
+    /// L = l1_weight * L1(pred, target) + perceptual_weight * L1(features(pred), features(target))
+    ///     + gan_weight * mean(softplus(-discriminator(pred)))
+    /// The discriminator returns logits, so the last term is the binary cross-entropy against "real" (the release's vanilla GANLoss).
     /// Requires SetNetworks() to be called first for perceptual and GAN components.
     /// Falls back to L1-only if networks are not set.
     /// </remarks>
@@ -326,18 +327,18 @@ public class RealESRGANLoss<T> : LossFunctionBase<T>
         if (_perceptualNetwork is null || _discriminatorNetwork is null)
             return l1Weighted; // fallback to L1-only
 
-        // Perceptual loss: MSE between feature representations
+        // Perceptual loss: L1 between feature representations
         var predFeatures = _perceptualNetwork.Predict(predicted);
         var targetFeatures = Engine.StopGradient(_perceptualNetwork.Predict(target));
         var featDiff = Engine.TensorSubtract(predFeatures, targetFeatures);
-        var featSq = Engine.TensorMultiply(featDiff, featDiff);
-        var percLoss = Engine.ReduceMean(featSq, Enumerable.Range(0, featSq.Shape.Length).ToArray(), keepDims: false);
+        var featAbs = Engine.TensorAbs(featDiff);
+        var percLoss = Engine.ReduceMean(featAbs, Enumerable.Range(0, featAbs.Shape.Length).ToArray(), keepDims: false);
         var percWeighted = Engine.TensorMultiplyScalar(percLoss, NumOps.FromDouble(_perceptualWeight));
 
-        // GAN loss: -mean(discriminator(predicted))
+        // GAN loss: binary cross-entropy with logits against "real"
         var discScore = _discriminatorNetwork.Predict(predicted);
-        var negDisc = Engine.TensorNegate(discScore);
-        var ganLoss = Engine.ReduceMean(negDisc, Enumerable.Range(0, negDisc.Shape.Length).ToArray(), keepDims: false);
+        var realLoss = Engine.Softplus(Engine.TensorNegate(discScore));
+        var ganLoss = Engine.ReduceMean(realLoss, Enumerable.Range(0, realLoss.Shape.Length).ToArray(), keepDims: false);
         var ganWeighted = Engine.TensorMultiplyScalar(ganLoss, NumOps.FromDouble(_ganWeight));
 
         // Total: L1 + perceptual + GAN

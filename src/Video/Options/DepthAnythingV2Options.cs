@@ -61,18 +61,9 @@ public class DepthAnythingV2Options : VideoHyperparameterOptions
     /// Initializes a new instance by copying another options instance.
     /// </summary>
     /// <param name="other">The instance to copy.</param>
-    public DepthAnythingV2Options(DepthAnythingV2Options other)
+    public DepthAnythingV2Options(DepthAnythingV2Options other) : base(other)
     {
-        if (other is null)
-        {
-            throw new ArgumentNullException(nameof(other));
-        }
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         ModelSize = other.ModelSize;
-        NumFeatures = other.NumFeatures;
         NumEncoderBlocks = other.NumEncoderBlocks;
         PatchSize = other.PatchSize;
     }

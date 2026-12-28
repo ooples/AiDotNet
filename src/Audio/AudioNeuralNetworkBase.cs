@@ -4,6 +4,7 @@ using AiDotNet.Diffusion.Audio;
 // scope. Without it the attribute resolves to the wrong type and ADNSHAPE003 reports this contract as
 // having no input layout.
 using AiDotNet.Attributes;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
@@ -38,10 +39,12 @@ namespace AiDotNet.Audio;
 /// 2. Build and train a new model from scratch
 /// </para>
 /// </remarks>
-// MEASURED across the family, not assumed: every audio model probed returns RANK 2, [Batch, Features].
+// MEASURED across the family, not assumed: the audio models probed return RANK 2, [Batch, Features], except the recognizers
+// that state OutputFrames below, which return [Batch, Time, Features].
 // Batch tracks the input; the feature width is model-specific and comes from OutputFeatureWidth below.
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Input)]
 [TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
+[TensorLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features, Direction = TensorLayoutDirection.Output)]
 public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, IShapeContract
 {
     /// <summary>
@@ -72,7 +75,18 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
     protected virtual int OutputFeatureWidth => 0;
 
     /// <summary>
-    /// The output axes for an audio model: [Batch, Features].
+    /// The length of the output's time axis for a waveform <c>[Batch, Features]</c>, or null when the answer has no time axis.
+    /// </summary>
+    private protected virtual AxisRelation? OutputFrames => null;
+
+    /// <summary><see cref="OutputFrames"/> of a recognizer without its native network.</summary>
+    private protected static AxisRelation UnstatedFrames => AxisRelation.Unknown("The answer is the loaded graph's or the supplied layers'.");
+
+    /// <summary>The text of a token that has no vocabulary entry: SentencePiece's unknown sign, "⁇".</summary>
+    private protected const string UnknownTokenText = "\u2047";
+
+    /// <summary>
+    /// The output axes for an audio model: [Batch, Features], or [Batch, Time, Features] for a recognizer that answers in frames.
     /// </summary>
     /// <remarks>
     /// Declines - returns null - until the model states its <see cref="OutputFeatureWidth"/>. Declining
@@ -83,6 +97,17 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
     {
         int width = OutputFeatureWidth;
         if (inputRank != 2 || width <= 0) return null;
+
+        if (OutputFrames is { } frames)
+        {
+            if (frames.Kind == AxisRelation.Form.Unknown) return null;
+            return new[]
+            {
+                new OutputAxisContract(TensorAxis.Batch, AxisRelation.Same(TensorAxis.Batch)),
+                new OutputAxisContract(TensorAxis.Time, frames),
+                new OutputAxisContract(TensorAxis.Features, AxisRelation.Fixed(width)),
+            };
+        }
 
         return new[]
         {
@@ -695,5 +720,22 @@ public abstract partial class AudioNeuralNetworkBase<T> : NeuralNetworkBase<T>, 
                 cif.TargetTokenCount = tokenCount;
             }
         }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="InvalidDataException">The model's Conformer blocks have relative positions, and the file holds the blocks
+    /// of an earlier version. Some of those files would load without an error and answer wrongly.</exception>
+    private protected override void ValidateCheckpointBeforeRestore(Stream source)
+    {
+        base.ValidateCheckpointBeforeRestore(source);
+        if (!Layers.Any(layer => layer is RelativeConformerLayer<T> or RelativePositionAttentionLayer<T>)) return;
+        var (architectureLayers, saved) = ReadSavedLayers(source);
+        // A model the loader created itself takes the caller's own layers from the file.
+        if (SerializedArchitectureAdoption.IsActive && architectureLayers > 0) return;
+        bool Holds(params string[] types) => saved.Any(layer => Array.IndexOf(types, layer.TypeName) >= 0);
+        if (Holds(typeof(RelativeConformerLayer<>).Name, typeof(RelativePositionAttentionLayer<>).Name)
+            || !Holds(typeof(ConformerBlockLayer<>).Name, typeof(MultiHeadAttentionLayer<>).Name)) return;
+        throw SavedModelFormat.EarlierVersion(GetType(),
+            "The attention in that version used another position encoding, so its weights cannot be converted.");
     }
 }

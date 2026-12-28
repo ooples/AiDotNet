@@ -77,6 +77,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Interactive;
                 ReferenceBatchSize = 2048, WarmupFraction = 0.2, MinLearningRate = 0,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
                 Source = "Wang et al. 2023, Sec. 4: AdamW with a cosine schedule, base learning rate 1e-4, weight decay 0.05, batch size 2048, and a 1.8K warm-up over a 9K iteration run, which is the 20% declared here rather than a step count fixed to that run.")]
+[PreprocessesInput("The canvas is cut into patch tokens, and Layers[0] holds the token that takes a hidden mask patch's place.")]
+[StackInputLayout(TensorAxis.Batch, TensorAxis.Time, TensorAxis.Features)]
 public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
 {
     private readonly SegGPTOptions _options;

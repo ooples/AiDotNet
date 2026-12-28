@@ -18,19 +18,11 @@ public class RIFEOptions : VideoHyperparameterOptions
 
     /// <summary>Initializes an independent copy of another RIFE configuration.</summary>
     /// <param name="other">The configuration to copy.</param>
-    public RIFEOptions(RIFEOptions other)
+    public RIFEOptions(RIFEOptions other) : base(other)
     {
-        if (other is null)
-        {
-            throw new ArgumentNullException(nameof(other));
-        }
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-            NumFlowBlocks = other.NumFlowBlocks;
+        NumFlowBlocks = other.NumFlowBlocks;
     }
 
     /// <summary>

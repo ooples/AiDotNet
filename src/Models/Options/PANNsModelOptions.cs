@@ -27,13 +27,9 @@ public class PANNsModelOptions : AudioNeuralNetworkOptions
     /// <paramref name="other"/>. Throws when <paramref name="other"/> is null.
     /// </summary>
     /// <param name="other">Source options to copy. Must not be null.</param>
-    public PANNsModelOptions(PANNsModelOptions other)
+    public PANNsModelOptions(PANNsModelOptions other) : base(other)
     {
-        if (other is null) throw new ArgumentNullException(nameof(other));
         // Inherited properties — base classes don't expose a copy ctor.
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         SampleRate = other.SampleRate;
         StftWindowSize = other.StftWindowSize;
         HopLength = other.HopLength;

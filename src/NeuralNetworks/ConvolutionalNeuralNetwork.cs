@@ -23,6 +23,15 @@ namespace AiDotNet.NeuralNetworks;
 /// learns to detect these features in images. This makes CNNs excellent for tasks like 
 /// recognizing objects in photos, detecting faces, or reading handwritten text.
 /// </para>
+/// <para>
+/// With default layers, <c>Predict</c> returns probabilities for classification: one per class adding up to 1 for
+/// multi-class tasks, one between 0 and 1 for a binary task, and one between 0 and 1 per label for multi-label tasks.
+/// It returns raw scores (any real number) only when a loss that reads raw scores is passed to the constructor:
+/// <see cref="AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss{T}"/>,
+/// <see cref="AiDotNet.LossFunctions.BinaryCrossEntropyWithLogitsLoss{T}"/> or
+/// <see cref="AiDotNet.LossFunctions.CompositeLossWithLogits{T}"/>. Your own layers decide for themselves, and a
+/// network loaded from a file answers with the layers in that file.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>
@@ -155,7 +164,7 @@ public partial class ConvolutionalNeuralNetwork<T> : ImageClassifierModelLayoutB
         {
             // Use default layer configuration if no layers are provided
             // Pass the architecture's output size to ensure the output layer has correct dimensions
-            Layers.AddRange(LayerHelper<T>.CreateDefaultCNNLayers(Architecture, _options));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultCNNLayers(Architecture, _options, LossFunction));
         }
     }
 

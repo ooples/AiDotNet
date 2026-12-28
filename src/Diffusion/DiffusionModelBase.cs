@@ -2339,12 +2339,15 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         int? ownSeed = UsedSeed;
         try
         {
+            // Check and stage nested weights before changing the owner. In particular, a shared encoder
+            // can refuse two different checkpoints. Its undo actions are enough while the owner is untouched.
+            bool nestedChanged = AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add);
             // Applies the declared-state trailer, then reads the state in front of it through a window that ends
             // where the trailer begins -- what the array form did by copying the payload without its trailer.
             long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
             using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
             LoadState(window);
-            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add)) OnNestedWeightsLoaded();
+            if (nestedChanged) OnNestedWeightsLoaded();
         }
         catch
         {

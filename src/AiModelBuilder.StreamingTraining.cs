@@ -2279,14 +2279,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// Applies the configured quantizer to the stream-trained (or stream-distilled) model, mirroring the
     /// in-memory <see cref="BuildSupervisedInternalAsync"/> pipeline.
     /// </summary>
-    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyStreamingPostTrainingQuantization(
+    private (QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport, IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? RooflineReport) ApplyStreamingPostTrainingQuantization(
         OptimizationResult<T, TInput, TOutput> optimizationResult,
         List<TInput>? calibrationSamples,
         bool skipPostTrainingQatSimulation)
     {
         if (_quantizer is null || optimizationResult.BestSolution is null)
         {
-            return (null, null);
+            return (null, null, null);
         }
 
         ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
@@ -2294,7 +2294,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ? calibrationSamples
             : null;
 
-        var (quantizedModel, quantizationInfo, retentionReport) = ApplyQuantizationIfConfigured(
+        var (quantizedModel, quantizationInfo, retentionReport, rooflineReport) = ApplyQuantizationIfConfigured(
             optimizationResult.BestSolution,
             _quantizer,
             calibrationData,
@@ -2303,10 +2303,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         if (quantizedModel is not null && quantizationInfo is not null)
         {
             optimizationResult.BestSolution = quantizedModel;
-            return (quantizationInfo, retentionReport);
+            return (quantizationInfo, retentionReport, rooflineReport);
         }
 
-        return (null, null);
+        return (null, null, null);
     }
 
     /// <summary>

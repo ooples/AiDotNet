@@ -93,8 +93,11 @@ public class VideoClipTrainingTests
     /// Trains a new model on a different batch each step, from the same weights, on the compiled plan (twice) and on the
     /// eager tape. A tensor the forward builds outside the engine keeps its first value in the plan, so the weights part.
     /// </summary>
+    /// <param name="compiles">
+    /// Whether the model's step has a compiled plan. Without one every step has to run on the tape although compilation is on.
+    /// </param>
     internal static void AssertCompiledTrainingReadsEveryBatch(
-        Func<NeuralNetworkBase<double>> create, (Tensor<double> Input, Tensor<double> Target)[] batches)
+        Func<NeuralNetworkBase<double>> create, (Tensor<double> Input, Tensor<double> Target)[] batches, bool compiles = true)
     {
         var probe = create();
         probe.Predict(batches[0].Input);
@@ -104,7 +107,7 @@ public class VideoClipTrainingTests
         var repeated = TrainOnBatches(create, batches, compiled: true, start, out _);
         var eager = TrainOnBatches(create, batches, compiled: false, start, out _);
 
-        Assert.Equal(batches.Length, fusedSteps);
+        Assert.Equal(compiles ? batches.Length : 0, fusedSteps);
         Assert.Equal(compiled, repeated);
         Assert.Equal(eager.Length, compiled.Length);
         double moved = start.Zip(eager, (a, b) => Math.Abs(a - b)).Max();
@@ -180,12 +183,16 @@ public class VideoClipTrainingTests
     [InlineData("E2FGVI", false)]
     public void CompiledInpaintingTraining_SeesTheClipAndMaskOfEachStep(string kind, bool newClips)
         => AssertCompiledTrainingReadsEveryBatch(() => CreateInpainting(kind), Enumerable.Range(0, Classes)
-            .Select(k => Clip(newClips ? k : 0, 4)).Select(clip => (clip, clip)).ToArray());
+            .Select(k => Clip(newClips ? k : 0, 4)).Select(clip => (clip, clip)).ToArray(), compiles: !TrainsAgainstADiscriminator(kind));
+
+    // The releases of these four train against a discriminator whose spectral normalization moves on at every pass. A plan
+    // would freeze it, so their steps are never compiled.
+    private static bool TrainsAgainstADiscriminator(string kind) => kind is "STTN" or "FuseFormer" or "FlowLens" or "E2FGVI";
 
     [Fact]
     public void CompiledE2fgviTraining_SeesEachUnbatchedFrame()
         => AssertCompiledTrainingReadsEveryBatch(() => CreateInpainting("E2FGVI"), Enumerable.Range(0, Classes)
-            .Select(k => Clip(k, 1).Reshape(3, Side, Side)).Select(frame => (frame, frame)).ToArray());
+            .Select(k => Clip(k, 1).Reshape(3, Side, Side)).Select(frame => (frame, frame)).ToArray(), compiles: !TrainsAgainstADiscriminator("E2FGVI"));
 
     // Default optimizers. TimeSformer's is the paper's SGD at 0.005, which needs more steps on three clips from scratch.
     [Theory]

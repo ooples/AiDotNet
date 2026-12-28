@@ -23,13 +23,8 @@ public class InfographicVQAOptions : DocumentNeuralNetworkOptions
 
     /// <summary>Initializes an options instance by copying inherited configuration.</summary>
     /// <param name="other">The source options.</param>
-    public InfographicVQAOptions(InfographicVQAOptions other)
+    public InfographicVQAOptions(InfographicVQAOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-            Seed = other.Seed;
         ImageSize = other.ImageSize;
         MaxSequenceLength = other.MaxSequenceLength;
         VisionDim = other.VisionDim;

@@ -69,15 +69,15 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     // the dense encoder and restores its scale after decoding. This supervised
     // Matrix/Vector adaptation keeps equivalent training-set statistics so raw
     // time indices and large target offsets do not destabilize the MLP.
-    // Not readonly: a readonly tensor is not saved as named state.
+    // In double: a mean rounded to T would shift every normalized value.
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _inputMeans;
+    private double[] _windowMeans;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private Tensor<T> _inputStds;
+    private double[] _windowStds;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _targetMean;
+    private double _targetMean;
     [AiDotNet.Attributes.FittedParameter(InputSized = true)]
-    private T _targetStd;
+    private double _targetStd = 1.0;
 
     public TiDEModel(TiDEOptions<T>? options = null)
         : base(options ??= new TiDEOptions<T>())
@@ -100,10 +100,8 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         _p = _options.DecoderOutputDim;
         _ht = _options.TemporalDecoderHiddenSize;
 
-        _inputMeans = new Tensor<T>(new[] { _l });
-        _inputStds = Tensor<T>.FromVector(Engine.Fill(_l, NumOps.One));
-        _targetMean = NumOps.Zero;
-        _targetStd = NumOps.One;
+        _windowMeans = new double[_l];
+        _windowStds = Ones(_l);
 
         // torch.nn.Linear's default initialization (Darts builds every layer with it): weight and bias both
         // U(-1/sqrt(fan_in), 1/sqrt(fan_in)).
@@ -144,13 +142,11 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         _skipW, _skipB,
     };
 
-    private bool IsFiniteValue(T v) => !NumOps.IsNaN(v) && !NumOps.IsInfinity(v);
-
     /// <summary>
     /// The last L columns of every row of <paramref name="rows"/> ([batch, cols]), zero-padded on the right
     /// when there are fewer columns, with non-finite values replaced by zero.
     /// </summary>
-    private Tensor<T> Window(Tensor<T> rows)
+    private Tensor<double> Window(Tensor<double> rows)
     {
         int batch = rows.Shape[0];
         int count = rows.Shape[1];
@@ -158,13 +154,13 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         int take = Math.Min(_l, count);
         var window = take > 0
             ? Engine.TensorSlice(rows, new[] { 0, start }, new[] { batch, take })
-            : new Tensor<T>(new[] { batch, 0 });
+            : new Tensor<double>(new[] { batch, 0 });
         if (take < _l)
         {
-            window = Engine.TensorConcatenate(new[] { window, new Tensor<T>(new[] { batch, _l - take }) }, 1);
+            window = Engine.TensorConcatenate(new[] { window, new Tensor<double>(new[] { batch, _l - take }) }, 1);
         }
 
-        return ZeroNonFinite(window);
+        return AiDotNet.Helpers.NanToNumHelper.Apply(Engine, window, 0.0, 0.0, 0.0);
     }
 
     /// <summary>ReLU that maps NaN to zero, like <c>z &gt; 0 ? z : 0</c>.</summary>
@@ -281,12 +277,25 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         return grads;
     }
 
-    private Tensor<T> NormalizeWindow(Tensor<T> x)
+    private static double[] Ones(int length) => Enumerable.Repeat(1.0, length).ToArray();
+
+    /// <summary>Also reads the input statistics of files that hold them as tensors.</summary>
+    private protected override void RegisterEarlierStateReaders(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        const string means = "TiDEModel._inputMeans", stds = "TiDEModel._inputStds";
+        state.Declare(means, () => Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_windowMeans)), saved => _windowMeans = saved is null ? _windowMeans : ArimaEstimation.ToDoubles(saved.ToVector()));
+        state.ReadOnlyFromLegacyPayloads(means);
+        state.Declare(stds, () => Tensor<T>.FromVector(ArimaEstimation.ToVector<T>(_windowStds)), saved => _windowStds = saved is null ? _windowStds : ArimaEstimation.ToDoubles(saved.ToVector()));
+        state.ReadOnlyFromLegacyPayloads(stds);
+    }
+
+    // Scaled in double and rounded to T once.
+    private Tensor<T> NormalizeWindow(Tensor<double> x)
     {
         int batch = x.Shape[0];
-        var means = Engine.TensorBroadcastTo(_inputMeans.Reshape(new[] { 1, _l }), new[] { batch, _l });
-        var stds = Engine.TensorBroadcastTo(_inputStds.Reshape(new[] { 1, _l }), new[] { batch, _l });
-        return Engine.TensorDivide(Engine.TensorSubtract(x, means), stds);
+        var means = Engine.TensorBroadcastTo(new Tensor<double>(_windowMeans, new[] { 1, _l }), new[] { batch, _l });
+        var stds = Engine.TensorBroadcastTo(new Tensor<double>(_windowStds, new[] { 1, _l }), new[] { batch, _l });
+        return Engine.TensorDivide(Engine.TensorSubtract(x, means), stds).Cast<T>();
     }
 
     /// <summary>Keeps <paramref name="std"/> where it is finite and above 1e-8, and uses 1 elsewhere.</summary>
@@ -301,31 +310,29 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     /// Fits the input and target statistics. They accumulate in double: a Half sum of the training
     /// values overflows past 65504, and the 1e-8 floor would round to zero in Half.
     /// </summary>
-    private void FitNormalization(Tensor<T> windows, Tensor<T> targets)
+    private void FitNormalization(Tensor<double> w, Tensor<double> t)
     {
-        int n = windows.Shape[0];
+        int n = w.Shape[0];
 
-        Engine.TensorFill(_inputMeans, NumOps.Zero);
-        Engine.TensorFill(_inputStds, NumOps.One);
+        _windowMeans = new double[_l];
+        _windowStds = Ones(_l);
         if (n > 0)
         {
-            var w = windows.Cast<double>();
             var means = Engine.ReduceMean(w, new[] { 0 }, keepDims: false);
             var centered = Engine.TensorSubtract(
                 w, Engine.TensorBroadcastTo(means.Reshape(new[] { 1, _l }), new[] { n, _l }));
             var variances = Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 0 }, keepDims: false);
             var stds = Engine.TensorSqrt(Engine.TensorDivideScalar(variances, (double)n));
-            Engine.TensorCopyInPlace(_inputMeans, means.Cast<T>());
-            Engine.TensorCopyInPlace(_inputStds, GuardStd(stds).Cast<T>());
+            _windowMeans = means.Contiguous().ToArray();
+            _windowStds = GuardStd(stds).Contiguous().ToArray();
         }
 
         // Non-finite targets are EXCLUDED from the statistics, matching NLinearModel.FitScalers.
-        // Window already clamps non-finite inputs, so _inputMeans and _inputStds were protected;
+        // Window already clamps non-finite inputs, so _windowMeans and _windowStds were protected;
         // the target path was not. A single NaN label made _targetMean NaN, and while _targetStd
         // rescues _targetStd back to 1.0, nothing rescued the mean -- every normalized target,
         // every error and every gradient then went NaN, training completed without an exception,
         // and every later prediction collapsed to 0 through the output guard. Silent and total.
-        var t = targets.Cast<double>();
         var finite = Engine.TensorIsFinite(t);
         var zeros = Engine.TensorZerosLike(t);
         int finiteTargets = Engine.TensorCountNonzero(Engine.TensorWhere(finite, Engine.TensorOnesLike(t), zeros));
@@ -340,10 +347,10 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
             targetStd = Math.Sqrt(Engine.TensorSum(Engine.TensorMultiply(centered, centered)) / finiteTargets);
         }
 
-        _targetMean = NumOps.FromDouble(targetMean);
+        _targetMean = targetMean;
         _targetStd = targetStd > 1e-8 && !double.IsNaN(targetStd) && !double.IsInfinity(targetStd)
-            ? NumOps.FromDouble(targetStd)
-            : NumOps.One;
+            ? targetStd
+            : 1.0;
     }
 
     /// <inheritdoc />
@@ -355,10 +362,9 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     protected override void TrainCore(Matrix<T> x, Vector<T> y)
     {
         bool series = x.Columns == 1 && _l > 1 && y.Length >= 2;
-        (x, y) = SeriesWindows(x, y, _l);
-        int n = x.Rows;
-        var windows = Window(Tensor<T>.FromMatrix(x));
-        var targets = Tensor<T>.FromVector(y, new[] { n, 1 });
+        var (rows, targets) = SeriesWindows(x, y, _l);
+        int n = rows.Shape[0];
+        var windows = Window(rows);
 
         FitNormalization(windows, targets);
         var normalizedWindows = NormalizeWindow(windows);
@@ -366,8 +372,9 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
         // Step k of row i is the target of row i + k on a series (consecutive rows are consecutive times), and has
         // none on a matrix of independent windows. Non-finite targets are left out as well: filtering the statistics
         // alone would not keep a NaN label out of the gradient.
-        var finite = FiniteMask(targets).Reshape(new[] { n });
-        var values = Engine.TensorDivideScalar(Engine.TensorSubtractScalar(ZeroNonFinite(targets), _targetMean), _targetStd).Reshape(new[] { n });
+        var finite = AiDotNet.Helpers.TensorFiniteness.FiniteMask(Engine, targets).Cast<T>().Reshape(new[] { n });
+        var values = Engine.TensorDivideScalar(
+            Engine.TensorSubtractScalar(AiDotNet.Helpers.NanToNumHelper.Apply(Engine, targets, 0.0, 0.0, 0.0), _targetMean), _targetStd).Cast<T>().Reshape(new[] { n });
         var stepTargets = new Tensor<T>[_horizon];
         var stepMasks = new Tensor<T>[_horizon];
         for (int k = 0; k < _horizon; k++)
@@ -485,24 +492,20 @@ public partial class TiDEModel<T> : TimeSeriesModelBase<T>
     private protected override bool LookbackPredictIsForecast => true;
 
     // The value after a window in the model's own terms (the fitted trend taken out), in the same terms.
-    private T PredictWindow(Vector<T> input)
+    private double PredictWindow(double[] input)
     {
-        T pred = PredictHorizonRaw(input)[0, 0];
-        // The finiteness check runs on the value in T: every double from about 3.4e38 up is finite yet
-        // overflows to Infinity in float, so only a check after the arithmetic in T is sufficient.
-        // GuardPrediction then still runs, as a second line of defence for the recursive-forecast path.
-        return GuardPrediction(IsFiniteValue(pred) ? pred : NumOps.Zero);
+        double pred = PredictHorizon(input)[0];
+        // GuardInDouble still runs on the result, as a second line of defence for the recursive-forecast path.
+        return GuardInDouble(new[] { double.IsInfinity(pred) ? 0.0 : pred })[0];
     }
 
-    // The H values after a window, in the model's own terms.
-    private Vector<T> PredictHorizon(Vector<T> input) => PredictHorizonRaw(input).ToVector();
-
-    // [1, H] forecasts of a window, denormalized.
-    private Tensor<T> PredictHorizonRaw(Vector<T> input)
+    // The H values after a window, in the model's own terms, denormalized.
+    private double[] PredictHorizon(double[] input)
     {
-        var xv = NormalizeWindow(Window(Tensor<T>.FromVector(input, new[] { 1, input.Length })));
+        var xv = NormalizeWindow(Window(Tensor<double>.FromVector(new Vector<double>(input), new[] { 1, input.Length })));
         var (normalized, _) = Forward(xv, training: false);
-        return Engine.TensorAddScalar(Engine.TensorMultiplyScalar(normalized, _targetStd), _targetMean);
+        return TimeSeriesEngineOps<T>.DestandardizeInDouble(
+            normalized.Contiguous().ToVector(), _targetStd, _targetMean);
     }
 
     /// <inheritdoc />

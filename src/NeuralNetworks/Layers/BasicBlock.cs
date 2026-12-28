@@ -356,7 +356,7 @@ public partial class BasicBlock<T> : LayerBase<T>, ILayerSerializationExtras<T>,
     {
         // Lazy ctor leaves _hasDownsample / _inChannels unresolved until
         // OnFirstForward observes input.Shape.
-        if (!IsShapeResolved) OnFirstForward(input);
+        if (!IsShapeResolved) BuildLateSubLayers(() => OnFirstForward(input));
 
         // Main branch: conv1 -> bn1 -> relu -> conv2 -> bn2. In inference each convolution and its batch norm (and the
         // ReLU) run as one folded convolution (ConvolutionBatchNormFolding). The intermediates are locals: autodiff

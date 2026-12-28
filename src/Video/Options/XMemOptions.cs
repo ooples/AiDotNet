@@ -20,14 +20,8 @@ public class XMemOptions : VideoHyperparameterOptions
 
     /// <summary>Initializes a new instance by copying another XMem options instance.</summary>
     /// <param name="other">The options to copy.</param>
-    public XMemOptions(XMemOptions other)
+    public XMemOptions(XMemOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
-
-        MaxGradNorm = other.MaxGradNorm;
-        MaxGradNormWasSet = other.MaxGradNormWasSet;
-        Seed = other.Seed;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         SensoryMemorySize = other.SensoryMemorySize;

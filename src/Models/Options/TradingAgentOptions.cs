@@ -32,7 +32,7 @@ namespace AiDotNet.Models.Options;
 /// - VariancePenalty: How much to penalize risky behavior
 /// </para>
 /// </remarks>
-public class TradingAgentOptions<T> : ModelOptions
+public class TradingAgentOptions<T> : ModelOptions, IConfigurationCopyCompletion
 {
     /// <summary>Creates options with the default values.</summary>
     [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
@@ -71,6 +71,7 @@ public class TradingAgentOptions<T> : ModelOptions
         BatchSize = other.BatchSize;
         ReplayBufferSize = other.ReplayBufferSize;
         TargetUpdateFrequency = other.TargetUpdateFrequency;
+        TargetUpdateFrequencyIsSet = other.TargetUpdateFrequencyIsSet;
         WarmupSteps = other.WarmupSteps;
         EpsilonStart = other.EpsilonStart;
         EpsilonEnd = other.EpsilonEnd;
@@ -157,7 +158,29 @@ public class TradingAgentOptions<T> : ModelOptions
     /// <summary>
     /// How often to update the target network.
     /// </summary>
-    public int TargetUpdateFrequency { get; set; } = 1000;
+    /// <value>Every 1000 training updates by default. SAC, whose targets move a little by <see cref="Tau"/> instead of
+    /// being replaced, updates them on every training update unless this is set.</value>
+    public int TargetUpdateFrequency
+    {
+        get => _targetUpdateFrequency;
+        set
+        {
+            _targetUpdateFrequency = value;
+            TargetUpdateFrequencyIsSet = true;
+        }
+    }
+
+    private int _targetUpdateFrequency = 1000;
+
+    /// <summary>Whether <see cref="TargetUpdateFrequency"/> was assigned, to its default value or another.</summary>
+    /// <value>False until <see cref="TargetUpdateFrequency"/> is assigned; a copy and a saved model keep it.</value>
+    /// <remarks><para><b>For Beginners:</b> SAC normally moves its target networks a little on every update, so it must not
+    /// take the default of 1000 for your choice. This records whether the number came from you.</para></remarks>
+    internal bool TargetUpdateFrequencyIsSet { get; set; }
+
+    /// <summary>A copy assigns every property, so it takes from its source whether the interval was chosen.</summary>
+    void IConfigurationCopyCompletion.CompleteConfigurationCopy(object source)
+        => TargetUpdateFrequencyIsSet = ((TradingAgentOptions<T>)source).TargetUpdateFrequencyIsSet;
 
     /// <summary>
     /// Number of environment steps (stored transitions) before training begins.

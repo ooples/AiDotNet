@@ -215,6 +215,13 @@ public class SavedAnswersTests
     }
 
     [Fact]
+    public void Difference_UsesEachAnswersOwnScale()
+    {
+        Assert.NotNull(Difference(new[] { 1000000.0, 1.0 }, new[] { 1000000.0, 9.0 }));
+        Assert.Null(Difference(new[] { 1000000.0, 1.0 }, new[] { 1000001.0, 1.000001 }));
+    }
+
+    [Fact]
     public void Difference_SeesWhatIsNotFinite()
     {
         const double infinite = double.PositiveInfinity;
@@ -233,14 +240,13 @@ public class SavedAnswersTests
         if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
         // An infinite answer (a masked score) must be the same one; it says nothing about the size of the others.
         if (expected.Concat(actual).Any(double.IsNaN)) return "an answer is not a number";
-        double scale = expected.Select(Math.Abs).Where(value => !double.IsInfinity(value)).DefaultIfEmpty(0).Max();
         int count = 0, worst = 0;
         double largest = 0;
         for (int i = 0; i < expected.Length; i++)
         {
             if (expected[i].Equals(actual[i])) continue;
             double gap = Math.Abs(expected[i] - actual[i]);
-            if (gap <= 1e-5 * scale) continue;
+            if (!double.IsInfinity(gap) && gap <= 1e-5 * Math.Abs(expected[i])) continue;
             count++;
             if (gap <= largest) continue;
             largest = gap;

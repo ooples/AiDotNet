@@ -101,8 +101,12 @@ public class OptimizationAlgorithmOptions<T, TInput, TOutput> : ModelOptions, IC
     /// <summary>Copies from the source what assigning the public properties cannot.</summary>
     private protected virtual void CompleteConfigurationCopy(object source)
     {
-        if (source is OptimizationAlgorithmOptions<T, TInput, TOutput> other)
-            ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        if (source is not OptimizationAlgorithmOptions<T, TInput, TOutput> other) return;
+        ConfiguredMaxIterations = other.ConfiguredMaxIterations;
+        // Assigning the source's own cache shared it with the copy and marked it as the caller's, which nobody empties.
+        if (other.ModelCacheSuppliedByCaller) return;
+        ModelCache = other.ModelCache.CreateEmptyCopy();
+        ModelCacheSuppliedByCaller = false;
     }
 
     /// <summary>What <see cref="MaxIterations"/> is until it is set. An optimizer's options may use their own.</summary>

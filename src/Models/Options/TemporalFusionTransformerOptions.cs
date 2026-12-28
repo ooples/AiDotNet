@@ -36,15 +36,11 @@ public class TemporalFusionTransformerOptions<T> : TimeSeriesRegressionOptions<T
     /// Initializes a new instance by copying from another instance.
     /// </summary>
     public TemporalFusionTransformerOptions(TemporalFusionTransformerOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
-        ConfiguredTarget = other.ConfiguredTarget;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         HiddenSize = other.HiddenSize;
