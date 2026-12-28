@@ -550,6 +550,7 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             var pairLosses = new List<T>();
             for (int pair = 0; pair < audioList.Count; pair++)
             {
@@ -612,6 +613,7 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
         var synchronizationLoss = new MeanSquaredErrorLoss<T>();
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             T epochLoss = NumOps.Zero;
             for (int pair = 0; pair < audioList.Count; pair++)
             {
@@ -681,6 +683,7 @@ public partial class AudioVisualCorrespondenceNetwork<T> : MultimodalModelLayout
         var separationLoss = new BinaryCrossEntropyLoss<T>();
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             var sampleLosses = new List<T>();
             for (int sample = 0; sample < audioList.Count; sample++)
             {

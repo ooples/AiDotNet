@@ -131,6 +131,7 @@ public partial class ValueIterationAgent<T> : ReinforcementLearningAgentBase<T>
 
         do
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var oldValues = new List<T>();
             var newValues = new List<T>();
 

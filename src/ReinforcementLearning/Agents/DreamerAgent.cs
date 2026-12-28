@@ -444,6 +444,7 @@ public partial class DreamerAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_replay.Count < _options.BatchSize || IsWarmingUp(_replay.Count, _options.WarmupSteps, _options.ReplayBufferSize))
         {
             return NumOps.Zero;

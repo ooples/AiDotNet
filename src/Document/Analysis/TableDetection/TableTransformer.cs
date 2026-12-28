@@ -863,6 +863,31 @@ public partial class TableTransformer<T> : DocumentNeuralNetworkBase<T>, ITableE
         return _useNativeMode ? Forward(preprocessed) : RunDetectionOnnx(preprocessed);
     }
 
+    /// <inheritdoc/>
+    private protected override bool UsesDecoderInput => _useNativeMode && _objectQueries is not null;
+
+    /// <summary>
+    /// Supplies the learned DETR object queries (<c>[B, NumQueries, HiddenDim]</c> or <c>[NumQueries, HiddenDim]</c>)
+    /// as the decoder's initial input so each query cross-attends to the encoded feature map and emits one detection
+    /// independent of input image size (Carion et al. 2020 §3.2; Smock et al. 2022).
+    /// </summary>
+    private protected override Tensor<T>? CreateDecoderInput(Tensor<T> encoderOutput)
+    {
+        if (_objectQueries is null)
+        {
+            return null;
+        }
+
+        if (encoderOutput.Rank >= 3)
+        {
+            int batch = encoderOutput.Shape[0];
+            var expanded = Engine.Reshape(_objectQueries, new[] { 1, _numQueries, _hiddenDim });
+            return Engine.TensorBroadcastTo(expanded, new[] { batch, _numQueries, _hiddenDim });
+        }
+
+        return _objectQueries;
+    }
+
     // UpdateParameters applied a GRADIENT STEP, but its one-argument form is the value setter and every caller passes values -- the override corrupted the model. Removed under AIDN082.
 
 

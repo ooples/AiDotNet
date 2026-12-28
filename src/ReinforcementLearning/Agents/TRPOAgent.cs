@@ -230,6 +230,7 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     /// </summary>
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_trajectoryBuffer.Count == 0)
         {
             return NumOps.Zero;
@@ -293,7 +294,11 @@ public partial class TRPOAgent<T> : DeepReinforcementLearningAgentBase<T>, IGrad
     {
         var targets = new Tensor<T>(new[] { returns.Length, 1 });
         for (int i = 0; i < returns.Length; i++) targets[i, 0] = NumOps.FromDouble(returns[i]);
-        for (int it = 0; it < _options.ValueIterations; it++) _valueNetwork.Train(states, targets);
+        for (int it = 0; it < _options.ValueIterations; it++)
+        {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            _valueNetwork.Train(states, targets);
+        }
     }
 
     // The policy's distribution parameters at every state: means (with the shared log standard deviations) or logits.
