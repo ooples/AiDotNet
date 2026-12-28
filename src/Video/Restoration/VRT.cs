@@ -228,8 +228,7 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
                 InitialLearningRate = _options.LearningRate,
             });
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
-        else if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
- else SetBaseTrainOptimizer(optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }
