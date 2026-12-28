@@ -322,7 +322,7 @@ public partial class RelationNetworkAlgorithm<T, TInput, TOutput> : MetaLearnerB
     private int[] ReadLabels(TOutput labels)
     {
         // Round half to even, as Math.Round does, then read the class indices.
-        var tensor = ClassifierOutputs<T>.Labels(labels, _relationOptions.NumClasses);
+        var tensor = ClassifierOutputs<T>.Labels(labels, int.MaxValue);
         return Engine.TensorRound(tensor).Cast<int>().ToArray();
     }
 

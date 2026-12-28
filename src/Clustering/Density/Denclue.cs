@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Density;
@@ -115,6 +116,8 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        IsTrained = false;
+        BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -140,6 +143,7 @@ public partial class Denclue<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if ((i & 63) == 0) BuildCancellation.ThrowIfRequested();
             if (isNoise[i])
             {
                 // Noise point
@@ -226,6 +230,7 @@ public partial class Denclue<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var step = Engine.TensorWhere(
                 Engine.TensorBroadcastTo(Engine.Reshape(active, new[] { start.Rows, 1 }), new[] { start.Rows, start.Columns }),
                 Tensor<T>.FromMatrix(next),
@@ -267,6 +272,7 @@ public partial class Denclue<T> : ClusteringBase<T>
         int block = Math.Max(1, (1 << 22) / Math.Max(1, n));
         for (int start = 0; start < m; start += block)
         {
+            BuildCancellation.ThrowIfRequested();
             int rows = Math.Min(block, m - start);
             var chunk = points.GetSubMatrix(start, 0, rows, d);
             var weights = Engine.TensorExp(Engine.TensorDivideScalar(

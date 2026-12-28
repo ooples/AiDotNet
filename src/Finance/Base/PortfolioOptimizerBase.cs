@@ -140,7 +140,7 @@ public abstract partial class PortfolioOptimizerBase<T> : FinancialModelBase<T>,
     /// geometry the allocation surface has no value to supply.
     /// </remarks>
     public override ModelInputShapeConstraint GetInputShapeConstraint()
-        => CrossSectionalInputConstraint;
+        => new(MinimumRank: 1, MinimumElementCount: 0, ExactRank: 0, MaximumRank: 3);
 
     /// <summary>
     /// Calculates optimal weights given expected returns and covariance (Traditional optimization).

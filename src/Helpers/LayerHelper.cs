@@ -17798,23 +17798,23 @@ public static partial class LayerHelper<T>
         int sequenceLength = 756,
         double dropoutRate = 0.1)
     {
-        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): batch
-        // normalisation, a ReLU feed-forward network and dropout; then normalisation, dropout and the second
-        // feed-forward network that emits each firm's score. Firms interact only through the GAT layer's attention
-        // over their TMFG neighbours. The shared cross-asset attention trunk used here before attended over every
-        // asset with no residual path, so it averaged all the firms' tokens into nearly one vector (the
-        // across-asset variance fell from ~40% to ~0.01%): the shared ReLU head then gave every firm the same sign,
-        // all zero or all positive, so the allocation could neither exclude a firm nor read the graph attention.
-        yield return new BatchNormalizationLayer<T>();
+        // The paper's two feed-forward blocks after its GAT layer (Korangi, Mues and Bravo 2024, Sec. 3): normalisation,
+        // a ReLU feed-forward network and dropout; then normalisation, dropout and the second feed-forward network that
+        // emits each firm's score. LayerNormalization normalises each firm across its feature channels rather than
+        // across the firm axis, avoiding small-universe batch-statistic collapse and train/eval drift while remaining
+        // strictly permutation-equivariant across assets. Firms interact only through the GAT layer's attention over
+        // their TMFG neighbours.
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        yield return new BatchNormalizationLayer<T>();
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-
-        // Non-negative scores with exact zeros, which the sum-normalizing allocation layer turns into
-        // a sparse, long-only, fully invested portfolio.
-        // One score per asset token, with weights shared across assets (#3004).
-        yield return new DenseLayer<T>(1, (IActivationFunction<T>)new ReLUActivation<T>());
+        // Linear score head: ForecastNative applies ReLU so inference emits non-negative scores with exact zeros
+        // (for the sum-normalizing Importance Layer), while SharpeTrainingLoss uses a smooth softplus surrogate so
+        // small asset universes never suffer dead-ReLU gradient collapse.
+        yield return new DenseLayer<T>(1, (IActivationFunction<T>?)null);
     }
 
     /// <summary>Builds the same layers as the overload without <paramref name="architecture"/>, which this
@@ -20895,7 +20895,7 @@ public static partial class LayerHelper<T>
         var identityActivation = (IActivationFunction<T>)new IdentityActivation<T>();
 
         // Mel projection
-        yield return new DenseLayer<T>(hiddenDim, geluActivation);
+        yield return new FullyConnectedLayer<T>(numMels, hiddenDim, geluActivation);
         yield return new LayerNormalizationLayer<T>();
 
         // Self-similarity Transformer encoder

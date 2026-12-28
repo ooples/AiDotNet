@@ -489,6 +489,7 @@ public partial class TVAEGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>, 
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
 
             // Step 1: Fit transformer
             _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);

@@ -210,6 +210,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         double precision = 1.0;
         for (int step = 0; ; step++)
         {
+            if ((step & 63) == 0) BuildCancellation.ThrowIfRequested();
             sum = 0.0;
             double weighted = 0.0;
             for (int j = 0; j < n; j++)

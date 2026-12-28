@@ -446,6 +446,7 @@ public partial class CTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T>,
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
 
             _transformer = new TabularDataTransformer<T>(_options.VGMModes, _random);
             _transformer.Fit(data, _columns);
