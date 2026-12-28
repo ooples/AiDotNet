@@ -29635,6 +29635,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private long _trainingPairDraws;
 
     /// <summary>
+    /// Resets per-run stochastic training draw counters so a final refit from scratch draws the same
+    /// seeded sequence as a fresh direct training run.
+    /// </summary>
+    internal virtual void ResetTrainingRandomState()
+    {
+        _trainingPairDraws = 0;
+    }
+
+    /// <summary>
     /// Turns the caller's (input, target) into the pair this model actually trains on.
     /// </summary>
     /// <param name="input">The caller's input.</param>
