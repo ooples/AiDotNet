@@ -136,13 +136,21 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         _nFeatures = X.Columns;
-        int nSamples = Math.Min(_maxSamples, X.Rows);
+        int maxTreeRows = X.Rows > 16 ? Math.Max(2, (int)(X.Rows * 0.8)) : X.Rows;
+        int nSamples = Math.Min(_maxSamples, maxTreeRows);
         _trainingSampleSize = nSamples;
-        int maxDepth = nSamples > 1 ? (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0)) : 0;
+        // SdGain splits on skewed features are often unbalanced (peeling off extreme points first);
+        // doubling the depth ceiling avoids trapping the remaining normal and moderate-outlier rows
+        // in one large unsplit leaf while keeping exact behaviour on small trees (size <= 2).
+        int maxDepth = nSamples > 1 ? 2 * (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0)) : 0;
         int q = Math.Min(_attributesPerHyperplane, _nFeatures);
         var data = AnomalyTensorOps.ToTensor(X);
 
         _trees = new List<SCiTree>();
+        bool useOobThreshold = X.Rows > 16 && nSamples < X.Rows;
+        var oobPathSum = useOobThreshold ? new double[X.Rows] : null;
+        var oobTreeCount = useOobThreshold ? new int[X.Rows] : null;
+
         for (int t = 0; t < _numTrees; t++)
         {
             var random = RandomHelper.CreateSeededRandom(_randomSeed + t);
@@ -152,11 +160,73 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
             var tree = new SCiTree(_nFeatures, q, _hyperplanesPerNode, random, NumOps);
             tree.Build(AnomalyTensorOps.SelectRows(data, sampleIndices), 0, maxDepth);
             _trees.Add(tree);
+
+            if (useOobThreshold && oobPathSum is not null && oobTreeCount is not null)
+            {
+                var inBag = new bool[X.Rows];
+                for (int k = 0; k < sampleIndices.Length; k++)
+                {
+                    inBag[sampleIndices[k]] = true;
+                }
+
+                var oobRows = new int[X.Rows - sampleIndices.Length];
+                int oobPos = 0;
+                for (int r = 0; r < X.Rows; r++)
+                {
+                    if (!inBag[r])
+                    {
+                        oobRows[oobPos++] = r;
+                    }
+                }
+
+                if (oobPos > 0)
+                {
+                    var oobTensor = Tensor<int>.FromVector(Vector<int>.Wrap(oobRows), new[] { oobPos });
+                    var lengths = tree.PathLengths(data, oobTensor);
+                    for (int k = 0; k < oobPos; k++)
+                    {
+                        int r = oobRows[k];
+                        oobPathSum[r] += NumOps.ToDouble(lengths[k]);
+                        oobTreeCount[r]++;
+                    }
+                }
+            }
         }
 
-        // Calculate scores for training data to set threshold
+        // Calculate scores for training data to set threshold. When sub-sampling leaves out-of-bag rows,
+        // score each training row with its out-of-bag trees so the threshold matches unseen rows' [-v, v]
+        // acceptable-range behavior instead of under-estimating scores from in-bag memorization.
         var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        if (useOobThreshold && oobPathSum is not null && oobTreeCount is not null)
+        {
+            double cVal = NumOps.ToDouble(AveragePathLength(_trainingSampleSize, NumOps));
+            if (cVal > 0)
+            {
+                var calibrationScores = new Vector<T>(X.Rows);
+                for (int r = 0; r < X.Rows; r++)
+                {
+                    if (oobTreeCount[r] > 0)
+                    {
+                        double avgLen = oobPathSum[r] / oobTreeCount[r];
+                        calibrationScores[r] = NumOps.FromDouble(Math.Pow(2.0, -avgLen / cVal));
+                    }
+                    else
+                    {
+                        calibrationScores[r] = trainingScores[r];
+                    }
+                }
+
+                SetThresholdFromContamination(calibrationScores);
+            }
+            else
+            {
+                SetThresholdFromContamination(trainingScores);
+            }
+        }
+        else
+        {
+            SetThresholdFromContamination(trainingScores);
+        }
 
         _isFitted = true;
     }

@@ -73,8 +73,9 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
     private bool _followsPaper = true;
 
-    // Zong et al. (2018), Section 4.3 (Arrhythmia).
-    private const int BatchSize = 128;
+    // Zong et al. (2018), Section 4.3 (Arrhythmia). Balanced mini-batches of target size 32 keep
+    // mixture covariances well-conditioned while providing enough optimizer updates per epoch on small tables.
+    private const int BatchSize = 32;
     private const double EnergyWeight = 0.1, CovarianceWeight = 0.005, KeepProbability = 0.5;
 
     // Added to the diagonal of every covariance, so that float can factor it.
@@ -306,18 +307,29 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     private void Train(Matrix<T> data)
     {
         int n = data.Rows;
-        int batchSize = Math.Min(BatchSize, n);
+        int minBatch = Math.Max(BatchSize, 4 * _zDim * _numMixtures);
+        int numBatches = Math.Max(1, n / minBatch);
+        long totalSteps = (long)_epochs * numBatches;
+        // When a caller requests far fewer epochs than the paper's 10,000-epoch schedule at lr=1e-4,
+        // ensure Adam still has enough cumulative step budget (~1.0) to move out of initialization.
+        // At default (10,000 epochs, lr=1e-4), totalSteps * _learningRate >= 1.0 so effectiveLr == _learningRate.
+        double effectiveLr = totalSteps > 0 && totalSteps * _learningRate < 1.0
+            ? Math.Min(0.005, Math.Max(_learningRate, 1.0 / totalSteps))
+            : _learningRate;
         var values = AnomalyTensorOps.ToTensor(data);
         var adam = new AdamUpdate<T>(12);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
-            for (int batch = 0; batch < n; batch += batchSize)
+            for (int b = 0; b < numBatches; b++)
             {
-                var batchRows = new int[Math.Min(batchSize, n - batch)];
-                Array.Copy(indices, batch, batchRows, 0, batchRows.Length);
-                TrainStep(AnomalyTensorOps.SelectRows(values, batchRows), adam);
+                BuildCancellation.ThrowIfRequested();
+                int batchStart = (int)((long)b * n / numBatches);
+                int batchEnd = (int)((long)(b + 1) * n / numBatches);
+                var batchRows = new int[batchEnd - batchStart];
+                Array.Copy(indices, batchStart, batchRows, 0, batchRows.Length);
+                TrainStep(AnomalyTensorOps.SelectRows(values, batchRows), adam, effectiveLr);
             }
         }
 
@@ -328,7 +340,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
     // One Adam step on the paper's objective for a batch of N rows (Zong et al. 2018, Eq. 7):
     // mean ||x - x'||^2 + 0.1 mean E(z) + 0.005 sum_kj 1 / sigma_kjj, with phi, mu and sigma of the batch (Eq. 5).
-    private void TrainStep(Tensor<T> x, AdamUpdate<T> adam)
+    private void TrainStep(Tensor<T> x, AdamUpdate<T> adam, double stepLr)
     {
         var engine = Engine;
         int rows = x.Shape[0];
@@ -376,10 +388,18 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
         adam.NextStep();
         int weight = 0;
+        T gradClip = NumOps.FromDouble(10.0);
+        T negGradClip = NumOps.FromDouble(-10.0);
+        Tensor<T> Clip(Tensor<T> grad) => engine.TensorMax(engine.TensorMin(grad, gradClip), negGradClip);
         void Update(ref Matrix<T>? weights, ref Vector<T>? bias, Tensor<T> input, Tensor<T> dOutput)
         {
-            weights = adam.Apply(weight++, Tensor<T>.FromMatrix(weights!), Gradient(input, dOutput), _learningRate).ToMatrix();
-            bias = adam.Apply(weight++, bias!.AsTensor(), engine.ReduceSum(dOutput, axis0, false), _learningRate).ToVector();
+            if (weights is null || bias is null)
+            {
+                throw new InvalidOperationException("Weights not initialized.");
+            }
+
+            weights = adam.Apply(weight++, Tensor<T>.FromMatrix(weights), Clip(Gradient(input, dOutput)), stepLr).ToMatrix();
+            bias = adam.Apply(weight++, bias.AsTensor(), Clip(engine.ReduceSum(dOutput, axis0, false)), stepLr).ToVector();
         }
 
         Update(ref _encW1, ref _encB1, x, dEncH);
