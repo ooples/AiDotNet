@@ -321,9 +321,9 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
 
     // Runs the caller's solver on the objective, in the model's numeric type.
     private LogisticCustomSolution RunCustomSolver(
-        double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper)
+        double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper,
+        Func<int, double, bool>? progress)
     {
-        var progress = ProgressReporter();
         var solver = _options.Solver ?? throw new InvalidOperationException("No solver is configured.");
         var tolerance = NumOps.FromDouble(_options.Tolerance);
         var initial = DoubleArrays.ToVector<T>(start);
