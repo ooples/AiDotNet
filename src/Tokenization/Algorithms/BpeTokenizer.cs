@@ -257,7 +257,14 @@ namespace AiDotNet.Tokenization.Algorithms
             if (vocabSize < 1)
                 throw new ArgumentOutOfRangeException(nameof(vocabSize), "Vocabulary size must be at least 1.");
 
-            var corpusList = corpus.ToList();
+            BuildCancellation.ThrowIfRequested();
+            var corpusList = new List<string>();
+            foreach (var item in corpus)
+            {
+                BuildCancellation.ThrowIfRequested();
+                corpusList.Add(item);
+            }
+            BuildCancellation.ThrowIfRequested();
             specialTokens ??= SpecialTokens.Gpt();
 
             // Byte-level training learns merges over the GPT-2 byte alphabet, so the trained vocabulary is
@@ -288,12 +295,14 @@ namespace AiDotNet.Tokenization.Algorithms
             var wordFreqs = new Dictionary<string, int>();
             foreach (var text in corpusList)
             {
+                BuildCancellation.ThrowIfRequested();
                 var words = preTokenRegex.Matches(text)
                     .Cast<Match>()
                     .Select(m => m.Value);
 
                 foreach (var rawWord in words)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var word = byteEncoder is null ? rawWord : MapBytes(rawWord, byteEncoder);
                     wordFreqs[word] = wordFreqs.GetValueOrDefault(word, 0) + 1;
                 }
@@ -303,6 +312,7 @@ namespace AiDotNet.Tokenization.Algorithms
             var splits = new Dictionary<string, List<string>>();
             foreach (var word in wordFreqs.Keys)
             {
+                BuildCancellation.ThrowIfRequested();
                 var charStrings = word.Select(c => c.ToString()).ToList();
                 splits[word] = charStrings;
 

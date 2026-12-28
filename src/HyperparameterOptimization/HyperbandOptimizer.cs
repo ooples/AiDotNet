@@ -108,15 +108,12 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
                 for (int bracket = NumBrackets - 1; bracket >= 0 && trialsRemaining > 0; bracket--)
                 {
                     AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-                    var bracketResult = RunBracket(
+                    RunBracket(
                         bracket,
                         objectiveFunction,
                         searchSpace,
                         ref trialId,
                         ref trialsRemaining);
-
-                    // Track trials from this bracket
-                    Trials.AddRange(bracketResult);
                 }
             }
         }
@@ -129,15 +126,13 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
     /// Runs a single Hyperband bracket with successive halving.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
-    private List<HyperparameterTrial<T>> RunBracket(
+    private void RunBracket(
         int bracket,
         Func<Dictionary<string, object>, T> objectiveFunction,
         HyperparameterSearchSpace searchSpace,
         ref int trialId,
         ref int trialsRemaining)
     {
-        var bracketTrials = new List<HyperparameterTrial<T>>();
-
         // Calculate bracket parameters
         // n: initial number of configurations
         // r: initial resource per configuration
@@ -187,7 +182,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
 
                 // Evaluate
                 EvaluateTrialSafely(trial, objectiveFunction, configWithResource);
-                bracketTrials.Add(trial);
+                Trials.Add(trial);
 
                 if (trial.Status == TrialStatus.Complete && trial.ObjectiveValue != null)
                 {
@@ -216,8 +211,6 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
                 break;
             }
         }
-
-        return bracketTrials;
     }
 
     /// <summary>

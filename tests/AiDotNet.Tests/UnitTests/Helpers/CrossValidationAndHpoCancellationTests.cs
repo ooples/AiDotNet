@@ -132,6 +132,39 @@ public class CrossValidationAndHpoCancellationTests
     }
 
     [Fact]
+    public void HyperparameterOptimizer_TrialCancellationDoesNotCancelTheSearch()
+    {
+        var optimizer = new RandomSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: true, seed: 42);
+        int evaluations = 0;
+        var result = optimizer.Optimize(_ =>
+        {
+            if (++evaluations == 1) throw new OperationCanceledException();
+            return 1.0;
+        }, CreateSearchSpace(), nTrials: 2);
+
+        Assert.Equal(1, result.FailedTrials);
+        Assert.Equal(1, result.CompletedTrials);
+    }
+
+    [Fact]
+    public void Hyperband_PreservesCompletedTrialsWhenCancelledWithinBracket()
+    {
+        var optimizer = new HyperbandOptimizer<double, Matrix<double>, Vector<double>>(
+            maximize: true, minResource: 1, maxResource: 9, reductionFactor: 3, seed: 42);
+        using var cts = new CancellationTokenSource();
+        using (BuildCancellation.Enter(cts.Token))
+        {
+            Assert.Throws<OperationCanceledException>(() => optimizer.Optimize(_ =>
+            {
+                cts.Cancel();
+                return 1.0;
+            }, CreateSearchSpace(), nTrials: 10));
+        }
+
+        Assert.Single(optimizer.GetAllTrials());
+    }
+
+    [Fact]
     public void HyperparameterOptimizer_PropagatesOperationCanceledFromObjective()
     {
         var optimizer = new RandomSearchOptimizer<double, Matrix<double>, Vector<double>>(maximize: true, seed: 42);
@@ -142,16 +175,17 @@ public class CrossValidationAndHpoCancellationTests
         var sw = Stopwatch.StartNew();
         using (BuildCancellation.Enter(cts.Token))
         {
-            Assert.Throws<OperationCanceledException>(() => optimizer.Optimize(
+            var expected = new OperationCanceledException(cts.Token);
+            var actual = Assert.Throws<OperationCanceledException>(() => optimizer.Optimize(
                 _ =>
                 {
                     evaluations++;
                     cts.Cancel();
-                    BuildCancellation.ThrowIfRequested();
-                    return 1.0;
+                    throw expected;
                 },
                 space,
                 nTrials: 100));
+            Assert.Same(expected, actual);
         }
         sw.Stop();
 

@@ -166,7 +166,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
     #region INERModel Methods
 
     /// <inheritdoc />
-    Task INERModel<T>.TrainAsync(
+    async Task INERModel<T>.TrainAsync(
         Tensor<T> tokenEmbeddings,
         Tensor<T> labels,
         int epochs,
@@ -176,7 +176,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
@@ -200,7 +200,7 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
                     Loss = loss
                 });
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

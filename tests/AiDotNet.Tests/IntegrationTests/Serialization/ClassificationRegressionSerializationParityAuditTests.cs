@@ -54,7 +54,6 @@ public class ClassificationRegressionSerializationParityAuditTests
 
         var failures = new List<string>();
         int passed = 0;
-        int skipped = 0;
 
         foreach (var type in classifierTypes!)
         {
@@ -68,14 +67,13 @@ public class ClassificationRegressionSerializationParityAuditTests
             }
             catch (Exception ex)
             {
-                _output.WriteLine($"SKIP (ctor) {type!.Name}: {ex.Message}");
-                skipped++;
+                failures.Add($"FAIL (ctor) {type!.Name}: {ex}");
                 continue;
             }
 
             if (model == null || fresh == null)
             {
-                skipped++;
+                failures.Add($"FAIL (ctor) {type!.Name}: no model factory available.");
                 continue;
             }
 
@@ -102,11 +100,11 @@ public class ClassificationRegressionSerializationParityAuditTests
                 AssertVectorsEqual(origPred, copyPred, $"{type.Name} [DeepCopy]");
 
                 // 4. Probabilistic parity if supported
-                if (model is IProbabilisticClassifier<double> origProb
-                    && fresh is IProbabilisticClassifier<double> deserProb
-                    && cloned is IProbabilisticClassifier<double> cloneProb
-                    && copied is IProbabilisticClassifier<double> copyProb)
+                if (model is IProbabilisticClassifier<double> origProb)
                 {
+                    var deserProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(fresh);
+                    var cloneProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(cloned);
+                    var copyProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(copied);
                     var origProbs = origProb.PredictProbabilities(testX);
                     AssertMatricesEqual(origProbs, deserProb.PredictProbabilities(testX), $"{type.Name} [Serialize/Deserialize Probs]");
                     AssertMatricesEqual(origProbs, cloneProb.PredictProbabilities(testX), $"{type.Name} [Clone Probs]");
@@ -124,7 +122,7 @@ public class ClassificationRegressionSerializationParityAuditTests
             }
         }
 
-        _output.WriteLine($"SUMMARY Classifiers: Passed={passed}, Failed={failures.Count}, Skipped={skipped}");
+        _output.WriteLine($"SUMMARY Classifiers: Passed={passed}, Failed={failures.Count}");
         if (failures.Count > 0)
         {
             Assert.Fail($"Classifier parity failures ({failures.Count}):\n" + string.Join("\n", failures));
@@ -151,7 +149,6 @@ public class ClassificationRegressionSerializationParityAuditTests
 
         var failures = new List<string>();
         int passed = 0;
-        int skipped = 0;
 
         foreach (var type in regressorTypes!)
         {
@@ -165,14 +162,13 @@ public class ClassificationRegressionSerializationParityAuditTests
             }
             catch (Exception ex)
             {
-                _output.WriteLine($"SKIP (ctor) {type!.Name}: {ex.Message}");
-                skipped++;
+                failures.Add($"FAIL (ctor) {type!.Name}: {ex}");
                 continue;
             }
 
             if (model == null || fresh == null)
             {
-                skipped++;
+                failures.Add($"FAIL (ctor) {type!.Name}: no model factory available.");
                 continue;
             }
 
@@ -199,11 +195,11 @@ public class ClassificationRegressionSerializationParityAuditTests
                 AssertVectorsEqual(origPred, copyPred, $"{type.Name} [DeepCopy]");
 
                 // 4. Probabilistic parity if supported
-                if (model is IProbabilisticClassifier<double> origProb
-                    && fresh is IProbabilisticClassifier<double> deserProb
-                    && cloned is IProbabilisticClassifier<double> cloneProb
-                    && copied is IProbabilisticClassifier<double> copyProb)
+                if (model is IProbabilisticClassifier<double> origProb)
                 {
+                    var deserProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(fresh);
+                    var cloneProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(cloned);
+                    var copyProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(copied);
                     var origProbs = origProb.PredictProbabilities(testX);
                     AssertMatricesEqual(origProbs, deserProb.PredictProbabilities(testX), $"{type.Name} [Serialize/Deserialize Probs]");
                     AssertMatricesEqual(origProbs, cloneProb.PredictProbabilities(testX), $"{type.Name} [Clone Probs]");
@@ -221,7 +217,7 @@ public class ClassificationRegressionSerializationParityAuditTests
             }
         }
 
-        _output.WriteLine($"SUMMARY Regressors: Passed={passed}, Failed={failures.Count}, Skipped={skipped}");
+        _output.WriteLine($"SUMMARY Regressors: Passed={passed}, Failed={failures.Count}");
         if (failures.Count > 0)
         {
             Assert.Fail($"Regressor parity failures ({failures.Count}):\n" + string.Join("\n", failures));
@@ -391,8 +387,8 @@ public class ClassificationRegressionSerializationParityAuditTests
         {
             double e = expected[i];
             double a = actual[i];
-            if (double.IsNaN(e) && double.IsNaN(a)) continue;
-            if (Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+            if (e.Equals(a)) continue;
+            if (!double.IsFinite(e) || !double.IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
             {
                 throw new Exception($"{context}: index {i} mismatch: expected {e:G10}, actual {a:G10}");
             }
@@ -410,8 +406,8 @@ public class ClassificationRegressionSerializationParityAuditTests
             {
                 double e = expected[r, c];
                 double a = actual[r, c];
-                if (double.IsNaN(e) && double.IsNaN(a)) continue;
-                if (Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+                if (e.Equals(a)) continue;
+                if (!double.IsFinite(e) || !double.IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
                 {
                     throw new Exception($"{context}: [{r},{c}] mismatch: expected {e:G10}, actual {a:G10}");
                 }

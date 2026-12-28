@@ -97,13 +97,14 @@ public partial class KMedoids<T> : ClusteringBase<T>
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
-        NumFeatures = d;
-        NumClusters = k;
-
         if (k > n)
         {
             throw new ArgumentException($"Number of clusters ({k}) cannot exceed number of samples ({n}).");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
+        NumClusters = k;
 
         var rand = Random ?? RandomHelper.CreateSecureRandom();
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();

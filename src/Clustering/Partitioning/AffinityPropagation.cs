@@ -111,12 +111,13 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
-        NumFeatures = x.Columns;
-
         if (n < 2)
         {
             throw new ArgumentException("Need at least 2 samples.");
         }
+
+        IsTrained = false;
+        NumFeatures = x.Columns;
 
         RetainLabelledTrainingRows(x);
 

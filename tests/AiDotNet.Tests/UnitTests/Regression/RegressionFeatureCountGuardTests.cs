@@ -87,6 +87,25 @@ public class RegressionFeatureCountGuardTests
     }
 
     [Fact]
+    public void SupportVectorRegression_LegacyOls_RequiresExactFeatureCount()
+    {
+        // New fits always use the kernel path. Recreate the stored fields of a pre-kernel model.
+        var model = new SupportVectorRegression<double>();
+        const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var type = model.GetType();
+        type.GetField("_olsCoefficients", fields)!.SetValue(model, new Vector<double>(new[] { 2.0, -3.0 }));
+        type.GetField("_olsIntercept", fields)!.SetValue(model, 1.0);
+        type.GetField("_useOLS", fields)!.SetValue(model, true);
+
+        var input = new Matrix<double>(1, 2);
+        input[0, 0] = 4;
+        input[0, 1] = 2;
+        Assert.Equal(3.0, model.Predict(input)[0]);
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(1, 1)));
+        Assert.Throws<ArgumentException>(() => model.Predict(new Matrix<double>(1, 3)));
+    }
+
+    [Fact]
     public void SupportVectorRegression_Predict_WrongFeatureCount_ThrowsArgumentException()
     {
         var (x, y, wrongCols) = CreateRegressionData();

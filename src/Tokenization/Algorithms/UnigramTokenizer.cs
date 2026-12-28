@@ -406,7 +406,14 @@ namespace AiDotNet.Tokenization.Algorithms
                 throw new ArgumentNullException(nameof(corpus));
 
             specialTokens ??= SpecialTokens.Default();
-            var corpusList = corpus.ToList();
+            BuildCancellation.ThrowIfRequested();
+            var corpusList = new List<string>();
+            foreach (var item in corpus)
+            {
+                BuildCancellation.ThrowIfRequested();
+                corpusList.Add(item);
+            }
+            BuildCancellation.ThrowIfRequested();
 
             // Build initial vocabulary from substrings
             var substringCounts = new Dictionary<string, int>();

@@ -540,7 +540,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
     /// </para>
     /// </remarks>
     /// <exception cref="NotSupportedException">Thrown if called in ONNX mode (ONNX models are read-only).</exception>
-    Task INERModel<T>.TrainAsync(
+    async Task INERModel<T>.TrainAsync(
         Tensor<T> tokenEmbeddings,
         Tensor<T> labels,
         int epochs,
@@ -550,7 +550,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
@@ -577,7 +577,7 @@ public partial class BiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
                     Loss = loss
                 });
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

@@ -296,6 +296,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
             ids.Add(next);
             if (next == Tokenizer.EosId) break;
         }
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var text = Tokenizer.Decode(ids.Where(id => id != GlammTokenizer.ImageTokenIndex)).Replace("\n", "").Replace("  ", " ");
         int split = text.LastIndexOf("ASSISTANT: ", StringComparison.Ordinal);
         if (split >= 0) text = text.Substring(split + "ASSISTANT: ".Length);
@@ -319,6 +320,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         var seg = Network.SegEmbeddings(hidden, ids, Tokenizer.SegId, imageFeatures.Shape[0]);
         var masks = new List<Tensor<T>>();
         if (seg is null) return masks;
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var (input, inputH, inputW) = GroundingInput(batch);
         int h = batch.Shape[2], w = batch.Shape[3];
         var logits = Network.DecodeMasks(seg, Network.Sam.EncodeImage(input), inputH, inputW, h, w);

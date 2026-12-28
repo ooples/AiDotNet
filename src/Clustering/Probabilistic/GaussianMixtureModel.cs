@@ -127,12 +127,13 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumComponents;
 
-        NumFeatures = d;
-
         if (n < k)
         {
             throw new ArgumentException($"Number of samples ({n}) must be >= number of components ({k}).");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
 
         T bestLowerBound = NumOps.MinValue;
         Vector<T>? bestWeights = null;

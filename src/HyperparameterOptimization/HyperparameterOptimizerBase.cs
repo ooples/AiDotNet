@@ -233,7 +233,7 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IRecords
             var objectiveValue = objectiveFunction(parameters);
             trial.Complete(objectiveValue);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested)
         {
             throw;
         }

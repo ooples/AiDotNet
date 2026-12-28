@@ -770,6 +770,11 @@ public partial class RAFT<T> : OpticalFlowBase<T>
         int savedIters = NumIterations;
         NumIterations = 1;
         try { _ = PredictCore(new Tensor<T>([1, c * 2, 32, 32])); }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally { NumIterations = savedIters; }
     }
 
