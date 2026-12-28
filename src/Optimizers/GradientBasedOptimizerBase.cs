@@ -2182,9 +2182,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return clonedGradient;
         }
 
+        long recordedLosses = RecordedLosses(solution);
         Vector<T> gradient = DataParallel is { } processes
             ? processes.AverageGradient(solution, X, y, LossFunction, (rows, targets) => MeanGradient(solution, rows, targets))
             : MeanGradient(solution, X, y);
+        ObserveBatchLoss(solution, recordedLosses);
 
         // Apply regularization to the gradient. The previous code called the
         // 1-arg Regularize(Vector<T>) overload on the parameters, then ADDED
@@ -2709,7 +2711,11 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             if (SatisfiesArmijo(newValue, initialValue, c1, alpha, initialSlope))
             {
                 using var trial = Training.EagerTrainingLog.Trial();
-                var newGradient = CalculateGradient(newSolution, xTrain, yTrain);
+                Vector<T> newGradient;
+                // A step that is only tried trains on no batch, so its loss is not one of the epoch's.
+                _triesStep = true;
+                try { newGradient = CalculateGradient(newSolution, xTrain, yTrain); }
+                finally { _triesStep = false; }
                 var newSlope = newGradient.DotProduct(direction);
 
                 if (SatisfiesCurvature(newSlope, initialSlope, c2))
@@ -2885,7 +2891,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         RequireObjectiveIsTrained(solution, xBatch, yBatch);
         using var eagerStep = RecordEagerNetworkGradient(solution);
+        long recordedLosses = RecordedLosses(solution);
         var gradient = gradientComputable.ComputeGradients(xBatch, yBatch, LossFunction);
+        ObserveBatchLoss(solution, recordedLosses);
         _lastComputedGradients = gradient;
         return gradient;
     }
@@ -3100,6 +3108,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
         // The optimizer's clip is the one public clip setting: the network's step runs with it (0 = no clipping).
         double effectiveClip = clipsByValue ? 0.0 : optimizerClip;
+        long recordedLosses = RecordedLosses(solution);
 
         bool savedOptEnableClip = GradientOptions.EnableGradientClipping;
         double savedOptMaxNorm = GradientOptions.MaxGradientNorm;
@@ -3124,6 +3133,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             GradientOptions.MaxGradientNorm = savedOptMaxNorm;
             _suppressModelBatchEnd--;
         }
+        ObserveBatchLoss(solution, recordedLosses);
         ModelOwnStepCount++;
         LastModelStepDeclineReason = null;
         return true;

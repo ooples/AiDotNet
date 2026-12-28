@@ -39,8 +39,13 @@ namespace AiDotNet.Diffusion.Conditioning;
 /// </remarks>
 [ComponentType(ComponentType.Encoder)]
 [PipelineStage(PipelineStage.Preprocessing)]
-public class DualTextConditioner<T> : IConditioningModule<T>
+public class DualTextConditioner<T> : IConditioningModule<T>, AiDotNet.Models.INestedWeightOwner
 {
+    // The weights are those of its encoders, which a file has in the record of how this module was built.
+    bool AiDotNet.Models.INestedWeightOwner.HasWeights => false;
+
+    bool AiDotNet.Models.INestedWeightOwner.SavesWeightsOf(object nested) => false;
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
     /// <summary>

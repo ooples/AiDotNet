@@ -847,20 +847,17 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 { "InputDimension", _options.LookbackWindow },
                 { "OutputDimension", _options.ForecastHorizon },
                 { "TrainingMetrics", LastEvaluationMetrics ?? new Dictionary<string, T>() },
-                { "Hyperparameters", new Dictionary<string, object>
-                    {
-                        { "NumStacks", _options.NumStacks },
-                        { "NumBlocksPerStack", _options.NumBlocksPerStack },
-                        { "PolynomialDegree", _options.PolynomialDegree },
-                        { "Harmonics", _options.Harmonics },
-                        { "ShareWeightsInStack", _options.ShareWeightsInStack },
-                        { "LookbackWindow", _options.LookbackWindow },
-                        { "ForecastHorizon", _options.ForecastHorizon },
-                        { "HiddenLayerSize", _options.HiddenLayerSize },
-                        { "NumHiddenLayers", _options.NumHiddenLayers },
-                        { "UseInterpretableBasis", _options.UseInterpretableBasis }
-                    }
-                }
+                // Flat on purpose: a dictionary inside this one is refused when a saved model is read back.
+                { "NumStacks", _options.NumStacks },
+                { "NumBlocksPerStack", _options.NumBlocksPerStack },
+                { "PolynomialDegree", _options.PolynomialDegree },
+                { "Harmonics", _options.Harmonics },
+                { "ShareWeightsInStack", _options.ShareWeightsInStack },
+                { "LookbackWindow", _options.LookbackWindow },
+                { "ForecastHorizon", _options.ForecastHorizon },
+                { "HiddenLayerSize", _options.HiddenLayerSize },
+                { "NumHiddenLayers", _options.NumHiddenLayers },
+                { "UseInterpretableBasis", _options.UseInterpretableBasis }
             }
         };
         return metadata;
