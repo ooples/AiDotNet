@@ -165,7 +165,8 @@ public sealed class LinkPredictionPairTrainingTests
         const float delta = 1f / 8192f;
         var embeddings = new Tensor<float>(new[] { 2, 2 }, new Vector<float>(new[] { 1f, 1f, 1f + delta, 1f }));
         var method = typeof(LinkPredictionModel<float>).GetMethod("ScoreEveryPair", BindingFlags.Instance | BindingFlags.NonPublic);
-        var scores = Assert.IsType<Tensor<float>>(method!.Invoke(model, new object[] { embeddings }));
+        Assert.NotNull(method);
+        var scores = Assert.IsType<Tensor<float>>(method.Invoke(model, new object[] { embeddings }));
         Assert.InRange(Math.Abs(scores[0, 1] + Math.Sqrt(delta * delta + 1e-12)), 0, 1e-9);
         Assert.Equal(scores[0, 1], scores[1, 0]);
         Assert.Equal(-1e-6f, scores[0, 0]);
