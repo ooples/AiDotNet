@@ -1,3 +1,4 @@
+using System.IO;
 using System.Linq;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
@@ -46,7 +47,7 @@ namespace AiDotNet.NeuralNetworks.Tabular;
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
-public abstract partial class TabPFNBase<T> : IParameterSource<T>
+public abstract partial class TabPFNBase<T> : IParameterSource<T>, IModelSerializer
 {
     /// <summary>
     /// Provides access to the hardware-accelerated tensor engine.
@@ -259,7 +260,7 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
             throw new ArgumentOutOfRangeException(nameof(labelDimension), "Label dimension cannot be negative.");
         }
 
-        Options = options ?? new TabPFNOptions<T>();
+        Options = options is null ? new TabPFNOptions<T>() : new TabPFNOptions<T>(options);
         // Arm the per-layer initialization seed scope before any layer is built: this model is not a NeuralNetworkBase,
         // so its layers otherwise drew their seeds from whatever sequence the last model constructed on this thread left
         // armed, and equal seeds gave run-order-dependent weights. A null seed falls back to the ambient seed, else leaves
@@ -408,6 +409,16 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
         var keptLabels = TabularMetrics.KeptCopy(labels);
         _contextLabels = _labelDimension > 0 ? keptLabels.Reshape(numSamples, _labelDimension) : keptLabels;
     }
+
+    /// <summary>
+    /// Gets whether in-context training data is currently loaded.
+    /// </summary>
+    public bool HasContext => _contextFeatures != null && _contextLabels != null;
+
+    /// <summary>
+    /// Returns a defensive copy of this model's configuration options.
+    /// </summary>
+    public TabPFNOptions<T> GetOptions() => new TabPFNOptions<T>(Options);
 
     /// <summary>
     /// Clears the context data.
@@ -616,6 +627,334 @@ public abstract partial class TabPFNBase<T> : IParameterSource<T>
         }
 
         _finalNorm.ResetState();
+    }
+
+    private const uint SerializationMagic = 0x4E465054; // "TPFN"
+    private const int SerializationVersion = 1;
+
+    /// <summary>
+    /// Returns a stable discriminator identifying the concrete TabPFN model type.
+    /// </summary>
+    protected abstract string GetModelKind();
+
+    /// <summary>
+    /// Writes subclass-specific structural metadata (such as class count or output dimension).
+    /// </summary>
+    protected abstract void WriteSubclassMetadata(BinaryWriter writer);
+
+    /// <summary>
+    /// Reads and validates subclass-specific structural metadata against this instance.
+    /// </summary>
+    protected abstract void ReadAndValidateSubclassMetadata(BinaryReader reader);
+
+    /// <summary>
+    /// Creates a fresh instance of the concrete subclass with a defensive copy of <see cref="Options"/>.
+    /// </summary>
+    protected abstract TabPFNBase<T> CreateCloneInstance();
+
+    /// <summary>
+    /// Serializes the model weights and configuration to a binary payload.
+    /// Raw in-context training rows are omitted by default to protect training data privacy;
+    /// call <see cref="Serialize(bool)"/> with <c>includeContext: true</c> to opt in.
+    /// </summary>
+    public virtual byte[] Serialize() => Serialize(includeContext: false);
+
+    /// <summary>
+    /// Serializes the model weights, configuration, and optionally the in-context training data.
+    /// </summary>
+    /// <param name="includeContext">
+    /// When <c>true</c>, includes the raw context features and labels set via <see cref="SetContext"/>.
+    /// When <c>false</c>, omits raw training rows for data privacy.
+    /// </param>
+    public byte[] Serialize(bool includeContext)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(SerializationMagic);
+            writer.Write(SerializationVersion);
+            writer.Write(GetModelKind());
+            writer.Write(NumNumericalFeatures);
+            writer.Write(_labelDimension);
+            WriteSubclassMetadata(writer);
+            WriteOptions(writer, Options);
+
+            var parameters = GetParameters();
+            WriteSpan(writer, parameters.AsSpan());
+
+            bool writeContext = includeContext && _contextFeatures != null && _contextLabels != null;
+            writer.Write(writeContext);
+            if (writeContext)
+            {
+                WriteTensor(writer, _contextFeatures!);
+                WriteTensor(writer, _contextLabels!);
+            }
+        }
+
+        return stream.ToArray();
+    }
+
+    /// <summary>
+    /// Restores model weights, configuration, and any serialized context from a binary payload.
+    /// </summary>
+    public virtual void Deserialize(byte[] data)
+    {
+        if (data is null) throw new ArgumentNullException(nameof(data));
+
+        using var stream = new MemoryStream(data, writable: false);
+        using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: false);
+
+        uint magic = reader.ReadUInt32();
+        if (magic != SerializationMagic)
+        {
+            throw new InvalidDataException("Invalid TabPFN serialization header.");
+        }
+
+        int version = reader.ReadInt32();
+        if (version != SerializationVersion)
+        {
+            throw new InvalidDataException($"Unsupported TabPFN serialization version: {version}.");
+        }
+
+        string kind = reader.ReadString();
+        string expectedKind = GetModelKind();
+        if (!string.Equals(kind, expectedKind, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Cannot deserialize '{kind}' payload into '{expectedKind}'.");
+        }
+
+        int numFeatures = reader.ReadInt32();
+        if (numFeatures != NumNumericalFeatures)
+        {
+            throw new InvalidOperationException(
+                $"Serialized NumNumericalFeatures ({numFeatures}) does not match target ({NumNumericalFeatures}).");
+        }
+
+        int labelDim = reader.ReadInt32();
+        if (labelDim != _labelDimension)
+        {
+            throw new InvalidOperationException(
+                $"Serialized label dimension ({labelDim}) does not match target ({_labelDimension}).");
+        }
+
+        ReadAndValidateSubclassMetadata(reader);
+        ReadAndApplyOptions(reader, Options);
+
+        if (Options.UsePositionalEncoding &&
+            (_positionalEncoding is null || _positionalEncoding._shape[0] != Options.MaxContextSamples))
+        {
+            _positionalEncoding = new Tensor<T>([Options.MaxContextSamples, Options.EmbeddingDimension]);
+        }
+
+        int paramCount = reader.ReadInt32();
+        if (paramCount != ParameterCount)
+        {
+            throw new InvalidOperationException(
+                $"Serialized parameter count ({paramCount}) does not match target ({ParameterCount}).");
+        }
+
+        var parameters = new Vector<T>(paramCount);
+        ReadSpan(reader, parameters.AsWritableSpan());
+
+        SetParameters(parameters);
+
+        bool hasContext = reader.ReadBoolean();
+        if (hasContext)
+        {
+            var contextFeatures = ReadTensor(reader);
+            var contextLabels = ReadTensor(reader);
+            SetContext(contextFeatures, contextLabels);
+        }
+        else
+        {
+            ClearContext();
+        }
+
+        ResetState();
+    }
+
+    /// <inheritdoc />
+    public void SaveModel(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new ArgumentException("File path cannot be null or whitespace.", nameof(filePath));
+        }
+
+        File.WriteAllBytes(filePath, Serialize());
+    }
+
+    /// <inheritdoc />
+    public void LoadModel(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new ArgumentException("File path cannot be null or whitespace.", nameof(filePath));
+        }
+
+        Deserialize(File.ReadAllBytes(filePath));
+    }
+
+    /// <summary>
+    /// Creates an independent deep copy of this model, preserving all options, weights, and optionally context.
+    /// </summary>
+    /// <param name="includeContext">
+    /// When <c>true</c> (default), deep-copies any loaded in-context training data into the clone.
+    /// When <c>false</c>, leaves the clone with no context loaded.
+    /// </param>
+    public TabPFNBase<T> Clone(bool includeContext = true)
+    {
+        var clone = CreateCloneInstance();
+        clone.SetParameters(GetParameters());
+
+        if (includeContext && _contextFeatures != null && _contextLabels != null)
+        {
+            clone.SetContext(_contextFeatures, _contextLabels);
+        }
+
+        clone.ResetState();
+        return clone;
+    }
+
+    private static void WriteOptions(BinaryWriter writer, TabPFNOptions<T> opts)
+    {
+        writer.Write(opts.Seed.HasValue);
+        if (opts.Seed.HasValue) writer.Write(opts.Seed.Value);
+
+        writer.Write(opts.NumFeatures);
+        writer.Write(opts.ConfidenceLevel);
+        writer.Write(opts.TimeHorizon);
+        writer.Write(opts.LearningRate);
+        writer.Write(opts.EmbeddingDimension);
+        writer.Write(opts.NumLayers);
+        writer.Write(opts.NumHeads);
+        writer.Write(opts.FeedForwardMultiplier);
+        writer.Write(opts.DropoutRate);
+        writer.Write(opts.MaxContextSamples);
+        writer.Write(opts.MaxClasses);
+        writer.Write(opts.UsePositionalEncoding);
+        writer.Write(opts.UsePreNorm);
+        writer.Write(opts.InitScale);
+        writer.Write(opts.UseEnsemble);
+
+        var headDims = opts.OutputHeadDimensions ?? [];
+        writer.Write(headDims.Length);
+        for (int i = 0; i < headDims.Length; i++) writer.Write(headDims[i]);
+
+        bool hasCats = opts.CategoricalCardinalities != null;
+        writer.Write(hasCats);
+        if (hasCats)
+        {
+            var cats = opts.CategoricalCardinalities!;
+            writer.Write(cats.Length);
+            for (int i = 0; i < cats.Length; i++) writer.Write(cats[i]);
+        }
+    }
+
+    private static void ReadAndApplyOptions(BinaryReader reader, TabPFNOptions<T> target)
+    {
+        int? seed = reader.ReadBoolean() ? reader.ReadInt32() : null;
+        int numFeatures = reader.ReadInt32();
+        double confidenceLevel = reader.ReadDouble();
+        int timeHorizon = reader.ReadInt32();
+        double learningRate = reader.ReadDouble();
+        int embeddingDimension = reader.ReadInt32();
+        int numLayers = reader.ReadInt32();
+        int numHeads = reader.ReadInt32();
+        int ffMultiplier = reader.ReadInt32();
+        double dropoutRate = reader.ReadDouble();
+        int maxContextSamples = reader.ReadInt32();
+        int maxClasses = reader.ReadInt32();
+        bool usePositionalEncoding = reader.ReadBoolean();
+        bool usePreNorm = reader.ReadBoolean();
+        double initScale = reader.ReadDouble();
+        bool useEnsemble = reader.ReadBoolean();
+
+        int headLen = reader.ReadInt32();
+        var headDims = new int[headLen];
+        for (int i = 0; i < headLen; i++) headDims[i] = reader.ReadInt32();
+
+        int[]? cats = null;
+        if (reader.ReadBoolean())
+        {
+            int catLen = reader.ReadInt32();
+            cats = new int[catLen];
+            for (int i = 0; i < catLen; i++) cats[i] = reader.ReadInt32();
+        }
+
+        // Validate structural options that determine layer shapes
+        if (embeddingDimension != target.EmbeddingDimension ||
+            numLayers != target.NumLayers ||
+            numHeads != target.NumHeads ||
+            ffMultiplier != target.FeedForwardMultiplier ||
+            usePositionalEncoding != target.UsePositionalEncoding ||
+            usePreNorm != target.UsePreNorm ||
+            !headDims.SequenceEqual(target.OutputHeadDimensions ?? []) ||
+            !NullableIntArrayEquals(cats, target.CategoricalCardinalities))
+        {
+            throw new InvalidOperationException(
+                "Serialized TabPFN structural options do not match the target model architecture.");
+        }
+
+        target.Seed = seed;
+        target.NumFeatures = numFeatures;
+        target.ConfidenceLevel = confidenceLevel;
+        target.TimeHorizon = timeHorizon;
+        target.LearningRate = learningRate;
+        target.DropoutRate = dropoutRate;
+        target.MaxContextSamples = maxContextSamples;
+        target.MaxClasses = maxClasses;
+        target.InitScale = initScale;
+        target.UseEnsemble = useEnsemble;
+    }
+
+    private static bool NullableIntArrayEquals(int[]? a, int[]? b)
+    {
+        if (a is null && b is null) return true;
+        if (a is null || b is null) return false;
+        return a.SequenceEqual(b);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Binary serialization writes each element as IEEE-754 double.")]
+    private static void WriteSpan(BinaryWriter writer, ReadOnlySpan<T> span)
+    {
+        writer.Write(span.Length);
+        for (int i = 0; i < span.Length; i++)
+        {
+            writer.Write(NumOps.ToDouble(span[i]));
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Binary deserialization reads each element from IEEE-754 double.")]
+    private static void ReadSpan(BinaryReader reader, Span<T> destination)
+    {
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = NumOps.FromDouble(reader.ReadDouble());
+        }
+    }
+
+    private static void WriteTensor(BinaryWriter writer, Tensor<T> tensor)
+    {
+        int[] shape = tensor._shape;
+        writer.Write(shape.Length);
+        for (int i = 0; i < shape.Length; i++) writer.Write(shape[i]);
+
+        WriteSpan(writer, tensor.AsSpan());
+    }
+
+    private static Tensor<T> ReadTensor(BinaryReader reader)
+    {
+        int rank = reader.ReadInt32();
+        var shape = new int[rank];
+        for (int i = 0; i < rank; i++) shape[i] = reader.ReadInt32();
+
+        int length = reader.ReadInt32();
+        var data = new Vector<T>(length);
+        ReadSpan(reader, data.AsWritableSpan());
+
+        return new Tensor<T>(shape, data);
     }
 
     /// <summary>

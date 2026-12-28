@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using AiDotNet.Attributes;
 using System.Collections.Generic;
 using AiDotNet.Enums;
@@ -231,4 +232,34 @@ public class TabPFNClassifier<T> : TabPFNBase<T>
         base.ResetState();
         _classificationHead.ResetState();
     }
+
+    /// <inheritdoc />
+    protected override string GetModelKind() => "TabPFNClassifier";
+
+    /// <inheritdoc />
+    protected override void WriteSubclassMetadata(BinaryWriter writer)
+    {
+        writer.Write(_numClasses);
+    }
+
+    /// <inheritdoc />
+    protected override void ReadAndValidateSubclassMetadata(BinaryReader reader)
+    {
+        int numClasses = reader.ReadInt32();
+        if (numClasses != _numClasses)
+        {
+            throw new InvalidOperationException(
+                $"Serialized NumClasses ({numClasses}) does not match target ({_numClasses}).");
+        }
+    }
+
+    /// <inheritdoc />
+    protected override TabPFNBase<T> CreateCloneInstance()
+        => new TabPFNClassifier<T>(NumNumericalFeatures, _numClasses, new TabPFNOptions<T>(Options));
+
+    /// <summary>
+    /// Creates an independent deep copy of this classifier, preserving all options, weights, class order, and optionally context.
+    /// </summary>
+    public new TabPFNClassifier<T> Clone(bool includeContext = true)
+        => (TabPFNClassifier<T>)base.Clone(includeContext);
 }

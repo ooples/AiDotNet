@@ -36960,3 +36960,25 @@ static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMathJsonl(string! path
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMultipleChoiceJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MultipleChoiceEvalItem!>!
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.ScoreExactNumericMatch(string! predictedText, string! goldAnswerText) -> bool
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.SelectChoiceByNormalizedLogProb(System.ReadOnlySpan<double> choiceLogProbs, System.ReadOnlySpan<int> choiceTokenLens) -> int
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.HasContext.get -> bool
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.GetOptions() -> AiDotNet.Models.Options.TabPFNOptions<T>!
+abstract AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.GetModelKind() -> string!
+abstract AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.WriteSubclassMetadata(System.IO.BinaryWriter! writer) -> void
+abstract AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.ReadAndValidateSubclassMetadata(System.IO.BinaryReader! reader) -> void
+abstract AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.CreateCloneInstance() -> AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>!
+virtual AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.Serialize() -> byte[]!
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.Serialize(bool includeContext) -> byte[]!
+virtual AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.Deserialize(byte[]! data) -> void
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.SaveModel(string! filePath) -> void
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.LoadModel(string! filePath) -> void
+AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>.Clone(bool includeContext = true) -> AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>.GetModelKind() -> string!
+override AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>.WriteSubclassMetadata(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>.ReadAndValidateSubclassMetadata(System.IO.BinaryReader! reader) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>.CreateCloneInstance() -> AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>!
+AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>.Clone(bool includeContext = true) -> AiDotNet.NeuralNetworks.Tabular.TabPFNClassifier<T>!
+override AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>.GetModelKind() -> string!
+override AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>.WriteSubclassMetadata(System.IO.BinaryWriter! writer) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>.ReadAndValidateSubclassMetadata(System.IO.BinaryReader! reader) -> void
+override AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>.CreateCloneInstance() -> AiDotNet.NeuralNetworks.Tabular.TabPFNBase<T>!
+AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>.Clone(bool includeContext = true) -> AiDotNet.NeuralNetworks.Tabular.TabPFNRegression<T>!

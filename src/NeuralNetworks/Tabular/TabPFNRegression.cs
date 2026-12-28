@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using AiDotNet.Attributes;
 using System.Collections.Generic;
 using AiDotNet.Enums;
@@ -221,4 +222,34 @@ public class TabPFNRegression<T> : TabPFNBase<T>
         base.ResetState();
         _regressionHead.ResetState();
     }
+
+    /// <inheritdoc />
+    protected override string GetModelKind() => "TabPFNRegression";
+
+    /// <inheritdoc />
+    protected override void WriteSubclassMetadata(BinaryWriter writer)
+    {
+        writer.Write(_outputDimension);
+    }
+
+    /// <inheritdoc />
+    protected override void ReadAndValidateSubclassMetadata(BinaryReader reader)
+    {
+        int outputDim = reader.ReadInt32();
+        if (outputDim != _outputDimension)
+        {
+            throw new InvalidOperationException(
+                $"Serialized OutputDimension ({outputDim}) does not match target ({_outputDimension}).");
+        }
+    }
+
+    /// <inheritdoc />
+    protected override TabPFNBase<T> CreateCloneInstance()
+        => new TabPFNRegression<T>(NumNumericalFeatures, _outputDimension, new TabPFNOptions<T>(Options));
+
+    /// <summary>
+    /// Creates an independent deep copy of this regressor, preserving all options, weights, and optionally context.
+    /// </summary>
+    public new TabPFNRegression<T> Clone(bool includeContext = true)
+        => (TabPFNRegression<T>)base.Clone(includeContext);
 }
