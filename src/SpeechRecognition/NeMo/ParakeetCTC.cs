@@ -22,7 +22,7 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// depthwise-separable convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// Fast Conformer replaces the Conformer front end with 8x depthwise-separable convolution subsampling of 256 channels and narrows the depthwise kernel to 9 (section 3.1). The defaults are parakeet-ctc-0.6b: 24 blocks, width 1024, 8 heads, a 1024-token vocabulary and a CTC layer. SpecAugment masks the features in training (section 3.1). The CTC layer trains with the CTC loss (Graves et al. 2006) and decodes greedily. The attention uses
+/// Fast Conformer replaces the Conformer front end with 8x depthwise-separable convolution subsampling of 256 channels and narrows the depthwise kernel to 9 (section 3.1). The defaults are parakeet-ctc-0.6b: 24 blocks, width 1024, 8 heads, one output per entry of the built-in character list (the published model: 1024 tokens) and a CTC layer. SpecAugment masks the features in training (section 3.1). The CTC layer trains with the CTC loss (Graves et al. 2006) and decodes greedily. The attention uses
 /// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
@@ -134,6 +134,14 @@ public partial class ParakeetCTC<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
             else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -74,6 +75,106 @@ public class ConformerFamilyVocabularyTests
 
         Assert.False(string.IsNullOrWhiteSpace(text), $"{model} produced no tokens, so the vocabulary check proves nothing.");
         Assert.All(text, c => Assert.Contains(c, "xyz "));
+    }
+
+    /// <summary>A sentence must not end with a token that a transcript can hold, such as the list's last letter.</summary>
+    [Theory]
+    [MemberData(nameof(OptionsWithVocabulary))]
+    public void SentenceTokens_AreNoTextOfTheVocabulary(Type type)
+    {
+        const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        if (type.GetMethod("ToConfiguration", any, null, Type.EmptyTypes, null) is not { } convert) return;
+        object options = Activator.CreateInstance(type)!;
+        if (convert.Invoke(options, null) is not ConformerAsrConfiguration { AttentionDecoderLayers: > 0 } network) return;
+        var tokens = (string[])type.GetProperty("Vocabulary")!.GetValue(options)!;
+        Assert.StartsWith("<", tokens[network.DecoderStartToken ?? network.VocabSize - 1]);
+        Assert.StartsWith("<", tokens[network.DecoderEndToken ?? network.VocabSize - 1]);
+        if (type.GetProperty("EndToken") is not null) return; // Moonshine names its tokens itself.
+        Assert.Equal("<s>", tokens[network.DecoderStartToken ?? -1]);
+        Assert.Equal("</s>", tokens[network.DecoderEndToken ?? -1]);
+
+        type.GetProperty("Vocabulary")!.SetValue(options, Vocabulary);
+        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Assert.Equal((0, 0), (network.DecoderStartToken, network.DecoderEndToken));
+        // An output of another size belongs to another tokenizer, whose last token bounds the sentence.
+        type.GetProperty("VocabSize")!.SetValue(options, 9);
+        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Assert.Equal((8, 8), (network.DecoderStartToken, network.DecoderEndToken));
+
+        // A file from before these options existed was trained with the last token, also at the size of its list.
+        type.GetProperty("VocabSize")!.SetValue(options, 4);
+        ((AiDotNet.Models.ISavedOptionsUpgrade)options).UpgradeSaved(new[] { "VocabSize", "Vocabulary" });
+        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Assert.Equal((3, 3), (network.DecoderStartToken, network.DecoderEndToken));
+    }
+
+    // A recognizer of the given options, small enough for a test.
+    private static NeuralNetworkBase<double> Small(Type type, int? size)
+    {
+        object options = Activator.CreateInstance(type)!;
+        void Set(string name, object value)
+        {
+            if (type.GetProperty(name) is { } property && property.PropertyType == value.GetType() && property.SetMethod is { IsPublic: true }) property.SetValue(options, value);
+        }
+
+        foreach (string name in new[] { "EncoderDim", "NumMels", "PredictionDim", "JointDim", "EmbeddingDim", "DecoderEmbeddingDim", "SubsamplingChannels", "TimeReductionInputDim", "EncodingDim", "SymbolEmbeddingDim", "DecoderDim", "JoinerDim" })
+            Set(name, 16);
+        foreach (string name in new[] { "NumAttentionHeads", "NumHeads", "NumEncoderHeads", "FeedForwardMultiplier" }) Set(name, 2);
+        foreach (string name in new[] { "FeedForwardDim", "CgmlpDim", "AttentionDecoderFeedForward", "DecoderFeedForwardDim" }) Set(name, 32);
+        foreach (string name in new[] { "NumDecoderLayers", "AttentionDecoderLayers", "NumLayers", "NumBlocks", "NumSubBlocks", "NumPredictionLayers", "NumLstmLayers" }) Set(name, 1);
+        Set("NumEncoderLayers", type.Name.StartsWith("EfficientConformer", StringComparison.Ordinal) ? 3 : 2);
+        Set("IntermediateCtcLayers", new[] { 1 });
+        Set("MaxTextLength", 6);
+        if (type.Name.StartsWith("EfficientConformer", StringComparison.Ordinal))
+        {
+            Set("EncoderDim", 120);
+            Set("NumAttentionHeads", 4);
+        }
+
+        foreach (string name in new[] { "NumLayersPerStack" }) Set(name, new[] { 1, 1, 1, 1, 1, 1 });
+        ((AiDotNet.Models.Options.ModelOptions)options).Seed = 3;
+        if (size is { } set) type.GetProperty("VocabSize")!.SetValue(options, set);
+
+        string name0 = type.Name.Substring(0, type.Name.Length - "Options".Length);
+        var model = type.Assembly.GetExportedTypes().Single(t => t.Name == name0 + "`1" && t.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == type)))
+            .MakeGenericType(typeof(double));
+        var constructor = model.GetConstructors().First(c => c.GetParameters() is { } p && p.Any(x => x.ParameterType == type)
+            && p.All(x => x.ParameterType != typeof(string)));
+        return (NeuralNetworkBase<double>)constructor.Invoke(constructor.GetParameters().Select(p =>
+            p.ParameterType == type ? options : p.ParameterType == typeof(NeuralNetworkArchitecture<double>) ? Architecture() : null).ToArray());
+    }
+
+    public static IEnumerable<object[]> SavedSizes() =>
+        from options in OptionsWithVocabulary() from size in new int?[] { 60, 34, null } select new[] { options[0], size };
+
+    /// <summary>
+    /// A file saved with another output size, such as an earlier default, writes the same text in a model with the default
+    /// sizes, and a new file does so in a model whose size was set by hand.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SavedSizes))]
+    public void SavedModel_WritesTheSameText_InAModelOfAnotherSize(Type type, int? size)
+    {
+        using var saved = Small(type, size);
+        _ = ((ISpeechRecognizer<double>)saved).Transcribe(Audio());
+        string expected = ((ISpeechRecognizer<double>)saved).Transcribe(Audio()).Text;
+
+        using var loaded = Small(type, size is null ? 50 : null);
+        loaded.Deserialize(saved.Serialize());
+        Assert.Equal(expected, ((ISpeechRecognizer<double>)loaded).Transcribe(Audio()).Text);
+        Assert.Equal(size ?? 34, type.GetProperty("VocabSize")!.GetValue(loaded.GetOptions()));
+
+        const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var network = saved.GetType().GetProperty("Network", any);
+        if (network?.GetValue(saved) is ConformerAsrNetwork<double> from)
+        {
+            var to = (ConformerAsrNetwork<double>)network.GetValue(loaded)!;
+            Assert.Equal((from.StartToken, from.EndToken, from.SentenceBoundary), (to.StartToken, to.EndToken, to.SentenceBoundary));
+            // The networks that read the waveform directly: also the scores behind the text.
+            Tensor<double> logits = saved.Predict(Audio()), again = loaded.Predict(Audio());
+            Assert.Equal(logits.Shape.ToArray(), again.Shape.ToArray());
+            for (int i = 0; i < logits.Length; i++) Assert.Equal(logits[i], again[i], 9);
+        }
     }
 
     /// <summary>The options of every recognizer with a built-in token list.</summary>

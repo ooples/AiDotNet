@@ -236,6 +236,14 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     #region NeuralNetworkBase
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(new ConformerAsrConfiguration { VocabSize = _options.VocabSize });
+    }
+
     protected override void InitializeLayers()
     {
         if (!_useNativeMode) return;

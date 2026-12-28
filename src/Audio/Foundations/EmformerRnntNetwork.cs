@@ -44,12 +44,17 @@ internal sealed record EmformerRnntConfiguration
 /// to the summed encodings before its output layer. The memory bank is off (<c>max_memory_size = 0</c>), as in
 /// <c>emformer_rnnt_base</c>.
 /// </summary>
-internal sealed class EmformerRnntNetwork<T>
+internal sealed class EmformerRnntNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly EmformerRnntConfiguration _o;
+    private int _vocabSize;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _width;
 
@@ -89,6 +94,7 @@ internal sealed class EmformerRnntNetwork<T>
     {
         _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
+        UseVocabularyOf(options);
         if (_o.SegmentLength % _o.TimeReductionStride != 0 || _o.RightContextLength % _o.TimeReductionStride != 0)
             throw new ArgumentException("The segment and right-context lengths must be multiples of the time-reduction stride.", nameof(options));
         _width = _o.TimeReductionInputDim * _o.TimeReductionStride;
@@ -105,14 +111,14 @@ internal sealed class EmformerRnntNetwork<T>
         OutputLinear = Own(new DenseLayer<T>(_o.EncodingDim, identity));
         OutputNorm = Own(new LayerNormalizationLayer<T>(_o.EncodingDim));
         int s = _o.SymbolEmbeddingDim;
-        Embedding = Own(new EmbeddingLayer<T>(_o.VocabSize, s));
+        Embedding = Own(new EmbeddingLayer<T>(_vocabSize, s));
         PredictorInputNorm = Own(new LayerNormalizationLayer<T>(s));
         for (int i = 0; i < _o.NumLstmLayers; i++)
             Lstms.Add(new Lstm(Own(new BiasFreeLinearLayer<T>(s, 4 * s)), Own(new BiasFreeLinearLayer<T>(s, 4 * s)),
                 Own(new LayerNormalizationLayer<T>(4 * s, _o.LstmLayerNormEpsilon)), Own(new LayerNormalizationLayer<T>(s, _o.LstmLayerNormEpsilon))));
         PredictorLinear = Own(new DenseLayer<T>(_o.EncodingDim, identity));
         PredictorNorm = Own(new LayerNormalizationLayer<T>(_o.EncodingDim));
-        Joiner = Own(new DenseLayer<T>(_o.VocabSize, identity));
+        Joiner = Own(new DenseLayer<T>(_vocabSize, identity));
     }
 
     public BiasFreeLinearLayer<T> InputLinear { get; }
@@ -127,6 +133,9 @@ internal sealed class EmformerRnntNetwork<T>
     public DenseLayer<T> Joiner { get; }
 
     public EmformerRnntConfiguration Configuration => _o;
+
+    /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
+    public void UseVocabularyOf(EmformerRnntConfiguration options) => _vocabSize = options.VocabSize;
 
     /// <summary>Log-mel features from a waveform tensor, each bin normalized over the utterance.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
@@ -332,7 +341,7 @@ internal sealed class EmformerRnntNetwork<T>
         var sum = _engine.TensorAdd(_engine.TensorBroadcastTo(_engine.Reshape(encoded, new[] { frames, 1, d }), new[] { frames, width, d }),
             _engine.TensorBroadcastTo(_engine.Reshape(predicted, new[] { 1, width, d }), new[] { frames, width, d }));
         var logits = Joiner.Forward(_engine.Reshape(_engine.ReLU(sum), new[] { frames * width, d }));
-        return _engine.TensorLogSoftmax(_engine.Reshape(logits, new[] { frames, width, _o.VocabSize }), axis: -1);
+        return _engine.TensorLogSoftmax(_engine.Reshape(logits, new[] { frames, width, _vocabSize }), axis: -1);
     }
 
     /// <summary>The transducer loss of a label sequence.</summary>
@@ -352,7 +361,7 @@ internal sealed class EmformerRnntNetwork<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.EncodingDim });
                 var logProbs = Joint(frame, last);
-                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }

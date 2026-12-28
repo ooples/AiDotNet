@@ -10,7 +10,7 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 /// <para><b>For Beginners:</b> These options set the size of the Conformer encoder, the feature front end and
 /// the training augmentation.</para>
 /// </remarks>
-public class EBranchformerOptions : ModelOptions
+public class EBranchformerOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public EBranchformerOptions() { }
@@ -41,6 +41,8 @@ public class EBranchformerOptions : ModelOptions
         TimeMasks = other.TimeMasks;
         TimeMaskRatio = other.TimeMaskRatio;
         _vocabSize = other._vocabSize;
+        _startToken = other._startToken;
+        _endToken = other._endToken;
         Vocabulary = (string[])other.Vocabulary.Clone();
         Language = other.Language;
         ModelPath = other.ModelPath;
@@ -115,6 +117,33 @@ public class EBranchformerOptions : ModelOptions
 
     private int? _vocabSize;
 
+    /// <summary>The token that starts the decoder's input.</summary>
+    /// <remarks>Unless set: the <c>&lt;s&gt;</c> of <see cref="Vocabulary"/>, or the blank if it has none. With a
+    /// <see cref="VocabSize"/> of another length, the last token.</remarks>
+    public int StartToken
+    {
+        get => _startToken ?? ConformerAsrConfiguration.SentenceStart(VocabSize, Vocabulary);
+        set => _startToken = value;
+    }
+
+    /// <summary>The token that ends a transcript.</summary>
+    /// <remarks>Unless set: the <c>&lt;/s&gt;</c> of <see cref="Vocabulary"/>, or the blank if it has none. With a
+    /// <see cref="VocabSize"/> of another length, the last token.</remarks>
+    public int EndToken
+    {
+        get => _endToken ?? ConformerAsrConfiguration.SentenceEnd(VocabSize, Vocabulary);
+        set => _endToken = value;
+    }
+
+    private int? _startToken, _endToken;
+
+    /// <inheritdoc/>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        // Files from before these options existed were trained with the last token as both.
+        if (!savedNames.Contains(nameof(EndToken))) StartToken = EndToken = VocabSize - 1;
+    }
+
     /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
@@ -134,5 +163,7 @@ public class EBranchformerOptions : ModelOptions
         NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true,
         Block = ConformerAsrBlock.EBranchformer, CgmlpDim = CgmlpDim, MergeKernel = MergeKernel, AttentionDecoderLayers = AttentionDecoderLayers, AttentionDecoderFeedForward = AttentionDecoderFeedForward, CtcWeight = CtcWeight, LabelSmoothing = LabelSmoothing, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
+        DecoderStartToken = StartToken,
+        DecoderEndToken = EndToken,
     };
 }

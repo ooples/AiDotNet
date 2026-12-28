@@ -22,7 +22,7 @@ namespace AiDotNet.SpeechRecognition.Multilingual;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// The defaults are OWSM v3.1 medium (Table 1 and its released configuration): an 18-block E-Branchformer encoder, width 1024, 16 heads, 4096 gating-MLP and feed-forward units, 31-wide gating and merge convolutions and sinusoidal absolute positions (section 2.1), an 18-layer Transformer decoder with 4096 feed-forward units, CTC weight 0.3, label smoothing 0.1 and the 50,002-token vocabulary. The decoder here reads only the sentence boundary token, not OWSM's language, task and timestamp prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily.
+/// The defaults are OWSM v3.1 medium (Table 1 and its released configuration): an 18-block E-Branchformer encoder, width 1024, 16 heads, 4096 gating-MLP and feed-forward units, 31-wide gating and merge convolutions and sinusoidal absolute positions (section 2.1), an 18-layer Transformer decoder with 4096 feed-forward units, CTC weight 0.3, label smoothing 0.1 and one output per entry of the built-in character list (the published model: 50,002 tokens). The decoder here reads only the sentence boundary token, not OWSM's language, task and timestamp prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily.
 /// </para>
 /// </remarks>
 /// <example>
@@ -134,6 +134,14 @@ public partial class OWSM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
             else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();

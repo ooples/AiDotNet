@@ -54,12 +54,17 @@ internal sealed record ZipformerConfiguration
 /// module skipping; the bypass-scale floor schedule) are not part of the forward function and are not applied. The
 /// relative positional encoding is the compact one of the reference (log-compressed, arctan-squashed offsets).
 /// </remarks>
-internal sealed class ZipformerNetwork<T>
+internal sealed class ZipformerNetwork<T> : ILayerAliasOwner<T>
 {
+    /// <inheritdoc />
+    public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
+        => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
+
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ZipformerConfiguration _o;
+    private int _vocabSize;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _outputDim;
 
@@ -140,6 +145,7 @@ internal sealed class ZipformerNetwork<T>
     {
         _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
+        UseVocabularyOf(options);
         int stacks = _o.EncoderDims.Length;
         if (_o.NumLayers.Length != stacks || _o.Downsampling.Length != stacks || _o.FeedForwardDims.Length != stacks || _o.NumHeads.Length != stacks || _o.ConvKernels.Length != stacks)
             throw new ArgumentException("Every per-stack setting needs one entry per stack.", nameof(options));
@@ -180,11 +186,11 @@ internal sealed class ZipformerNetwork<T>
             Stacks.Add(stack);
         }
         OutputDownsampleWeights = Values(Own, 2, 0.0);
-        DecoderEmbedding = Add(new EmbeddingLayer<T>(_o.VocabSize, _o.DecoderDim));
+        DecoderEmbedding = Add(new EmbeddingLayer<T>(_vocabSize, _o.DecoderDim));
         if (_o.ContextSize > 1) DecoderConv = Values(Own, _o.DecoderDim * 4 * _o.ContextSize, double.NaN);
         JoinerEncoder = Add(new DenseLayer<T>(_o.JoinerDim, identity));
         JoinerDecoder = Add(new DenseLayer<T>(_o.JoinerDim, identity));
-        JoinerOutput = Add(new DenseLayer<T>(_o.VocabSize, identity));
+        JoinerOutput = Add(new DenseLayer<T>(_vocabSize, identity));
         // BiasNorm biases start at N(0, 1e-4), the grouped decoder convolution like PyTorch's default (U(+-1/sqrt(fan_in))).
         var random = Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
         void Fill(BiasFreeLinearLayer<T> holder, double scale)
@@ -223,6 +229,9 @@ internal sealed class ZipformerNetwork<T>
     public DenseLayer<T> JoinerOutput { get; }
 
     public ZipformerConfiguration Configuration => _o;
+
+    /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
+    public void UseVocabularyOf(ZipformerConfiguration options) => _vocabSize = options.VocabSize;
     public int OutputDim => _outputDim;
 
     // ---------------------------------------------------------------- activations and norms
@@ -603,7 +612,7 @@ internal sealed class ZipformerNetwork<T>
         var g = _engine.Reshape(JoinerDecoder.Forward(predicted), new[] { 1, width, j });
         var hidden = _engine.Tanh(_engine.TensorAdd(_engine.TensorBroadcastTo(f, new[] { frames, width, j }), _engine.TensorBroadcastTo(g, new[] { frames, width, j })));
         var logits = JoinerOutput.Forward(_engine.Reshape(hidden, new[] { frames * width, j }));
-        return _engine.TensorLogSoftmax(_engine.Reshape(logits, new[] { frames, width, _o.VocabSize }), axis: -1);
+        return _engine.TensorLogSoftmax(_engine.Reshape(logits, new[] { frames, width, _vocabSize }), axis: -1);
     }
 
     /// <summary>The transducer loss of a label sequence (icefall trains with its pruned approximation of this loss).</summary>
@@ -623,7 +632,7 @@ internal sealed class ZipformerNetwork<T>
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.DecoderDim });
                 var logProbs = Joint(frame, last);
-                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize }));
+                int best = AudioEngineOps.FirstArgMaxSequential(_engine, _engine.TensorSlice(logProbs, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabSize }));
                 if (best == 0) break;
                 labels.Add(best);
             }

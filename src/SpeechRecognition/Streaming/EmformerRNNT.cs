@@ -39,7 +39,7 @@ namespace AiDotNet.SpeechRecognition.Streaming;
 /// var architecture = new NeuralNetworkArchitecture&lt;float&gt;(
 ///     inputType: InputType.OneDimensional,
 ///     taskType: NeuralNetworkTaskType.SpeechRecognition,
-///     inputSize: 16000, outputSize: 4097);
+///     inputSize: 16000, outputSize: 34);
 /// var model = new EmformerRNNT&lt;float&gt;(architecture);
 /// var text = model.Transcribe(waveform).Text;
 /// </code>
@@ -135,6 +135,14 @@ public partial class EmformerRNNT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
             else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
         }
         return sb.ToString().Trim();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();
