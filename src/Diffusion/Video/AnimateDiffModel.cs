@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -390,6 +390,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Process all frames with motion-aware prediction
             var condPred = PredictWithMotionModules(modelInput, timestep, promptEmbedding);
@@ -433,6 +434,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Accumulator for blending overlapping predictions
             var accumulatedNoise = new Tensor<T>(videoLatentShape);
@@ -737,6 +739,7 @@ public partial class AnimateDiffModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             var noisePrediction = PredictVideoNoise(modelInput, timestep, imageLatent, motionEmbed);
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);

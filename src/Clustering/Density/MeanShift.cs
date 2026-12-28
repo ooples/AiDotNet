@@ -279,6 +279,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         if (ClusterCenters is null || NumClusters == 0)
         {

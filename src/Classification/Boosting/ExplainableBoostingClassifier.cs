@@ -241,10 +241,11 @@ public partial class ExplainableBoostingClassifier<T> : EnsembleClassifierBase<T
                 $"EBM classifier currently supports binary classification only (NumClasses={NumClasses}).");
         }
 
-        if (input.Columns < _numFeatures)
+        if (input.Columns != _numFeatures)
         {
             throw new ArgumentException(
-                $"Input has {input.Columns} columns but model requires at least {_numFeatures} features.");
+                $"Input has {input.Columns} features, but model was trained with {_numFeatures} features.",
+                nameof(input));
         }
 
         if (_interactionTermsNotInFile && _interactionTerms.Count == 0) throw AdditiveModelFitter.PairsNotInFile();

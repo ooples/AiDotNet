@@ -115,9 +115,11 @@ public class PopulationBasedTrainingOptimizer<T, TInput, TOutput> : Hyperparamet
 
             for (int gen = 0; gen < generations && trialId < totalSteps; gen++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 // Train each member for one step
                 for (int i = 0; i < _populationSize && trialId < totalSteps; i++)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     var member = (_population ?? throw new InvalidOperationException("_population has not been initialized."))[i];
                     member.StepCount++;
 

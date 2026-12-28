@@ -55,6 +55,7 @@ public class RandomSearchOptimizer<T, TInput, TOutput> : HyperparameterOptimizer
         {
             for (int i = 0; i < nTrials; i++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var trial = new HyperparameterTrial<T>(i);
 
                 // Sample hyperparameters

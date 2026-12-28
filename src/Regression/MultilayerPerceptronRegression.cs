@@ -829,15 +829,25 @@ public partial class MultilayerPerceptronRegression<T> : NonLinearRegressionBase
     {
         if (_useOLS && _olsCoefficients is not null)
         {
+            if (X is null)
+            {
+                throw new ArgumentNullException(nameof(X));
+            }
+
+            if (X.Columns != _olsCoefficients.Length)
+            {
+                throw new ArgumentException(
+                    $"Input has {X.Columns} features, but model was trained with {_olsCoefficients.Length} features.",
+                    nameof(X));
+            }
+
             var intercepts = Engine.Fill(X.Rows, _olsIntercept);
-            int used = Math.Min(X.Columns, _olsCoefficients.Length);
-            if (X.Rows == 0 || used == 0)
+            if (X.Rows == 0 || _olsCoefficients.Length == 0)
             {
                 return intercepts;
             }
 
-            return Engine.Add(intercepts,
-                Engine.MatrixVectorMultiply(X.GetSubMatrix(0, 0, X.Rows, used), _olsCoefficients.GetSubVector(0, used)));
+            return Engine.Add(intercepts, Engine.MatrixVectorMultiply(X, _olsCoefficients));
         }
 
         RegressionTrainingRows.ValidateQuery(X, fitted: true, _weights.Count > 0 ? _weights[0].Columns : 0);
