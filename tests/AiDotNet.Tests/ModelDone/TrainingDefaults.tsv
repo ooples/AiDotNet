@@ -37,3 +37,6 @@ AiDotNet.Optimizers.RAdamOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/ra
 AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer`3	InitialLearningRate	0.01	PyTorch 2.9.0, torch/optim/rmsprop.py
 AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/rmsprop.py
 AiDotNet.Optimizers.RootMeanSquarePropagationOptimizer`3	Momentum	0	PyTorch 2.9.0, torch/optim/rmsprop.py
+AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=NoamSchedule)	Wang et al., MaskGCT (arXiv:2409.00750), section 4.1, Training, AdamW with inverse square root decay after warmup (Noam)
+AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1	Options.LearningRate	0.0001	Wang et al., MaskGCT (arXiv:2409.00750), section 4.1, Training
+AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1	Options.WarmupSteps	32000	Wang et al., MaskGCT (arXiv:2409.00750), section 4.1, Training

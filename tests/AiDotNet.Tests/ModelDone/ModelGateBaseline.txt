@@ -3947,8 +3947,6 @@
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, LearningRateScheduler=NoamSchedule)
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Options.Beta1=0.9
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Options.Beta2=0.999
-1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Options.LearningRate=0.0001
-1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Options.WarmupSteps=32000
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Options.WeightDecay=0.01
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1|Options.DecoderDropout=0.05
@@ -6480,7 +6478,6 @@
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Single.MixedElementTypes
-1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.Pheme`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.SeedTTS`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.SoundStorm`1|Single.HostBoundary
@@ -6490,7 +6487,6 @@
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.VALLE2`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.VALLEX`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Single.MixedElementTypes
-1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.Vevo`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.Voicebox`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.Zonos`1|Single.HostBoundary
@@ -6505,7 +6501,6 @@
 1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.FlowDiffusion.VoiceFlow`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.Latest.IndexTTS2`1|Single.HostBoundary
@@ -6524,7 +6519,6 @@
 1	Uncompiled|AiDotNet.TextToSpeech.MultiModal.SpeechT5`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.MultiModal.StepAudio`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.MultiModal.WhisperSpeech`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.TextToSpeech.StyleEmotion.EmotiVoice`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS2`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.StyleEmotion.StyleTTSZS`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS`1|Single.MixedElementTypes
