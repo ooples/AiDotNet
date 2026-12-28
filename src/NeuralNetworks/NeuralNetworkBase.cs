@@ -16794,6 +16794,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (running != 0 && running != thread) throw ConcurrentTrainingException();
         try
         {
+            if (AnotherThreadOwnsBatchRate()) throw ConcurrentTrainingException();
             OnOptimizerStepStarting();
             bool succeeded = false;
             try
@@ -16849,6 +16850,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // every process: CLAP's first contrastive loss measured 1.15, 0.75 and 0.62 in three identical runs.
         EnsureLayerRandomSeedsWired();
         RequireArchitectureAgreesWithInput();
+        // Hold ownership across both fitting and restoration. A tape step acquires
+        // its own sentinel later, so taking that sentinel here would block our own step.
+        using var batchRateGuard = FitsPaperRateToBatch ? new BatchRateGuard(this) : default;
         var restoreRate = FitPaperRateToBatch(input);
         // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
         // matches the loss actually optimized.
@@ -17394,6 +17398,40 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private int _trainInFlight;
 
+    [AiDotNet.Attributes.Scratch]
+    private int _batchRateThread;
+
+    private bool AnotherThreadOwnsBatchRate()
+    {
+        int owner = Volatile.Read(ref _batchRateThread);
+        return owner != 0 && owner != Environment.CurrentManagedThreadId;
+    }
+
+    private readonly struct BatchRateGuard : IDisposable
+    {
+        private readonly NeuralNetworkBase<T>? _owner;
+
+        public BatchRateGuard(NeuralNetworkBase<T> owner)
+        {
+            _owner = owner;
+            int thread = Environment.CurrentManagedThreadId;
+            if (Interlocked.CompareExchange(ref owner._batchRateThread, thread, 0) != 0)
+                throw ConcurrentTrainingException();
+
+            int step = Volatile.Read(ref owner._optimizerStepThread);
+            if ((step != 0 && step != thread) || Volatile.Read(ref owner._trainInFlight) != 0)
+            {
+                Dispose();
+                throw ConcurrentTrainingException();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_owner is not null) Volatile.Write(ref _owner._batchRateThread, 0);
+        }
+    }
+
     /// <summary>
     /// Whether this network has been forwarded for training outside its own training step: as a fixed participant in
     /// another network's objective (SAC's critics inside its actor loss, a frozen discriminator). Such an objective
@@ -17414,6 +17452,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if ((stepThread != 0 && stepThread != Environment.CurrentManagedThreadId)
             || Interlocked.CompareExchange(ref _trainInFlight, 1, 0) != 0)
         {
+            throw ConcurrentTrainingException();
+        }
+        if (AnotherThreadOwnsBatchRate())
+        {
+            Volatile.Write(ref _trainInFlight, 0);
             throw ConcurrentTrainingException();
         }
         return new TrainSentinel(this);

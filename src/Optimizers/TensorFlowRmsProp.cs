@@ -17,12 +17,16 @@ internal static class TensorFlowRmsProp
     /// papers' rates do not survive. The weight decay is an L2 term in the loss, added before the gradients are computed, so a
     /// clip bounds the decay too: TensorFlow's order, not the PyTorch default.
     /// </remarks>
-    internal static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateFor<T>(IFullModel<T, Tensor<T>, Tensor<T>> model)
+    internal static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateFor<T>(IFullModel<T, Tensor<T>, Tensor<T>> model, bool allowOtherRecipes = false)
     {
         var optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(model)
             ?? throw new InvalidOperationException($"{model.GetType().Name} declares no paper recipe.");
         if (optimizer.GetOptions() is not RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> options)
+        {
+            // A derived network can select a different optimizer through a variant.
+            if (allowOtherRecipes) return optimizer;
             throw new InvalidOperationException($"{model.GetType().Name} does not declare RMSProp.");
+        }
         options.InitialMeanSquare = 1.0;
         options.EpsilonInsideRoot = true;
         options.RegularizationOrder = RegularizationOrder.RegularizeThenClip;

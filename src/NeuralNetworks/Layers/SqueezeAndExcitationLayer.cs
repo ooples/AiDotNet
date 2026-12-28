@@ -464,13 +464,11 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     /// need give, and the gate relu6(x + 3) / 6.
     /// </summary>
     internal static SqueezeAndExcitationLayer<T> ForMobileNetV3(int channels, int reducedChannels)
-        => new(channels, Math.Max(1, channels / reducedChannels), null, new HardSigmoidActivation<T>(), null, reducedChannels)
-        {
-            _gateInputScale = 1.0 / 3.0
-        };
+        => new(channels, Math.Max(1, channels / reducedChannels), null, new HardSigmoidActivation<T>(),
+            null, reducedChannels, gateInputScale: 1.0 / 3.0);
 
     // HardSigmoidActivation is (x + 1) / 2 between 0 and 1; at x / 3 that is MobileNetV3's (x + 3) / 6.
-    private double _gateInputScale = 1.0;
+    private readonly double _gateInputScale = 1.0;
 
     /// <summary>Loads torchvision's <c>SqueezeExcitation</c>: <c>fc1</c> and <c>fc2</c>, convolutions of one pixel.</summary>
     internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
@@ -538,10 +536,12 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     // The generated layer factory rebuilds the layer through this constructor. A file from before it has no reducedChannels
     // and gives 0, which stands for the whole ratio.
     internal SqueezeAndExcitationLayer(int channels, int reductionRatio, IActivationFunction<T>? firstActivation,
-        IActivationFunction<T>? secondActivation, IInitializationStrategy<T>? initializationStrategy, int reducedChannels)
+        IActivationFunction<T>? secondActivation, IInitializationStrategy<T>? initializationStrategy, int reducedChannels, double gateInputScale = 1.0)
         : base([[channels]], [channels])
     {
         _reductionRatio = reductionRatio;
+        // Older construction records have no gateInputScale and may supply zero.
+        _gateInputScale = gateInputScale > 0 ? gateInputScale : 1.0;
         InitializationStrategy = initializationStrategy ?? InitializationStrategies<T>.Eager;
         AuxiliaryLossWeight = NumOps.FromDouble(0.01);
         _lastChannelAttentionLoss = NumOps.Zero;

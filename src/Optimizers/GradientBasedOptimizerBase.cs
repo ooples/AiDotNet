@@ -282,6 +282,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     private const long MaxInlineFusedPlanStateBytes = int.MaxValue - 64L * 1024 * 1024;
     private const string CounterStateExtensionMarker = "AiDotNet.OptimizerCounters.v1";
     private const string ScheduleOwnerExtensionMarker = "AiDotNet.LearningRateScheduleOwner.v1";
+    private const string BatchRecipeExtensionMarker = "AiDotNet.BatchRecipe.v1";
 
     /// <summary>
     /// The compiled training plan currently running this optimizer's update, when training takes the fused path.
@@ -3641,11 +3642,21 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </summary>
     internal Func<int, (double Rate, Func<int, ILearningRateScheduler?>? ScheduleForRun, ILearningRateScheduler? Schedule)>? RecipeForBatch
     {
-        get => _recipeForBatch;
-        set => (_recipeForBatch, _unfittedSchedule, _unfittedRate) = (value, _learningRateScheduler, GetCurrentLearningRate());
+        get => _batchRecipeConsumed ? null : _recipeForBatch;
+        set
+        {
+            _recipeForBatch = value;
+            _batchRecipeConsumed = false;
+            _unfittedSchedule = _learningRateScheduler;
+            _unfittedRate = GetCurrentLearningRate();
+            _unfittedScheduleForRun = _scheduleForRun;
+        }
     }
 
     private Func<int, (double Rate, Func<int, ILearningRateScheduler?>? ScheduleForRun, ILearningRateScheduler? Schedule)>? _recipeForBatch;
+    private bool _batchRecipeConsumed;
+    private Func<int, ILearningRateScheduler?>? _unfittedScheduleForRun;
+    internal int RecipeReferenceBatch { get; set; }
     private ILearningRateScheduler? _unfittedSchedule;
     private double _unfittedRate;
 
@@ -3659,8 +3670,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     internal void FitRecipeRateToBatch(int batchSize)
     {
-        if (_recipeForBatch is not { } recipeForBatch || batchSize <= 0) return;
-        _recipeForBatch = null;
+        if (RecipeForBatch is not { } recipeForBatch || batchSize <= 0) return;
+        // Keep the factory available to rebuild the recipe on checkpoint restore.
+        _batchRecipeConsumed = true;
         // BeginTrainingRun fits the same schedule to a known length first, which keeps its starting rate.
         bool untouched = GetCurrentLearningRate() == _unfittedRate
             && (ReferenceEquals(_learningRateScheduler, _unfittedSchedule) || ScheduleIsRecipes)
@@ -5895,6 +5907,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             writer.Write(ScheduleOwnerExtensionMarker);
             writer.Write(ScheduleIsRecipes);
         }
+
+        if (_fittedBatch > 0 && (ReferenceEquals(_learningRateScheduler, _fittedSchedule) || ScheduleIsRecipes))
+        {
+            writer.Write(BatchRecipeExtensionMarker);
+            writer.Write(_fittedBatch);
+            writer.Write(RecipeReferenceBatch);
+        }
     }
 
     /// <inheritdoc />
@@ -5944,6 +5963,10 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         public PreparedScheduler? Scheduler;
         public SchedulerStepMode? StepMode;
         public bool? ScheduleIsRecipes;
+        public int FittedBatch;
+        public int ReferenceBatch;
+        public Func<int, double>? BatchScale;
+        public Func<int, ILearningRateScheduler?>? FittedScheduleForRun;
         public FusedPlanStateBuffer? FusedPlanState;
         public (int Step, int Epoch)? Counters;
         public bool RestoredEagerMoments;
@@ -6142,6 +6165,31 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         }
 
         if (TryConsumeMarker(reader, ScheduleOwnerExtensionMarker)) parsed.ScheduleIsRecipes = reader.ReadBoolean();
+        if (TryConsumeMarker(reader, BatchRecipeExtensionMarker))
+        {
+            int batch = reader.ReadInt32();
+            int reference = reader.ReadInt32();
+            if (batch <= 0 || reference < 0)
+                throw new InvalidOperationException("Invalid optimizer batch recipe in checkpoint.");
+            parsed.FittedBatch = batch;
+            parsed.ReferenceBatch = reference;
+            if (_recipeForBatch is { } recipe)
+            {
+                // Stage the factories before mutating any live optimizer state. The serialized
+                // scheduler owns its position and current rate, so do not install a new one.
+                var (rate, scheduleForRun, _) = recipe(batch);
+                if (!(rate > 0) || double.IsInfinity(rate))
+                    throw new InvalidOperationException("Invalid fitted learning rate in checkpoint.");
+                parsed.BatchScale = size => recipe(size).Rate / rate;
+                parsed.FittedScheduleForRun = scheduleForRun;
+            }
+            else if (reference > 0)
+            {
+                // A standalone optimizer can lack the model's recipe factory. Preserve the
+                // paper's linear scaling and ceiling while continuing its saved scheduler.
+                parsed.BatchScale = size => (double)Math.Min(size, reference) / Math.Min(batch, reference);
+            }
+        }
         return parsed;
     }
 
@@ -6170,6 +6218,22 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
                 _schedulerStepMode = mode;
                 GradientOptions.SchedulerStepMode = mode;
             }
+        }
+
+        _fittedBatch = parsed.FittedBatch;
+        _rateForBatch = parsed.BatchScale;
+        _fittedSchedule = _fittedBatch > 0 ? _learningRateScheduler : null;
+        if (_fittedBatch > 0)
+        {
+            _batchRecipeConsumed = true;
+            RecipeReferenceBatch = parsed.ReferenceBatch;
+            _scheduleForRun = parsed.FittedScheduleForRun;
+        }
+        else if (_batchRecipeConsumed)
+        {
+            // A checkpoint from before fitting must not inherit this instance's previous fit.
+            _batchRecipeConsumed = false;
+            _scheduleForRun = _unfittedScheduleForRun;
         }
 
         ClearSerializedTapeState();

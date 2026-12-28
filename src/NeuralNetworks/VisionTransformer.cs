@@ -58,6 +58,7 @@ namespace AiDotNet.NeuralNetworks;
 public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 {
     private readonly VisionTransformerOptions _options;
+    private int ReferenceSeed => Architecture.HasExplicitRandomSeed ? Architecture.RandomSeed ?? 42 : _options.Seed ?? 42;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
@@ -230,7 +231,7 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 
         _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? throw new InvalidOperationException("VisionTransformer declares its paper recipe.");
-        _dropoutRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
+        _dropoutRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(ReferenceSeed + 1);
 
         _imageHeight = _options.ImageHeight;
         _imageWidth = _options.ImageWidth;
@@ -328,7 +329,7 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         {
             Layers.AddRange(LayerHelper<T>.CreateVisionTransformerLayers(
                 _patchSize, _hiddenDim, _numLayers, _numHeads, _mlpDim, _numClasses, _options.DropoutRate));
-            InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
+            InitializeLikeReference(Tensors.Helpers.RandomHelper.CreateSeededRandom(ReferenceSeed));
         }
 
         // Last layer is the classification head
@@ -338,7 +339,7 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         // The class token starts at zero, the positions at N(0, 0.02²) (the authors' code and torchvision).
         _clsToken.AsWritableSpan().Clear();
         TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(
-                Tensors.Helpers.RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 2), _positionalEmbeddings.Length, 0.02)
+                Tensors.Helpers.RandomHelper.CreateSeededRandom(ReferenceSeed + 2), _positionalEmbeddings.Length, 0.02)
             .AsSpan().CopyTo(_positionalEmbeddings.AsWritableSpan());
     }
 
@@ -353,8 +354,10 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
         var patch = new double[(inputs + 1) * _hiddenDim];
         for (int i = 0; i < inputs * _hiddenDim; i++)
         {
-            // torch truncates at ±2, which is far outside this distribution.
-            patch[i] = std * Gaussian();
+            // torchvision truncates at absolute bounds, which matter at small fan-in.
+            double sample;
+            do { sample = std * Gaussian(); } while (Math.Abs(sample) > 2.0);
+            patch[i] = sample;
         }
         SetParameters((LayerBase<T>)Layers[0], patch);
         foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
