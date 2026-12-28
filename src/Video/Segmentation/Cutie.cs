@@ -107,10 +107,6 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
 
     #region Native Mode Fields
 
-    /// <summary>
-    /// The optimizer used for training.
-    /// </summary>
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>
     /// The loss function for training.
@@ -241,10 +237,11 @@ public partial class Cutie<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideo
         _memoryBank = [];
 
         _lossFunction = lossFunction ?? new BinaryCrossEntropyLoss<T>();
-        _optimizer = optimizer
-    ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-    ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        SetBaseTrainOptimizer(_optimizer);
+        var trainingOptimizer = optimizer
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

@@ -976,7 +976,7 @@ public partial class TFT<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, _sequenceLength, steps);
+        => ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, steps, _numFeatures);
 
     /// <summary>
     /// Concatenates multiple prediction tensors.

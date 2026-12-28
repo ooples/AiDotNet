@@ -95,10 +95,6 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
 
     #region Native Mode Fields
 
-    /// <summary>
-    /// The optimizer used for training.
-    /// </summary>
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
     /// <summary>
     /// The loss function for training.
@@ -218,13 +214,14 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
         _inputWidth = architecture.InputWidth > 0 ? architecture.InputWidth : 64;
 
         _lossFunction = lossFunction ?? new CharbonnierLoss<T>(_options.CharbonnierEpsilon);
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        var trainingOptimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
             });
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

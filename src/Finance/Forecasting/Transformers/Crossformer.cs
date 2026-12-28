@@ -657,6 +657,14 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </remarks>
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps)
     {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (input.Rank == 2)
+        {
+            // As in Forecast: one window [time, features] gives one forecast [steps, features].
+            var single = AutoregressiveForecast(Engine.Reshape(input, new[] { 1, input.Shape[0], input.Shape[1] }), steps);
+            return Engine.Reshape(single, new[] { single.Shape[1], single.Shape[2] });
+        }
+
         var predictions = new List<Tensor<T>>();
         var currentInput = input;
 
@@ -1123,7 +1131,7 @@ public partial class Crossformer<T> : ForecastingModelBase<T>
     /// </para>
     /// </remarks>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, _sequenceLength, steps);
+        => ForecastWindowOps.MoveWindow(input, predictions, _sequenceLength, steps, _numFeatures);
 
     /// <summary>
     /// Concatenates multiple prediction tensors.

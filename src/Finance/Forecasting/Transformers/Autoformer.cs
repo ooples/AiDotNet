@@ -378,7 +378,7 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     protected override Tensor<T> ShiftInputWithPredictions(Tensor<T> input, Tensor<T> predictions, int steps)
-        => ForecastWindowOps.ShiftWindow(input, predictions, input.Shape[1], steps);
+        => ForecastWindowOps.MoveWindow(input, predictions, input.Shape[input.Rank == 3 ? 1 : 0], steps, _numFeatures);
 
     /// <inheritdoc/>
     protected override Tensor<T> ConcatenatePredictions(List<Tensor<T>> predictions, int totalSteps)

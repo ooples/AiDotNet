@@ -99,9 +99,9 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
         _options = options ?? new FuseFormerOptions();
         Options = _options;
         _useNativeMode = true;
+        // TrainingOptimizer supplies the generator objective. A network-wide override would also step the discriminator.
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
-        SetBaseTrainOptimizer(_optimizer);
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }

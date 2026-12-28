@@ -98,7 +98,6 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
     private readonly int _textMaxLength;
     private readonly int _vocabSize;
     private readonly double _temperature;
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
     // Video encoder components.
     //
@@ -331,8 +330,8 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
         int warmupSteps = Math.Max(0, _options.WarmupSteps);
         int decaySteps = Math.Max(1, _options.TotalTrainingSteps - warmupSteps);
 
-        _optimizer = PaperOptimizerFactory.VerifyHandBuilt(this,
-            optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        var trainingOptimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
@@ -354,7 +353,8 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
                         : new PolynomialLRScheduler(_options.LearningRate, decaySteps, _options.DecayPower),
                     SchedulerStepMode = SchedulerStepMode.StepPerBatch
                 }));
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
     }
 
     #endregion

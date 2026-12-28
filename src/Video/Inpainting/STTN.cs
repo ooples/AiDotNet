@@ -99,9 +99,9 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         _options = options ?? new STTNOptions();
         Options = _options;
         _useNativeMode = true;
+        // TrainingOptimizer supplies the generator objective. A network-wide override would also step the discriminator.
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
-        SetBaseTrainOptimizer(_optimizer);
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }
