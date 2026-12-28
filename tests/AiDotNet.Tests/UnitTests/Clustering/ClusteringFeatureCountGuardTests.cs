@@ -69,6 +69,7 @@ public class ClusteringFeatureCountGuardTests
         model.Train(x);
         Assert.Equal(3, model.NumFeatures);
 
+        var fittedBandwidth = model.Bandwidth;
         var identicalTwoCols = new Matrix<double>(6, 2);
         for (int i = 0; i < 6; i++)
         {
@@ -77,6 +78,7 @@ public class ClusteringFeatureCountGuardTests
         }
 
         Assert.Throws<InvalidOperationException>(() => model.Train(identicalTwoCols));
+        Assert.Equal(fittedBandwidth, model.Bandwidth);
         Assert.Equal(3, model.NumFeatures);
         Assert.Equal(x.Rows, model.Predict(x).Length);
     }
