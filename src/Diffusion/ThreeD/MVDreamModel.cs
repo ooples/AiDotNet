@@ -1098,7 +1098,7 @@ public class MVDreamConfig
 /// Multi-view aware U-Net for MVDream.
 /// </summary>
 /// <typeparam name="T">Numeric type.</typeparam>
-public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>>
+public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>>, AiDotNet.Models.ISavedWithOwner
 {
     private readonly INumericOperations<T> _numOps;
     private UNetNoisePredictor<T> _baseUNet;
@@ -1110,6 +1110,8 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
     private readonly int _outputChannels;
     private readonly int _baseChannels;
     private readonly int _contextDim;
+    private readonly int _numResBlocks;
+    private readonly int _numHeads;
 
     /// <summary>
     /// Gets whether classifier-free guidance is supported.
@@ -1165,8 +1167,34 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
             new MultiViewAttention<T>(
                 channels: outputChannels, // Applied to the per-view predictions
                 numViews: numViews,
-                seed: seed))
+                seed: seed),
+            numResBlocks,
+            numHeads ?? DefaultHeads(baseChannels))
     {
+    }
+
+    /// <summary>Builds the network a file describes; the weights are in the payload of the model that owns it.</summary>
+    private MultiViewUNet(BinaryReader reader)
+        : this(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(),
+            seed: null, numResBlocks: reader.ReadInt32(), numHeads: reader.ReadInt32())
+    {
+    }
+
+    private int[] SavedSizes => new[] { _inputChannels, _outputChannels, _baseChannels, _numViews, _contextDim, _numResBlocks, _numHeads };
+
+    /// <remarks>Only the sizes: the model that owns this network saves its weights with its own.</remarks>
+    void AiDotNet.Models.ISavedWithOwner.Save(BinaryWriter writer)
+    {
+        foreach (int size in SavedSizes) writer.Write(size);
+    }
+
+    void AiDotNet.Models.ISavedWithOwner.Load(BinaryReader reader)
+    {
+        int[] saved = SavedSizes.Select(_ => reader.ReadInt32()).ToArray();
+        if (!saved.SequenceEqual(SavedSizes))
+            throw new InvalidOperationException(
+                $"The saved multi-view U-Net has the sizes ({string.Join(", ", saved)}) and this one has ({string.Join(", ", SavedSizes)}): "
+                + "input channels, output channels, base channels, views, context width, residual blocks, heads.");
     }
 
     /// <summary>
@@ -1188,7 +1216,9 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
         int numViews,
         int contextDim,
         UNetNoisePredictor<T> baseUNet,
-        MultiViewAttention<T> mvAttention)
+        MultiViewAttention<T> mvAttention,
+        int numResBlocks,
+        int numHeads)
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _numViews = numViews;
@@ -1196,6 +1226,8 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
         _outputChannels = outputChannels;
         _baseChannels = baseChannels;
         _contextDim = contextDim;
+        _numResBlocks = numResBlocks;
+        _numHeads = numHeads;
         _baseUNet = baseUNet;
         _mvAttention = mvAttention;
     }
@@ -1245,7 +1277,9 @@ public class MultiViewUNet<T> : IParameterSource<T>, ICloneable<MultiViewUNet<T>
             _numViews,
             _contextDim,
             clonedBaseUNet,
-            clonedAttention);
+            clonedAttention,
+            _numResBlocks,
+            _numHeads);
     }
 
     /// <summary>

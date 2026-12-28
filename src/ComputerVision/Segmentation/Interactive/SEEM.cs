@@ -261,6 +261,13 @@ public partial class SEEM<T> : Common.PromptableSegmentationBase<T>
         _encoderLayerEnd = layers.IndexOf(_network.MaskFeatures) + 1;
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        if (_network is not null && _textEncoder is not null) _network.EncodeVocabulary(_textEncoder, _options.ClassNames);
+    }
+
     /// <summary>
     /// Collects metadata describing this model's configuration.
     /// </summary>

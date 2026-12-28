@@ -1448,13 +1448,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="cancellationToken">A token that cancels the build. It is checked before any work starts. What it
     /// does after that depends on the training path: the supervised and streaming paths stop at the next epoch
-    /// boundary and return the model trained so far (they do not throw), and data loading observes it. The
+    /// boundary and return the model trained so far. A model that trains without epochs, such as a tree, or that runs its
+    /// own epochs and has not finished the first, has nothing to return yet: it throws. Data loading observes the token. The
     /// self-supervised and image-only paths throw at the next epoch boundary, and the evolution path passes it to the
     /// evolution run. The reinforcement-learning and meta-learning paths, and the AutoML inner search, do not observe
     /// it once training has started.</param>
     /// <returns>A task whose result is the trained <see cref="AiModelResult{T, TInput, TOutput}"/>.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled before
-    /// training started or during data loading; on the self-supervised and image-only paths, during training (thrown
+    /// training started or during data loading; in a model that trains without epochs, or that runs its own and had not
+    /// finished the first; on the self-supervised and image-only paths, during training (thrown
     /// at the next epoch boundary); or while the evolution run observed it.</exception>
     /// <exception cref="InvalidOperationException">Thrown if no training path was configured, or the configured
     /// RAG components do not form a valid pipeline.</exception>

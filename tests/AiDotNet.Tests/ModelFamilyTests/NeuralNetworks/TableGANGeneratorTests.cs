@@ -3,6 +3,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -22,8 +23,18 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 /// <c>TestScaffoldGenerator</c> that would otherwise emit failing
 /// invariant tests under the <c>Generated.</c> namespace.
 /// </summary>
-public class TableGANGeneratorTests
+public class TableGANGeneratorTests : ISavedAnswersFixture
 {
+    Task<string?> ISavedAnswersFixture.CompareSavedAnswersAsync()
+    {
+        var (data, columns) = BuildToyDataset();
+        using var trained = CreateGenerator();
+        trained.Fit(data, columns, epochs: 2);
+        var noise = ModelTestHelpers.CreateSeededRandom();
+        var probe = new Tensor<double>(new[] { 2, 100 }, new Vector<double>(Enumerable.Range(0, 2 * 100).Select(_ => (noise.NextDouble() * 2) - 1).ToArray()));
+        return Task.FromResult(SavedAnswersTests.CompareAnswers(trained, () => CreateGenerator(), new[] { probe }));
+    }
+
     private static TableGANGenerator<double> CreateGenerator(int? seed = 42)
     {
         // Defaults match TableGANOptions: EmbeddingDimension=100,
