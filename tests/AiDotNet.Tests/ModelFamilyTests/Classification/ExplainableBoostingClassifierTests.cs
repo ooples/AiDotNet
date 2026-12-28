@@ -72,4 +72,36 @@ public class ExplainableBoostingClassifierTests : ClassificationModelTestBase
         static void Mark(object model, string field) => model.GetType()
             .GetField(field, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(model, true);
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task Predict_WrongFeatureCount_ThrowsArgumentException()
+    {
+        await Task.Yield();
+        const int rows = 40;
+        var x = new Matrix<double>(rows, 2);
+        var y = new Vector<double>(rows);
+        for (int i = 0; i < rows; i++)
+        {
+            x[i, 0] = i % 20;
+            x[i, 1] = (i * 3) % 17;
+            y[i] = i % 2;
+        }
+
+        var model = new ExplainableBoostingClassifier<double>(new ExplainableBoostingClassifierOptions<double>
+        {
+            Seed = 42,
+            MaxRounds = 10,
+            OuterBags = 2,
+            MaxInteractions = 0,
+        });
+        model.Train(x, y);
+
+        var fewerCols = new Matrix<double>(2, 1);
+        var extraCols = new Matrix<double>(2, 3);
+
+        Assert.Throws<ArgumentException>(() => model.Predict(fewerCols));
+        Assert.Throws<ArgumentException>(() => model.Predict(extraCols));
+        Assert.Throws<ArgumentException>(() => model.PredictProbabilities(fewerCols));
+        Assert.Throws<ArgumentException>(() => model.PredictProbabilities(extraCols));
+    }
 }

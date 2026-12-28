@@ -186,6 +186,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -270,6 +271,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 var noisePrediction = NoisePredictor.PredictNoise(modelInput, timestep, textEmbedding);
@@ -345,6 +347,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop (starting from startStep)
         foreach (var timestep in remainingTimesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -414,6 +417,7 @@ public abstract partial class AudioDiffusionModelBase<T> : LatentDiffusionModelB
         // Denoising loop for extension
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             extensionLatents = DenoiseStep(extensionLatents, timestep, modelInput =>
             {
                 // Predict noise (using context-aware prediction)

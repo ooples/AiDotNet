@@ -933,6 +933,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         System.Threading.CancellationToken cancellationToken)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
+        cancellationToken.ThrowIfCancellationRequested();
+        BuildCancellation.ThrowIfRequested();
 
         using var _ = new NoGradScope<T>();
         // Also enter an InferenceMode scope so layers skip their backward-activation caches
@@ -955,6 +957,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         foreach (var timestep in _scheduler.Timesteps)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            BuildCancellation.ThrowIfRequested();
 
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
@@ -1259,6 +1262,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Vector<T>? initialSample, Func<Tensor<T>, int, Tensor<T>>? conditionalPrediction)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
+        BuildCancellation.ThrowIfRequested();
 
         // Suppress tape recording during inference (like PyTorch torch.no_grad())
         using var _ = new NoGradScope<T>();
@@ -1349,6 +1353,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // Iterative denoising loop
         foreach (var timestep in _scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update tensor data in-place from sample vector using Span copy (scaled to the model input)
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 

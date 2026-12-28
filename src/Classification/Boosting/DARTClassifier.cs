@@ -599,6 +599,13 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         var labels = ClassLabels ?? throw new InvalidOperationException("Model has not been trained.");
+        if (input.Columns != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {NumFeatures} features.",
+                nameof(input));
+        }
+
         if (input.Rows == 0)
         {
             return new Vector<T>(0);
@@ -624,6 +631,13 @@ public partial class DARTClassifier<T> : EnsembleClassifierBase<T>
         if (ClassLabels is null)
         {
             throw new InvalidOperationException("Model has not been trained.");
+        }
+
+        if (input.Columns != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {NumFeatures} features.",
+                nameof(input));
         }
 
         int rows = input.Rows;

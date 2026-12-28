@@ -137,6 +137,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             points = DenoiseStep(points, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -239,6 +240,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
             // Denoising loop with view conditioning
             foreach (var timestep in Scheduler.Timesteps)
             {
+                BuildCancellation.ThrowIfRequested();
                 latents = DenoiseStep(latents, timestep, modelInput =>
                 {
                     var noisePrediction = PredictNovelViewNoise(
@@ -336,6 +338,7 @@ public abstract partial class ThreeDDiffusionModelBase<T> : LatentDiffusionModel
         // Denoising loop for colors conditioned on points
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             colors = DenoiseStep(colors, timestep, modelInput =>
             {
                 var noisePrediction = PredictColorNoise(modelInput, timestep, pointCloud, promptEmbedding);
