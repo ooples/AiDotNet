@@ -276,7 +276,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;
@@ -324,7 +325,8 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _contextLength = options.ContextLength;

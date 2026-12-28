@@ -238,7 +238,8 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -275,7 +276,8 @@ public partial class TimeMachine<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         _contextLength = _options.ContextLength;
         _forecastHorizon = _options.ForecastHorizon;

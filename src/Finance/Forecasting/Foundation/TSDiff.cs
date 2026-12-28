@@ -145,7 +145,8 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         CopyOptionsToFields(options);
     }
 
@@ -158,7 +159,8 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         _useNativeMode = true; OnnxSession = null; OnnxModelPath = null;
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(options.LearningRate); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         CopyOptionsToFields(options); InitializeLayers();
     }
 

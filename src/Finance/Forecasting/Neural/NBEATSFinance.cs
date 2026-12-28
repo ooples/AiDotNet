@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -276,7 +276,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = onnxModelPath;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;
@@ -324,7 +325,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
         OnnxModelPath = null;
 
         _optimizer = optimizer ?? CreateDefaultOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         _lookbackWindow = options.LookbackWindow;

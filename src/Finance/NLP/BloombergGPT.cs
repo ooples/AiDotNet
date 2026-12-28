@@ -78,7 +78,8 @@ public partial class BloombergGPT<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 
@@ -102,7 +103,8 @@ public partial class BloombergGPT<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 

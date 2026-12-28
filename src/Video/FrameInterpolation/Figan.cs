@@ -151,7 +151,8 @@ public partial class Figan<T> : FrameInterpolationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate,
                 }));
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }

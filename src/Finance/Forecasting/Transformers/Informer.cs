@@ -156,7 +156,8 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
     }
 
     /// <summary>
@@ -183,7 +184,8 @@ public partial class Informer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom(InformerNetwork<T>.Seeds(_options.Seed).Sampling);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 

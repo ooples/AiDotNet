@@ -95,7 +95,8 @@ public partial class FuSta<T> : VideoStabilizationBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
-        SetBaseTrainOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SupportsFullFrame = true;
         CropRatio = 0.0;
         InitializeLayers();
