@@ -19,27 +19,5 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$manifest = Join-Path ([IO.Path]::GetTempPath()) 'shard-inventory-shards.json'
-$all = @(yq -o=json -I=0 '.shard' (Join-Path $Repository '.github/test-shards.yml') | ConvertFrom-Json)
-if ($all.Count -eq 0) { throw 'test-shards.yml yielded no shards' }
-ConvertTo-Json -InputObject @($all) -Depth 6 | Set-Content -LiteralPath $manifest -Encoding utf8
-
-$tool = Join-Path $Repository 'tools/TestImpact/TypeImpact/TypeImpact.csproj'
-& dotnet build $tool -c Release --nologo -v quiet
-if ($LASTEXITCODE -ne 0) { throw "building TypeImpact failed (exit $LASTEXITCODE)" }
-
-$arguments = @(
-    '--inventory', '--repo', $Repository,
-    '--bin', (Join-Path $Repository 'tests/AiDotNet.Tests/bin/Release/net10.0'),
-    '--project', 'tests/AiDotNet.Tests/AiDotNetTests.csproj=AiDotNetTests')
-$serving = Join-Path $Repository 'tests/AiDotNet.Serving.Tests/bin/Release/net10.0'
-if (Test-Path -LiteralPath $serving) {
-    $arguments += @('--bin', $serving, '--project', 'tests/AiDotNet.Serving.Tests/AiDotNet.Serving.Tests.csproj=AiDotNet.Serving.Tests')
-}
-# Invoke-Shard.ps1 appends these exclusions to every shard filter, so no manifest filter names them.
-$arguments += @('--excluded-category', 'HeavyTimeout', '--excluded-category', 'ModelPerformanceCensus',
-    '--excluded-category', 'PaperFidelity',
-    '--shards', $manifest, '--out', $OutFile)
-
-& dotnet run --project $tool -c Release --no-build -- @arguments
+& (Join-Path $PSScriptRoot 'Sync-ShardCoverage.ps1') -Mode Check -Repository $Repository -OutFile $OutFile
 exit $LASTEXITCODE

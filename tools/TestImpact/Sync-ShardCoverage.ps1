@@ -38,8 +38,10 @@ if ([string]::IsNullOrWhiteSpace($OutFile)) {
 $manifest = Join-Path ([IO.Path]::GetTempPath()) "sync-shard-coverage-$([Guid]::NewGuid().ToString('N')).json"
 $verifyManifest = Join-Path ([IO.Path]::GetTempPath()) "sync-shard-verify-$([Guid]::NewGuid().ToString('N')).json"
 $verifyOut = Join-Path ([IO.Path]::GetTempPath()) "sync-shard-verify-out-$([Guid]::NewGuid().ToString('N')).json"
+$stagedOut = ''
 try {
-    $all = @(yq -o=json -I=0 '.shard' (Join-Path $Repository '.github/test-shards.yml') | ConvertFrom-Json)
+    $sourceYaml = Join-Path $Repository '.github/test-shards.yml'
+    $all = @(yq -o=json -I=0 '.shard' $sourceYaml | ConvertFrom-Json)
     if ($all.Count -eq 0) { throw 'test-shards.yml yielded no shards' }
     ConvertTo-Json -InputObject @($all) -Depth 6 | Set-Content -LiteralPath $manifest -Encoding utf8
 
@@ -69,28 +71,48 @@ try {
         exit $LASTEXITCODE
     }
 
+    # Stage to a temporary file in the target directory, validate through the exact consumer
+    # parsing path, and only then atomically move into place so $OutFile is never invalid.
+    $targetFull = [IO.Path]::GetFullPath($OutFile)
+    $targetDir = [IO.Path]::GetDirectoryName($targetFull)
+    if (-not [string]::IsNullOrEmpty($targetDir)) {
+        [IO.Directory]::CreateDirectory($targetDir) | Out-Null
+    }
+    $ext = [IO.Path]::GetExtension($targetFull)
+    $stagedOut = Join-Path ($targetDir ?? '.') (".sync-shard-staged-$([Guid]::NewGuid().ToString('N'))$ext")
+
     $genArgs = @('--assign-unassigned', '--auto-shard-count', "$AutoShardCount", '--auto-shard-prefix', $AutoShardPrefix) +
-        $baseArgs + @('--shards', $manifest, '--out', $OutFile)
+        $baseArgs + @('--shards', $manifest, '--out', $stagedOut)
+    if ($OutFile -match '\.ya?ml$') {
+        $genArgs += @('--source-yaml', $sourceYaml)
+    }
     & dotnet run --project $tool -c Release --no-build -- @genArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-    # Immediately re-validate the generated output through the exact consumer parsing path.
+    # Validate the staged output through the exact consumer parsing path BEFORE atomic move.
     if ($OutFile -match '\.ya?ml$') {
-        $generated = @(yq -o=json -I=0 '.shard' $OutFile | ConvertFrom-Json)
-        if ($generated.Count -eq 0) { throw "generated YAML '$OutFile' yielded no shards under '.shard'" }
+        $generated = @(yq -o=json -I=0 '.shard' $stagedOut | ConvertFrom-Json)
+        if ($generated.Count -eq 0) { throw "generated YAML '$stagedOut' yielded no shards under '.shard'" }
         ConvertTo-Json -InputObject @($generated) -Depth 6 | Set-Content -LiteralPath $verifyManifest -Encoding utf8
         $shardsToVerify = $verifyManifest
     }
     else {
-        $shardsToVerify = $OutFile
+        $shardsToVerify = $stagedOut
     }
 
     $verifyArgs = @('--inventory') + $baseArgs + @('--shards', $shardsToVerify, '--out', $verifyOut)
     & dotnet run --project $tool -c Release --no-build -- @verifyArgs
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    [IO.File]::Move($stagedOut, $targetFull, $true)
+    $stagedOut = ''
+    exit 0
 }
 finally {
     Remove-Item -LiteralPath $manifest -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $verifyManifest -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $verifyOut -Force -ErrorAction SilentlyContinue
+    if (-not [string]::IsNullOrWhiteSpace($stagedOut)) {
+        Remove-Item -LiteralPath $stagedOut -Force -ErrorAction SilentlyContinue
+    }
 }

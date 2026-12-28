@@ -13,6 +13,8 @@ namespace AiDotNet.TestImpact.TypeImpact;
 internal static class ShardAssignmentGenerator
 {
     private static readonly Regex ExcludedCategory = new(@"Category\s*!=\s*([^&|()\s]+)", RegexOptions.None, TimeSpan.FromSeconds(1));
+    internal const string AutoBlockStart = "# BEGIN AUTO-ASSIGNED SHARDS (managed by Sync-ShardCoverage.ps1)";
+    internal const string AutoBlockEnd = "# END AUTO-ASSIGNED SHARDS";
 
     public static int Run(AssemblyIndex index, Options options)
     {
@@ -20,6 +22,7 @@ internal static class ShardAssignmentGenerator
             ?? throw new InvalidDataException($"{options.Shards} is not a JSON array of shards");
 
         var outputShards = new JsonArray();
+        var generatedShards = new JsonArray();
         var usedNames = new HashSet<string>(StringComparer.Ordinal);
         int totalAssignedUnits = 0;
         int generatedShardCount = 0;
@@ -185,42 +188,139 @@ internal static class ShardAssignmentGenerator
                     ["filter"] = filter,
                 };
                 outputShards.Add(shardObj);
+                generatedShards.Add(shardObj.DeepClone());
                 generatedShardCount++;
                 totalAssignedUnits += buckets[i].Count;
             }
         }
 
-        // Write in the exact consumer schema: top-level `shard:` YAML for .yml/.yaml, or a bare
-        // JSON array for .json (never a `{ shards: [...] }` wrapper).
-        if (options.Out.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) ||
-            options.Out.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))
-        {
-            File.WriteAllText(options.Out, SerializeAsShardYaml(outputShards));
-        }
-        else
-        {
-            File.WriteAllText(options.Out, outputShards.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        }
-
-        // Immediately re-validate the generated manifest: zero unassigned, zero duplicates, zero
-        // duplicate shard names.
+        // Validate BEFORE writing so an invalid manifest is never written to disk.
         var (unassignedTotal, duplicateTotal, duplicateNamesTotal, _) =
             ShardInventory.Evaluate(index, outputShards, options, failOnDuplicates: true, quiet: false);
         if (unassignedTotal > 0 || duplicateTotal > 0 || duplicateNamesTotal > 0)
         {
-            Console.WriteLine($"::error::Generated shard manifest failed re-validation: {unassignedTotal} unassigned, {duplicateTotal} duplicate(s), {duplicateNamesTotal} duplicate shard name(s).");
+            Console.WriteLine($"::error::Generated shard manifest failed validation before write: {unassignedTotal} unassigned, {duplicateTotal} duplicate(s), {duplicateNamesTotal} duplicate shard name(s).");
             return 1;
         }
 
-        Console.WriteLine($"Assigned {totalAssignedUnits} unassigned test target(s) into {generatedShardCount} deterministic auto-shard(s); re-validated and wrote {options.Out}");
+        // Serialize in the exact consumer schema: top-level `shard:` YAML for .yml/.yaml (preserving
+        // existing comments and manual shard entries verbatim when a source YAML is available), or a
+        // bare JSON array for .json.
+        string content;
+        if (options.Out.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) ||
+            options.Out.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))
+        {
+            var sourceYamlPath = options.SourceYaml.Length > 0
+                ? options.SourceYaml
+                : (File.Exists(options.Out) ? options.Out : string.Empty);
+            content = sourceYamlPath.Length > 0 && File.Exists(sourceYamlPath)
+                ? UpdateShardYamlPreservingManualEntries(File.ReadAllText(sourceYamlPath), generatedShards)
+                : SerializeAsShardYaml(outputShards);
+        }
+        else
+        {
+            content = outputShards.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        }
+
+        WriteFileAtomically(options.Out, content);
+
+        Console.WriteLine($"Assigned {totalAssignedUnits} unassigned test target(s) into {generatedShardCount} deterministic auto-shard(s); validated and atomically wrote {options.Out}");
         return 0;
+    }
+
+    private static void WriteFileAtomically(string targetPath, string content)
+    {
+        var fullTarget = Path.GetFullPath(targetPath);
+        var dir = Path.GetDirectoryName(fullTarget);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+
+        var tempPath = Path.Combine(dir ?? ".", $".{Path.GetFileName(fullTarget)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tempPath, content, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tempPath, fullTarget, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Preserves all header comments and manual shard entries verbatim, only replacing or appending
+    /// the bounded auto-assigned shard block at the end of the YAML file.
+    /// </summary>
+    internal static string UpdateShardYamlPreservingManualEntries(string existingYaml, JsonArray generatedShards)
+    {
+        var nl = existingYaml.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var cleaned = StripAutoAssignedBlock(existingYaml);
+        if (generatedShards.Count == 0)
+        {
+            return cleaned;
+        }
+
+        var sb = new StringBuilder();
+        sb.Append(cleaned.TrimEnd('\r', '\n'));
+        sb.Append(nl).Append(nl);
+        sb.Append("  ").Append(AutoBlockStart).Append(nl);
+        AppendShardEntries(sb, generatedShards, nl);
+        sb.Append("  ").Append(AutoBlockEnd).Append(nl);
+        return sb.ToString();
+    }
+
+    private static string StripAutoAssignedBlock(string yaml)
+    {
+        var lines = yaml.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var nl = yaml.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+        var kept = new List<string>(lines.Length);
+        bool inBlock = false;
+        foreach (var line in lines)
+        {
+            var trimmed = line.Trim();
+            if (trimmed == AutoBlockStart)
+            {
+                inBlock = true;
+                continue;
+            }
+
+            if (inBlock)
+            {
+                if (trimmed == AutoBlockEnd)
+                {
+                    inBlock = false;
+                }
+
+                continue;
+            }
+
+            kept.Add(line);
+        }
+
+        while (kept.Count > 0 && string.IsNullOrWhiteSpace(kept[^1]))
+        {
+            kept.RemoveAt(kept.Count - 1);
+        }
+
+        return string.Join(nl, kept) + nl;
     }
 
     /// <summary>Serializes a shard array into the exact `.github/test-shards.yml` top-level `shard:` YAML schema.</summary>
     internal static string SerializeAsShardYaml(JsonArray shards)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("shard:");
+        sb.Append("shard:\n");
+        AppendShardEntries(sb, shards, "\n");
+        return sb.ToString();
+    }
+
+    private static void AppendShardEntries(StringBuilder sb, JsonArray shards, string nl)
+    {
         foreach (var node in shards)
         {
             if (node is not JsonObject obj)
@@ -233,11 +333,9 @@ internal static class ShardAssignmentGenerator
             {
                 var prefix = first ? "  - " : "    ";
                 first = false;
-                sb.Append(prefix).Append(key).Append(": ").AppendLine(FormatYamlValue(value));
+                sb.Append(prefix).Append(key).Append(": ").Append(FormatYamlValue(value)).Append(nl);
             }
         }
-
-        return sb.ToString();
     }
 
     private static string FormatYamlValue(JsonNode? node)

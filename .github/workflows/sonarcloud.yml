@@ -593,8 +593,11 @@ jobs:
         run: ./.github/scripts/check-shard-coverage.ps1
 
       # The same guarantee for every test class, hand-written ones included: 269 of them matched no shard
-      # filter and never ran on any matrix until the Unassigned shards took them in. Fails the build when a
-      # class is selected by no shard, and prints the filter clause that assigns it.
+      # filter and never ran on any matrix until the Unassigned shards took them in. Delegates to
+      # Sync-ShardCoverage.ps1 -Mode Check against .github/test-shards.yml (the single deterministic
+      # manifest shared by inventory and Select-AffectedTests.ps1). To deterministically assign new
+      # unassigned tests while preserving manual entries/comments, run:
+      #   pwsh tools/TestImpact/Sync-ShardCoverage.ps1 -Mode Generate -OutFile .github/test-shards.yml
       - name: Verify every test class is covered by a shard
         shell: pwsh
         run: ./tools/TestImpact/Assert-ShardInventory.ps1

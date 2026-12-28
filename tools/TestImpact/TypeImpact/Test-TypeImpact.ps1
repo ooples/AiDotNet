@@ -343,6 +343,58 @@ try {
         Write-Host 'pass: assign-unassigned: deterministic and idempotent across repeated runs'
     }
 
+    # Validate BEFORE atomic write: if manual shards contain a duplicate, --assign-unassigned must fail
+    # WITHOUT modifying or creating the target output file.
+    $invalidOut = Join-Path $work 'should-not-change.json'
+    $sentinel = '{"sentinel":true}'
+    Set-Content -LiteralPath $invalidOut -Value $sentinel -Encoding utf8 -NoNewline
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --assign-unassigned --auto-shard-count 2 --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $dupShards --out $invalidOut | Out-Null
+    $invalidExit = $LASTEXITCODE
+    $afterSentinel = Get-Content -LiteralPath $invalidOut -Raw
+    $dupCases++
+    if ($invalidExit -ne 1 -or $afterSentinel -cne $sentinel) {
+        $failures++
+        Write-Host "FAIL: assign-unassigned: validate-before-write failed (exit=$invalidExit, preserved=$($afterSentinel -ceq $sentinel))"
+    }
+    else {
+        Write-Host 'pass: assign-unassigned: validates before atomic write and never writes an invalid manifest'
+    }
+
+    # Preserve existing header comments and manual shard entries verbatim when updating YAML.
+    $manualYaml = Join-Path $work 'manual-shards.yml'
+    $manualYamlContent = @"
+# Header comment: must be preserved verbatim
+# Second header line
+shard:
+  # Manual section comment
+  - name: 'Manual-Alpha-M1'
+    project: 'Fixture.csproj'
+    framework: 'net10.0'
+    filter: 'Category!=Slow&FullyQualifiedName=Fixture.Tests.AlphaTests.Predicts'
+  - name: 'Manual-Slow'
+    project: 'Fixture.csproj'
+    framework: 'net10.0'
+    filter: 'Category=Slow'
+"@
+    Set-Content -LiteralPath $manualYaml -Value $manualYamlContent -Encoding utf8
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --assign-unassigned --auto-shard-count 2 --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $partialShards --source-yaml $manualYaml --out $manualYaml | Out-Null
+    $preserveExit = $LASTEXITCODE
+    $updatedYaml = Get-Content -LiteralPath $manualYaml -Raw
+    $hasHeader = $updatedYaml.Contains('# Header comment: must be preserved verbatim')
+    $hasSection = $updatedYaml.Contains('# Manual section comment')
+    $hasBegin = $updatedYaml.Contains('# BEGIN AUTO-ASSIGNED SHARDS (managed by Sync-ShardCoverage.ps1)')
+    $hasEnd = $updatedYaml.Contains('# END AUTO-ASSIGNED SHARDS')
+    $dupCases++
+    if ($preserveExit -ne 0 -or -not $hasHeader -or -not $hasSection -or -not $hasBegin -or -not $hasEnd) {
+        $failures++
+        Write-Host "FAIL: assign-unassigned: YAML comment/manual preservation (exit=$preserveExit header=$hasHeader section=$hasSection begin=$hasBegin end=$hasEnd)"
+    }
+    else {
+        Write-Host 'pass: assign-unassigned: preserves header comments and manual shard entries verbatim in YAML'
+    }
+
     if ($failures -gt 0) {
         Write-Host "TypeImpact self-test FAILED ($failures case(s))"
         exit 1

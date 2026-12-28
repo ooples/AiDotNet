@@ -446,6 +446,7 @@ internal sealed class Options
     public bool AssignUnassigned { get; private set; }
     public int AutoShardCount { get; private set; } = 2;
     public string AutoShardPrefix { get; private set; } = "AutoAssigned - ";
+    public string SourceYaml { get; private set; } = string.Empty;
     public List<string> BaseBins { get; } = [];
     public string BaseRepo { get; private set; } = string.Empty;
     public string GeneratorRoot { get; private set; } = string.Empty;
@@ -482,6 +483,7 @@ internal sealed class Options
                 case "--assign-unassigned": options.AssignUnassigned = true; break;
                 case "--auto-shard-count": options.AutoShardCount = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--auto-shard-prefix": options.AutoShardPrefix = Next(); break;
+                case "--source-yaml": options.SourceYaml = Next(); break;
                 case "--base-bin": options.BaseBins.Add(Path.GetFullPath(Next())); break;
                 case "--base-repo": options.BaseRepo = Path.GetFullPath(Next()); break;
                 case "--generator-root": options.GeneratorRoot = Next().Replace('\\', '/'); break;

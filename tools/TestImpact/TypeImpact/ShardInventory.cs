@@ -119,14 +119,18 @@ internal static class ShardInventory
                     var methodShards = new SortedSet<string>(StringComparer.Ordinal);
                     foreach (var (shardName, filter, nightlyOnly) in filters)
                     {
-                        bool matched = filter is null || filter.Evaluate(method) != Tri.False;
-                        if (matched)
+                        var eval = filter is null ? Tri.True : filter.Evaluate(method);
+                        if (eval != Tri.False)
                         {
                             anyMatch = true;
-                            if (!nightlyOnly)
-                            {
-                                methodShards.Add(shardName);
-                            }
+                        }
+
+                        // Only treat a provable match (Tri.True) as evidence of shard overlap;
+                        // Tri.Unknown means metadata could not rule out the filter, not that both
+                        // shards provably execute the same method.
+                        if (eval == Tri.True && !nightlyOnly)
+                        {
+                            methodShards.Add(shardName);
                         }
                     }
 
