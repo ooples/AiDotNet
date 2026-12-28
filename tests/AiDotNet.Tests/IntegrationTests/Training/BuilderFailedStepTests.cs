@@ -284,6 +284,47 @@ public partial class BuilderFailedStepTests
     }
 
     [Fact(Timeout = 120000)]
+    public async Task RowWeights_CannotSplitAgain_OnlyScoresTrainingAndTest()
+    {
+        var (x, y) = Data();
+        var weights = new TrainingRowData<double, Matrix<double>, Vector<double>>
+        {
+            SampleWeights = new Vector<double>(Enumerable.Repeat(1.0, x.Rows).ToArray())
+        };
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new RidgeRegression<double>())
+            .ConfigureDataSplitter(new OuterOnlySplitter(null, trainRows: 40))
+            .BuildAsync(x, y, weights);
+
+        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation unavailable", StringComparison.Ordinal));
+        Assert.Equal(40, result.OptimizationResult.TrainingResult.X.Rows);
+        Assert.Equal(20, result.OptimizationResult.TestResult.X.Rows);
+        Assert.NotNull(result.OptimizationResult.ValidationResult.NoScoreReason);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TensorInnerSplit_PropagatesCustomSplitterFailures()
+    {
+        var failure = new InvalidOperationException(Reason);
+        var x = new Tensor<double>(new[] { 60, 2 });
+        using var network = new FeedForwardNeuralNetwork<double>(
+            new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional,
+                taskType: NeuralNetworkTaskType.Regression, inputSize: 2, outputSize: 2,
+                layers: new List<ILayer<double>>
+                {
+                    new InputLayer<double>(2),
+                    new DenseLayer<double>(2, activationFunction: new IdentityActivation<double>())
+                }));
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(network)
+                .ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40))
+                .ConfigureDataLoader(DataLoaders.FromTensors(x, x))
+                .BuildAsync());
+        Assert.Same(failure, thrown);
+    }
+
+    [Fact(Timeout = 120000)]
     public async Task PretrainingThatCannotRun_FailsTheBuild()
     {
         // The built-in pretraining needs tensors; the matrix model used to be trained without it and without a word.
