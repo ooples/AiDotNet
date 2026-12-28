@@ -448,6 +448,16 @@ public partial class DeepFactor<T> : ForecastingModelBase<T>, ITrainingObjective
 
     #region NeuralNetworkBase Overrides
 
+    // Files of earlier releases also list the layers of Layers under these names. Reading past them lets the layout version
+    // above refuse such a file with its own message.
+    private protected override bool IsUnusedSavedLayerGroup(string stableId)
+        => stableId is "AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>::_factorInputProjection"
+            or "AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>::_factorGenerationLayer"
+            or "AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>::_factorLoadingLayer"
+            or "AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>::_localInputProjection"
+            or "AiDotNet.Finance.Forecasting.Neural.DeepFactor<T>::_localPredictionLayer"
+            || base.IsUnusedSavedLayerGroup(stableId);
+
     /// <inheritdoc/>
     /// <remarks>The input window contains real-valued covariates. Only the series
     /// index extracted inside the model goes through the embedding layer.</remarks>

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -83,15 +85,14 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the order of the ARMA (AutoRegressive Moving Average) component.
     /// </summary>
-    /// <value>A positive integer, defaulting to 1.</value>
+    /// <value>The number of autoregressive and of moving-average terms, 0 by default: no ARMA errors.</value>
     /// <remarks>
     /// <para>
     /// This property specifies the order of the ARMA (AutoRegressive Moving Average) component in the TBATS model, 
     /// which captures short-term dependencies in the time series. The ARMA component combines an autoregressive 
     /// (AR) model, where the current value depends on previous values, and a moving average (MA) model, where 
     /// the current value depends on previous errors. A higher order allows the model to capture more complex 
-    /// dependencies but increases the risk of overfitting and the computational cost. The default value of 1 
-    /// provides a simple ARMA component suitable for many applications, capturing first-order dependencies. The 
+    /// dependencies but increases the risk of overfitting and the computational cost. The 
     /// optimal value depends on the autocorrelation structure of the time series after removing seasonal and 
     /// trend components.
     /// </para>
@@ -102,9 +103,8 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// - Helps the model capture short-term dependencies and patterns
     /// - Higher values can model more complex relationships but risk overfitting
     /// 
-    /// The default value of 1 means:
-    /// - The model considers the immediate past values and errors
-    /// - This is sufficient for many time series with simple short-term patterns
+    /// The default value of 0 means:
+    /// - No short-term pattern beyond the level, the trend and the seasons
     /// 
     /// Think of it like this:
     /// - Higher values (e.g., 2 or 3): Can capture more complex short-term patterns
@@ -119,7 +119,8 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// you might increase this to 2 or 3 to better capture those patterns.
     /// </para>
     /// </remarks>
-    public int ARMAOrder { get; set; } = 1;
+    [PaperDefault(0, Source = "De Livera, Hyndman and Snyder 2011, Sec. 3.2: the model is first chosen without ARMA errors; tbats 1.2.1 Components: p=0, q=0")]
+    public int ARMAOrder { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the damping factor for the trend component.
@@ -165,15 +166,14 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the seasonal periods to model.
     /// </summary>
-    /// <value>An array of positive integers, defaulting to [7, 30, 365].</value>
+    /// <value>An array of positive integers, empty by default: no seasonal pattern.</value>
     /// <remarks>
     /// <para>
     /// This property specifies the lengths of the seasonal periods to be modeled. TBATS can handle multiple 
     /// seasonal patterns simultaneously, making it particularly suitable for time series with nested seasonality. 
     /// Each value in the array represents the length of a seasonal cycle in terms of the time unit of the data. 
     /// For example, with daily data, common values might include 7 (weekly seasonality), 30 or 30.44 (monthly 
-    /// seasonality), and 365 or 365.25 (yearly seasonality). The default values of [7, 30, 365] are suitable 
-    /// for daily data with weekly, monthly, and yearly patterns. For hourly data, additional values like 24 
+    /// seasonality), and 365 or 365.25 (yearly seasonality). For hourly data, additional values like 24 
     /// (daily seasonality) might be included. The optimal values depend on the known or expected seasonal 
     /// patterns in the data.
     /// </para>
@@ -184,9 +184,9 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// - Allow the model to capture multiple seasonal cycles simultaneously
     /// - Should match the known or expected patterns in your data
     /// 
-    /// The default value of [7, 30, 365] means:
-    /// - The model will look for weekly (7-day), monthly (30-day), and yearly (365-day) patterns
-    /// - This is appropriate for daily data with these common seasonal cycles
+    /// The default is empty: the model fits a level and a trend only.
+    /// - For daily data with a weekly and a yearly pattern, set [7, 365]
+    /// - For monthly data with a yearly pattern, set [12]
     /// 
     /// Common seasonal periods for different data frequencies:
     /// - Hourly data: [24, 168, 8766] (daily, weekly, yearly cycles)
@@ -203,7 +203,8 @@ public class TBATSModelOptions<T> : TimeSeriesRegressionOptions<T>
     /// [24, 168] to capture daily and weekly patterns.
     /// </para>
     /// </remarks>
-    public int[] SeasonalPeriods { get; set; } = new int[] { 7, 30, 365 };
+    [PaperDefault(new int[0], Source = "tbats 1.2.1, TBATS: seasonal_periods=None, no seasonal pattern unless it is given")]
+    public int[] SeasonalPeriods { get; set; } = Array.Empty<int>();
 
     /// <summary>
     /// Gets or sets the maximum number of iterations for the optimization algorithm.

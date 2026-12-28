@@ -77,7 +77,7 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     public async Task DenseNetConfig_GetExpectedLayerCount_NoConstruction()
     {
         var sw = Stopwatch.StartNew();
-        var config121 = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses: 1000);
+        var config121 = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 1000 };
         var count121 = config121.GetExpectedLayerCount();
         sw.Stop();
 
@@ -91,10 +91,10 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     {
         var sw = Stopwatch.StartNew();
 
-        var config121 = new DenseNetConfiguration(DenseNetVariant.DenseNet121, numClasses: 10);
-        var config169 = new DenseNetConfiguration(DenseNetVariant.DenseNet169, numClasses: 10);
-        var config201 = new DenseNetConfiguration(DenseNetVariant.DenseNet201, numClasses: 10);
-        var config264 = new DenseNetConfiguration(DenseNetVariant.DenseNet264, numClasses: 10);
+        var config121 = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 10 };
+        var config169 = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet169, NumClasses = 10 };
+        var config201 = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet201, NumClasses = 10 };
+        var config264 = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet264, NumClasses = 10 };
 
         var count121 = config121.GetExpectedLayerCount();
         var count169 = config169.GetExpectedLayerCount();
@@ -165,13 +165,15 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     public async Task CustomDenseNet_HasCorrectBlockLayers()
     {
         var customBlockLayers = new[] { 2, 2, 2, 2 };
-        var config = new DenseNetConfiguration(
-            variant: DenseNetVariant.Custom,
-            numClasses: 10,
-            inputHeight: 32,
-            inputWidth: 32,
-            growthRate: 8,
-            customBlockLayers: customBlockLayers);
+        var config = new AiDotNet.NeuralNetworks.Options.DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom,
+            NumClasses = 10,
+            InputHeight = 32,
+            InputWidth = 32,
+            GrowthRate = 8,
+            CustomBlockLayers = customBlockLayers
+        };
 
         var blockLayers = config.GetBlockLayers();
 
@@ -181,12 +183,14 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     [Fact(Timeout = 60000)]
     public async Task CustomEfficientNet_HasCorrectParameters()
     {
-        var config = new EfficientNetConfiguration(
-            variant: EfficientNetVariant.Custom,
-            numClasses: 10,
-            customInputHeight: 64,
-            customWidthMultiplier: 0.5,
-            customDepthMultiplier: 0.5);
+        var config = new AiDotNet.NeuralNetworks.Options.EfficientNetOptions
+        {
+            Variant = EfficientNetVariant.Custom,
+            NumClasses = 10,
+            CustomInputHeight = 64,
+            CustomWidthMultiplier = 0.5,
+            CustomDepthMultiplier = 0.5
+        };
 
         Assert.Equal(64, config.GetInputHeight());
         Assert.Equal(0.5, config.GetWidthMultiplier());
@@ -197,10 +201,16 @@ public class Phase1GateTests : IClassFixture<NetworkFixture<float>>
     public async Task MiniNetworks_AreMuchSmallerThanFullVariants()
     {
         // Compare mini DenseNet to full DenseNet121
-        var miniConfig = (AiDotNet.Testing.ModelTestScale.CreateBoundedOptions(typeof(DenseNetConfiguration),
-            new Dictionary<string, int> { ["numClasses"] = 10 }) as DenseNetConfiguration
-            ?? throw new InvalidOperationException("no generated bound for DenseNetConfiguration"));
-        var fullConfig = new DenseNetConfiguration(DenseNetVariant.DenseNet121, 10);
+        var miniConfig = new AiDotNet.NeuralNetworks.Options.DenseNetOptions
+        {
+            Variant = DenseNetVariant.Custom,
+            NumClasses = 10,
+            InputHeight = 32,
+            InputWidth = 32,
+            GrowthRate = 8,
+            CustomBlockLayers = [2, 2, 2, 2]
+        };
+        var fullConfig = new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = 10 };
 
         var miniLayers = miniConfig.GetExpectedLayerCount();
         var fullLayers = fullConfig.GetExpectedLayerCount();

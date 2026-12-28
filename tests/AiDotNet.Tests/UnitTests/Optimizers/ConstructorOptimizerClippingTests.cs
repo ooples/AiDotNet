@@ -16,6 +16,9 @@ using AiDotNet.NER.SequenceLabeling;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
+using AiDotNet.ReinforcementLearning.Agents;
+using AiDotNet.ReinforcementLearning.Agents.A2C;
+using AiDotNet.ReinforcementLearning.Agents.A3C;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Optimization;
@@ -124,7 +127,8 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
 
     /// <summary>
     /// Every way to copy options, for every options type that has the shared norm. A copy that marks an untouched norm as
-    /// assigned would make the network clip at 1 whatever its optimizer states.
+    /// assigned would make the network clip at 1 whatever its optimizer states, and one that drops an assigned norm would
+    /// train at another than the one chosen.
     /// </summary>
     [Fact]
     public void EveryCopyOfOptions_RemembersWhetherTheNormWasAssigned()
@@ -142,12 +146,15 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         {
             var untouched = Create(type);
             var assigned = Create(type);
+            var chosen = Create(type);
             SharedNorm(type)!.SetValue(assigned, 1.0);
+            SharedNorm(type)!.SetValue(chosen, 0.25);
             foreach (var (way, copy) in Copies(untouched))
                 if (copy.MaxGradNormWasSet != untouched.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, untouched");
-            // Some copy constructors drop the norm altogether, whatever it is, so this asks the ways that carry it.
-            foreach (var (way, copy) in Copies(assigned).Where(copy => copy.Way != "copy constructor"))
+            foreach (var (way, copy) in Copies(assigned))
                 if (!copy.MaxGradNormWasSet) wrong.Add($"{type.Name}, {way}, assigned");
+            foreach (var (way, copy) in Copies(chosen))
+                if (!Equals(SharedNorm(type)!.GetValue(copy), 0.25)) wrong.Add($"{type.Name}, {way}, chosen");
         }
 
         Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
@@ -161,6 +168,49 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         var options = new ODISEOptions();
         if (assigned) options.MaxGradNorm = 1.0;
         Assert.Equal(assigned, ODISE<double>.SegmentationOptions(options).MaxGradNormWasSet);
+    }
+
+    /// <summary>A copy constructor that forgets a setting hands the model a default, or a size of zero.</summary>
+    [Fact]
+    public void EveryCopyConstructorOfOptions_KeepsEverySetting()
+    {
+        var copied = 0;
+        var wrong = new List<string>();
+        foreach (var type in typeof(NeuralNetworkOptions).Assembly.GetTypes()
+            .Where(type => type is { IsClass: true, IsAbstract: false } && typeof(ModelOptions).IsAssignableFrom(type))
+            .Where(type => type.GetGenericArguments().Length < 2)
+            .Select(type => type.IsGenericTypeDefinition ? type.MakeGenericType(typeof(double)) : type)
+            .Where(type => typeof(NeuralNetworkOptions).IsAssignableFrom(type)
+                || typeof(TimeSeriesRegressionOptions<double>).IsAssignableFrom(type)
+                || typeof(ReinforcementLearningOptions<double>).IsAssignableFrom(type))
+            .Where(type => type.GetConstructor(Type.EmptyTypes) is not null))
+        {
+            if (type.GetConstructor(new[] { type }) is not { } copyConstructor) continue;
+            copied++;
+            foreach (var property in type.GetProperties().Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0))
+            {
+                var source = Assert.IsAssignableFrom<ModelOptions>(Activator.CreateInstance(type));
+                if (Changed(property.PropertyType, property.GetValue(source)) is not { } value) continue;
+                property.SetValue(source, value);
+                var copy = copyConstructor.Invoke(new object[] { source });
+                if (!Equals(property.GetValue(source), property.GetValue(copy))) wrong.Add($"{type.Name}.{property.Name}");
+            }
+        }
+
+        Assert.True(copied > 100, $"Only {copied} copy constructors were found.");
+        Assert.True(wrong.Count == 0, string.Join(Environment.NewLine, wrong));
+    }
+
+    /// <summary>Another value of a simple type, or null for the types this test leaves out.</summary>
+    private static object? Changed(Type type, object? value)
+    {
+        var plain = Nullable.GetUnderlyingType(type) ?? type;
+        if (plain == typeof(bool)) return !(value as bool? ?? false);
+        if (plain == typeof(int)) return (value as int? ?? 0) + 1;
+        if (plain == typeof(long)) return (value as long? ?? 0) + 1;
+        if (plain == typeof(double)) return (value as double? ?? 0) + 0.125;
+        if (plain == typeof(string)) return value + "x";
+        return plain.IsEnum ? Enum.GetValues(plain).Cast<object>().FirstOrDefault(other => !other.Equals(value)) : null;
     }
 
     private static NeuralNetworkOptions Create(Type type)
@@ -304,6 +354,34 @@ public sealed class ConstructorOptimizerClippingTests : IDisposable
         Assert.Equal(0.0, StepNorm(new BasicVSR<double>(frames)));
         Assert.Equal(0.0, StepNorm(new IFRNet<double>(frames)));
     }
+
+    /// <summary>
+    /// The policy clips as the value network does: at 0.5 in openai/baselines' A2C, and at the library's norm in A3C, whose
+    /// paper clips without naming one. Only the value networks used to clip.
+    /// </summary>
+    [Fact]
+    public void ActorCriticAgents_ClipTheirPolicyNetwork()
+    {
+        var a2c = new A2CAgent<double>(new A2COptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 4 }, ValueHiddenLayers = new List<int> { 4 },
+        });
+        var a3c = new A3CAgent<double>(new A3COptions<double>
+        {
+            StateSize = 3, ActionSize = 2, PolicyHiddenLayers = new List<int> { 4 }, ValueHiddenLayers = new List<int> { 4 },
+        });
+
+        // The policy steps with the optimizer the agent gave to its constructor, whose own norm is 0.5.
+        var policy = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            Network(a2c, "_policyNetwork").ResolveTrainingOptimizer());
+        Assert.Equal(0.5, policy.TapeStepGradientClipNorm);
+        Assert.Equal(0.5, StepNorm(Network(a2c, "_policyNetwork")));
+        Assert.Equal(1.0, StepNorm(Network(a3c, "_globalPolicyNetwork")));
+    }
+
+    private static NeuralNetworkBase<double> Network(object agent, string field)
+        => Assert.IsAssignableFrom<NeuralNetworkBase<double>>(
+            agent.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(agent));
 
     // The network's clip and the optimizer's both act, so the tighter one holds.
     private static double StepNorm(NeuralNetworkBase<double> network)

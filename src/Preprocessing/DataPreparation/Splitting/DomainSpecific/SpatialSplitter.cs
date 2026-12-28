@@ -76,6 +76,9 @@ public class SpatialSplitter<T> : DataSplitterBase<T>
     }
 
     /// <inheritdoc/>
+    internal override bool ReadsFeatureValues => true;
+
+    /// <inheritdoc/>
     public override string Description => $"Spatial split ({_nBlocksX}x{_nBlocksY} blocks, {_testSize * 100:F0}% test)";
 
     /// <inheritdoc/>

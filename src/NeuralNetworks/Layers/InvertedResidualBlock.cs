@@ -588,6 +588,50 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         _projectBn?.UpdateParameters(learningRate);
     }
 
+    /// <summary>
+    /// Loads torchvision <c>InvertedResidual</c> weights (bias-free convolutions + batch norms) into this block.
+    /// A forward pass must have run first so lazy sub-layers are materialized.
+    /// </summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        if (_dwConv is null || _dwBn is null || _projectConv is null || _projectBn is null)
+            throw new InvalidOperationException(
+                "Run a forward pass before loading weights so the inverted residual block's lazy sub-layers are initialized.");
+
+        static void CopyConvZeroBias(ConvolutionalLayer<T> conv, AiDotNet.ModelLoading.TorchTensorSource src, string weightName)
+        {
+            conv.MaterializeParameters();
+            var filters = conv.GetFilters();
+            src.CopyTo(weightName, filters.Shape.ToArray(), filters);
+            AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(filters);
+            var biases = conv.GetBiases();
+            if (biases is not null && biases.Length > 0)
+            {
+                biases.AsWritableSpan().Clear();
+                biases.IncrementVersion();
+                AiDotNet.Tensors.Engines.AiDotNetEngine.Current.InvalidatePersistentTensor(biases);
+            }
+        }
+
+        int convIndex = 0;
+        if (_expandConv is not null && _expandBn is not null)
+        {
+            CopyConvZeroBias(_expandConv, source, $"{prefix}.conv.{convIndex}.0.weight");
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(
+                _expandBn, source, $"{prefix}.conv.{convIndex}.1.", _expandConv.OutputDepth);
+            convIndex++;
+        }
+
+        CopyConvZeroBias(_dwConv, source, $"{prefix}.conv.{convIndex}.0.weight");
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(
+            _dwBn, source, $"{prefix}.conv.{convIndex}.1.", _dwConv.OutputDepth);
+        convIndex++;
+
+        CopyConvZeroBias(_projectConv, source, $"{prefix}.conv.{convIndex}.weight");
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(
+            _projectBn, source, $"{prefix}.conv.{convIndex + 1}.", _projectConv.OutputDepth);
+    }
+
     // --- ILayerSerializationExtras: serialize internal BN running stats ---
 
     int ILayerSerializationExtras<T>.ExtraParameterCount

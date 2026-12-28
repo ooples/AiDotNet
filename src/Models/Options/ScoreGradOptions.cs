@@ -78,17 +78,13 @@ public class ScoreGradOptions<T> : TimeSeriesRegressionOptions<T>
     /// <param name="other">The options instance to copy from.</param>
     /// <exception cref="ArgumentNullException">Thrown when other is null.</exception>
     public ScoreGradOptions(ScoreGradOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         SequenceLength = other.SequenceLength;
         ForecastHorizon = other.ForecastHorizon;
-        NumFeatures = other.NumFeatures;
         HiddenDimension = other.HiddenDimension;
         NumLayers = other.NumLayers;
         NumNoiseScales = other.NumNoiseScales;

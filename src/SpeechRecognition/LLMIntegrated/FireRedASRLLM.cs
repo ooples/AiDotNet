@@ -59,6 +59,8 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <inheritdoc />
     /// <remarks>The decoder's vocabulary.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    // Predict gives the decoder's scores of the first token only.
+    private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
     private readonly FireRedASRLLMOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -104,14 +106,15 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for FireRedASR-LLM.");
         var network = _network ?? throw new NotSupportedException("Transcription runs on the native network.");
         int[] tokens;
+        double confidence;
         using (new Tensors.Engines.Autodiff.NoGradScope<T>())
         {
             var speech = network.Speech(TruncateAudioWaveform(audio, _options.MaxAudioLengthSeconds), training: false);
-            tokens = network.Greedy(network.Prompt(speech, _options.Instruction), Math.Min(_options.MaxTextLength, Math.Max(1, speech.Shape[0])));
+            tokens = network.Greedy(network.Prompt(speech, _options.Instruction), Math.Min(_options.MaxTextLength, Math.Max(1, speech.Shape[0])), out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Length > 0 ? 1.0 : 0.0),
+            Text = Text(network, tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -125,7 +128,8 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("FireRedASR-LLM does not support streaming.");
 
-    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry or code point.
+    // Qwen's tokenizer decodes when the vocabulary is Qwen's; otherwise each token is its vocabulary entry,
+    // or SentencePiece's unknown sign "⁇" without one.
     private string Text(FireRedAsrLlmNetwork<T> network, int[] tokens)
     {
         if (network.UsesQwenVocabulary) return network.Tokenizer.Decode(tokens).Trim();
@@ -134,7 +138,7 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         foreach (int t in tokens)
         {
             if (vocabulary is not null && t < vocabulary.Length) sb.Append(vocabulary[t]);
-            else if (t <= 0x10FFFF && (t < 0xD800 || t > 0xDFFF)) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }
@@ -155,7 +159,7 @@ public partial class FireRedASRLLM<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         {
             SampleRate = o.SampleRate, NumMels = o.NumMels, EncoderDim = o.EncoderDim, NumEncoderLayers = o.NumEncoderLayers,
             NumAttentionHeads = o.NumAttentionHeads, FeedForwardMultiplier = o.EncoderFeedForwardDim / o.EncoderDim, ConvKernel = o.ConvKernel,
-            RopeTheta = o.RopeTheta, Conv4xChannels = 32, VocabSize = 1,
+            RelativePositions = true, ScaleInput = false, DropoutRate = o.DropoutRate, Conv4xChannels = 32, VocabSize = 1,
         }, o.AdapterFrameSplicingFactor, new LlamaConfiguration
         {
             VocabSize = o.VocabSize, Hidden = o.LlmDim, Layers = o.NumLlmLayers, Heads = o.NumLlmAttentionHeads, KeyValueHeads = o.NumLlmKvHeads,

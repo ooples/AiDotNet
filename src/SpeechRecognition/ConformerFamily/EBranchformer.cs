@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.ConformerFamily;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// Each block wraps the Branchformer attention and convolutional gating MLP branches in half-step feed-forward modules and merges the branches through a 31-wide depthwise convolution with a residual before the projection (section 3). The defaults are the E-Branchformer of the ESPnet LibriSpeech recipe (train_asr_e_branchformer): 17 blocks, width 512, 8 heads, 3072 gating-MLP units, 1024 feed-forward units, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// Each block wraps the Branchformer attention and convolutional gating MLP branches in half-step feed-forward modules and merges the branches through a 31-wide depthwise convolution with a residual before the projection (section 3). The defaults are the E-Branchformer of the ESPnet LibriSpeech recipe (train_asr_e_branchformer): 17 blocks, width 512, 8 heads, 3072 gating-MLP units, 1024 feed-forward units, with a 6-layer Transformer decoder trained jointly with CTC (CTC weight 0.3, label smoothing 0.1) and a 5000-token vocabulary. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as ESPnet computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -54,6 +53,7 @@ public partial class EBranchformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly EBranchformerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -96,16 +96,17 @@ public partial class EBranchformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for EBranchformer.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyAttention(encoded, _options.MaxTextLength);
+            tokens = _network.GreedyAttention(encoded, out confidence, _options.MaxTextLength);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -120,14 +121,14 @@ public partial class EBranchformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("EBranchformer does not support streaming.");
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }

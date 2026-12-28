@@ -31,7 +31,7 @@ public class AzureSpeechSTTOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardUnits = other.FeedForwardUnits;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         AttentionChunkSize = other.AttentionChunkSize;
         AttentionLeftChunks = other.AttentionLeftChunks;
         PredictionDim = other.PredictionDim;
@@ -73,8 +73,9 @@ public class AzureSpeechSTTOptions : ModelOptions
     /// <summary>Depthwise convolution kernel (section 4.1: 3).</summary>
     public int ConvKernel { get; set; } = 3;
 
-    /// <summary>Rotary base standing in for the paper's relative position encoding.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Encoder frames (40 ms each) per attention chunk: 720 ms, the paper's 24 frames of 30 ms (section 4.2.2).</summary>
     public int AttentionChunkSize { get; set; } = 18;
@@ -106,7 +107,7 @@ public class AzureSpeechSTTOptions : ModelOptions
     /// <summary>Output vocabulary size, blank (token 0) included: 4,000 sentence pieces (section 4.1) and the blank.</summary>
     public int VocabSize { get; set; } = 4001;
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets decode to nothing.</summary>
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 
     /// <summary>Language reported for transcriptions.</summary>
@@ -121,7 +122,7 @@ public class AzureSpeechSTTOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers, NumAttentionHeads = NumAttentionHeads,
-        Decoder = ConformerAsrDecoder.Transducer, FeedForwardUnits = FeedForwardUnits, AttentionChunkSize = AttentionChunkSize, AttentionLeftChunks = AttentionLeftChunks, PredictionDim = PredictionDim, PredictionLayers = PredictionLayers, JointDim = JointDim, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        Decoder = ConformerAsrDecoder.Transducer, FeedForwardUnits = FeedForwardUnits, AttentionChunkSize = AttentionChunkSize, AttentionLeftChunks = AttentionLeftChunks, PredictionDim = PredictionDim, PredictionLayers = PredictionLayers, JointDim = JointDim, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio, VocabSize = VocabSize,
     };
 }

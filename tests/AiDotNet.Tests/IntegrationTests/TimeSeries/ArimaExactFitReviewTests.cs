@@ -133,6 +133,93 @@ public class ArimaExactFitReviewTests
         Assert.All(forecast, v => Assert.False(double.IsNaN(v) || double.IsInfinity(v), $"forecast {v}"));
     }
 
+    private static double[] Smooth(int n)
+        => Enumerable.Range(0, n).Select(t => 131.0 + 0.015 * t + 2.0 * Math.Sin(0.23 * t) + Math.Cos(0.037 * t)).ToArray();
+
+    private static double[] Line(int n) => Enumerable.Range(0, n).Select(t => 101.0 + t).ToArray();
+
+    // A series without noise is fitted with roots next to the unit circle and almost no innovation variance. Rounding in the
+    // starting variance is then larger than the innovations.
+    [Theory(Timeout = 60000)]
+    [InlineData(40)]
+    [InlineData(61)]
+    [InlineData(120)]
+    [InlineData(121)]
+    [InlineData(181)]
+    [InlineData(249)]
+    [InlineData(250)]
+    public async Task A_series_without_noise_goes_on_as_it_was(int n)
+    {
+        await Task.Yield();
+        foreach (Func<int, double[]> make in new Func<int, double[]>[] { Smooth, Line })
+        {
+            double[] all = make(n + 3), y = all.Take(n).ToArray();
+            var arima = new ARIMAModel<double>(new ARIMAOptions<double> { P = 3, D = 1, Q = 1, MaxIterations = 50 });
+            arima.Train(TimeIndex(n), new Vector<double>(y));
+            var forecast = arima.Forecast(new Vector<double>(y), 3);
+            var sarima = new SARIMAModel<double>(new SARIMAOptions<double> { P = 3, D = 1, Q = 1, SeasonalPeriod = 7, MaxIterations = 50 });
+            sarima.Train(TimeIndex(n), new Vector<double>(y));
+            var seasonal = sarima.Forecast(new Vector<double>(y), 3);
+            for (int h = 0; h < 3; h++)
+            {
+                Assert.InRange(forecast[h], all[n + h] - 0.05, all[n + h] + 0.05);
+                Assert.InRange(seasonal[h], all[n + h] - 0.05, all[n + h] + 0.05);
+            }
+        }
+    }
+
+    /// <summary>With a root next to the unit circle, a noisy series goes on from its values as the ARMA equation says.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void A_root_next_to_the_unit_circle_goes_on_from_the_values(int differences)
+    {
+        var random = new Random(3);
+        var model = new SarimaxParameters(new SarimaxForm(1, differences, 1, 0, 0, 0, 1))
+        {
+            Ar = new[] { 0.9999999 }, Ma = new[] { 0.95 }, Variance = 0.25,
+        };
+        double[] y = Enumerable.Range(0, 60).Select(t => 40.0 + 0.3 * t + random.NextDouble()).ToArray();
+        double[] w = differences == 0 ? y : y.Skip(1).Select((value, t) => value - y[t]).ToArray();
+        double innovation = 0.0;
+        for (int t = 2; t < w.Length; t++) innovation = w[t] - 0.9999999 * w[t - 1] - 0.95 * innovation;
+        double expected = 0.9999999 * w[w.Length - 1] + 0.95 * innovation + (differences == 0 ? 0.0 : y[y.Length - 1]);
+        double actual = SarimaxFilter.Run(model, y, Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), 1).Mean[0];
+        Assert.Equal(expected, actual, 6);
+    }
+
+    /// <summary>Every fitted value is the forecast from the values before it, also while the start is being settled.</summary>
+    [Fact]
+    public void A_fitted_value_at_the_start_is_the_forecast_from_the_values_before_it()
+    {
+        var model = new SarimaxParameters(new SarimaxForm(1, 1, 1, 0, 0, 0, 1))
+        {
+            Ar = new[] { 0.999999 }, Ma = new[] { 0.9 }, Variance = 1e-5,
+        };
+        double[] y = { 100.0, 101.0, 102.0, 103.0, 104.5, 105.0 };
+        double[] fitted = SarimaxFilter.Run(model, y, Array.Empty<double[]>()).Fitted;
+        for (int n = 1; n < y.Length; n++)
+        {
+            double next = SarimaxFilter.Run(model, y.Take(n).ToArray(), Array.Empty<double[]>()).Forecast(Array.Empty<double[]>(), 1).Mean[0];
+            Assert.Equal(next, fitted[n], 9);
+        }
+    }
+
+    [Fact(Timeout = 60000)]
+    public async Task A_season_without_noise_repeats()
+    {
+        await Task.Yield();
+        double[] all = Enumerable.Range(0, 99).Select(t => 50.0 + 0.1 * t + 3.0 * Math.Sin(2.0 * Math.PI * t / 12.0)).ToArray();
+        double[] y = all.Take(96).ToArray();
+        var model = new SARIMAModel<double>(new SARIMAOptions<double>
+        {
+            P = 1, D = 1, Q = 0, SeasonalP = 1, SeasonalD = 1, SeasonalQ = 0, SeasonalPeriod = 12, MaxIterations = 50,
+        });
+        model.Train(TimeIndex(96), new Vector<double>(y));
+        var forecast = model.Forecast(new Vector<double>(y), 3);
+        for (int h = 0; h < 3; h++) Assert.InRange(forecast[h], all[96 + h] - 0.05, all[96 + h] + 0.05);
+    }
+
     [Fact]
     public void A_series_with_no_more_values_than_unknowns_is_refused()
     {

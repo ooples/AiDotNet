@@ -71,12 +71,19 @@ public class EfficientNetReferenceTests
         var engine = AiDotNetEngine.Current;
         var k = Fixture();
         const int classes = 5;
-        var configuration = new EfficientNetConfiguration(EfficientNetVariant.Custom, classes, customInputHeight: 34,
-            customWidthMultiplier: 0.25, customDepthMultiplier: 0.3) { DropConnectRate = 0.0 };
+        var options = new AiDotNet.NeuralNetworks.Options.EfficientNetOptions
+        {
+            Variant = EfficientNetVariant.Custom,
+            NumClasses = classes,
+            CustomInputHeight = 34,
+            CustomWidthMultiplier = 0.25,
+            CustomDepthMultiplier = 0.3,
+            DropConnectRate = 0.0
+        };
         var architecture = new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 34, inputWidth: 30, inputDepth: 3,
             outputSize: classes);
-        var net = new EfficientNetNetwork<double>(architecture, configuration);
+        var net = new EfficientNetNetwork<double>(architecture, options: options);
         var state = k.GetProperty("state");
         net.LoadTorchWeights((name, shape) =>
         {
@@ -152,10 +159,10 @@ public class EfficientNetReferenceTests
     {
         await Task.Yield();
         long expected = Fixture().GetProperty("parameter_counts").GetProperty(name).GetInt64();
-        var configuration = new EfficientNetConfiguration(variant, 1000);
+        var options = new AiDotNet.NeuralNetworks.Options.EfficientNetOptions { Variant = variant, NumClasses = 1000 };
         var classifier = new EfficientNetNetwork<float>(new NeuralNetworkArchitecture<float>(inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3,
-            outputSize: 1000), configuration);
+            outputSize: 1000), options: options);
         var layers = classifier.Trunk.OwnedLayers.Append(classifier.Classifier!).ToList();
         Assert.Equal(expected, Trainable(layers));
         Assert.Equal(expected + Buffers(layers), classifier.GetParameterCount());
@@ -183,8 +190,14 @@ public class EfficientNetReferenceTests
             return new Unclipped(new NeuralNetworkArchitecture<double>(inputType: InputType.ThreeDimensional,
                 taskType: NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 10),
                 // B0's coefficients at the 32x32 image the step trains on: the architecture states the configured size.
-                new EfficientNetConfiguration(EfficientNetVariant.Custom, 10, customInputHeight: 32,
-                    customWidthMultiplier: 1.0, customDepthMultiplier: 1.0), optimizer);
+                new AiDotNet.NeuralNetworks.Options.EfficientNetOptions
+                {
+                    Variant = EfficientNetVariant.Custom,
+                    NumClasses = 10,
+                    CustomInputHeight = 32,
+                    CustomWidthMultiplier = 1.0,
+                    CustomDepthMultiplier = 1.0
+                }, optimizer);
         }
         var weak = Make(1e-4);
         var strong = Make(0.5);
@@ -203,9 +216,9 @@ public class EfficientNetReferenceTests
     /// norm that includes the decayed ones.</summary>
     private sealed class Unclipped : EfficientNetNetwork<double>
     {
-        public Unclipped(NeuralNetworkArchitecture<double> architecture, EfficientNetConfiguration configuration,
+        public Unclipped(NeuralNetworkArchitecture<double> architecture, AiDotNet.NeuralNetworks.Options.EfficientNetOptions options,
             AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> optimizer)
-            : base(architecture, configuration, optimizer) => MaxGradNorm = 0.0;
+            : base(architecture, optimizer, options: options) => MaxGradNorm = 0.0;
     }
 
     [Fact(Timeout = 120000)]

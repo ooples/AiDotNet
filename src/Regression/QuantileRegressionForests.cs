@@ -185,12 +185,14 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         _random = _options.Seed.HasValue ? RandomHelper.CreateSeededRandom(_options.Seed.Value) : RandomHelper.CreateSecureRandom();
     }
 
+    private protected override bool AcceptsMissingFeatures => true;
+
     private protected override IReadOnlyList<DecisionTreeNode<T>> FittedTrees => RootsOf(_trees);
 
     private protected override void ReplaceFittedTrees(IReadOnlyList<DecisionTreeNode<T>> roots)
     {
         IReadOnlyList<DecisionTreeNode<T>> current = FittedTrees;
-        if (_trainY.Length > 0 && !(roots.Count == current.Count && roots.Zip(current, SameSplits).All(same => same)))
+        if (_trainY.Length > 0 && !(roots.Count == current.Count && roots.Zip(current, TreeNodes.SameSplits).All(same => same)))
         {
             throw new NotSupportedException(
                 "Other splits would move training observations between leaves, and a trained quantile forest does not keep " +
@@ -198,17 +200,6 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
         }
 
         ReplaceRoots(_trees, roots);
-    }
-
-    private static bool SameSplits(DecisionTreeNode<T>? first, DecisionTreeNode<T>? second)
-    {
-        if (first is null || second is null) return first is null && second is null;
-        if (first.IsLeaf || second.IsLeaf) return first.IsLeaf && second.IsLeaf;
-        return first.FeatureIndex == second.FeatureIndex
-            && first.MissingGoesLeft == second.MissingGoesLeft
-            && EqualityComparer<T>.Default.Equals(first.SplitValue, second.SplitValue)
-            && SameSplits(first.Left, second.Left)
-            && SameSplits(first.Right, second.Right);
     }
 
     /// <summary>

@@ -107,6 +107,44 @@ public static class NeuralNetworkHelper<T>
             : GetDefaultLogitsLossFunction(architecture.TaskType);
 
     /// <summary>
+    /// The output activation of a default stack, so that the network's loss reads what it expects: sigmoid for the losses
+    /// over independent probabilities (binary cross-entropy, Dice), softmax for categorical cross-entropy, none for a
+    /// loss that reads raw scores. The network then predicts raw scores, as ResNet and VGG do.
+    /// </summary>
+    /// <param name="taskType">The neural network task type.</param>
+    /// <param name="loss">The loss the network trains with, or null for the task's default.</param>
+    /// <param name="usual">The stack's activation for this task. Softmax and sigmoid stay, except softmax over independent labels.</param>
+    /// <returns>The activation of the output layer.</returns>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> A loss that compares probabilities learns nothing useful from raw scores, so the last layer has to turn its scores into probabilities first.</para>
+    /// </remarks>
+    internal static IActivationFunction<T> GetHeadActivation(
+        NeuralNetworkTaskType taskType, ILossFunction<T>? loss, IActivationFunction<T> usual)
+    {
+        loss ??= GetDefaultLossFunction(taskType);
+        // These losses apply the sigmoid or softmax themselves.
+        if (loss is BinaryCrossEntropyWithLogitsLoss<T> or CrossEntropyWithLogitsLoss<T> or CompositeLossWithLogits<T>)
+            return new IdentityActivation<T>();
+        bool labels = taskType == NeuralNetworkTaskType.MultiLabelClassification;
+        if (usual is not IdentityActivation<T> && !labels) return usual;
+        return loss switch
+        {
+            BinaryCrossEntropyLoss<T> or DiceLoss<T> => new SigmoidActivation<T>(),
+            CategoricalCrossEntropyLoss<T> when !labels => new SoftmaxActivation<T>(),
+            _ => usual is SoftmaxActivation<T> ? new SigmoidActivation<T>() : usual,
+        };
+    }
+
+    /// <summary>
+    /// The loss for a binary judge whose generated head must stay a raw score, such as a GAN's discriminator whose
+    /// gradient penalty is defined on the score; null when the network's own default applies.
+    /// </summary>
+    internal static ILossFunction<T>? GetRawScoreLoss(NeuralNetworkArchitecture<T> architecture)
+        => architecture.TaskType == NeuralNetworkTaskType.BinaryClassification && architecture.Layers is not { Count: > 0 }
+            ? new BinaryCrossEntropyWithLogitsLoss<T>()
+            : null;
+
+    /// <summary>
     /// Gets the default activation function based on the task type.
     /// </summary>
     /// <param name="taskType">The neural network task type.</param>

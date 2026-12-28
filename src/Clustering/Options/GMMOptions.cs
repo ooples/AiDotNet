@@ -37,7 +37,7 @@ public class GMMOptions<T> : ClusteringOptions<T>
     {
         // Override base defaults with GMM-specific values
         MaxIterations = 100;
-        NumInitializations = 1;
+        Tolerance = 1e-3; // scikit-learn's GaussianMixture
     }
 
     /// <summary>

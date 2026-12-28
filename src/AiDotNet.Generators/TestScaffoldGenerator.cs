@@ -1456,10 +1456,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
     /// Models built on <c>LayerHelper.CreateDefaultConformerLayers</c>, whose convolution subsampling fixes the
     /// mel width at construction: their fixtures feed [B, frames, NumMels] and vary the frame axis. The other ASR
     /// models are paper networks with their own frontends and fixtures (only SpeakerDiarizedASR still uses the
-    /// factory); listing them pointed the varied axis past a rank-1 fixture. Conformer's network fixes its mel width too.
+    /// factory); listing them pointed the varied axis past a rank-1 fixture.
     /// </summary>
     private static readonly System.Collections.Generic.HashSet<string> ConvSubsamplingAsrClassNames =
-        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "Conformer", "SpeakerDiarizedASR" };
+        new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal) { "SpeakerDiarizedASR" };
 
     private static readonly System.Collections.Generic.HashSet<string> Fp32TestClassNames =
         new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal)
@@ -6140,7 +6140,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions { " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions { DropoutRate = 0, " +
                     "NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, SubsamplingChannels = 4, " +
                     "AdapterDim = 16, NumAdapterLayers = 1, NumAdapterHeads = 2, LlmDim = 16, LlmFeedForwardDim = 32, NumLlmLayers = 1, " +
                     "NumLlmAttentionHeads = 2, VocabSize = 16, LoraRank = 2, LoraAlpha = 2, WarmupSteps = 0, MaxTextLength = 4, " +
@@ -6888,24 +6888,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputFrames: 4, inputDepth: 3, inputHeight: 32, inputWidth: 32, outputSize: 4), " +
                     "new AiDotNet.Video.Options.FlowLensOptions { NumFeatures = 8, NumFlowIters = 1, " +
                     "NumLevels = 2, NumResBlocks = 1, DropoutRate = 0.0 })";
-            }
-            else if (model.ClassName == "FastConformer" && model.TypeParameterCount == 1
-                     && typeName.StartsWith("AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal))
-            {
-                // Keep the paper's 512-wide, 17-layer defaults in production. The
-                // generated fixture exercises the same downsampling Conformer and CTC
-                // head at an explicitly bounded scale through public options. Its two-step
-                // regression trajectory uses the same conservative public optimizer as
-                // the other generated audio fixtures; production defaults are unchanged.
-                pinInitSeed = true;
-                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
-                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
-                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
-                    "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
-                    "new AiDotNet.Audio.SpeechRecognition.FastConformerOptions { EncoderDim = 32, " +
-                    "NumLayers = 1, NumHeads = 2, FeedForwardDim = 64, ConvKernelSize = 5, " +
-                    "DownsampleFactor = 2, NumMels = 32, VocabSize = 4, DropoutRate = 0.0 }, " +
-                    $"{conservativeSmokeAdamWOptimizer})";
             }
             else if (model.ClassName == "EfficientConformer" && model.TypeParameterCount == 1)
             {
@@ -7964,6 +7946,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "NumLabels = 9, MaxSequenceLength = 8, LearningRate = 5e-5, DropoutRate = 0.0 }))";
             }
+            else if (model.ClassName == "SAINT" && model.TypeParameterCount == 1)
+            {
+                // Attention between rows reads all 51 tokens of a row at once: 65 million weights at the published token width
+                // of 32. The paper goes down to 8 for wide tables (appendix C). The published dropout of 0.8 makes the loss of
+                // a single step a draw, so the loss checks run without it; SAINTNetwork's fixture keeps it.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
+                    "inputSize: 50, outputSize: 1), " +
+                    "new AiDotNet.Models.Options.SAINTOptions<double> { NumFeatures = 50, EmbeddingDimension = 8, DropoutRate = 0.0 })";
+            }
             else if (model.ClassName == "TabPFNNetwork" && model.TypeParameterCount == 1)
             {
                 // TabPFN's 1e-4 (Hollmann et al., ICLR 2023) drives the loss to a ~1e-4 floor within
@@ -8489,9 +8482,18 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // keeps the R50 backbone (MQ-Former's paper default is Swin-B), 128x128 inputs, four classes and
                 // eight selected queries (four learnable for MQ-Former) instead of 300 / 900, the same rung as
                 // Mask2Former above. Paper defaults remain the options' defaults.
+                // MQ-Former is narrower and shallower too (ResNet-18, width 64, two encoder and three decoder layers).
+                // At the published size a test takes one to three optimizer steps, fewer than the paper's ten warmup
+                // steps, and the loss swings for about 25 (measured: 264.8 untrained, 269.8 after one step, 302.6 after
+                // five, 227.9 after 45). The compact network takes six and falls from 124.9 to 120.1.
                 string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
                 string extra = model.ClassName == "MixedQueryTransformer"
-                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50"
+                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50, "
+                        + "ArchitectureOverride = AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration.MaskDino("
+                        + "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), 4, 8, 4, decoderLayers: 3) with { "
+                        + "DecoderFeedForward = 256, Pixel = new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { "
+                        + "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), "
+                        + "Dim = 64, EncoderLayers = 2, EncoderFeedForward = 256, ExtraLevels = 1, Classes = 4 } }"
                     : "";
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
@@ -9086,7 +9088,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions { EncoderDim = 16, NumEncoderLayers = 1, " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions { DropoutRate = 0, EncoderDim = 16, NumEncoderLayers = 1, " +
                     "NumDecoderLayers = 1, DecoderFeedForwardDim = 32, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 32, " +
                     "VocabSize = 16, MaxTextLength = 4, MaxAudioLengthSeconds = 1, FrequencyMasks = 0, TimeMasks = 0 })";
             }
@@ -9101,7 +9103,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions { " +
+                    "new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions { DropoutRate = 0, " +
                     "EncoderDim = 16, EncoderFeedForwardDim = 64, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, " +
                     "NumMels = 32, LlmDim = 16, LlmFeedForwardDim = 32, NumLlmLayers = 1, NumLlmAttentionHeads = 2, " +
                     "NumLlmKvHeads = 1, VocabSize = 16, LoraRank = 2, LoraDropout = 0.0, MaxTextLength = 4, " +
@@ -9655,9 +9657,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "Pix2Pix" && model.TypeParameterCount == 1)
             {
-                // Generator 16 -> 4; the conditional discriminator sees the source and the image being
-                // judged side by side, 16 + 4 = 20 values, and emits one logit.
-                constructorExpr = "new " + typeName + "<double>(generatorArchitecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Generative, inputSize: 16, outputSize: 4), discriminatorArchitecture: new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputType: AiDotNet.Enums.InputType.OneDimensional, taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, inputSize: 20, outputSize: 1), inputType: AiDotNet.Enums.InputType.OneDimensional)";
+                // The published networks at a small width on 64x64 images; six levels are the fewest with dropout. Predictions are
+                // repeatable only in evaluation mode. Built from its options, not from architectures of
+                // the fixture's own: those replace the options that describe the networks.
+                constructorExpr = "new " + typeName + "<double>(new AiDotNet.NeuralNetworks.Options.Pix2PixOptions { "
+                    + "ImageHeight = 64, ImageWidth = 64, GeneratorChannels = 4, UNetDepth = 6, DiscriminatorChannels = 4, "
+                    + "DiscriminatorLayers = 1, EvaluationMode = true })";
             }
             else if (model.ClassName == "CodeT5" && model.TypeParameterCount == 1)
             {
@@ -10182,7 +10187,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions { " +
+                    "new AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions { DropoutRate = 0, " +
                     "EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 32, SubsamplingChannels = 8, " +
                     "LookaheadFrames = 1, LeftContextFrames = 2, PredictionDim = 16, PredictionLayers = 1, JointDim = 16, VocabSize = 16, " +
                     "MaxAudioLengthSeconds = 1, FrequencyMasks = 0, TimeMasks = 0 })";
@@ -10255,7 +10260,22 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     (model.ClassName is "InterCTC" or "SelfConditionedCTC" or "CTCSegmentation" or "DeepgramNova2" ? string.Empty : "NumEncoderLayers = 1, ConvKernel = 3, ") + decoderOptions + "VocabSize = 16, MaxAudioLengthSeconds = 1, " +
                     // SpecAugment draws new masks each step (up to 27 of the 32 bins), so the step-to-step training losses
                     // the invariants compare would measure the masks; the fixture trains on unmasked features.
+                    // Dropout draws new masks each step too.
+                    (model.ClassName is "Conformer" or "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "ParakeetCTC" or "ParakeetRNNT"
+                        or "ParakeetTDT" or "FastEmit" or "TDTDecoder" or "ESPnetASR" or "RevAI" or "AzureSpeechSTT" or "AWSTranscribe"
+                        or "SpeechmaticsASR" or "SarvamASR" ? "DropoutRate = 0, " : string.Empty) +
                     "FrequencyMasks = 0, TimeMasks = 0 })";
+            }
+            else if (model.ClassName == "FastConformer" && model.TypeParameterCount == 1)
+            {
+                // Fast Conformer: log-mel -> 8x depthwise-separable striding -> relative-position blocks -> CTC layer, at the
+                // other Conformer recognizers' scale.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
+                    "inputSize: 3200, outputSize: 16), " +
+                    "new AiDotNet.Audio.SpeechRecognition.FastConformerOptions { EncoderDim = 16, NumHeads = 2, NumMels = 32, NumLayers = 1, " +
+                    "ConvKernelSize = 3, FeedForwardDim = 64, VocabSize = 16, DropoutRate = 0, FrequencyMasks = 0, TimeMasks = 0 })";
             }
             else if (model.ClassName == "MusicSourceSeparator" && model.TypeParameterCount == 1)
             {
@@ -12524,7 +12544,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputSize: 8, outputSize: 640), " +
                     "new AiDotNet.TextToSpeech.Classic.Tacotron2Options { " +
-                    "VocabSize = 1024, EmbeddingDim = 32, EncoderDim = 32, AttentionRnnDim = 32, DecoderRnnDim = 32, " +
+                    "VocabSize = 1024, TextSymbols = AiDotNet.Tests.TextToSpeech.TinyTextTable.Letters(1024), EmbeddingDim = 32, EncoderDim = 32, AttentionRnnDim = 32, DecoderRnnDim = 32, " +
                     "AttentionDimension = 16, AttentionLocationChannels = 8, PrenetDim = 16, " +
                     "PostnetDim = 32, NumEncoderLayers = 1, PostnetLayers = 1, OutputsPerStep = 1, " +
                     "MaxMelLength = 8, StopThreshold = 1.0, DropoutRate = 0.0 })";
@@ -12711,7 +12731,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputType: AiDotNet.Enums.InputType.OneDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceToSequence, " +
                     "inputSize: 3200, outputSize: 16), " +
-                    "new AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions { NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, " +
+                    "new AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions { DropoutRate = 0, NumMels = 16, EncoderDim = 16, NumEncoderLayers = 1, " +
                     "NumAttentionHeads = 2, ConvKernel = 3, SubsamplingChannels = 4, DecoderDim = 16, DecoderFeedForwardDim = 32, " +
                     "NumDecoderLayers = 1, NumDecoderHeads = 2, NumDecoderKvHeads = 1, DecoderHeadDim = 8, VocabSize = 16, " +
                     "LoraRank = 2, LoraAlpha = 4, LoraDropout = 0, WarmupSteps = 0, MaxTextLength = 4, MaxAudioLengthSeconds = 1 })";
@@ -15558,9 +15578,11 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int MoreDataShortIterations => 1;");
             sb.AppendLine("    protected override int MoreDataLongIterations => 2;");
             sb.AppendLine("    protected override double MoreDataTolerance => 1.0;");
-            sb.AppendLine("    protected override int MemorizationTaskIterations => 1;");
+            // One iteration has no second loss to compare with, so the test only checked that the loss was below 1.
+            sb.AppendLine("    protected override int MemorizationTaskIterations => 20;");
+            // Every training step draws another hole, so its loss also says how hard that hole was.
+            sb.AppendLine("    protected override bool MemorizationTaskUsesDeterministicEvalLoss => true;");
             sb.AppendLine("    protected override double MemorizationTaskLossThreshold => 0.99999;");
-            sb.AppendLine("    protected override double MemorizationTaskAbsoluteLossFloor => 1.0;");
             sb.AppendLine("    protected override double TrainingErrorMultiplier => 10.0;");
         }
         else if (family == TestFamily.LatentDiffusion)
@@ -16526,12 +16548,17 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 16, 16 };");
         }
-        else if (model.ClassName is "StyleGAN" or "Pix2Pix")
+        else if (model.ClassName == "Pix2Pix")
         {
-            // Pinned with dense sub-networks (see their constructor pins): one flat 16-wide sample in, a
-            // 4-wide sample out. Their image-generator categories send them down the vision branch below,
+            sb.AppendLine("    protected override int[] InputShape => new[] { 1, 3, 64, 64 };");
+            sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 3, 64, 64 };");
+        }
+        else if (model.ClassName == "StyleGAN")
+        {
+            // Pinned with dense sub-networks (see its constructor pin): one flat 16-wide sample in, a
+            // 4-wide sample out. Its image-generator category sends it down the vision branch below,
             // which fed a [3, 128, 128] image to a generator that takes 16 values. Rank 2 like WGAN's and
-            // ACGAN's, because each TrainStep reads Shape[0] as the batch.
+            // ACGAN's, because TrainStep reads Shape[0] as the batch.
             sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
         }
@@ -17062,8 +17089,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                         : naturalSpeechWarmup || model.ClassName is "NonAttentiveTacotron" or "GlowTTS" or "CoMoSpeech" ? PastWarmupTtsIterations
 
                         // VoiceFlow trains at its reference 5e-5 and fell 5.4866 -> 5.4382 (0.88 %) in one step.
+                        // SpeedySpeech fell 7.2215 -> 7.1584 (0.87 %) in one step.
 
-                        : model.ClassName is "AdaSpeech" or "AdaSpeech2" or "VoiceFlow" ? 4
+                        : model.ClassName is "AdaSpeech" or "AdaSpeech2" or "VoiceFlow" or "SpeedySpeech" ? 4
 
                         // ForwardTacotron's objective falls a fraction of a percent per step at the fixture's constant 1e-3;
 
@@ -18019,7 +18047,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 4, 51865 };");
             }
             else if (model.ClassName is "Moonshine" or "MoonshineBase" or "ConvTransformer"
-                || (model.ClassName == "FireRedASR" && model.FullyQualifiedName.StartsWith("AiDotNet.SpeechRecognition.LLMIntegrated.", System.StringComparison.Ordinal)))
+                || (model.ClassName == "FireRedASR" && model.FullyQualifiedName.StartsWith("global::AiDotNet.SpeechRecognition.LLMIntegrated.", System.StringComparison.Ordinal)))
             {
                 // Moonshine reads waveforms (0.2 s) and returns the decoder's logits for the first token.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
@@ -18224,16 +18252,16 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 3, 16 };");
             }
-            else if (model.ClassName is "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "Branchformer" or "EBranchformer"
+            else if (model.ClassName is "ConformerCTC" or "ConformerTransducer" or "StreamingConformer" or "Branchformer" or "EBranchformer" or "FastConformer"
                 or "InterCTC" or "SelfConditionedCTC" or "ParakeetCTC" or "ParakeetRNNT" or "FastEmit" or "ParakeetTDT" or "TDTDecoder"
                 or "ESPnetASR" or "SpeechBrain" or "OWSM" or "AssemblyAIUniversal2" or "CTCSegmentation" or "RevAI" or "EmformerRNNT" or "StreamingZipformer"
                 or "AzureSpeechSTT" or "AWSTranscribe" or "DeepgramNova2" or "SpeechmaticsASR" or "SarvamASR"
                      || (model.ClassName == "RNNTransducer" && model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal))
-                     || (model.ClassName == "Conformer" && model.FullyQualifiedName.StartsWith("AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
+                     || (model.ClassName == "Conformer" && model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
             {
                 // Conformer reads waveforms: 0.2 s at 16 kHz is 21 log-mel frames, 4 encoder frames over its 16 tokens.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 3200 };");
-                sb.AppendLine(model.ClassName is "ParakeetCTC" or "ParakeetRNNT" or "ParakeetTDT"
+                sb.AppendLine(model.ClassName is "ParakeetCTC" or "ParakeetRNNT" or "ParakeetTDT" or "FastConformer"
                     ? "    protected override int[] OutputShape => new[] { 3, 16 };"   // Fast Conformer: 8x, 3 frames of 80 ms
                     : "    protected override int[] OutputShape => new[] { 4, 16 };");
             }
@@ -18456,10 +18484,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
 
             // The Conformer factory's convolution subsampling projects channels x mel bins with fixed weights, so
             // the mel axis cannot vary either: these models take time-major [B, frames, mels] and vary the frames.
-            // FullyQualifiedName is rendered in FullyQualifiedFormat, so it carries the global:: prefix.
-            if (ConvSubsamplingAsrClassNames.Contains(model.ClassName)
-                && (model.ClassName != "Conformer"
-                    || model.FullyQualifiedName.StartsWith("global::AiDotNet.Audio.SpeechRecognition.", System.StringComparison.Ordinal)))
+            if (ConvSubsamplingAsrClassNames.Contains(model.ClassName))
             {
                 sb.AppendLine("    protected override int VariableLengthAxis => 1;");
             }
@@ -18587,8 +18612,8 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             }
             else if (model.ClassName == "ACGAN")
             {
-                // One sample, rank 2, as for WGAN: each TrainStep reads Shape[0] as the batch. (StyleGAN and
-                // Pix2Pix get the same shapes in the vision branch, which claims them first.)
+                // One sample, rank 2, as for WGAN: each TrainStep reads Shape[0] as the batch. (StyleGAN
+                // gets the same shapes in the vision branch, which claims it first.)
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
@@ -18599,7 +18624,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 16 };");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 4 };");
             }
-            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork")
+            else if (model.ClassName is "TabPFNNetwork" or "AutoIntNetwork" or "FTTransformerNetwork" or "GANDALFNetwork" or "SAINTNetwork")
             {
                 // They read [rows, columns], not a bare feature vector, and refuse any column count but their own ten.
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1, 10 };");
@@ -23830,12 +23855,12 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // TimesNet (Wu et al. 2023 ICLR): output is [B, T, M] with M =
             // TimesNetOptions.NumFeatures default 7. After
             // AdjustToPredictionHorizon trims the sequence dim from S to
-            // predictionHorizon=24, the final output is [1, 24, 7]. Pairs with
+            // predictionHorizon=96, the final output is [1, 96, 7]. Pairs with
             // GetForecastingPaperInputShape returning "1, 96, 7" so the
             // embedding's input feature count matches at construction (no
             // EnsureWeightShapeForInput re-init mid-test, which would break
             // determinism + Clone parity invariants).
-            "TimesNet" => "1, 24, 7",
+            "TimesNet" => "1, 96, 7",
 
             // NHiTSFinance: NHiTSOptions.ForecastHorizon = 24. Pairs with
             // GetForecastingPaperContextLength returning 48 for NHiTSFinance
@@ -23870,6 +23895,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // RelationalGCN (Schlichtkrull et al. 2018): per-node output [numNodes, forecastHorizon] = [100, 12]
             // (RelationalGCNOptions defaults). Pairs with input "100, 12, 16".
             "RelationalGCN" => "100, 12",
+
+            // Two series, because TS2Vec's instance-wise loss contrasts the series of a batch.
+            "TS2Vec" => "2, 96",
 
             // All others: [B, forecastHorizon]. Common paper defaults 96.
             _ => "96",
@@ -23989,6 +24017,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // RelationalGCN: [numNodes, seqLen, numFeatures] = [100, 12, 16] (RelationalGCNOptions defaults),
             // one history row per node for the per-node encoder ahead of the R-GCN layers.
             "RelationalGCN" => "100, 12, 16",
+
+            // Two windows of 200 steps; the instance-wise loss is zero for one series alone.
+            "TS2Vec" => "2, 200, 1",
 
             _ => ctx,
         };

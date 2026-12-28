@@ -307,6 +307,7 @@ public class SurvivalOptionsTests
 
         // The automatic number used to stick to the first training's data.
         forest.FitSurvival(Columns(Ages, Arms, Ages, Arms, Ages), Times(), Events());
-        Assert.Equal(3, forest.MaxFeatures);
+        // The square root of 5, rounded down as scikit-survival does.
+        Assert.Equal(2, forest.MaxFeatures);
     }
 }

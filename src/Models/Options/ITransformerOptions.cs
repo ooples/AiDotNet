@@ -97,21 +97,22 @@ public class ITransformerOptions<T> : ModelOptions
     /// <b>For Beginners:</b> This is the key innovation of iTransformer. When true,
     /// attention is computed across variables/channels instead of across time steps.
     /// This helps the model learn how different variables (like OHLCV data) relate to each other.
+    /// When false the attention is left out and every variable is forecast from its own history alone.
     /// </para>
     /// </remarks>
     public bool UseChannelAttention { get; set; } = true;
 
     /// <summary>
     /// Gets or sets the attention dropout rate.
-    /// Default: 0.0.
+    /// Default: 0.1, as in the official code (run.py, --dropout 0.1, which it also gives the attention).
     /// </summary>
     /// <remarks>
     /// <para>
     /// <b>For Beginners:</b> Dropout randomly zeros out attention weights during training
-    /// to prevent overfitting. 0.0 means no dropout (as used in the original paper).
+    /// to prevent overfitting. 0.0 means no dropout.
     /// </para>
     /// </remarks>
-    public double AttentionDropout { get; set; } = 0.0;
+    public double AttentionDropout { get; set; } = 0.1;
 
     #endregion
 
@@ -148,7 +149,7 @@ public class ITransformerOptions<T> : ModelOptions
 
     /// <summary>
     /// Gets or sets whether to use pre-normalization (LayerNorm before attention).
-    /// Default: true.
+    /// Default: false: the official code normalizes after each sublayer (layers/Transformer_EncDec.py, EncoderLayer).
     /// </summary>
     /// <remarks>
     /// <para>
@@ -156,7 +157,7 @@ public class ITransformerOptions<T> : ModelOptions
     /// which typically leads to more stable training compared to post-norm.
     /// </para>
     /// </remarks>
-    public bool UsePreNorm { get; set; } = true;
+    public bool UsePreNorm { get; set; } = false;
 
     #endregion
 

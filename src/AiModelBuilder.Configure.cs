@@ -277,7 +277,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// result's training notices say so when both were set. Without any, a neural network is scored by its validation loss,
     /// a classifier by its accuracy and any other model by R-squared. Streaming training and knowledge distillation score all
     /// their validation rows together after each epoch. Training that cannot use the calculator says so in the same notices.
-    /// 
+    ///
     /// <b>For Beginners:</b> This determines how we score how well our model is doing.
     /// Different problems might need different scoring methods. For example, when predicting house prices,
     /// we might care about the average error in dollars, but when predicting if an email is spam,
@@ -2430,12 +2430,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         QuantizationInfo? quantizationInfo = null;
         AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null;
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? quantizationRooflineReport = null;
         if (_quantizer != null)
         {
             ValidateQuantizationConfiguration(optimizationResult.BestSolution, _quantizer);
             int calibrationSampleCount = _quantizer.Configuration.NumCalibrationSamples;
             var calibrationData = samples.Take(Math.Min(calibrationSampleCount, samples.Count));
-            var (quantizedModel, quantizationInfoResult, retentionReportResult) = ApplyQuantizationIfConfigured(
+            var (quantizedModel, quantizationInfoResult, retentionReportResult, rooflineReportResult) = ApplyQuantizationIfConfigured(
                 optimizationResult.BestSolution,
                 _quantizer,
                 calibrationData);
@@ -2445,6 +2446,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 optimizationResult.BestSolution = quantizedModel;
                 quantizationInfo = quantizationInfoResult;
                 quantizationRetentionReport = retentionReportResult;
+                quantizationRooflineReport = rooflineReportResult;
             }
         }
 
@@ -2468,7 +2470,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             preprocessingInfo,
             quantizationInfo,
             profilerSession,
-            quantizationRetentionReport: quantizationRetentionReport);
+            quantizationRetentionReport: quantizationRetentionReport,
+            quantizationRooflineReport: quantizationRooflineReport);
     }
 
     // The result for a model trained on its own objective (the self-supervised and sample-objective paths): the
@@ -2482,7 +2485,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         Dictionary<string, List<double>>? trainingMetricsHistory = null,
         bool earlyStopTriggered = false,
         string? stopReason = null,
-        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null)
+        AiDotNet.Diagnostics.QuantizationRetentionReport? quantizationRetentionReport = null,
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? quantizationRooflineReport = null)
     {
         var deploymentConfig = DeploymentConfiguration.Create(
             _quantizer?.Configuration,
@@ -2545,6 +2549,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
         var result = AttachDiagnostics(new AiModelResult<T, TInput, TOutput>(options));
         result.QuantizationRetentionReport = quantizationRetentionReport;
+        result.QuantizationRooflineReport = quantizationRooflineReport;
         result.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         ProcessKnowledgeGraphOptions(result);
         AttachSafetyPipeline(result);

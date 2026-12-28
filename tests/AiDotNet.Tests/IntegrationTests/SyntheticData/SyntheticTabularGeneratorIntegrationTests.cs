@@ -758,7 +758,7 @@ public class SyntheticTabularGeneratorIntegrationTests
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
+        generator.Fit(data, columns, epochs: 3); // six batches: the generators step after five
 
         Assert.True(generator.IsFitted);
 
@@ -781,15 +781,15 @@ public class SyntheticTabularGeneratorIntegrationTests
         };
 
         var generator = new MisGANGenerator<double>(arch, options);
-        generator.Fit(data, columns, FewEpochs);
+        generator.Fit(data, columns, epochs: 3); // six batches: the generators step after five
 
         byte[] bytes = generator.Serialize();
         var restored = new MisGANGenerator<double>(arch, options);
         restored.Deserialize(bytes);
 
-        // The data-generator batch-norm layers (running mean/variance included) live outside the
-        // base Layers collection; verify they survive serialization, including their extras.
-        AssertAuxLayerListPreserved<BatchNormalizationLayer<double>>(generator, restored, "_dataGenBNLayers");
+        // The mask generator and the critics live outside the base Layers collection.
+        foreach (string network in new[] { "_maskGenLayers", "_dataDiscLayers", "_maskDiscLayers" })
+            AssertAuxLayerListPreserved<DenseLayer<double>>(generator, restored, network);
         var originalTransformer = GetPrivateField<TabularDataTransformer<double>>(generator, "_transformer");
         var restoredTransformer = GetPrivateField<TabularDataTransformer<double>>(restored, "_transformer");
         Assert.NotNull(restoredTransformer);

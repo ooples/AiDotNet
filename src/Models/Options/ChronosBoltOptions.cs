@@ -67,11 +67,11 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the context length.
     /// </summary>
-    /// <value>Defaults to 512.</value>
+    /// <value>Defaults to 2048, as in the published configurations (amazon/chronos-bolt-small, config.json).</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many past time steps the encoder processes.</para>
+    /// <para><b>For Beginners:</b> How many past time steps the encoder processes. Longer inputs are cut to the last ones.</para>
     /// </remarks>
-    public int ContextLength { get; set; } = 512;
+    public int ContextLength { get; set; } = 2048;
 
     /// <summary>
     /// Gets or sets the forecast horizon.
@@ -139,11 +139,12 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <summary>
     /// Gets or sets the model size variant.
     /// </summary>
-    /// <value>Defaults to <see cref="FoundationModelSize.Base"/>.</value>
+    /// <value>Defaults to <see cref="FoundationModelSize.Small"/>: the other defaults are the sizes of
+    /// amazon/chronos-bolt-small (width 512, 6 + 6 layers, 8 heads).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Controls overall model capacity. Available sizes: Mini, Small, Base.</para>
     /// </remarks>
-    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Base;
+    public FoundationModelSize ModelSize { get; set; } = FoundationModelSize.Small;
 
     /// <summary>
     /// Gets or sets the number of quantiles for direct quantile forecasting.
@@ -157,13 +158,13 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     public int NumQuantiles { get; set; } = 9;
 
     /// <summary>
-    /// Gets or sets the base (peak) learning rate for the built-in Adam optimizer with linear warmup.
+    /// Gets or sets the base (peak) learning rate for the built-in AdamW optimizer.
     /// </summary>
     /// <value>Defaults to 0.001.</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> The learning rate controls how big a step the optimizer takes on each
-    /// update. This is the value the warmup ramps <i>up</i> to (from a tiny <c>1e-6</c>) and the value the
-    /// cosine decay then winds <i>down</i> from toward <see cref="EndLearningRate"/>.
+    /// update. This is the value an optional warmup ramps <i>up</i> to and the value the
+    /// linear decay then winds <i>down</i> from toward <see cref="EndLearningRate"/>.
     /// </para>
     /// </remarks>
     public double LearningRate { get; set; } = 0.001;
@@ -172,19 +173,19 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// Gets or sets the number of warmup steps (batches) over which the learning rate ramps from a tiny
     /// initial value up to <see cref="LearningRate"/>.
     /// </summary>
-    /// <value>Defaults to 10.</value>
+    /// <value>Defaults to 0: the Chronos training code uses no warmup (scripts/training/train.py, warmup_ratio 0).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> Warmup starts training with tiny steps so the first few noisy batches
     /// do not destabilize the model, then reaches the full <see cref="LearningRate"/> after this many steps.
     /// </para>
     /// </remarks>
-    public int WarmupSteps { get; set; } = 10;
+    public int WarmupSteps { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets the total number of scheduler steps (batches) over which the learning rate decays from
     /// <see cref="LearningRate"/> down to <see cref="EndLearningRate"/>.
     /// </summary>
-    /// <value>Defaults to 1000.</value>
+    /// <value>Defaults to 200,000 (scripts/training/train.py, max_steps).</value>
     /// <remarks>
     /// <para><b>For Beginners:</b> After this many steps the learning rate clamps to
     /// <see cref="EndLearningRate"/>, so size it to your actual run length (batches-per-epoch multiplied by
@@ -192,10 +193,10 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <see cref="EndLearningRate"/> and the model effectively stops learning — raise this value for long runs.
     /// </para>
     /// </remarks>
-    public int TotalSteps { get; set; } = 1000;
+    public int TotalSteps { get; set; } = 200_000;
 
     /// <summary>
-    /// Gets or sets the final learning rate the cosine decay winds down to at <see cref="TotalSteps"/>.
+    /// Gets or sets the final learning rate the linear decay winds down to at <see cref="TotalSteps"/>.
     /// </summary>
     /// <value>Defaults to 0.0.</value>
     /// <remarks>

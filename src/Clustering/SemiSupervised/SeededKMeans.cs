@@ -182,12 +182,21 @@ public partial class SeededKMeans<T> : ClusteringBase<T>
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
             : RandomHelper.CreateSecureRandom();
 
-        // Clusters without seeds start at a random data point
+        // Clusters without seeds start at random data points, no row twice (scikit-learn's init='random'): of two equal
+        // centers one never gets a row
+        var taken = new HashSet<int>();
+        int DrawRow()
+        {
+            int row = rand.Next(n);
+            while (!taken.Add(row) && taken.Count < n) row = rand.Next(n);
+            return row;
+        }
+
         var seedCounts = ClusteringTensorOps.ToIntArray(counts);
         var fallbackRows = new int[k];
         for (int c = 0; c < k; c++)
         {
-            fallbackRows[c] = seedCounts[c] > 0 ? 0 : rand.Next(n);
+            fallbackRows[c] = seedCounts[c] > 0 ? 0 : DrawRow();
         }
 
         var fallback = n > 0 ? ClusteringTensorOps.SelectRows(x, fallbackRows) : new Matrix<T>(k, d);

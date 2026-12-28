@@ -66,4 +66,47 @@ public class SpeechEmotionRecognizerTimeSeriesPayloadTests
         Assert.Equal(expectedSecond.Emotion, timed[1].Emotion);
         Assert.Equal(expectedSecond.Confidence, timed[1].Confidence, 10);
     }
+
+    [Fact]
+    public void Predict_AcceptsPreExtractedMelSpectrograms_ConsistentWithForwardForTraining()
+    {
+        var model = Create();
+
+        // 4D batched mel-spectrogram [B, 1, NumMels, Moments]
+        var mel4D = new Tensor<double>([2, 1, 64, 32]);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(77);
+        for (int i = 0; i < mel4D.Length; i++)
+            mel4D.Data.Span[i] = rng.NextDouble() * 2.0 - 1.0;
+
+        var pred4D = model.Predict(mel4D);
+        Assert.Equal(new[] { 2, 4 }, pred4D.Shape.ToArray());
+
+        // Probabilities along last axis must sum to 1 and match Softmax(ForwardForTraining(mel4D)) in eval mode.
+        model.SetTrainingMode(false);
+        var logits = model.ForwardForTraining(mel4D);
+        for (int b = 0; b < 2; b++)
+        {
+            double maxLogit = double.NegativeInfinity;
+            for (int c = 0; c < 4; c++) maxLogit = Math.Max(maxLogit, logits[b, c]);
+            double expSum = 0.0;
+            for (int c = 0; c < 4; c++) expSum += Math.Exp(logits[b, c] - maxLogit);
+
+            double probSum = 0.0;
+            for (int c = 0; c < 4; c++)
+            {
+                double expected = Math.Exp(logits[b, c] - maxLogit) / expSum;
+                Assert.Equal(expected, pred4D[b, c], 6);
+                probSum += pred4D[b, c];
+            }
+            Assert.Equal(1.0, probSum, 6);
+        }
+
+        // 3D single-sample mel-spectrogram [1, NumMels, Moments]
+        var mel3D = new Tensor<double>([1, 64, 32]);
+        mel4D.Data.Span.Slice(0, 64 * 32).CopyTo(mel3D.Data.Span);
+        var pred3D = model.Predict(mel3D);
+        Assert.Equal(new[] { 4 }, pred3D.Shape.ToArray());
+        for (int c = 0; c < 4; c++)
+            Assert.Equal(pred4D[0, c], pred3D[c], 6);
+    }
 }

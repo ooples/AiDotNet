@@ -51,14 +51,11 @@ public class LSTNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// </para>
     /// </remarks>
     public LSTNetOptions(LSTNetOptions<T> other)
+        : base(other)
     {
         if (other == null)
             throw new ArgumentNullException(nameof(other));
 
-        // Seed is declared on ModelOptions rather than in this file, so a copy constructor
-        // written from the local declarations alone misses it. Losing it on a clone silently
-        // changes deterministic initialization.
-        Seed = other.Seed;
         LookbackWindow = other.LookbackWindow;
         ForecastHorizon = other.ForecastHorizon;
         HiddenRecurrentSize = other.HiddenRecurrentSize;
@@ -167,9 +164,9 @@ public class LSTNetOptions<T> : TimeSeriesRegressionOptions<T>
     /// <summary>
     /// Gets or sets the number of skip recurrent layers.
     /// </summary>
-    /// <value>The number of skip recurrent layers, defaulting to 1.</value>
+    /// <value>The number of stacked skip recurrent layers, defaulting to 1 as in the published network.</value>
     /// <remarks>
-    /// <para><b>For Beginners:</b> How many layers of skip-RNN to use. One layer is usually
+    /// <para><b>For Beginners:</b> How many layers of skip-RNN to stack. One layer is usually
     /// sufficient for most applications.
     /// </para>
     /// </remarks>

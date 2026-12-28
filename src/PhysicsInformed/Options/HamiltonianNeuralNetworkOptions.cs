@@ -14,16 +14,15 @@ public class HamiltonianNeuralNetworkOptions : PhysicsInformedOptions
 
     /// <summary>Initializes a value copy of an existing HNN configuration.</summary>
     /// <param name="other">The configuration to copy.</param>
-    public HamiltonianNeuralNetworkOptions(HamiltonianNeuralNetworkOptions other)
+    public HamiltonianNeuralNetworkOptions(HamiltonianNeuralNetworkOptions other) : base(other)
     {
-        if (other is null)
-            throw new ArgumentNullException(nameof(other));
         HiddenLayerCount = other.HiddenLayerCount;
         HiddenDimension = other.HiddenDimension;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
         SymplecticSolverMaxIterations = other.SymplecticSolverMaxIterations;
         SymplecticSolverTolerance = other.SymplecticSolverTolerance;
+        Seed = other.Seed;
     }
 
     /// <summary>Gets or sets the number of tanh hidden layers.</summary>

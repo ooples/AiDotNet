@@ -251,13 +251,17 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     internal virtual Tensor<T> SampleQuantiles(Tensor<T> input, int steps, double[] levels, ForecastSamplingOptions? sampling)
         => throw new NotSupportedException($"{GetType().Name} does not draw futures.");
 
+    /// <summary>What a series model made from this network learns when its options do not say.</summary>
+    internal virtual AiDotNet.Enums.ForecastTarget SeriesTarget
+        => (GetOptions() as TimeSeriesRegressionOptions<T>)?.Target ?? AiDotNet.Enums.ForecastTarget.Value;
+
     /// <summary>
     /// This model as a time-series model that trains on and forecasts one series in a table, for use with
     /// <c>AiModelBuilder&lt;T, Matrix&lt;T&gt;, Vector&lt;T&gt;&gt;</c>.
     /// </summary>
     /// <param name="options">
-    /// Settings for the series: its trend and the seasonal period used to fit that trend, the training time limit, early stopping, the seed of the shuffling and the
-    /// largest prediction. Null for the defaults. Settings of the network, such as its input length, stay on the network.
+    /// Settings for the series: its trend and the seasonal period used to fit that trend, whether the network learns values or changes, the training time limit, early stopping, the seed of the shuffling and the
+    /// largest prediction. Null takes those set on the network's own options, when it has them, or else the defaults. Settings of the network, such as its input length, stay on the network.
     /// </param>
     /// <returns>A view of this model: training it trains this network.</returns>
     /// <exception cref="NotSupportedException">The model is set up for more than one series.</exception>
@@ -269,7 +273,14 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// </remarks>
     public IQuantileTimeSeriesModel<T> AsTimeSeriesModel(TimeSeriesRegressionOptions<T>? options = null)
         => new ForecasterTimeSeriesView<T>(
-            this, options is null ? new TimeSeriesRegressionOptions<T>() : new TimeSeriesRegressionOptions<T>(options));
+            this, options is null ? OwnSeriesSettings() : new TimeSeriesRegressionOptions<T>(options));
+
+    // Many networks' options derive from the series settings, so those set there apply when the caller passes none. The
+    // loss is the network's already, which trains with it.
+    private TimeSeriesRegressionOptions<T> OwnSeriesSettings()
+        => GetOptions() is TimeSeriesRegressionOptions<T> own
+            ? new TimeSeriesRegressionOptions<T>(own) { LossFunction = null }
+            : new TimeSeriesRegressionOptions<T>();
 
     /// <inheritdoc/>
     /// <remarks>
