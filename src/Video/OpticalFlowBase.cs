@@ -12,6 +12,7 @@ using AiDotNet.LearningRateSchedulers;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Training;
 using System.IO;
 
 namespace AiDotNet.Video;
@@ -381,6 +382,245 @@ public abstract partial class OpticalFlowBase<T> : VideoNeuralNetworkBase<T>, IS
 
         return Engine.TensorMean(Engine.TensorHypot(
             Engine.TensorSubtract(estDx, gtDx), Engine.TensorSubtract(estDy, gtDy)));
+    }
+
+    /// <summary>
+    /// Computes the differentiable unsupervised photometric warping + edge-aware spatial smoothness loss
+    /// for a predicted optical flow field without requiring ground-truth flow labels.
+    /// </summary>
+    /// <param name="frame0">Reference frame <c>[C, H, W]</c> or <c>[B, C, H, W]</c>.</param>
+    /// <param name="frame1">Target frame <c>[C, H, W]</c> or <c>[B, C, H, W]</c>, same shape as <paramref name="frame0"/>.</param>
+    /// <param name="predictedFlow">Predicted flow from <paramref name="frame0"/> to <paramref name="frame1"/>,
+    /// shaped <c>[2, H, W]</c> or <c>[B, 2, H, W]</c>.</param>
+    /// <param name="smoothnessWeight">Weight of the edge-aware spatial smoothness regularization term. Default: 0.1.</param>
+    /// <param name="edgeWeight">Exponential edge-weighting factor for image gradients in the smoothness term. Default: 10.0.</param>
+    /// <param name="charbonnierEpsilon">Stabilization epsilon for the Charbonnier penalty <c>sqrt(x^2 + eps^2)</c>. Default: 1e-3.</param>
+    /// <returns>A 1-element scalar loss tensor <c>[1]</c> recorded on the active gradient tape.</returns>
+    public virtual Tensor<T> ComputePhotometricFlowLoss(
+        Tensor<T> frame0,
+        Tensor<T> frame1,
+        Tensor<T> predictedFlow,
+        double smoothnessWeight = 0.1,
+        double edgeWeight = 10.0,
+        double charbonnierEpsilon = 1e-3)
+    {
+        if (frame0 is null) throw new ArgumentNullException(nameof(frame0));
+        if (frame1 is null) throw new ArgumentNullException(nameof(frame1));
+        if (predictedFlow is null) throw new ArgumentNullException(nameof(predictedFlow));
+        if (smoothnessWeight < 0.0 || double.IsNaN(smoothnessWeight) || double.IsInfinity(smoothnessWeight))
+            throw new ArgumentOutOfRangeException(nameof(smoothnessWeight), "Smoothness weight must be a finite non-negative value.");
+        if (edgeWeight < 0.0 || double.IsNaN(edgeWeight) || double.IsInfinity(edgeWeight))
+            throw new ArgumentOutOfRangeException(nameof(edgeWeight), "Edge weight must be a finite non-negative value.");
+        if (charbonnierEpsilon <= 0.0 || double.IsNaN(charbonnierEpsilon) || double.IsInfinity(charbonnierEpsilon))
+            throw new ArgumentOutOfRangeException(nameof(charbonnierEpsilon), "Charbonnier epsilon must be a finite positive value.");
+
+        if (frame0.Rank is not (3 or 4))
+            throw new ArgumentException($"Frame0 must be [C, H, W] or [B, C, H, W]; got rank {frame0.Rank}.", nameof(frame0));
+        if (frame1.Rank != frame0.Rank)
+            throw new ArgumentException("Frame0 and Frame1 must have the same rank.", nameof(frame1));
+        for (int axis = 0; axis < frame0.Rank; axis++)
+        {
+            if (frame0.Shape[axis] != frame1.Shape[axis])
+                throw new ArgumentException("Frame0 and Frame1 must have identical shapes.", nameof(frame1));
+        }
+
+        if (predictedFlow.Rank is not (3 or 4))
+            throw new ArgumentException($"Predicted flow must be [2, H, W] or [B, 2, H, W]; got rank {predictedFlow.Rank}.", nameof(predictedFlow));
+
+        var f0 = frame0.Rank == 3
+            ? Engine.Reshape(frame0, [1, frame0.Shape[0], frame0.Shape[1], frame0.Shape[2]])
+            : frame0;
+        var f1 = frame1.Rank == 3
+            ? Engine.Reshape(frame1, [1, frame1.Shape[0], frame1.Shape[1], frame1.Shape[2]])
+            : frame1;
+        var flow = predictedFlow.Rank == 3
+            ? Engine.Reshape(predictedFlow, [1, predictedFlow.Shape[0], predictedFlow.Shape[1], predictedFlow.Shape[2]])
+            : predictedFlow;
+
+        int batch = f0.Shape[0];
+        int height = f0.Shape[2];
+        int width = f0.Shape[3];
+
+        if (flow.Shape[0] != batch || flow.Shape[1] < 2 || flow.Shape[2] != height || flow.Shape[3] != width)
+            throw new ArgumentException(
+                $"Predicted flow shape [{string.Join(", ", flow.Shape.ToArray())}] is incompatible with frame shape [{string.Join(", ", f0.Shape.ToArray())}].",
+                nameof(predictedFlow));
+
+        // 1. Differentiable backward warp of frame1 back to frame0 via predictedFlow.
+        var warpedFrame1 = FlowWarpHelper.Warp(Engine, f1, flow);
+
+        // 2. Charbonnier photometric reconstruction loss: mean(sqrt((warpedFrame1 - frame0)^2 + eps^2)).
+        T epsSq = NumOps.FromDouble(charbonnierEpsilon * charbonnierEpsilon);
+        var photoDiff = Engine.TensorSubtract(warpedFrame1, f0);
+        var photoCharb = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorMultiply(photoDiff, photoDiff), epsSq));
+        var totalLoss = Engine.ReduceMean(photoCharb, [0, 1, 2, 3], keepDims: false);
+
+        // 3. Edge-aware first-order spatial smoothness regularization.
+        if (smoothnessWeight > 0.0 && (width > 1 || height > 1))
+        {
+            Tensor<T>? smoothTerm = null;
+            int directionalTerms = 0;
+
+            if (width > 1)
+            {
+                var flowRight = Engine.TensorNarrow(flow, 3, 1, width - 1);
+                var flowLeft = Engine.TensorNarrow(flow, 3, 0, width - 1);
+                var flowDx = Engine.TensorSubtract(flowRight, flowLeft);
+
+                var imgRight = Engine.TensorNarrow(f0, 3, 1, width - 1);
+                var imgLeft = Engine.TensorNarrow(f0, 3, 0, width - 1);
+                var imgGradX = Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(imgRight, imgLeft)), [1], keepDims: true);
+                var weightX = Engine.TensorExp(Engine.TensorMultiplyScalar(imgGradX, NumOps.FromDouble(-edgeWeight)));
+
+                var flowDxCharb = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorMultiply(flowDx, flowDx), epsSq));
+                var weightedX = Engine.TensorMultiply(flowDxCharb, weightX);
+                var smoothX = Engine.ReduceMean(weightedX, [0, 1, 2, 3], keepDims: false);
+                smoothTerm = smoothX;
+                directionalTerms++;
+            }
+
+            if (height > 1)
+            {
+                var flowDown = Engine.TensorNarrow(flow, 2, 1, height - 1);
+                var flowUp = Engine.TensorNarrow(flow, 2, 0, height - 1);
+                var flowDy = Engine.TensorSubtract(flowDown, flowUp);
+
+                var imgDown = Engine.TensorNarrow(f0, 2, 1, height - 1);
+                var imgUp = Engine.TensorNarrow(f0, 2, 0, height - 1);
+                var imgGradY = Engine.ReduceMean(Engine.TensorAbs(Engine.TensorSubtract(imgDown, imgUp)), [1], keepDims: true);
+                var weightY = Engine.TensorExp(Engine.TensorMultiplyScalar(imgGradY, NumOps.FromDouble(-edgeWeight)));
+
+                var flowDyCharb = Engine.TensorSqrt(Engine.TensorAddScalar(Engine.TensorMultiply(flowDy, flowDy), epsSq));
+                var weightedY = Engine.TensorMultiply(flowDyCharb, weightY);
+                var smoothY = Engine.ReduceMean(weightedY, [0, 1, 2, 3], keepDims: false);
+                smoothTerm = smoothTerm is null ? smoothY : Engine.TensorAdd(smoothTerm, smoothY);
+                directionalTerms++;
+            }
+
+            if (smoothTerm is not null && directionalTerms > 0)
+            {
+                var scaledSmooth = Engine.TensorMultiplyScalar(
+                    smoothTerm, NumOps.FromDouble(smoothnessWeight / directionalTerms));
+                totalLoss = Engine.TensorAdd(totalLoss, scaledSmooth);
+            }
+        }
+
+        return Engine.Reshape(totalLoss, [1]);
+    }
+
+    /// <summary>
+    /// Performs one unsupervised training step on an unlabeled stacked frame pair using the
+    /// differentiable photometric warping + edge-aware smoothness loss.
+    /// </summary>
+    /// <param name="framePair">Stacked frame pair <c>[2*C, H, W]</c> or <c>[B, 2*C, H, W]</c>.</param>
+    /// <param name="smoothnessWeight">Weight of the edge-aware smoothness term. Default: 0.1.</param>
+    /// <param name="edgeWeight">Exponential edge-weighting factor for image gradients. Default: 10.0.</param>
+    /// <param name="charbonnierEpsilon">Stabilization epsilon for the Charbonnier penalty. Default: 1e-3.</param>
+    /// <returns>The scalar unsupervised loss value for this step.</returns>
+    public virtual T TrainUnsupervised(
+        Tensor<T> framePair,
+        double smoothnessWeight = 0.1,
+        double edgeWeight = 10.0,
+        double charbonnierEpsilon = 1e-3)
+    {
+        if (framePair is null) throw new ArgumentNullException(nameof(framePair));
+        if (framePair.Rank is not (3 or 4))
+            throw new ArgumentException($"Frame pair must be [2*C, H, W] or [B, 2*C, H, W]; got rank {framePair.Rank}.", nameof(framePair));
+
+        int channelAxis = framePair.Rank == 4 ? 1 : 0;
+        if (framePair.Shape[channelAxis] % 2 != 0)
+            throw new ArgumentException($"Frame pair channel dimension must be even, got {framePair.Shape[channelAxis]}.", nameof(framePair));
+
+        int channels = framePair.Shape[channelAxis] / 2;
+        var frame0 = Engine.TensorNarrow(framePair, channelAxis, 0, channels);
+        var frame1 = Engine.TensorNarrow(framePair, channelAxis, channels, channels);
+
+        return TrainUnsupervisedCore(framePair, frame0, frame1, smoothnessWeight, edgeWeight, charbonnierEpsilon);
+    }
+
+    /// <summary>
+    /// Performs one unsupervised training step on an unlabeled pair of frames using the
+    /// differentiable photometric warping + edge-aware smoothness loss.
+    /// </summary>
+    /// <param name="frame0">Reference frame <c>[C, H, W]</c> or <c>[B, C, H, W]</c>.</param>
+    /// <param name="frame1">Target frame <c>[C, H, W]</c> or <c>[B, C, H, W]</c>.</param>
+    /// <param name="smoothnessWeight">Weight of the edge-aware smoothness term. Default: 0.1.</param>
+    /// <param name="edgeWeight">Exponential edge-weighting factor for image gradients. Default: 10.0.</param>
+    /// <param name="charbonnierEpsilon">Stabilization epsilon for the Charbonnier penalty. Default: 1e-3.</param>
+    /// <returns>The scalar unsupervised loss value for this step.</returns>
+    public virtual T TrainUnsupervisedPair(
+        Tensor<T> frame0,
+        Tensor<T> frame1,
+        double smoothnessWeight = 0.1,
+        double edgeWeight = 10.0,
+        double charbonnierEpsilon = 1e-3)
+    {
+        if (frame0 is null) throw new ArgumentNullException(nameof(frame0));
+        if (frame1 is null) throw new ArgumentNullException(nameof(frame1));
+        if (frame0.Rank is not (3 or 4))
+            throw new ArgumentException($"Frame0 must be [C, H, W] or [B, C, H, W]; got rank {frame0.Rank}.", nameof(frame0));
+        if (frame1.Rank != frame0.Rank)
+            throw new ArgumentException("Frame0 and Frame1 must have the same rank.", nameof(frame1));
+
+        int channelAxis = frame0.Rank == 4 ? 1 : 0;
+        var stacked = Engine.Concat([frame0, frame1], channelAxis);
+        return TrainUnsupervisedCore(stacked, frame0, frame1, smoothnessWeight, edgeWeight, charbonnierEpsilon);
+    }
+
+    /// <summary>
+    /// Performs unsupervised training across all consecutive frame pairs of an unlabeled video clip.
+    /// </summary>
+    /// <param name="frames">Ordered sequence of at least 2 frames, each <c>[C, H, W]</c> or <c>[B, C, H, W]</c>.</param>
+    /// <param name="smoothnessWeight">Weight of the edge-aware smoothness term. Default: 0.1.</param>
+    /// <param name="edgeWeight">Exponential edge-weighting factor for image gradients. Default: 10.0.</param>
+    /// <param name="charbonnierEpsilon">Stabilization epsilon for the Charbonnier penalty. Default: 1e-3.</param>
+    /// <returns>The mean scalar unsupervised loss across all consecutive frame pairs.</returns>
+    public virtual T TrainUnsupervisedClip(
+        IReadOnlyList<Tensor<T>> frames,
+        double smoothnessWeight = 0.1,
+        double edgeWeight = 10.0,
+        double charbonnierEpsilon = 1e-3)
+    {
+        if (frames is null) throw new ArgumentNullException(nameof(frames));
+        if (frames.Count < 2)
+            throw new ArgumentException("An unlabeled clip must contain at least 2 frames.", nameof(frames));
+
+        double totalLoss = 0.0;
+        int pairCount = frames.Count - 1;
+        for (int t = 0; t < pairCount; t++)
+        {
+            var stepLoss = TrainUnsupervisedPair(frames[t], frames[t + 1], smoothnessWeight, edgeWeight, charbonnierEpsilon);
+            totalLoss += NumOps.ToDouble(stepLoss);
+        }
+
+        LastLoss = NumOps.FromDouble(totalLoss / pairCount);
+        return LastLoss;
+    }
+
+    private T TrainUnsupervisedCore(
+        Tensor<T> stackedPair,
+        Tensor<T> frame0,
+        Tensor<T> frame1,
+        double smoothnessWeight,
+        double edgeWeight,
+        double charbonnierEpsilon)
+    {
+        SetTrainingMode(true);
+        var optimizer = TrainingOptimizer ?? GetOrCreateBaseOptimizer();
+
+        var lossValue = TapeTrainingStepper<T>.EagerObjectiveStep(
+            parameters: CollectModelTrainableTensors,
+            objective: () =>
+            {
+                var predictedFlow = PredictCore(stackedPair);
+                return ComputePhotometricFlowLoss(
+                    frame0, frame1, predictedFlow, smoothnessWeight, edgeWeight, charbonnierEpsilon);
+            },
+            optimizer: optimizer,
+            modelGradientClip: NumOps.ToDouble(MaxGradNorm));
+
+        LastLoss = lossValue;
+        return lossValue;
     }
 
     /// <inheritdoc />
