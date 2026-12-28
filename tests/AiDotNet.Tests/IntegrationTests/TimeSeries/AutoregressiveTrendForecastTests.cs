@@ -80,11 +80,11 @@ public class AutoregressiveTrendForecastTests
             }
         }
 
-        // Trained again it is an ordinary model
+        // Trained again it is an ordinary model with the settings of its file
         var x = new Matrix<double>(TrainLength, 1);
         for (int i = 0; i < TrainLength; i++) x[i, 0] = i;
         var y = new Vector<double>(Airline.Take(TrainLength).ToArray());
-        var fresh = new ARModel<double>();
+        var fresh = DataChosenAr();
         fresh.Train(x, y);
         copy.Train(x, y);
         Assert.Equal(fresh.Forecast(y, 6).ToArray(), copy.Forecast(y, 6).ToArray());

@@ -131,6 +131,7 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
         // Train each tree
         for (int i = 0; i < Options.NEstimators; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             Matrix<T> xSample;
             Vector<T> ySample;
 

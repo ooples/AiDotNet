@@ -224,6 +224,28 @@ public class ScientificMLTests
         Assert.InRange(prediction2, 3.999, 4.001);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task SymbolicPhysicsLearner_FindsTheSameEquationForTheSameData()
+    {
+        await Task.Yield();
+        var inputs = new Matrix<double>(40, 2);
+        var outputs = new Vector<double>(40);
+        for (int i = 0; i < 40; i++)
+        {
+            double a = i * 0.1, b = 1.0 + (i * 7 % 11) * 0.2;
+            inputs[i, 0] = a;
+            inputs[i, 1] = b;
+            outputs[i] = a * b + Math.Sin(a);
+        }
+
+        var first = new SymbolicPhysicsLearner<double>();
+        var second = new SymbolicPhysicsLearner<double>();
+        first.Train(inputs, outputs);
+        second.Train(inputs, outputs);
+
+        Assert.Equal(first.Predict(inputs).ToArray(), second.Predict(inputs).ToArray());
+    }
+
     private static DenseLayer<double> CreateLinearLayer(int inputSize, int outputSize)
     {
         return new DenseLayer<double>(

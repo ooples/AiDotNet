@@ -166,6 +166,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
@@ -175,7 +176,6 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
                 $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
         }
 
-        _trees.Clear();
         var numFeatures = x.Columns;
         var numSamples = x.Rows;
 
@@ -194,6 +194,7 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         // pool until it was done, and other work of the same process (a web request) waited behind it.
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
             tree.TrainOnColumns(columns, target, bootstrapSamples[i]);
 

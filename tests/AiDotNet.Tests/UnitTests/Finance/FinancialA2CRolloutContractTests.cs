@@ -17,7 +17,7 @@ namespace AiDotNet.Tests.UnitTests.Finance;
 public sealed class FinancialA2CRolloutContractTests
 {
     public enum PolicyReplacement { Parameters, Deserialization, ExplicitGradient }
-    public enum FailurePoint { BeforeCriticUpdate, AfterCriticUpdate }
+    public enum FailurePoint { BeforeUpdate, DuringUpdate }
     private enum ForwardFailure { None, Prediction, Training }
 
     public FinancialA2CRolloutContractTests() => TestModuleInitializer.EnsureInitialized();
@@ -151,20 +151,20 @@ public sealed class FinancialA2CRolloutContractTests
     }
 
     [Theory]
-    [InlineData(FailurePoint.BeforeCriticUpdate)]
-    [InlineData(FailurePoint.AfterCriticUpdate)]
+    [InlineData(FailurePoint.BeforeUpdate)]
+    [InlineData(FailurePoint.DuringUpdate)]
     public void Failed_updates_never_retry_a_partially_consumed_rollout(FailurePoint point)
     {
         using var fixture = new RolloutFixture(batchSize: 2);
         fixture.Store(2);
         var initialActor = fixture.Actor.GetParameters().ToArray();
         var initialCritic = fixture.Critic.GetParameters().ToArray();
-        if (point == FailurePoint.BeforeCriticUpdate) fixture.Critic.Failure = ForwardFailure.Prediction;
+        if (point == FailurePoint.BeforeUpdate) fixture.Critic.Failure = ForwardFailure.Prediction;
         else fixture.Actor.Failure = ForwardFailure.Training;
         Assert.Throws<ForwardProbeException>(() => fixture.Agent.Train());
         Assert.Equal(initialActor, fixture.Actor.GetParameters().ToArray());
-        Assert.Equal(point == FailurePoint.BeforeCriticUpdate,
-            initialCritic.SequenceEqual(fixture.Critic.GetParameters().ToArray()));
+        // Actor and critic learn in one step, so a failure in either leaves both as they were.
+        Assert.Equal(initialCritic, fixture.Critic.GetParameters().ToArray());
         fixture.Actor.Failure = ForwardFailure.None;
         fixture.Critic.Failure = ForwardFailure.None;
         var afterFailure = fixture.Agent.GetParameters().ToArray();

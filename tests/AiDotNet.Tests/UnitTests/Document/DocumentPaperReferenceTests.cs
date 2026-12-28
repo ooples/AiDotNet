@@ -267,6 +267,97 @@ public sealed class DocumentPaperReferenceTests
     }
 
     [Fact]
+    public void TableTransformer_Predict_HasOneRowPerObjectQuery_AcrossImageSizes_BatchAndRoundTrip()
+    {
+        // DETR (Carion et al. 2020; Smock et al. 2022) decodes NumQueries learned object queries that
+        // cross-attend to the encoded feature map, producing one detection per query at any image size.
+        foreach (int size in new[] { 64, 128 })
+        {
+            var arch = new NeuralNetworkArchitecture<double>(
+                inputType: InputType.ThreeDimensional,
+                taskType: NeuralNetworkTaskType.ObjectDetection,
+                inputHeight: size,
+                inputWidth: size,
+                inputDepth: 3,
+                outputSize: 7);
+            using var model = new TableTransformer<double>(arch, options: new TableTransformerOptions
+            {
+                ImageSize = size,
+                HiddenDim = 8,
+                NumHeads = 2,
+                NumEncoderLayers = 1,
+                NumDecoderLayers = 1,
+                NumQueries = 5
+            });
+            model.SetTrainingMode(false);
+            var page = Tensor<double>.CreateDefault(new[] { 1, 3, size, size }, 0.4);
+            var y = model.Predict(page);
+            Assert.Equal(3, y.Rank);
+            Assert.Equal(1, y.Shape[0]);
+            Assert.Equal(model.NumQueries, y.Shape[^2]);
+            Assert.Equal(4 + 7, y.Shape[^1]);
+        }
+
+        // Batch independence and serialize/deserialize round-trip.
+        var batchArch = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.ObjectDetection,
+            inputHeight: 32,
+            inputWidth: 32,
+            inputDepth: 3,
+            outputSize: 7);
+        var opts = new TableTransformerOptions
+        {
+            ImageSize = 32,
+            HiddenDim = 8,
+            NumHeads = 2,
+            NumEncoderLayers = 1,
+            NumDecoderLayers = 1,
+            NumQueries = 5
+        };
+        using var batchModel = new TableTransformer<double>(batchArch, options: opts);
+        batchModel.SetTrainingMode(false);
+
+        var pages = new Tensor<double>(new[] { 2, 3, 32, 32 });
+        for (int i = 0; i < pages.Length; i++)
+        {
+            pages.SetFlat(i, ((i * 37) % 100) / 100.0);
+        }
+
+        var batched = batchModel.Predict(pages);
+        Assert.Equal(new[] { 2, 5, 11 }, batched.Shape.ToArray());
+
+        int perIn = pages.Length / 2;
+        int perOut = batched.Length / 2;
+        for (int b = 0; b < 2; b++)
+        {
+            var singlePage = new Tensor<double>(new[] { 1, 3, 32, 32 });
+            for (int i = 0; i < perIn; i++)
+            {
+                singlePage.SetFlat(i, pages.GetFlat(b * perIn + i));
+            }
+
+            var single = batchModel.Predict(singlePage);
+            Assert.Equal(perOut, single.Length);
+            for (int i = 0; i < perOut; i++)
+            {
+                Assert.Equal(single.GetFlat(i), batched.GetFlat(b * perOut + i), 9);
+            }
+        }
+
+        var bytes = batchModel.Serialize();
+        using var restored = new TableTransformer<double>(batchArch, options: opts);
+        restored.Deserialize(bytes);
+        restored.SetTrainingMode(false);
+        var afterReload = restored.Predict(pages);
+        Assert.Equal(batched.Shape.ToArray(), afterReload.Shape.ToArray());
+        for (int i = 0; i < batched.Length; i++)
+        {
+            Assert.Equal(batched.GetFlat(i), afterReload.GetFlat(i), 12);
+        }
+    }
+
+    [Fact]
     public void DocGcn_ClassifiesEveryNodeBySoftmaxIncludingText()
     {
         // Doc-GCN classifies each node with a softmax over its layout classes; class 0 is Text, a real class

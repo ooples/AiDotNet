@@ -38,7 +38,7 @@ public class NemotronSpeechOptions : ModelOptions
         SubsamplingChannels = other.SubsamplingChannels;
         LeftContextFrames = other.LeftContextFrames;
         LookaheadFrames = other.LookaheadFrames;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         PredictionDim = other.PredictionDim;
         PredictionLayers = other.PredictionLayers;
         JointDim = other.JointDim;
@@ -81,8 +81,9 @@ public class NemotronSpeechOptions : ModelOptions
     /// <summary>Encoder frames of lookahead (13; the release supports 0, 1, 6 and 13): a chunk is this many frames plus
     /// one, so 13 is 1.12 s.</summary>
     public int LookaheadFrames { get; set; } = 13;
-    /// <summary>Rotary base standing in for the release's relative positional encoding.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
     /// <summary>The prediction network's LSTM width (640).</summary>
     public int PredictionDim { get; set; } = 640;
     /// <summary>The prediction network's LSTM layers (2).</summary>
@@ -102,7 +103,8 @@ public class NemotronSpeechOptions : ModelOptions
     /// <summary>Output symbols, the blank (0) first: the 1,024 SentencePiece pieces follow as ids 1 to 1,024 (the
     /// release puts its blank last, at 1,024).</summary>
     public int VocabSize { get; set; } = 1025;
-    /// <summary>Optional vocabulary mapping output ids to text in place of the release's SentencePiece pieces.</summary>
+    /// <summary>Optional vocabulary mapping output ids to text in place of the release's SentencePiece pieces; an id
+    /// without an entry is written as SentencePiece's unknown sign "⁇".</summary>
     public string[]? Vocabulary { get; set; }
     /// <summary>The Noam schedule's warm-up steps (8,000).</summary>
     public int WarmupSteps { get; set; } = 8000;
@@ -124,7 +126,7 @@ public class NemotronSpeechOptions : ModelOptions
         return new ConformerAsrConfiguration
         {
             SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-            NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+            NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
             Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = SubsamplingChannels, CausalDownsampling = true,
             FeatureNormalization = ConformerAsrFeatureNormalization.None, AttentionChunkSize = chunk, AttentionLeftChunks = LeftContextFrames / chunk,
             CausalConvolution = true, Decoder = ConformerAsrDecoder.Transducer, PredictionDim = PredictionDim, PredictionLayers = PredictionLayers,

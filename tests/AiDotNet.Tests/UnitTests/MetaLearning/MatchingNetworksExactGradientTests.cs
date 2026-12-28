@@ -231,19 +231,20 @@ public class MatchingNetworksExactGradientTests
         Assert.NotEqual(query, learner.QueryContextWeightsForTesting.ToArray());
     }
 
-    [Fact]
-    public void Adapt_GivesAClassWithoutSupportZeroProbability()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1)]
+    public void Adapt_Predict_ReturnsQueryByWaysShapeRegardlessOfNumClasses(int configuredNumClasses)
     {
-        var learner = CreateLearner(o => o.NumClasses = 3);
+        var learner = CreateLearner(o => o.NumClasses = configuredNumClasses);
         var task = CreateTask(seed: 6);
 
         var probabilities = learner.Adapt(task).Predict(task.QuerySetX);
 
-        Assert.Equal(new[] { task.QuerySetX.Rows, 3 }, probabilities.Shape.ToArray());
+        Assert.Equal(new[] { task.QuerySetX.Rows, Classes }, probabilities.Shape.ToArray());
         for (int r = 0; r < task.QuerySetX.Rows; r++)
         {
-            Assert.Equal(0.0, probabilities[r * 3 + 2]);
-            Assert.Equal(1.0, probabilities[r * 3] + probabilities[r * 3 + 1], 10);
+            Assert.Equal(1.0, probabilities[r * Classes] + probabilities[r * Classes + 1], 10);
         }
     }
 
