@@ -9,6 +9,35 @@ override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.SpeechRecognition.Conformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.SpeechRecognition.RNNTransducer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.Branchformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.EBranchformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentation<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.InterCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.SelfConditionedCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASR<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Multilingual.OWSM<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.CanaryFlash<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.NeMoMultitask<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetRNNT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetTDT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Robust.ESPnetASR<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Robust.SpeechBrain<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.EmformerRNNT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.EmformerRNNT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.SpeechRecognition.Streaming.FastEmit<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.Moonshine<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.MoonshineBase<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingConformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingZipformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingZipformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.SpeechRecognition.Streaming.TDTDecoder<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
