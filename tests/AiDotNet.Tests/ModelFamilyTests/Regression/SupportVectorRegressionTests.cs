@@ -66,4 +66,70 @@ public class SupportVectorRegressionTests : RegressionModelTestBase
     /// linear-extrapolation invariant does not apply.
     /// </summary>
     protected override bool MonotonicResponseInvariantApplicable => false;
+
+    [Xunit.Fact]
+    public void TrainAndPredict_IsInvariantToRowPermutationAndReversal()
+    {
+        var rng = new Random(2026);
+        int n = 40;
+        int d = 3;
+        var x = new Matrix<double>(n, d);
+        var y = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            double x0 = rng.NextDouble() * 4.0 - 2.0;
+            double x1 = rng.NextDouble() * 4.0 - 2.0;
+            double x2 = rng.NextDouble() * 4.0 - 2.0;
+            x[i, 0] = x0;
+            x[i, 1] = x1;
+            x[i, 2] = x2;
+            y[i] = Math.Sin(x0) + 0.5 * x1 * x1 - 0.3 * x2;
+        }
+
+        var testX = new Matrix<double>(10, d);
+        for (int i = 0; i < 10; i++)
+        {
+            for (int j = 0; j < d; j++)
+            {
+                testX[i, j] = rng.NextDouble() * 4.0 - 2.0;
+            }
+        }
+
+        var original = new SupportVectorRegression<double>();
+        original.Train(x, y);
+        var originalPred = original.Predict(testX);
+
+        // Reversed row order
+        var revX = new Matrix<double>(n, d);
+        var revY = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            int src = n - 1 - i;
+            for (int j = 0; j < d; j++) revX[i, j] = x[src, j];
+            revY[i] = y[src];
+        }
+        var reversed = new SupportVectorRegression<double>();
+        reversed.Train(revX, revY);
+        var reversedPred = reversed.Predict(testX);
+
+        // Random permutation
+        int[] perm = Enumerable.Range(0, n).OrderBy(_ => rng.Next()).ToArray();
+        var permX = new Matrix<double>(n, d);
+        var permY = new Vector<double>(n);
+        for (int i = 0; i < n; i++)
+        {
+            int src = perm[i];
+            for (int j = 0; j < d; j++) permX[i, j] = x[src, j];
+            permY[i] = y[src];
+        }
+        var permuted = new SupportVectorRegression<double>();
+        permuted.Train(permX, permY);
+        var permutedPred = permuted.Predict(testX);
+
+        for (int i = 0; i < testX.Rows; i++)
+        {
+            Xunit.Assert.Equal(originalPred[i], reversedPred[i], precision: 12);
+            Xunit.Assert.Equal(originalPred[i], permutedPred[i], precision: 12);
+        }
+    }
 }

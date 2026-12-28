@@ -278,6 +278,37 @@ internal class LayerSensitivityProfiler<T>
 
         long maxTotalBits = (long)clampedTarget * totalParams;
 
+        if (_config.UseExactKnapsackBitAllocation)
+        {
+            var groups = new List<MixedPrecisionGroup>(n);
+            for (int i = 0; i < n; i++)
+            {
+                var opts = new List<MixedPrecisionOption>(maxBitWidth - minBitWidth + 1);
+                for (int b = minBitWidth; b <= maxBitWidth; b++)
+                {
+                    double bytes = counts[i] * (double)b / 8.0;
+                    double deltaKl = priority[i] * Math.Pow(4.0, clampedTarget - b);
+                    opts.Add(new MixedPrecisionOption($"INT{b}", bytes, deltaKl));
+                }
+                groups.Add(new MixedPrecisionGroup(
+                    string.IsNullOrWhiteSpace(scores[i].LayerName) ? $"Layer_{scores[i].LayerIndex}" : scores[i].LayerName,
+                    opts));
+            }
+
+            var solution = MixedPrecisionKnapsackSolver.SolveExact(groups, budgetBytes: maxTotalBits / 8.0);
+            for (int i = 0; i < n; i++)
+            {
+                int assigned = minBitWidth + solution.SelectedOptionIndices[i];
+                scores[i].AssignedBitWidth = assigned;
+                if (result.ContainsKey(scores[i].LayerIndex))
+                {
+                    throw new ArgumentException($"Duplicate layer index {scores[i].LayerIndex} in sensitivity scores.", nameof(scores));
+                }
+                result[scores[i].LayerIndex] = assigned;
+            }
+            return result;
+        }
+
         // Discrete marginal-distortion water-filling: transfer bits from lowest marginal-cost donor layers
         // to highest marginal-benefit recipient layers while strictly preserving totalBits <= maxTotalBits.
         // Under uniform quantization noise ~ 4^(-b), upgrading layer r from b to b+1 reduces distortion by

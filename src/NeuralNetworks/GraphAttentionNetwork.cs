@@ -360,6 +360,7 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 SetTrainingMode(true);
                 try
                 {

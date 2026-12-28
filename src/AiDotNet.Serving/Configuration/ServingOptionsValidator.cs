@@ -32,6 +32,18 @@ internal sealed class ServingOptionsValidator : IValidateOptions<ServingOptions>
             ValidatePadding(options, failures);
         }
 
+        if (options.ReverseTunnel is not null)
+        {
+            try
+            {
+                options.ReverseTunnel.Validate("ServingOptions:ReverseTunnel");
+            }
+            catch (InvalidOperationException ex)
+            {
+                failures.Add(ex.Message);
+            }
+        }
+
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 

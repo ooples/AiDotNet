@@ -555,6 +555,7 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// </remarks>
     public override void Train(Vector<T> state, Vector<T> target)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (target.Length == 0)
@@ -685,6 +686,7 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// <inheritdoc />
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         // Need at least one real transition (o_0, a_0, r_0, o_1) to unroll from. A single Experience
         // already carries both o_0 and its NextState (o_1), which is enough for a 1-step unroll whose
         // value target bootstraps off NextState (see NStepValueTarget), so training can start as soon

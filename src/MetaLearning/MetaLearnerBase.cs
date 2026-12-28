@@ -606,6 +606,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         {
             AiDotNet.MetaLearning.Algorithms.FewShotHeadModel<T, TInput, TOutput> head => head.Score(input, expected, LossFunction),
             AiDotNet.MetaLearning.Algorithms.NeuralProcessModel<T, TInput, TOutput> process => process.ScoreClasses(input, expected),
+            AiDotNet.MetaLearning.Algorithms.MatchingNetworksModel<T, TInput, TOutput> matching => matching.Score(input, expected, LossFunction),
+            AiDotNet.MetaLearning.Models.TADAMModel<T, TInput, TOutput> tadam => tadam.Score(input, expected, LossFunction),
+            AiDotNet.MetaLearning.Models.RelationNetworkModel<T, TInput, TOutput> relation => relation.Score(input, expected, LossFunction),
             _ => null,
         };
 

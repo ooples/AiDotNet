@@ -249,10 +249,11 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     /// </remarks>
     protected override Tensor<T> ForecastNative(Tensor<T> input, double[]? quantiles)
     {
+        var normalized = NormalizeInputShape(input);
         var attentionLayers = Layers.OfType<MultiHeadAttentionLayer<T>>().ToList();
         try
         {
-            return ScoreAssetTokens(input, window =>
+            return ScoreAssetTokens(normalized, window =>
             {
                 var tokens = EmbedAssets(AssetTokens(window));
                 ApplySignatureBias(window, tokens, attentionLayers);
@@ -264,6 +265,28 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
             foreach (var attention in attentionLayers)
                 attention.AdditiveLogitBias = null;
         }
+    }
+
+    // Unflattens [batch, LookbackWindow * NumAssets] tabular batches (and [batch, NumAssets] when LookbackWindow == 1)
+    // into [batch, LookbackWindow, NumAssets] so Predict(batch) returns [batch, NumAssets], while preserving the
+    // standard [lookback, assets] -> [assets] single-window contract.
+    private Tensor<T> NormalizeInputShape(Tensor<T> input)
+    {
+        Guard.NotNull(input);
+        if (input.Rank == 2)
+        {
+            if (_options.LookbackWindow > 1 && input.Shape[1] == _options.LookbackWindow * _options.NumAssets)
+            {
+                return Engine.Reshape(input.Contiguous(), new[] { input.Shape[0], _options.LookbackWindow, _options.NumAssets });
+            }
+
+            if (_options.LookbackWindow == 1 && input.Shape[1] == _options.NumAssets && input.Shape[0] > 1)
+            {
+                return Engine.Reshape(input.Contiguous(), new[] { input.Shape[0], 1, _options.NumAssets });
+            }
+        }
+
+        return input;
     }
 
     /// <summary>
@@ -358,8 +381,8 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
             throw new ArgumentException($"Expected a [lookback, assets] window; got rank {window.Rank}.", nameof(window));
         int steps = window.Shape[0];
         int assets = window.Shape[1];
-        if (steps < 2)
-            throw new ArgumentException("A window needs at least 2 steps to have increments.", nameof(window));
+        if (steps < 1)
+            throw new ArgumentException("A window needs at least 1 step.", nameof(window));
 
         int level = Signatures.Level;
         return AiDotNet.Training.CompiledStepHostValue<T>.Compute("SignatureAssetTokens", new[] { window },
@@ -376,7 +399,10 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
         var path = NormalizedPath(window);                                                                   // [steps, assets]
 
         var clock = new double[steps];
-        for (int k = 0; k < steps; k++) clock[k] = (double)k / (steps - 1);
+        if (steps > 1)
+        {
+            for (int k = 0; k < steps; k++) clock[k] = (double)k / (steps - 1);
+        }
         var time = new Tensor<double>(new[] { steps, 1 }, new Vector<double>(clock));
 
         int signatureWidth = signatures.FeatureCount(2);
@@ -390,8 +416,10 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
 
         var areas = signatures.CrossSignedAreas(path.Cast<T>()).Cast<double>();                                   // [assets, assets]
         var leadScore = engine.TensorDivideScalar(engine.ReduceSum(areas, new[] { 1 }, true), (double)Math.Max(1, assets - 1));
-        var latest = engine.TensorTranspose(engine.TensorSubtract(
-            engine.TensorNarrow(path, 0, steps - 1, 1), engine.TensorNarrow(path, 0, steps - 2, 1))).Contiguous(); // [assets, 1]
+        var latest = steps >= 2
+            ? engine.TensorTranspose(engine.TensorSubtract(
+                engine.TensorNarrow(path, 0, steps - 1, 1), engine.TensorNarrow(path, 0, steps - 2, 1))).Contiguous() // [assets, 1]
+            : new Tensor<double>(new[] { assets, 1 });
 
         var tokens = engine.TensorConcatenate(new[]
         {
@@ -416,7 +444,11 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(marketData);
 
-        var scores = Predict(marketData).ToVector();
+        // This API accepts one history, even when the configured lookback is one.
+        var window = marketData.Rank == 2 && marketData.Shape[1] == _options.NumAssets
+            ? Engine.Reshape(marketData.Contiguous(), new[] { 1, marketData.Shape[0], _options.NumAssets })
+            : marketData;
+        var scores = Predict(window).ToVector();
 
         // Predict can emit more values than there are assets when a custom architecture widens the
         // head; score the first NumAssets so the allocation length always matches the universe rather

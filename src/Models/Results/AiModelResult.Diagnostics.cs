@@ -97,4 +97,11 @@ public partial class AiModelResult<T, TInput, TOutput>
     /// enabled. Null otherwise.
     /// </summary>
     public QuantizationRetentionReport? QuantizationRetentionReport { get; internal set; }
+
+    /// <summary>
+    /// Quantized dequant-GEMV roofline benchmark results captured when quantization runs with
+    /// <see cref="Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRooflineBenchmark"/>
+    /// enabled. Null otherwise.
+    /// </summary>
+    public IReadOnlyList<RooflineBenchmarkResult>? QuantizationRooflineReport { get; internal set; }
 }
