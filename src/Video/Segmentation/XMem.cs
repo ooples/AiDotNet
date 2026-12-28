@@ -98,7 +98,9 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
 
     #region Native Mode Fields
 
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _inputHeight;
     private readonly int _inputWidth;
@@ -176,7 +178,7 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
         // Cheng and Schwing train XMem with AdamW at 1e-5 and weight decay 0.05.
         // Keep the optimizer injectable, but make the native default reproduce those
         // settings instead of silently using the framework's generic Adam defaults.
-        _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
+        var trainingOptimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
                 this,
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
@@ -185,6 +187,8 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
                     WeightDecay = _options.WeightDecay,
                     UseAdaptiveLearningRate = false,
                 }));
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

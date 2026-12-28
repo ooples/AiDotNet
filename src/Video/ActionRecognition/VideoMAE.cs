@@ -222,6 +222,7 @@ public partial class VideoMAE<T> : NeuralNetworkBase<T>
         _useNativeMode = true;
         _onnxModelPath = null;
         _optimizer = optimizer;
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }

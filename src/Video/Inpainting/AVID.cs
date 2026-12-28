@@ -96,6 +96,8 @@ public partial class AVID<T> : VideoInpaintingBase<T>
             {
                 InitialLearningRate = _options.LearningRate
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SupportsTemporalPropagation = true;
         InitializeLayers();
     }
