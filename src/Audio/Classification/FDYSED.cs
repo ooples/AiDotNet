@@ -140,7 +140,7 @@ public partial class FDYSED<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 { InitialLearningRate = _options.LearningRate });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;

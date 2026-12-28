@@ -95,7 +95,7 @@ public partial class QuailVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDete
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         _lastProbability = NumOps.Zero;
         InitializeLayers();

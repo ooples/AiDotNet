@@ -144,7 +144,7 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;

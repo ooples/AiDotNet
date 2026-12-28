@@ -114,7 +114,7 @@ public partial class OnsetsAndFrames<T> : AudioNeuralNetworkBase<T>, IMusicTrans
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate, MaxGradientNorm = MaxGradientNorm });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }

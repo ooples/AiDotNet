@@ -175,7 +175,7 @@ public partial class RoomImpulseResponse<T> : AudioNeuralNetworkBase<T>, IAudioE
                     LearningRateDecay),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }

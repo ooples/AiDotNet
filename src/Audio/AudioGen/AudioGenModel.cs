@@ -441,7 +441,7 @@ public partial class AudioGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
             _tokenizer = tokenizer;
 
             _optimizer = optimizer;
-            SetBaseTrainOptimizer(_optimizer);
+            if (_optimizer is not null) AdoptConfiguredOptimizer(_optimizer);
             _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
 
             // The explicit argument wins; otherwise the options' Seed (ModelOptions.Seed) applies.
@@ -540,7 +540,7 @@ public partial class AudioGenModel<T> : AudioNeuralNetworkBase<T>, IAudioGenerat
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 5e-5 });
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         // CrossEntropyWithLogitsLoss (not CrossEntropyLoss) — the model's
         // codebook-head emits raw logits, NOT post-softmax probabilities.
         // CrossEntropyLoss expects a softmax-normalized distribution and

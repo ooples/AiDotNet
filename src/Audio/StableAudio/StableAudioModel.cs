@@ -228,7 +228,7 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
         }
 
         _optimizer = optimizer;
-        SetBaseTrainOptimizer(_optimizer);
+        if (_optimizer is not null) AdoptConfiguredOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
@@ -274,7 +274,7 @@ public partial class StableAudioModel<T> : AudioNeuralNetworkBase<T>, IAudioGene
         // Use T5-compatible tokenizer as default
         _tokenizer = tokenizer ?? Tokenization.LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.FlanT5);
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        SetBaseTrainOptimizer(_optimizer);
+        AdoptConfiguredOptimizer(_optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _random = _options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(_options.Seed.Value)
