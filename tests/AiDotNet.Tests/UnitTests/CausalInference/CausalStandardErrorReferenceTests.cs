@@ -81,10 +81,9 @@ public class CausalStandardErrorReferenceTests
 
     /// <summary>
     /// #2842: the causal forest at its defaults against two reference forests (scripts/reference-fixtures/causal.py
-    /// documents both). Its bootstrap standard errors are checked against econml's causal forest, with every setting
-    /// matched to AiDotNet's defaults and the tree-average prediction that matches AiDotNet's aggregation. Its ATE
-    /// and ATT are checked against the exact-criterion reference forest, because econml grows its trees on a
-    /// gradient approximation of the criterion that lands about 0.1 lower on this data. The forests draw from
+    /// documents both). Keep econml's raw-outcome forest as an external bootstrap uncertainty benchmark.
+    /// Compare ATE and ATT with the independent NumPy forest using clipped propensity residuals and a separate
+    /// ridge fit for the outcomes in each honest partition. The forests draw from
     /// different generators, so each check is the approved band: the median over five AiDotNet seeds must lie
     /// within the 5th..95th percentile of the reference's 50 seeds. Before the fix the standard error resampled one
     /// fitted forest's CATE and left out the forest's own estimation error.
