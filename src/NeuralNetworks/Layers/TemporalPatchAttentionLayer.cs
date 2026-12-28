@@ -10,7 +10,7 @@ namespace AiDotNet.NeuralNetworks.Layers;
 [LayerProperty(IsTrainable = true, HasTrainingMode = true, TestInputShape = "3, 8, 2, 3", TestConstructorArgs = "2, 4, 0.0")]
 [ElementWiseShape(Note = "The attended patches retain the clip layout.")]
 [AutoParameters]
-public partial class TemporalPatchAttentionLayer<T> : LayerBase<T>
+internal partial class TemporalPatchAttentionLayer<T> : LayerBase<T>
 {
     private readonly int _headCount;
     private readonly int _headDimension;
