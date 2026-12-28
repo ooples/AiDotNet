@@ -364,6 +364,45 @@ public sealed class ModelStateRegistryTests
         loaded.Deserialize(search.Serialize());
 
         Assert.Equal(expected, loaded.Predict(x).ToArray());
+        var before = search.GetPopulation().ToArray();
+        var after = loaded.GetPopulation().ToArray();
+        Assert.Equal(parameters.PopulationSize, after.Length);
+        Assert.Equal(before.Length, after.Length);
+        for (int i = 0; i < before.Length; i++)
+        {
+            Assert.NotSame(before[i], after[i]);
+            Assert.Equal(before[i].GetFitness(), after[i].GetFitness());
+            Assert.Equal(before[i].GetParameters().ToArray(), after[i].GetParameters().ToArray());
+        }
+    }
+
+    private sealed class PopulationReader : AiDotNet.Genetics.StandardGeneticAlgorithm<double, Matrix<double>, Vector<double>>
+    {
+        internal PopulationReader() : base(
+            () => new VectorModel<double>(new Vector<double>(2)),
+            new AiDotNet.FitnessCalculators.MeanSquaredErrorFitnessCalculator<double, Matrix<double>, Vector<double>>())
+        {
+        }
+
+        internal void ReadState(BinaryReader reader) => DeclaredState.ReadAll(reader);
+    }
+
+    [Fact]
+    public void GeneticAlgorithm_ReadsLegacyPopulationFromInnerModelBytes()
+    {
+        var source = new PopulationReader();
+        var members = source.InitializePopulation(3, source.GetGeneticParameters().InitializationMethod).ToList();
+        Assert.Equal(3, members.Count);
+        var legacy = new ModelStateRegistry<double>();
+        legacy.DeclareChildList("GeneticBase.Population", () => members);
+        using var payload = Write(legacy);
+        using var reader = new BinaryReader(payload);
+        var restored = new PopulationReader();
+        restored.ReadState(reader);
+        var decoded = restored.GetPopulation().ToArray();
+        Assert.Equal(members.Count, decoded.Length);
+        for (int i = 0; i < members.Count; i++)
+            Assert.Equal(members[i].GetParameters().ToArray(), decoded[i].GetParameters().ToArray());
     }
 
     private static (Matrix<double> X, Vector<double> Y) Line()

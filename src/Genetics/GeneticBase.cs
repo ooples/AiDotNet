@@ -57,6 +57,18 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.BindChildListCodec<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>>(
+            "GeneticBase.Population", SerializeIndividual, (bytes, owned) =>
+            {
+                if (owned) return DeserializeIndividual(bytes);
+                // Older files carried only the inner model. Restore its genes using
+                // the algorithm's own factory. Those files did not record fitness.
+                using var stream = new MemoryStream();
+                using var writer = new BinaryWriter(stream);
+                writer.Write(bytes.Length);
+                writer.Write(bytes);
+                return DeserializeIndividual(stream.ToArray());
+            });
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
