@@ -109,12 +109,15 @@ public class LangSeqLearningTests
         await Task.Yield();
         const int vocabSize = 8;
         const int seqLen = 4;
-        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 42);
-        var (testX, _, testLabels) = CreateTokenSequenceDataset(16, seqLen, vocabSize, seed: 999);
+        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(64, seqLen, vocabSize, seed: 42);
+        var (testX, _, testLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 999);
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new GatedDeltaNetOptions
         {
             VocabSize = vocabSize,
@@ -159,12 +162,15 @@ public class LangSeqLearningTests
         await Task.Yield();
         const int vocabSize = 8;
         const int seqLen = 4;
-        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 42);
-        var (testX, _, testLabels) = CreateTokenSequenceDataset(16, seqLen, vocabSize, seed: 999);
+        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(64, seqLen, vocabSize, seed: 42);
+        var (testX, _, testLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 999);
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new MambaOptions
         {
             VocabSize = vocabSize,
@@ -209,12 +215,15 @@ public class LangSeqLearningTests
         await Task.Yield();
         const int vocabSize = 8;
         const int seqLen = 4;
-        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 42);
-        var (testX, _, testLabels) = CreateTokenSequenceDataset(16, seqLen, vocabSize, seed: 999);
+        var (trainX, trainY, trainLabels) = CreateTokenSequenceDataset(64, seqLen, vocabSize, seed: 42);
+        var (testX, _, testLabels) = CreateTokenSequenceDataset(32, seqLen, vocabSize, seed: 999);
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new XLSTMOptions
         {
             VocabSize = vocabSize,

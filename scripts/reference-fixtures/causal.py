@@ -39,13 +39,16 @@ propensity model included, on every resample (econml's BootstrapInference, DoWhy
   T and subtract the fitted ridge mean from Y, fitting ridge separately on the two halves of every honest tree.
   An unpartitioned tree uses the full-sample ridge mean. The effect is the slope through the origin on those
   residuals. Honest trees use half-size subsamples without replacement, split 50/50 into structure and estimation
-  rows. At each node consider max_features features, every midpoint between distinct sorted values with
-  at least min_samples_leaf rows and a treated and a control row on each side, scored by the size-weighted squared
-  deviation of the two children's residual slopes from the node's; nodes stop at max_depth, below
-  2 min_samples_leaf rows, or with fewer than min_samples_leaf treated or control rows; the estimation rows re-estimate
-  every node and prune a split whose child lacks a treated or a control row; the effect is the mean over trees. It
-  records the ATE and ATT of forests seeded 1..50 at AiDotNet's defaults (max_features 1), and the predictions of one
-  unrandomised tree (all rows, not honest, all three features) that AiDotNet must reproduce exactly.
+  rows (partitioning by original subject on bootstrap resamples so copies of one subject never split across both
+  halves, matching AiDotNet's FitResample). At each node consider max_features features, every midpoint between
+  distinct sorted values with at least min_samples_leaf rows and a treated and a control row on each side, scored
+  by the size-weighted squared deviation of the two children's residual slopes from the node's; nodes stop at
+  max_depth, below 2 min_samples_leaf rows, or with fewer than min_samples_leaf treated or control rows; the
+  estimation rows re-estimate every node and prune a split whose child lacks a treated or a control row; the
+  effect is the mean over trees. It records the ATE and ATT of forests seeded 1..50 at AiDotNet's defaults
+  (max_features 1), their 50-resample refitting bootstrap standard errors for reference seeds 1..50. On this fixture their median
+  is lower than for the raw-outcome econml forest. The file also records the predictions of one unrandomised tree (all rows, not honest, all
+  three features) that AiDotNet must reproduce exactly.
 
 Run with the pinned interpreter:  python -I scripts/reference-fixtures/causal.py [model ...]
 Naming models regenerates only those and merges them into the existing file.
@@ -275,15 +278,35 @@ def exact_tree(x, t, y, w, structure, estimation, rng, max_features):
     return node
 
 
-def exact_forest(x, t, y, w, seed, trees=100, sample_fraction=0.5, max_features=1):
+def exact_forest(x, t, y, w, seed, trees=100, sample_fraction=0.5, max_features=1, subjects=None):
     rng = np.random.default_rng(seed)
     n = len(y)
     size = int(n * sample_fraction)
+    structure_size = size // 2
     sums = np.zeros(n)
+    if subjects is not None:
+        rows_of = {}
+        order = []
+        for row, subject in enumerate(subjects):
+            if subject not in rows_of:
+                rows_of[subject] = []
+                order.append(subject)
+            rows_of[subject].append(row)
+        order = np.array(order)
     for _ in range(trees):
         while True:
-            sample = rng.permutation(n)[:size]
-            structure, estimation = sample[:size // 2], sample[size // 2:]
+            if subjects is None:
+                sample = rng.permutation(n)[:size]
+                structure, estimation = sample[:structure_size], sample[structure_size:]
+            else:
+                perm = rng.permutation(order)
+                structure_rows, estimation_rows = [], []
+                for subject in perm:
+                    if len(structure_rows) + len(estimation_rows) >= size:
+                        break
+                    (structure_rows if len(structure_rows) < structure_size else estimation_rows).extend(rows_of[subject])
+                structure = np.array(structure_rows, dtype=int)
+                estimation = np.array(estimation_rows, dtype=int)
             if both_groups(t, structure) and both_groups(t, estimation):
                 break
         add_predictions(exact_tree(x, t, y, w, structure, estimation, rng, max_features), x, np.arange(n), sums)
@@ -298,9 +321,23 @@ def exact_forest_case(x, t, y):
         fits.append((tau.mean(), tau[t == 1].mean()))
     fits = np.array(fits)
     n = len(y)
+    ate_se, att_se = [], []
+    for seed in REFERENCE_SEEDS:
+        rng = np.random.default_rng(seed)
+        draws = []
+        for _ in range(FOREST_RESAMPLES):
+            i = rng.integers(0, n, n)
+            xb, tb, yb = x[i], t[i], y[i]
+            wb = tb - np.clip(propensity(xb, tb), 0.01, 0.99)
+            tau = exact_forest(xb, tb, yb, wb, int(rng.integers(2 ** 31)), subjects=i)
+            draws.append((tau.mean(), tau[tb == 1].mean()))
+        draws = np.array(draws)
+        ate_se.append(float(draws[:, 0].std(ddof=1)))
+        att_se.append(float(draws[:, 1].std(ddof=1)))
     single = np.zeros(n)
     add_predictions(exact_tree(x, t, y, w, np.arange(n), None, np.random.default_rng(0), 3), x, np.arange(n), single)
-    return {"ates": fits[:, 0].tolist(), "atts": fits[:, 1].tolist(), "fullTreeEffects": single.tolist()}
+    return {"resamples": FOREST_RESAMPLES, "ates": fits[:, 0].tolist(), "atts": fits[:, 1].tolist(),
+            "ateStandardErrors": ate_se, "attStandardErrors": att_se, "fullTreeEffects": single.tolist()}
 
 
 MODELS = {"SLearner": s_learner, "TLearner": t_learner, "XLearner": x_learner,
@@ -322,7 +359,9 @@ def main():
     if "CausalForestExact" in names:
         cases["CausalForestExact"] = case = exact_forest_case(x, t, y)
         print("CausalForestExact ATE p5..p95", np.percentile(case["ates"], [5, 50, 95]).round(4),
-              "ATT", np.percentile(case["atts"], [5, 50, 95]).round(4), flush=True)
+              "ATT", np.percentile(case["atts"], [5, 50, 95]).round(4),
+              "ATE SE", np.percentile(case["ateStandardErrors"], [5, 50, 95]).round(4),
+              "ATT SE", np.percentile(case["attStandardErrors"], [5, 50, 95]).round(4), flush=True)
     if "CausalForest" in names:
         cases["CausalForest"] = case = forest_case(x, t, y)
         print("CausalForest ATE p5..p95", np.percentile(case["ates"], [5, 50, 95]).round(4),
