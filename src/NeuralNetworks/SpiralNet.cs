@@ -720,6 +720,7 @@ public partial class SpiralNet<T> : GraphModelLayoutBase<T>
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             var sampleLosses = new T[meshFeatures.Count];
 
             for (int i = 0; i < meshFeatures.Count; i++)

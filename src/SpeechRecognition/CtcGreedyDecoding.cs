@@ -196,9 +196,12 @@ internal static class CtcGreedyDecoding
         var engine = AiDotNetEngine.Current;
         var (bestIndex, rowMaxWide) = FirstMax(scores);
 
-        // Softmax probability of the winning entry: 1 / sum(exp(logit - max)).
-        var sumExp = engine.ReduceSum(
-            engine.TensorExp(engine.TensorSubtract(scores, rowMaxWide)), new[] { 1 }, false);
+        // Softmax probability of the winning entry: 1 / sum(exp(logit - max)). A winner is 0 below the maximum also when
+        // both are infinite, where subtracting gives NaN; several such winners share the probability. A NaN score still
+        // makes its frame's confidence NaN.
+        var below = engine.TensorWhere(
+            engine.TensorEquals(scores, rowMaxWide), engine.TensorZerosLike(scores), engine.TensorSubtract(scores, rowMaxWide));
+        var sumExp = engine.ReduceSum(engine.TensorExp(below), new[] { 1 }, false);
         return (bestIndex, engine.TensorReciprocal(sumExp));
     }
 

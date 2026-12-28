@@ -128,6 +128,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             : RandomHelper.CreateSeededRandom(42);
 
         Estimators.Clear();
+        _estimatorWeights = null;
         _countsVotes = false;
         int n = x.Rows, classes = NumClasses;
         bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
@@ -139,6 +140,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
         var sampleWeights = Enumerable.Repeat(1.0 / n, n).ToArray();
         for (int m = 0; m < Options.NEstimators; m++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Keep tiny positive weights representable (scikit-learn clips them at machine epsilon).
             for (int i = 0; i < n; i++)
                 if (sampleWeights[i] > 0 && sampleWeights[i] < DoubleEpsilon) sampleWeights[i] = DoubleEpsilon;

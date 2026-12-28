@@ -29,6 +29,44 @@ public class CausalEstimatorReferenceTests
 {
     private const int N = 40;
 
+    [Fact]
+    public void CausalForest_HonestLeafIgnoresStructureOutcomes()
+    {
+        const int seed = 7;
+        static CausalForest<double> Forest() => new CausalForest<double>(
+            numTrees: 1, maxDepth: 0, minSamplesLeaf: 1, maxFeatures: 1,
+            honest: true, honestFraction: 0.5, seed: seed, sampleFraction: 1.0);
+        var (structure, estimation) = Forest().DrawTreeSamples(N);
+        var x = new Matrix<double>(N, 1);
+        var t = new Vector<int>(N);
+        var y = new Vector<double>(N);
+        // Opposite imbalances keep the full-sample propensity at one half.
+        for (int i = 0; i < N / 2; i++)
+        {
+            t[structure[i]] = i < 12 ? 1 : 0;
+            t[estimation[i]] = i < 8 ? 1 : 0;
+        }
+        for (int i = 0; i < N; i++) y[i] = 2.0 * t[i];
+        var first = Forest();
+        first.Fit(x, t, y);
+        double before = first.EstimateTreatmentEffect(x)[0];
+        y[structure[0]] += 18.0;
+        var second = Forest();
+        second.Fit(x, t, y);
+        Assert.Equal(before, second.EstimateTreatmentEffect(x)[0], 10);
+    }
+
+    [Fact]
+    public void InverseProbabilityWeighting_PredictionDoesNotRetainCallerOutcome()
+    {
+        var (x, treatment, outcome) = Data();
+        var model = new InverseProbabilityWeighting<double>();
+        model.Fit(x, new Vector<double>(treatment.ToArray().Select(v => (double)v).ToArray()), outcome);
+        double before = model.EstimateTreatmentEffect(x)[0];
+        outcome[0] += 1000.0;
+        Assert.Equal(before, model.PredictTreatmentEffect(x)[0], 10);
+    }
+
     private static (Matrix<double> X, Vector<int> T, Vector<double> Y) Data()
     {
         var x = new Matrix<double>(N, 2);

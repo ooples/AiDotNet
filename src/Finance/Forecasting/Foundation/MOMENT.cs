@@ -158,6 +158,13 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     /// <summary>How many random masks were drawn. Part of the state, so a model that starts over draws the same ones.</summary>
     private int _maskDraws;
 
+    /// <inheritdoc />
+    internal override void ResetTrainingRandomState()
+    {
+        base.ResetTrainingRandomState();
+        _maskDraws = 0;
+    }
+
     #endregion
 
     #region Properties

@@ -269,6 +269,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         byte[]? firstOptimizer = AiDotNet.Training.OptimizerStateCopy.Capture(trainer);
         fit.Untrained.Restore();
         trainer.Reset();
+        if (model is NeuralNetworks.NeuralNetworkBase<T> resettable)
+        {
+            resettable.ResetTrainingRandomState();
+        }
         epochBridge?.StartFinalFit(passes);
 
         var options = trainer.GetOptions();

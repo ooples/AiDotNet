@@ -30,9 +30,8 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// frames of left context and a 13-frame lookahead (a 14-frame chunk, 1.12 s), and an RNN-T decoder of a two-layer
 /// 640-unit LSTM prediction network and a 640-wide joint network over a 1,024-piece SentencePiece vocabulary.
 /// SpecAugment masks two frequency bands of up to 27 bins and ten time spans of 5%. Training uses AdamW (betas 0.9 and
-/// 0.98, weight decay 1e-3) under the Noam schedule with factor 3.0 at width 1,024 and 8,000 warm-up steps. The
-/// release's blocks use relative positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides. The release's blank is its last id;
+/// 0.98, weight decay 1e-3) under the Noam schedule with factor 3.0 at width 1,024 and 8,000 warm-up steps. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them. The release's blank is its last id;
 /// here it is 0, and piece <c>p</c> is id <c>p + 1</c>.
 /// </para>
 /// </remarks>
@@ -80,6 +79,7 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly NemotronSpeechOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -162,16 +162,17 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
         if (WritesReleasePieces) _ = Tokenizer;         // refuses before any work when the tokenizer is missing
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyTransducer(encoded);
+            tokens = _network.GreedyTransducer(encoded, out confidence);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -190,15 +191,13 @@ public partial class NemotronSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecog
     private bool WritesReleasePieces => _options.Vocabulary is null && (_tokenizerModel is not null || _options.VocabSize == 1025);
 
     // A supplied vocabulary names each id; otherwise the release's pieces (id - 1) when the vocabulary is the release's,
-    // and Unicode code points for any other size.
+    // and SentencePiece's unknown sign "⁇" for a token that neither names.
     private string Text(List<int> tokens)
     {
         if (_options.Vocabulary is { } vocabulary)
-            return string.Concat(tokens.Where(t => t < vocabulary.Length).Select(t => vocabulary[t])).Trim();
+            return string.Concat(tokens.Select(t => t < vocabulary.Length ? vocabulary[t] : UnknownTokenText)).Trim();
         if (WritesReleasePieces) return Tokenizer.Decode(tokens.Select(t => t - 1)).Trim();
-        var sb = new System.Text.StringBuilder();
-        foreach (int t in tokens) if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
-        return sb.ToString().Trim();
+        return string.Concat(tokens.Select(_ => UnknownTokenText));
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();

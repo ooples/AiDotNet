@@ -253,19 +253,20 @@ public class RelationNetworkExactGradientTests
         Assert.NotEqual(plain.GetMetaModel().GetParameters().ToArray(), decayed.GetMetaModel().GetParameters().ToArray());
     }
 
-    [Fact]
-    public void Adapt_ScoresAClassWithoutSupportZero()
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1)]
+    public void Adapt_Predict_ReturnsQueryByWaysShapeRegardlessOfNumClasses(int configuredNumClasses)
     {
-        var learner = CreateLearner(o => o.NumClasses = 3);
+        var learner = CreateLearner(o => o.NumClasses = configuredNumClasses);
         var task = CreateTask(seed: 9);
 
         var scores = learner.Adapt(task).Predict(task.QuerySetX);
 
-        Assert.Equal(new[] { task.QuerySetX.Rows, 3 }, scores.Shape.ToArray());
+        Assert.Equal(new[] { task.QuerySetX.Rows, Classes }, scores.Shape.ToArray());
         for (int r = 0; r < task.QuerySetX.Rows; r++)
         {
-            Assert.Equal(0.0, scores[r * 3 + 2]);
-            for (int c = 0; c < 2; c++) Assert.InRange(scores[r * 3 + c], 0.0, 1.0);
+            for (int c = 0; c < Classes; c++) Assert.InRange(scores[r * Classes + c], 0.0, 1.0);
         }
     }
 

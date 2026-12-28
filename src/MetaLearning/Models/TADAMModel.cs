@@ -86,9 +86,8 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
 
     /// <inheritdoc/>
     /// <remarks>
-    /// One score row per example, <c>[rows, NumClasses]</c>: <c>softmax_k(-||s (q - c_k)||^2 / temperature)</c> over the
-    /// stored prototypes, with <c>s</c> the task's per-dimension scale when one is supplied for every feature. A class
-    /// with no prototype gets probability 0 (it used to be scored at distance 0, the most probable of all).
+    /// One score row per example, <c>[rows, ways]</c>: <c>softmax_k(-||s (q - c_k)||^2 / temperature)</c> over the
+    /// stored prototypes, with <c>s</c> the task's per-dimension scale when one is supplied for every feature.
     /// </remarks>
     public TOutput Predict(TInput input)
     {
@@ -96,9 +95,13 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
             ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input)), _options.NormalizeEmbeddings);
         int count = rows.Shape[0], width = rows.Shape[1];
 
-        var slots = _prototypes.Keys.Where(k => k >= 0 && k < _options.NumClasses).OrderBy(k => k).ToArray();
+        var slots = _prototypes.Keys.OrderBy(k => k).ToArray();
         if (slots.Length == 0)
-            return ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { count, _options.NumClasses }));
+        {
+            if (typeof(TOutput) == typeof(Vector<T>))
+                return (TOutput)(object)new Vector<T>(0);
+            return ClassifierOutputs<T>.ToOutput<TOutput>(new Tensor<T>(new[] { count, 0 }));
+        }
 
         var prototypes = Engine.TensorConcatenate(
             slots.Select(k => _prototypes[k].Reshape(new[] { 1, width })).ToArray(), 0);
@@ -119,9 +122,68 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
             temperature < 1e-10 ? 1.0 : temperature);
         var probabilities = Engine.TensorSoftmax(logits, 1);
 
-        // Spread the present classes' columns over all NumClasses columns.
-        var placement = Engine.TensorOneHot<T>(new Tensor<int>(slots, new[] { slots.Length }), _options.NumClasses);
-        return ClassifierOutputs<T>.ToOutput<TOutput>(Engine.TensorMatMul(probabilities, placement));
+        if (typeof(TOutput) == typeof(Vector<T>))
+        {
+            if (count == 0) return (TOutput)(object)new Vector<T>(0);
+            var best = Engine.TensorArgMax(probabilities, 1);
+            var slotTensor = PrototypeEpisode<T>.IndexTensor(slots).Cast<T>();
+            return (TOutput)(object)Engine.TensorIndexSelect(slotTensor, best, 0).ToVector();
+        }
+
+        return ClassifierOutputs<T>.ToOutput<TOutput>(probabilities);
+    }
+
+    /// <summary>
+    /// Scores query predictions against original class labels by mapping each label to its episode slot column.
+    /// </summary>
+    internal (T Loss, T Accuracy) Score(TInput input, TOutput expected, ILossFunction<T> loss)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rows = PrototypeMetric<T>.Normalized(
+            ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input)), _options.NormalizeEmbeddings);
+        int count = rows.Shape[0], width = rows.Shape[1];
+        var slots = _prototypes.Keys.OrderBy(k => k).ToArray();
+        var labels = ClassifierOutputs<T>.ClassIds(expected, count, nameof(expected));
+        if (labels.Length == 0 || slots.Length == 0) return (NumOps.Zero, NumOps.Zero);
+
+        var prototypes = Engine.TensorConcatenate(
+            slots.Select(k => _prototypes[k].Reshape(new[] { 1, width })).ToArray(), 0);
+        if (_metricScale.Length == width)
+        {
+            var scale = Tensor<T>.FromVector(_metricScale, new[] { 1, width });
+            rows = Engine.TensorMultiply(rows, scale);
+            prototypes = Engine.TensorMultiply(prototypes, scale);
+        }
+
+        double temperature = NumOps.ToDouble(_temperature);
+        var logits = PrototypeMetric<T>.Logits(
+            rows, prototypes, ProtoNetsDistanceFunction.Euclidean, 1.0, null, null, slots,
+            temperature < 1e-10 ? 1.0 : temperature);
+        var probabilities = Engine.TensorSoftmax(logits, 1);
+
+        var column = new Dictionary<int, int>();
+        for (int c = 0; c < slots.Length; c++) column[slots[c]] = c;
+        var best = Engine.TensorArgMax(probabilities, 1).ToArray();
+        int correct = 0;
+        var columns = new int[labels.Length];
+        var known = new double[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            bool has = column.TryGetValue(labels[i], out int c);
+            columns[i] = has ? c : 0;
+            known[i] = has ? 1.0 : 0.0;
+            if (has && best[i] == c) correct++;
+        }
+
+        var oneHot = Engine.TensorMultiply(
+            Engine.TensorOneHot<T>(PrototypeEpisode<T>.IndexTensor(columns), probabilities.Shape[1]),
+            Engine.TensorBroadcastTo(new Tensor<double>(known, new[] { labels.Length, 1 }).Cast<T>(), probabilities._shape));
+        T lossValue = FewShotEpisodeObjective<T>.IsCrossEntropy(loss)
+            ? NumOps.Negate(Engine.TensorMean(Engine.TensorLog(Engine.TensorClampMin(
+                Engine.ReduceSum(Engine.TensorMultiply(probabilities, oneHot), new[] { 1 }, keepDims: false),
+                NumOps.FromDouble(1e-12)))))
+            : loss.ComputeTapeLoss(probabilities, oneHot)[0];
+        return (lossValue, NumOps.FromDouble((double)correct / labels.Length));
     }
 
     /// <inheritdoc/>

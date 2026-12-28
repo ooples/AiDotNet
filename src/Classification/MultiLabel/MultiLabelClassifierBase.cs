@@ -692,10 +692,11 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
         // clone path (closes the subclass-override bypass surface).
         using (ModelPersistenceGuard.InternalOperation())
         {
-            byte[] serialized = SerializeInternalUnchecked();
+            byte[] serialized = AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, SerializeInternalUnchecked());
             var copy = CreateNewInstance();
             if (copy is MultiLabelClassifierBase<T> copyBase)
             {
+                serialized = AiDotNet.Models.ModelStateEnvelope.ExtractOwned(copyBase.DeclaredState, serialized);
                 copyBase.DeserializeInternalUnchecked(serialized);
             }
             else

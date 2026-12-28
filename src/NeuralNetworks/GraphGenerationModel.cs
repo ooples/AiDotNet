@@ -689,6 +689,7 @@ public partial class GraphGenerationModel<T> : GraphModelLayoutBase<T>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 Train(nodeFeatures, adjacencyMatrix);
             }
         }

@@ -35,6 +35,7 @@ public class SALMOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
+        DropoutRate = other.DropoutRate;
         SubsamplingChannels = other.SubsamplingChannels;
         AdapterDim = other.AdapterDim;
         NumAdapterLayers = other.NumAdapterLayers;
@@ -76,6 +77,9 @@ public class SALMOptions : ModelOptions
     public int FeedForwardMultiplier { get; set; } = 4;
     /// <summary>The depthwise convolution kernel of the encoder and the adapter (9).</summary>
     public int ConvKernel { get; set; } = 9;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
     /// <summary>Channels of the encoder's and the adapter's subsampling convolutions (256).</summary>
     public int SubsamplingChannels { get; set; } = 256;
     /// <summary>The modality adapter's width (512).</summary>
@@ -123,6 +127,7 @@ public class SALMOptions : ModelOptions
     public OnnxModelOptions OnnxOptions { get; set; } = new();
     /// <summary>Gets or sets the language code used for speech processing. Defaults to <c>"en"</c>.</summary>
     public string Language { get; set; } = "en";
-    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Megatron's.</summary>
+    /// <summary>Optional vocabulary mapping token ids to text when the vocabulary is not Megatron's; a token without an
+    /// entry is written as SentencePiece's unknown sign "⁇".</summary>
     public string[]? Vocabulary { get; set; }
 }
