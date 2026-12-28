@@ -92,6 +92,22 @@ public class GraFPrintPaperTests
         for (int k = 0; k < expected.Length; k++) Assert.InRange(x.ToArray()[701 * k] - expected[k], -1e-3, 1e-3);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NodeShapeResolution_FlattensThePeakMapBeforeTheGraph(bool batched)
+    {
+        var layer = new GraFPrintNodesLayer<float>();
+        int[] map = batched ? [5, 4, 8, 16] : [4, 8, 16];
+        layer.ResolveFromShape(map);
+        Assert.Equal(new[] { 4, 8, 16 }, layer.GetInputShape());
+        Assert.Equal(new[] { 4, 128, 1 }, layer.GetOutputShape());
+        var values = Enumerable.Range(0, batched ? 5 * 512 : 512).Select(i => (float)i).ToArray();
+        var nodes = layer.Forward(new Tensor<float>(values, map));
+        Assert.Equal(batched ? new[] { 5, 4, 128, 1 } : new[] { 4, 128, 1 }, nodes.Shape.ToArray());
+        Assert.Equal(values, nodes.ToArray());
+    }
+
     [Fact]
     public void Nodes_HalveInNumberFromStageToStage()
     {
