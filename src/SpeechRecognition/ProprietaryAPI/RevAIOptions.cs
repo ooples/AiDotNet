@@ -34,7 +34,7 @@ public class RevAIOptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         Seed = other.Seed;
         AttentionDecoderLayers = other.AttentionDecoderLayers;
         ReverseDecoderLayers = other.ReverseDecoderLayers;
@@ -78,9 +78,9 @@ public class RevAIOptions : ModelOptions
     /// <summary>Depthwise convolution kernel (15, WeNet's <c>cnn_module_kernel</c>).</summary>
     public int ConvKernel { get; set; } = 15;
 
-    /// <summary>Rotary base of the attention's relative position encoding, standing in for WeNet's relative
-    /// positional encoding.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>Left-to-right decoder layers (3, section 2.2).</summary>
     public int AttentionDecoderLayers { get; set; } = 3;
@@ -118,7 +118,7 @@ public class RevAIOptions : ModelOptions
     /// <summary>Output vocabulary size, blank (token 0) included.</summary>
     public int VocabSize { get; set; } = 5000;
 
-    /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets
+    /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "<pad>", "<s>", "</s>", "<unk>", "|", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "'", " " };
 
@@ -134,7 +134,7 @@ public class RevAIOptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers,
-        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         AttentionDecoderLayers = AttentionDecoderLayers, ReverseDecoderLayers = ReverseDecoderLayers, ReverseWeight = ReverseWeight, AttentionDecoderFeedForward = AttentionDecoderFeedForward, CtcWeight = CtcWeight, LabelSmoothing = LabelSmoothing, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
     };

@@ -1596,7 +1596,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <param name="calibrationData">Optional calibration data for advanced quantization strategies.</param>
     /// <param name="skipPostTrainingQatSimulation">When true, skips the single-pass post-training QAT simulation because real per-step QAT already ran during training.</param>
     /// <returns>A tuple containing the quantized model and QuantizationInfo, or (null, null) if quantization was not configured.</returns>
-    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport) ApplyQuantizationIfConfigured(
+    private (IFullModel<T, TInput, TOutput>? QuantizedModel, QuantizationInfo? Info, AiDotNet.Diagnostics.QuantizationRetentionReport? RetentionReport, IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? RooflineReport) ApplyQuantizationIfConfigured(
         IFullModel<T, TInput, TOutput> model,
         Deployment.Optimization.Quantization.IQuantizer<T, TInput, TOutput>? quantizer,
         IEnumerable<TInput>? calibrationData = null,
@@ -1604,7 +1604,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         if (quantizer == null)
         {
-            return (null, null, null);
+            return (null, null, null, null);
         }
 
         var referenceModel = model;
@@ -1614,7 +1614,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var internalConfig = quantizer.Configuration;
         if (internalConfig.Mode == QuantizationMode.None || internalConfig.Mode == QuantizationMode.Float32)
         {
-            return (null, null, null);
+            return (null, null, null, null);
         }
 
         // Get model parameters for size calculation
@@ -1763,7 +1763,23 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
         }
 
-        return (quantizedModel, info, retentionReport);
+        IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult>? rooflineReport = null;
+        if (internalConfig.EnableRooflineBenchmark)
+        {
+            var measured = AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.MeasureCpuInt2Gemv(
+                outDim: 256, inDim: 256, iterations: 5);
+            var targetSpec = new AiDotNet.Diagnostics.QuantizedKernelSpec(
+                $"INT{quantizer.BitWidth}",
+                effectiveBitsPerWeight: Math.Max(1.0, quantizer.BitWidth),
+                unpackOpsPerWeight: quantizer.BitWidth <= 4 ? 3.5 : 1.0,
+                scaleReadBytesPerRow: sizeof(float));
+            var targetRoofline = AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.EvaluateRoofline(
+                targetSpec, outDim: 256, inDim: 256, measuredMedianMicroseconds: measured.MeasuredMedianMicroseconds,
+                peakTflopsFp32: 1.0, peakBandwidthGbPerSec: 50.0);
+            rooflineReport = new[] { measured, targetRoofline };
+        }
+
+        return (quantizedModel, info, retentionReport, rooflineReport);
     }
 
     /// <summary>

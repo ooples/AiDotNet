@@ -31,7 +31,7 @@ public class SpeechmaticsASROptions : ModelOptions
         NumAttentionHeads = other.NumAttentionHeads;
         FeedForwardMultiplier = other.FeedForwardMultiplier;
         ConvKernel = other.ConvKernel;
-        RopeTheta = other.RopeTheta;
+        DropoutRate = other.DropoutRate;
         FrequencyMasks = other.FrequencyMasks;
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
@@ -68,8 +68,9 @@ public class SpeechmaticsASROptions : ModelOptions
     /// <summary>Depthwise convolution kernel (31).</summary>
     public int ConvKernel { get; set; } = 31;
 
-    /// <summary>Rotary base standing in for the relative sinusoidal encoding.</summary>
-    public double RopeTheta { get; set; } = 10000.0;
+    /// <summary>Dropout of the Conformer blocks in training: inside the feed-forward modules, on the attention weights and at the
+    /// end of each module (0.1).</summary>
+    public double DropoutRate { get; set; } = 0.1;
 
     /// <summary>SpecAugment frequency masks (Park et al. 2019; Gulati et al. 2020, section 3.1: 2).</summary>
     public int FrequencyMasks { get; set; } = 2;
@@ -86,7 +87,8 @@ public class SpeechmaticsASROptions : ModelOptions
     /// <summary>Output vocabulary size: the blank (token 0), the word boundary and the 39 ARPAbet phonemes.</summary>
     public int VocabSize { get; set; } = 41;
 
-    /// <summary>The text of each token: the blank, the word boundary, then each ARPAbet phoneme followed by a space.</summary>
+    /// <summary>The text of each token: the blank, the word boundary, then each ARPAbet phoneme followed by a space; a token
+    /// past the list is written as SentencePiece's unknown sign "⁇".</summary>
     public string[] Vocabulary { get; set; } = { "<blank>", "| ", "AA ", "AE ", "AH ", "AO ", "AW ", "AY ", "B ", "CH ", "D ", "DH ", "EH ", "ER ", "EY ", "F ", "G ", "HH ", "IH ", "IY ", "JH ", "K ", "L ", "M ", "N ", "NG ", "OW ", "OY ", "P ", "R ", "S ", "SH ", "T ", "TH ", "UH ", "UW ", "V ", "W ", "Y ", "Z ", "ZH " };
 
     /// <summary>Language reported for transcriptions.</summary>
@@ -101,7 +103,7 @@ public class SpeechmaticsASROptions : ModelOptions
     internal ConformerAsrConfiguration ToConfiguration() => new()
     {
         SampleRate = SampleRate, NumMels = NumMels, EncoderDim = EncoderDim, NumEncoderLayers = NumEncoderLayers, NumAttentionHeads = NumAttentionHeads,
-        FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RopeTheta = RopeTheta,
+        FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio, VocabSize = VocabSize,
     };
 }
