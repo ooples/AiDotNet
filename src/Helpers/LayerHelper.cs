@@ -11127,9 +11127,15 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(textDim, reluActivation);
         yield return new DenseLayer<T>(textDim, reluActivation);
 
-        // Graph reasoning module
+        // Multimodal context block (Zhang et al. 2020, Sec. 3.2): project into graphDim,
+        // then run multi-head self-attention + residual FFN across all fused visual and text nodes
+        // so text node scores attend to visual context (and vice versa).
         yield return new DenseLayer<T>(graphDim, reluActivation);
-        yield return new DenseLayer<T>(graphDim, reluActivation);
+        int numHeads = graphDim >= 8 && graphDim % 8 == 0 ? 8
+            : graphDim >= 4 && graphDim % 4 == 0 ? 4
+            : graphDim >= 2 && graphDim % 2 == 0 ? 2
+            : 1;
+        yield return new TransformerEncoderBlock<T>(graphDim, numHeads, graphDim * 2, dropoutRate: 0.0);
 
         // Multi-task extraction heads
         yield return new DenseLayer<T>(numEntityTypes, identityActivation);
