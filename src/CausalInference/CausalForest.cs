@@ -108,6 +108,11 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </summary>
     private int? _maxFeatures;
 
+    // Bound extreme propensity residuals and regularize the local outcome model.
+    private const double PropensityFloor = 0.01;
+    private const double OutcomeRidgePenalty = 0.01;
+    private const double ResidualDenominatorTolerance = 1e-12;
+
     /// <summary>
     /// Whether to use honest estimation (separate data for structure vs estimation).
     /// </summary>
@@ -282,7 +287,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         var centeredTreatment = new double[n];
         for (int i = 0; i < n; i++)
         {
-            double e = Math.Max(0.01, Math.Min(0.99, propensities[i]));
+            double e = Math.Max(PropensityFloor, Math.Min(1.0 - PropensityFloor, propensities[i]));
             centeredTreatment[i] = treatmentArray[i] - e;
         }
 
@@ -312,6 +317,10 @@ public partial class CausalForest<T> : CausalModelBase<T>
             CausalTree tree;
             if (_honest)
             {
+                // Neither half may use the other half's outcomes. The full fit
+                // above remains available for potential-outcome prediction only.
+                CenterPartition(data, x, outcome, structureIndices);
+                CenterPartition(data, x, outcome, estimationIndices);
                 tree = BuildHonestTree(data, structureIndices, estimationIndices, featuresPerSplit);
             }
             else
@@ -497,7 +506,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
     /// </remarks>
     private void FitOutcomeNuisance(Matrix<T> x, Vector<T> outcome)
     {
-        (_outcomeWeights, _outcomeBias) = FitRidgeRegression(x, outcome, lambda: 0.01);
+        (_outcomeWeights, _outcomeBias) = FitRidgeRegression(x, outcome, lambda: OutcomeRidgePenalty);
         _hasOutcomeNuisance = true;
     }
 
@@ -573,6 +582,24 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
             return treated;
         }
+    }
+
+    private void CenterPartition(TreeData data, Matrix<T> x, Vector<T> outcome, int[] rows)
+    {
+        var features = new Matrix<T>(rows.Length, x.Columns);
+        var targets = new Vector<T>(rows.Length);
+        for (int i = 0; i < rows.Length; i++)
+        {
+            int row = rows[i];
+            targets[i] = outcome[row];
+            for (int col = 0; col < x.Columns; col++)
+                features[i, col] = x[row, col];
+        }
+
+        var (weights, bias) = FitRidgeRegression(features, targets, lambda: OutcomeRidgePenalty);
+        var residuals = Engine.Subtract(targets, PredictLinear(features, weights, bias)).AsTensor().Cast<double>().ToArray();
+        for (int i = 0; i < rows.Length; i++)
+            data.CenteredOutcome[rows[i]] = residuals[i];
     }
 
     /// <summary>
@@ -715,7 +742,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
         }
 
         // Parent node Robinson / GRF orthogonalized treatment effect
-        double parentEffect = totalWW > 1e-12 ? totalWY / totalWW : 0.0;
+        double parentEffect = totalWW > ResidualDenominatorTolerance ? totalWY / totalWW : 0.0;
 
         int k = m - 1;
         double invM = 1.0 / m;
@@ -763,7 +790,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
                 if (sorted[position] == sorted[position + 1]
                     || leftCount < _minSamplesLeaf || rightCount < _minSamplesLeaf
                     || leftTreatedCount < 1 || leftControlCount < 1 || rightTreatedCount < 1 || rightControlCount < 1
-                    || cumWW <= 1e-12 || rightWW <= 1e-12)
+                    || cumWW <= ResidualDenominatorTolerance || rightWW <= ResidualDenominatorTolerance)
                 {
                     continue;
                 }
@@ -825,7 +852,7 @@ public partial class CausalForest<T> : CausalModelBase<T>
             sumWW += wi * wi;
         }
 
-        return sumWW > 1e-12 ? NumOps.FromDouble(peak * (sumWY / sumWW)) : NumOps.Zero;
+        return sumWW > ResidualDenominatorTolerance ? NumOps.FromDouble(peak * (sumWY / sumWW)) : NumOps.Zero;
     }
 
     /// <summary>
@@ -1174,16 +1201,44 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
     private CausalTree DeserializeTree(Newtonsoft.Json.Linq.JObject obj)
     {
+        if (obj["L"]?.Type != Newtonsoft.Json.Linq.JTokenType.Boolean ||
+            obj["F"]?.Type != Newtonsoft.Json.Linq.JTokenType.Integer ||
+            obj["N"]?.Type != Newtonsoft.Json.Linq.JTokenType.Integer)
+            throw new System.IO.InvalidDataException("Invalid causal tree node metadata.");
+
+        T ReadValue(string key)
+        {
+            var token = obj[key];
+            if (token is null || (token.Type != Newtonsoft.Json.Linq.JTokenType.Float &&
+                token.Type != Newtonsoft.Json.Linq.JTokenType.Integer))
+                throw new System.IO.InvalidDataException($"Missing or invalid causal tree field {key}.");
+            double value = token.ToObject<double>();
+            if (double.IsNaN(value) || double.IsInfinity(value))
+                throw new System.IO.InvalidDataException($"Non-finite causal tree field {key}.");
+            return NumOps.FromDouble(value);
+        }
+
         var node = new CausalTree
         {
-            IsLeaf = obj["L"]?.ToObject<bool>() ?? true,
-            FeatureIndex = obj["F"]?.ToObject<int>() ?? 0,
-            Threshold = NumOps.FromDouble(obj["T"]?.ToObject<double>() ?? 0.0),
-            TreatmentEffect = NumOps.FromDouble(obj["E"]?.ToObject<double>() ?? 0.0),
-            NumSamples = obj["N"]?.ToObject<int>() ?? 0
+            IsLeaf = obj["L"]!.ToObject<bool>(),
+            FeatureIndex = obj["F"]!.ToObject<int>(),
+            Threshold = ReadValue("T"),
+            TreatmentEffect = ReadValue("E"),
+            NumSamples = obj["N"]!.ToObject<int>()
         };
-        if (obj["A"] is Newtonsoft.Json.Linq.JObject leftObj) node.Left = DeserializeTree(leftObj);
-        if (obj["B"] is Newtonsoft.Json.Linq.JObject rightObj) node.Right = DeserializeTree(rightObj);
+        if (node.NumSamples < 0)
+            throw new System.IO.InvalidDataException("Invalid causal tree sample count.");
+        if (node.IsLeaf)
+        {
+            if (obj["A"] is not null || obj["B"] is not null)
+                throw new System.IO.InvalidDataException("Causal tree leaf has children.");
+            return node;
+        }
+        if (node.FeatureIndex < 0 || node.FeatureIndex >= NumFeatures ||
+            obj["A"] is not Newtonsoft.Json.Linq.JObject left || obj["B"] is not Newtonsoft.Json.Linq.JObject right)
+            throw new System.IO.InvalidDataException("Invalid causal tree split.");
+        node.Left = DeserializeTree(left);
+        node.Right = DeserializeTree(right);
         return node;
     }
 
@@ -1237,10 +1292,9 @@ public partial class CausalForest<T> : CausalModelBase<T>
             var trees = new List<CausalTree>(treesArray.Count);
             foreach (var item in treesArray)
             {
-                if (item is Newtonsoft.Json.Linq.JObject treeObj)
-                {
-                    trees.Add(DeserializeTree(treeObj));
-                }
+                if (item is not Newtonsoft.Json.Linq.JObject treeObj)
+                    throw new System.IO.InvalidDataException("Expected a causal tree object.");
+                trees.Add(DeserializeTree(treeObj));
             }
             _trees = trees;
         }

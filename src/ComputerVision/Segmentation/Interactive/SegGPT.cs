@@ -119,7 +119,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, optimizer, ResolveLoss(lossFunction, options ??= new SegGPTOptions()), options.NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = _options;
+        Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }
@@ -144,7 +144,7 @@ public partial class SegGPT<T> : Common.PromptableSegmentationBase<T>
         : base(architecture, onnxModelPath, Validated(options ??= new SegGPTOptions()).NumClasses)
     {
         _options = new SegGPTOptions(options);
-        Options = _options;
+        Options = new SegGPTOptions(_options);
         ApplyCanvasFallback(architecture);
         InitializeLayers();
     }

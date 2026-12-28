@@ -347,7 +347,8 @@ namespace AiDotNet.NeuralNetworks
         /// </remarks>
         public override Tensor<T> ForwardForTraining(Tensor<T> input)
         {
-            if (input.Shape.Length == 0 || input.Shape[^1] < 2)
+        int rows = input.Rank <= 1 ? 1 : input.Shape[0];
+        if (rows == 0 || input.Length / rows < 2)
             {
                 return Forward(input);
             }

@@ -17804,10 +17804,12 @@ public static partial class LayerHelper<T>
         // across the firm axis, avoiding small-universe batch-statistic collapse and train/eval drift while remaining
         // strictly permutation-equivariant across assets. Firms interact only through the GAT layer's attention over
         // their TMFG neighbours.
-        yield return new LayerNormalizationLayer<T>();
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        yield return new LayerNormalizationLayer<T>();
+        if (hiddenDimension > 1)
+            yield return new LayerNormalizationLayer<T>();
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
         // Linear score head: ForecastNative applies ReLU so inference emits non-negative scores with exact zeros
         // (for the sum-normalizing Importance Layer), while SharpeTrainingLoss uses a smooth softplus surrogate so

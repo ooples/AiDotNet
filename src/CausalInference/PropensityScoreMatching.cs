@@ -111,10 +111,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
     /// </summary>
     private int _matchRatio;
 
-    /// <summary>
-    /// Random number generator for tie-breaking.
-    /// </summary>
-    private Random _random;
+    // Recreate the same tie-breaking order for repeated predictions and restored models.
+    private int _matchingSeed;
 
     /// <summary>
     /// Cached treatment vector from fitting.
@@ -190,9 +188,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         _caliper = caliper;
         _withReplacement = withReplacement;
         _matchRatio = matchRatio;
-        _random = seed.HasValue
-            ? RandomHelper.CreateSeededRandom(seed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _matchingSeed = seed ?? RandomHelper.CreateSecureRandom().Next();
     }
 
     /// <summary>
@@ -619,7 +615,8 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var targetIndices = Engine.Reshape(targetCoordinates, new[] { targetCoordinates.Length });
 
         // Shuffle the sources for random matching order (one draw per source, as before)
-        var shuffled = sourceIndices.ToArray().OrderBy(_ => _random.Next()).ToArray();
+        var random = RandomHelper.CreateSeededRandom(_matchingSeed);
+        var shuffled = sourceIndices.ToArray().OrderBy(_ => random.Next()).ToArray();
         var sourceScores = Engine.TensorIndexSelect(propensityScores, new Tensor<int>(shuffled, new[] { shuffled.Length }), 0);
         var targetScores = Engine.TensorIndexSelect(propensityScores, targetIndices, 0);
 
@@ -741,6 +738,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
             { "Caliper", _caliper },
             { "WithReplacement", _withReplacement },
             { "MatchRatio", _matchRatio },
+            { "MatchingSeed", _matchingSeed },
             { "RandomSeed", RandomSeed.HasValue ? RandomSeed.Value : (object)string.Empty }
         };
 
@@ -781,21 +779,21 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
         var featuresToken = modelDataObj["CachedFeatures"];
         var treatmentToken = modelDataObj["CachedTreatment"];
         var outcomeToken = modelDataObj["CachedOutcome"];
+        if (rowsToken is null && colsToken is null && featuresToken is null && treatmentToken is null && outcomeToken is null)
+            return; // Legacy payload without matching data.
         if (rowsToken is null || colsToken is null || featuresToken is null || treatmentToken is null || outcomeToken is null)
-        {
-            return;
-        }
+            throw new System.IO.InvalidDataException("Incomplete propensity matching cache.");
 
         int rows = rowsToken.ToObject<int>();
         int cols = colsToken.ToObject<int>();
         var flat = featuresToken.ToObject<T[]>();
         var treatment = treatmentToken.ToObject<int[]>();
         var outcome = outcomeToken.ToObject<T[]>();
-        if (rows <= 0 || cols <= 0 || flat is null || flat.Length != rows * cols ||
+        if (rows <= 0 || cols <= 0 || cols != NumFeatures || flat is null || flat.Length != (long)rows * cols ||
             treatment is null || treatment.Length != rows || outcome is null || outcome.Length != rows)
-        {
-            return;
-        }
+            throw new System.IO.InvalidDataException("Invalid propensity matching cache dimensions.");
+        if (treatment.Any(value => value != 0 && value != 1) || !treatment.Contains(0) || !treatment.Contains(1))
+            throw new System.IO.InvalidDataException("Cached treatment must contain both groups and only values 0 and 1.");
 
         _cachedFeatures = new Tensor<T>(flat, new[] { rows, cols }).ToMatrix();
         _cachedTreatment = new Vector<int>(treatment);
@@ -828,9 +826,7 @@ public partial class PropensityScoreMatching<T> : CausalModelBase<T>
                 ? seedToken.ToObject<int>()
                 : null;
         RestoreRandomSeed(restoredSeed);
-        _random = restoredSeed.HasValue
-            ? RandomHelper.CreateSeededRandom(restoredSeed.Value)
-            : RandomHelper.CreateSecureRandom();
+        _matchingSeed = modelDataObj["MatchingSeed"]?.ToObject<int>() ?? restoredSeed ?? 0;
 
         var coeffsToken = modelDataObj["PropensityCoefficients"];
         if (coeffsToken is not null)

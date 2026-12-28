@@ -98,25 +98,6 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// Whether to use stabilized weights.
     /// </summary>
     private bool _stabilizedWeights;
-
-    /// <summary>
-    /// Cached treatment vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<int>? _cachedTreatment;
-
-    /// <summary>
-    /// Cached outcome vector from fitting.
-    /// </summary>
-    [Scratch]
-    private Vector<T>? _cachedOutcome;
-
-    /// <summary>
-    /// Cached feature matrix from fitting.
-    /// </summary>
-    [Scratch]
-    private Matrix<T>? _cachedFeatures;
-
     private Vector<T>? _treatedWeights;
     private T _treatedBias;
     private Vector<T>? _controlWeights;
@@ -191,10 +172,6 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         ValidateFitData(x, treatment);
         NumFeatures = x.Columns;
 
-        // Cache data for predictions
-        _cachedFeatures = x;
-        _cachedTreatment = treatment;
-        _cachedOutcome = null; // Clear stale outcomes from prior fits
         _treatedWeights = null;
         _controlWeights = null;
         _treatedBias = NumOps.Zero;
@@ -234,11 +211,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
                 nameof(outcome));
         }
 
-        // Call the original fit method first (this clears _cachedOutcome for fresh fits)
         Fit(features, treatmentInt);
-
-        // Cache outcome AFTER the base Fit call, since Fit(x, treatment) nulls _cachedOutcome
-        _cachedOutcome = outcome;
         FitWeightedOutcomeModels(features, treatmentInt, outcome);
     }
 
@@ -534,20 +507,7 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
     /// </para>
     /// </remarks>
     public override Vector<T> PredictTreatmentEffect(Matrix<T> x)
-    {
-        EnsureFitted();
-
-        if (_cachedFeatures is null || _cachedTreatment is null || _cachedOutcome is null)
-        {
-            throw new InvalidOperationException(
-                "Model must be fitted with outcome data to predict treatment effects. " +
-                "Use Fit(features, treatment, outcome) instead of Fit(features, treatment).");
-        }
-
-        // IPW doesn't model heterogeneous effects - return constant ATE
-        T ate = ComputeIPWEstimate(_cachedFeatures, _cachedTreatment, _cachedOutcome, EstimateType.ATE);
-        return Constant(x.Rows, ate);
-    }
+        => EstimateTreatmentEffect(x);
 
     /// <summary>
     /// Standard prediction - returns propensity scores.
@@ -653,18 +613,26 @@ public partial class InverseProbabilityWeighting<T> : CausalModelBase<T>
         {
             var treated = modelDataObj["TreatedWeights"]?.ToObject<T[]>();
             var control = modelDataObj["ControlWeights"]?.ToObject<T[]>();
-            if (treated is not null && control is not null)
+            if (treated is null || control is null || treated.Length != NumFeatures || control.Length != NumFeatures)
+                throw new System.IO.InvalidDataException("IPW outcome weights must match the fitted feature count.");
+
+            double RequiredScalar(string key)
             {
-                _treatedWeights = new Vector<T>(treated);
-                _controlWeights = new Vector<T>(control);
-                _treatedBias = NumOps.FromDouble(modelDataObj["TreatedBias"]?.ToObject<double>() ?? 0.0);
-                _controlBias = NumOps.FromDouble(modelDataObj["ControlBias"]?.ToObject<double>() ?? 0.0);
-                _fittedAte = NumOps.FromDouble(modelDataObj["FittedAte"]?.ToObject<double>() ?? 0.0);
+                var value = modelDataObj[key];
+                if (value is null || (value.Type != Newtonsoft.Json.Linq.JTokenType.Float &&
+                    value.Type != Newtonsoft.Json.Linq.JTokenType.Integer))
+                    throw new System.IO.InvalidDataException($"Missing or invalid IPW {key}.");
+                double scalar = value.ToObject<double>();
+                if (double.IsNaN(scalar) || double.IsInfinity(scalar))
+                    throw new System.IO.InvalidDataException($"Non-finite IPW {key}.");
+                return scalar;
             }
-            else
-            {
-                _hasFittedOutcome = false;
-            }
+
+            _treatedBias = NumOps.FromDouble(RequiredScalar("TreatedBias"));
+            _controlBias = NumOps.FromDouble(RequiredScalar("ControlBias"));
+            _fittedAte = NumOps.FromDouble(RequiredScalar("FittedAte"));
+            _treatedWeights = new Vector<T>(treated);
+            _controlWeights = new Vector<T>(control);
         }
     }
 

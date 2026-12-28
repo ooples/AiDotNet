@@ -283,7 +283,9 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
     /// fewer than 3 assets has no TMFG; each node is then its own only neighbour.
     /// </para>
     /// </remarks>
-    internal Tensor<T> AssetTokens(Tensor<T> window)
+    internal Tensor<T> AssetTokens(Tensor<T> window) => AssetTokens(window, out _);
+
+    private Tensor<T> AssetTokens(Tensor<T> window, out Tensor<T>? graphMask)
     {
         Guard.NotNull(window);
         if (window.Rank != 2)
@@ -339,10 +341,12 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
 
         // The graph layers aggregate over this window's graph with learned attention; a stack without one gets the
         // neighbourhood mean as extra features instead, so the graph still reaches it.
+        graphMask = null;
         var graphLayers = Layers.OfType<IGraphConvolutionLayer<T>>().ToList();
         if (graphLayers.Count > 0)
         {
             var mask = adjacency.Cast<T>();
+            graphMask = mask;
             foreach (var graphLayer in graphLayers)
                 graphLayer.SetAdjacencyMatrix(mask);
             return own.Cast<T>();
@@ -402,16 +406,12 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         if (normalized.Rank == 2)
         {
             int assets = normalized.Shape[1];
-            bool holdingPeriod = target.Rank == 2 && target.Shape[1] == assets;
+            bool holdingPeriod = target.Rank == 2 && target.Shape[0] >= 2 && target.Shape[1] == assets;
             bool supervised = !holdingPeriod && target.Length == assets;
             if (!holdingPeriod && !supervised)
                 return null;
-            if (holdingPeriod && target.Shape[0] < 2)
-                throw new ArgumentException(
-                    "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
-                    nameof(target));
 
-            var (tokens, adjacency) = PrepareWindowStep(normalized, graphLayers);
+            var (tokens, adjacency) = PrepareWindowStep(normalized);
             var data = adjacency is null ? new[] { tokens, target } : new[] { tokens, target, adjacency };
             return new[]
             {
@@ -450,16 +450,12 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         int batch = normalized.Shape[0];
         int batchSteps = normalized.Shape[1];
         int batchAssets = normalized.Shape[2];
-        bool batchHolding = target.Rank == 3 && target.Shape[0] == batch && target.Shape[2] == batchAssets;
+        bool batchHolding = target.Rank == 3 && target.Shape[0] == batch && target.Shape[1] >= 2 && target.Shape[2] == batchAssets;
         bool batchSupervised = !batchHolding
             && ((target.Rank == 2 && target.Shape[0] == batch && target.Shape[1] == batchAssets)
                 || (target.Rank == 3 && target.Shape[0] == batch && target.Shape[1] == 1 && target.Shape[2] == batchAssets));
         if (!batchHolding && !batchSupervised)
             return null;
-        if (batchHolding && target.Shape[1] < 2)
-            throw new ArgumentException(
-                "The holding period needs at least two return steps: the Sharpe ratio divides by their volatility.",
-                nameof(target));
 
         var batchData = new List<Tensor<T>>(batch * (graphLayers.Count > 0 ? 2 : 1) + 1);
         Tensor<T>? lastAdjacency = null;
@@ -468,7 +464,7 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             var window = Engine.Reshape(
                 Engine.TensorNarrow(normalized, 0, b, 1).Contiguous(),
                 new[] { batchSteps, batchAssets });
-            var (tokens, adjacency) = PrepareWindowStep(window, graphLayers);
+            var (tokens, adjacency) = PrepareWindowStep(window);
             batchData.Add(tokens);
             if (graphLayers.Count > 0 && adjacency is not null)
             {
@@ -530,21 +526,10 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         };
     }
 
-    private (Tensor<T> Tokens, Tensor<T>? Adjacency) PrepareWindowStep(
-        Tensor<T> window, List<IGraphConvolutionLayer<T>> graphLayers)
+    private (Tensor<T> Tokens, Tensor<T>? Adjacency) PrepareWindowStep(Tensor<T> window)
     {
-        var tokens = AssetTokens(window);
-        Tensor<T>? adjacency = graphLayers.Count > 0
-            && graphLayers[0] is AiDotNet.NeuralNetworks.Layers.GraphAttentionLayer<T> gat
-            ? gat.GetAdjacencyMatrix()
-            : null;
-        if (graphLayers.Count > 0 && adjacency is null)
-        {
-            int assets = window.Shape[1];
-            adjacency = Engine.TensorEye<double>(assets).Cast<T>();
-        }
-
-        return (tokens, adjacency);
+        var tokens = AssetTokens(window, out var mask);
+        return (tokens, mask);
     }
 
     // The configured loss of the scores against per-asset targets, plus l1 * sum_u s_u.
@@ -557,10 +542,11 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"The layer stack must map {assets} asset tokens to one score per asset; got " +
                 $"[{string.Join(", ", current.Shape.ToArray())}].");
 
-        var dataLoss = LossFunction.ComputeTapeLoss(Engine.Reshape(current, scoreTargets.Shape.ToArray()), scoreTargets);
+        var nonnegative = Engine.TensorReLU(current);
+        var dataLoss = LossFunction.ComputeTapeLoss(Engine.Reshape(nonnegative, scoreTargets.Shape.ToArray()), scoreTargets);
         if (l1 <= 0.0)
             return Engine.Reshape(dataLoss, Array.Empty<int>());
-        var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets }));
+        var scores = Engine.Reshape(nonnegative, new[] { assets });
         var penalty = Engine.TensorMultiplyScalar(Engine.ReduceSum(scores, new[] { 0 }, true), NumOps.FromDouble(l1));
         return Engine.ReduceSum(Engine.TensorAdd(Engine.Reshape(dataLoss, new[] { 1 }), penalty), new[] { 0 }, false);
     }
@@ -575,20 +561,13 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"The layer stack must map {assets} asset tokens to one score per asset; got " +
                 $"[{string.Join(", ", current.Shape.ToArray())}].");
 
-        // Smooth softplus surrogate (1/beta)*softplus(beta*z) closely tracks ReLU(z) for positive scores
-        // while keeping strictly positive gradient sigmoid(beta*z) > 0 everywhere so small asset universes
-        // never hit dead-ReLU collapse; losing firms are driven to z < 0 where inference ReLU emits exact 0.
-        const double sharpness = 4.0;
-        var raw = Engine.Reshape(current, new[] { assets, 1 });                                        // [assets, 1]
-        var scores = Engine.TensorMultiplyScalar(
-            Engine.Softplus(Engine.TensorMultiplyScalar(raw, NumOps.FromDouble(sharpness))),
-            NumOps.FromDouble(1.0 / sharpness));                                                       // [assets, 1]
-        // w_u = (s_u + eps / A) / (sum_v s_v + eps): s_u / sum_v s_v once any score is positive, and the equal
-        // weighting SharpeRatioPortfolioObjective.Allocate falls back to when every score is zero. Normalising by
-        // sum_v s_v + eps alone gave the all-zero allocation a zero portfolio return with zero volatility, whose
-        // ln(sigma_p) made "hold nothing" the loss's minimum.
-        var total = Engine.TensorAddScalar(Engine.ReduceSum(scores, new[] { 0 }, true), NumOps.FromDouble(LossEpsilon));
-        var shares = Engine.TensorAddScalar(scores, NumOps.FromDouble(LossEpsilon / assets));
+        // Match Allocate: negative scores receive no weight, and an entirely
+        // inactive head falls back to equal weights. Keep normalization on tape.
+        var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets, 1 }));
+        var shares = NumOps.GreaterThan(Engine.TensorSum(scores), NumOps.Zero)
+            ? scores
+            : Engine.TensorAddScalar(scores, NumOps.One);
+        var total = Engine.ReduceSum(shares, new[] { 0 }, true);
         var weights = Engine.TensorDivide(shares, Engine.TensorBroadcastTo(total, new[] { assets, 1 }));
         int horizon = holdingReturns.Shape[0];
         var portfolio = Engine.TensorMatMul(holdingReturns, weights);                                    // [horizon, 1]

@@ -17774,7 +17774,14 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         }
         else if (isAudioModel)
         {
-            if (model.ClassName == "EfficientConformer")
+            if (model.ClassName == "MusicStructureAnalyzer")
+            {
+                // [batch, frames, mel bands]: only the number of frames may vary.
+                sb.AppendLine("    protected override int[] InputShape => new[] { 1, 64, 32 };");
+                sb.AppendLine("    protected override int[] OutputShape => new[] { 1, 64, 8 };");
+                sb.AppendLine("    protected override int VariableLengthAxis => 1;");
+            }
+            else if (model.ClassName == "EfficientConformer")
             {
                 // The bounded native fixture retains the paper's complete 8x progressive
                 // reduction, so 64 input frames produce eight CTC log-probability frames.

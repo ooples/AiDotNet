@@ -444,7 +444,11 @@ public partial class SignatureInformedTransformer<T> : PortfolioOptimizerBase<T>
     {
         Guard.NotNull(marketData);
 
-        var scores = Predict(marketData).ToVector();
+        // This API accepts one history, even when the configured lookback is one.
+        var window = marketData.Rank == 2 && marketData.Shape[1] == _options.NumAssets
+            ? Engine.Reshape(marketData.Contiguous(), new[] { 1, marketData.Shape[0], _options.NumAssets })
+            : marketData;
+        var scores = Predict(window).ToVector();
 
         // Predict can emit more values than there are assets when a custom architecture widens the
         // head; score the first NumAssets so the allocation length always matches the universe rather

@@ -10,15 +10,15 @@ namespace AiDotNet.Tests.UnitTests.Video.FrameInterpolation;
 
 public class FrameInterpolationPairInputTests
 {
-    private static NeuralNetworkArchitecture<float> CreateArchitecture(int height = 16, int width = 16) =>
+    private static NeuralNetworkArchitecture<float> CreateArchitecture(int height = 16, int width = 16, int channels = 3) =>
         new(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.Regression,
             complexity: NetworkComplexity.Simple,
-            inputDepth: 3,
+            inputDepth: channels,
             inputHeight: height,
             inputWidth: width,
-            outputSize: 3 * height * width);
+            outputSize: channels * height * width);
 
     private static Tensor<float> CreateDeterministicTensor(int[] shape, float seedOffset = 0.0f)
     {
@@ -124,6 +124,17 @@ public class FrameInterpolationPairInputTests
         var output = model.Predict(sequence);
 
         Assert.Equal(new[] { 3, 3, 16, 16 }, output.Shape.ToArray());
+        AssertAllFinite(output);
+    }
+
+    [Fact]
+    public void VFIMamba_SixChannelSequence_InterpolatesAdjacentFrames()
+    {
+        var model = new VFIMamba<float>(CreateArchitecture(channels: 6));
+        var sequence = CreateDeterministicTensor([2, 6, 16, 16]);
+        var output = model.Predict(sequence);
+
+        Assert.Equal(new[] { 3, 6, 16, 16 }, output.Shape.ToArray());
         AssertAllFinite(output);
     }
 

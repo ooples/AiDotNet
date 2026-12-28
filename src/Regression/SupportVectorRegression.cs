@@ -259,17 +259,6 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
         int d = x.Columns;
         T[] xData = x.AsSpan().ToArray();
         T[] yData = y.AsSpan().ToArray();
-        var xKeys = new double[xData.Length];
-        for (int idx = 0; idx < xData.Length; idx++)
-        {
-            xKeys[idx] = NormalizeZero(NumOps.ToDouble(xData[idx]));
-        }
-
-        var yKeys = new double[m];
-        for (int i = 0; i < m; i++)
-        {
-            yKeys[i] = NormalizeZero(NumOps.ToDouble(yData[i]));
-        }
 
         var order = new int[m];
         for (int i = 0; i < m; i++)
@@ -283,14 +272,14 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
             int rowB = b * d;
             for (int col = 0; col < d; col++)
             {
-                int cmp = xKeys[rowA + col].CompareTo(xKeys[rowB + col]);
+                int cmp = CompareValue(xData[rowA + col], xData[rowB + col]);
                 if (cmp != 0)
                 {
                     return cmp;
                 }
             }
 
-            return yKeys[a].CompareTo(yKeys[b]);
+            return CompareValue(yData[a], yData[b]);
         });
 
         bool alreadySorted = true;
@@ -323,7 +312,11 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
         return (sortedX, sortedY);
     }
 
-    private static double NormalizeZero(double value) => value == 0.0 ? 0.0 : value;
+    // Double keys can collapse neighboring decimal values, changing solver tie-breaking.
+    private int CompareValue(T a, T b) =>
+        typeof(T) == typeof(decimal)
+            ? ((decimal)(object)a!).CompareTo((decimal)(object)b!)
+            : NumOps.ToDouble(a).CompareTo(NumOps.ToDouble(b));
 
     /// <summary>
     /// Predicts target values for a matrix of input features.

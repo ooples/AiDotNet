@@ -87,7 +87,6 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <summary>
     /// The current population of individuals.
     /// </summary>
-    [AiDotNet.Attributes.Scratch]
     protected List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> Population { get; set; }
 
     /// <summary>

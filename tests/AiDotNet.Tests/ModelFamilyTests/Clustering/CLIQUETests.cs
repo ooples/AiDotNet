@@ -50,8 +50,12 @@ public class CLIQUETests : ClusteringModelTestBase
 
         // Simulate a deserialized model where _clusterLabels is empty and _labelDimensions defaulted to 0
         var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        typeof(CLIQUE<double>).GetField("_clusterLabels", flags)?.SetValue(model, Array.Empty<int>());
-        typeof(CLIQUE<double>).GetField("_labelDimensions", flags)?.SetValue(model, 0);
+        var labels = typeof(CLIQUE<double>).GetField("_clusterLabels", flags);
+        var dimensions = typeof(CLIQUE<double>).GetField("_labelDimensions", flags);
+        Assert.NotNull(labels);
+        Assert.NotNull(dimensions);
+        labels.SetValue(model, Array.Empty<int>());
+        dimensions.SetValue(model, 0);
 
         var fresh = new Matrix<double>(new double[,] { { 0, 0, 4 }, { 10, 10, 7 }, { 0, 10, 4 } });
         var answers = model.Predict(fresh).ToArray();

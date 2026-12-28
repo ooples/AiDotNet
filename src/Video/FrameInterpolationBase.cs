@@ -306,13 +306,13 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
         // Rank-4 [B, 2C, H, W] batched channel-concatenated frame pair:
         // - Leading dim == 1 with positive even channels cannot be a frame sequence
         //   (which requires at least 2 frames).
-        // - Channel dim == 2 * NumChannels (e.g. 6 channels for RGB models where
-        //   NumChannels == 3) identifies batched pair-concat while preserving
-        //   [N, 3, H, W] RGB and [N, 4, H, W] RGBA sequences for InterpolateSequence.
+        // - Two sets of the configured frame channels identify concatenated pairs.
+        //   A sequence of six-channel frames must not be split into RGB pairs.
         if (input.Rank == 4 && input.Shape[0] > 0 && input.Shape[1] % 2 == 0 && input.Shape[1] > 0)
         {
             bool isSingleBatchPair = input.Shape[0] == 1;
-            bool matchesDoubleModelChannels = NumChannels > 0 && input.Shape[1] == NumChannels * 2;
+            int frameChannels = Architecture.InputDepth > 0 ? Architecture.InputDepth : NumChannels;
+            bool matchesDoubleModelChannels = frameChannels > 0 && input.Shape[1] / 2 == frameChannels;
             if (isSingleBatchPair || matchesDoubleModelChannels)
             {
                 return InterpolateBatchedPairConcat(input);
