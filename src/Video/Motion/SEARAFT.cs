@@ -183,6 +183,11 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally { NumIterations = saved; }
     }
 
@@ -240,6 +245,7 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
 
             for (int iter = 0; iter < NumIterations; iter++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var corr = FlowMatching<T>.CorrelationLookup(pyramid, flow, CorrelationRadius);
 
                 // BasicMotionEncoder

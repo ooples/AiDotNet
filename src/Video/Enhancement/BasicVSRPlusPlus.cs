@@ -603,6 +603,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         var frameFeatures = new List<Tensor<T>>(numFrames);
         for (int i = 0; i < numFrames; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var frame = ExtractFrameTape(frames, i);
             frameFeatures.Add(FeatExtract.Forward(frame));
             if (activations is not null) activations[$"FeatExtract_Frame{i}"] = frameFeatures[i].Clone();
@@ -628,6 +629,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         var outputFrames = new List<Tensor<T>>(numFrames);
         for (int i = 0; i < numFrames; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var feat = propagated[i];
 
             foreach (var block in _residualBlocks)
@@ -703,6 +705,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
         for (int i = 0; i < numFrames - 1; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var frame1 = ExtractFrameTape(frames, i);
             var frame2 = ExtractFrameTape(frames, i + 1);
 
@@ -734,6 +737,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
         for (int iter = 0; iter < _numPropagations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Backward propagation (last -> first): SECOND-ORDER grid propagation (Chan et al. 2022,
             // Sec. 3.1). Each frame aggregates BOTH its immediate successor (i+1) and its second successor
             // (i+2). GridSample maps a target pixel p to source p + flow[p], so aligning frame i+1 onto
@@ -745,6 +749,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var backwardFeats = new List<Tensor<T>>(propagatedFeatures);
             for (int i = numFrames - 2; i >= 0; i--)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var warp1 = WarpFeatureTape(backwardFeats[i + 1], flows[i].forward);
                 var warp2 = (i + 2 < numFrames)
                     ? WarpFeatureTape(backwardFeats[i + 2], ComposeFlow(flows[i].forward, flows[i + 1].forward))
@@ -766,6 +771,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
             var forwardFeats = new List<Tensor<T>>(backwardFeats);
             for (int i = 1; i < numFrames; i++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var warp1 = WarpFeatureTape(forwardFeats[i - 1], flows[i - 1].backward);
                 var warp2 = (i - 2 >= 0)
                     ? WarpFeatureTape(forwardFeats[i - 2], ComposeFlow(flows[i - 1].backward, flows[i - 2].backward))

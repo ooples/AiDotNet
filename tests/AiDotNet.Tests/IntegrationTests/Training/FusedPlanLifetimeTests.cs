@@ -44,6 +44,11 @@ public class FusedPlanLifetimeTests
     private static NeuralNetworkBase<float> Create(LazyStackFamily family)
     {
         int classes = ClassesOf(family);
+        // MobileNet's published RMSProp (momentum, a mean square that starts at 1) has no compiled step. These are the Adam
+        // settings both networks had as their default when this test was written.
+        var adam = new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, family == LazyStackFamily.MobileNetV2
+            ? new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>> { InitialLearningRate = 1e-4, Epsilon = 1e-6, UseAMSGrad = true }
+            : new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>());
         var architecture = new NeuralNetworkArchitecture<float>(
             inputType: InputType.ThreeDimensional,
             taskType: NeuralNetworkTaskType.MultiClassClassification,
@@ -55,7 +60,7 @@ public class FusedPlanLifetimeTests
         {
             LazyStackFamily.DenseNet121 => new DenseNetNetwork<float>(architecture,
                 options: new AiDotNet.NeuralNetworks.Options.DenseNetOptions { Variant = DenseNetVariant.DenseNet121, NumClasses = classes, InputHeight = Size, InputWidth = Size }),
-            LazyStackFamily.MobileNetV2 => new MobileNetV2Network<float>(architecture,
+            LazyStackFamily.MobileNetV2 => new MobileNetV2Network<float>(architecture, adam,
                 options: new AiDotNet.NeuralNetworks.Options.MobileNetV2Options
                 {
                     WidthMultiplier = MobileNetV2WidthMultiplier.Alpha035,
@@ -64,7 +69,7 @@ public class FusedPlanLifetimeTests
                     InputWidth = Size,
                     InputChannels = 3
                 }),
-            LazyStackFamily.MobileNetV3 => new MobileNetV3Network<float>(architecture,
+            LazyStackFamily.MobileNetV3 => new MobileNetV3Network<float>(architecture, adam,
                 lossFunction: new MeanSquaredErrorLoss<float>(),
                 options: new AiDotNet.NeuralNetworks.Options.MobileNetV3Options { Variant = MobileNetV3Variant.Large, NumClasses = classes, InputHeight = Size, InputWidth = Size }),
             _ => throw new ArgumentOutOfRangeException(nameof(family), family, "Unknown family."),

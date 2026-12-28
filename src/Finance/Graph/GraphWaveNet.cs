@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -270,6 +270,7 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         Options = _options;
         _lossFunction = new MeanSquaredErrorLoss<T>();
         _optimizer = CreateRecipeOptimizer();
+        AdoptConfiguredOptimizer(_optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;
@@ -318,6 +319,8 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         _sequenceLength = _options.SequenceLength;
         _forecastHorizon = _options.ForecastHorizon;

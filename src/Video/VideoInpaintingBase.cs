@@ -173,6 +173,7 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         // Forward propagation: fill masked regions using previous frames (already filled ones included)
         for (int f = 1; f < numFrames; f++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (f - 1 < flows.Count)
             {
                 var prevFrame = Engine.Reshape(current[f - 1], [channels, height, width]);

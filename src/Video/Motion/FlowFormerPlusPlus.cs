@@ -251,6 +251,11 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally { NumIterations = saved; }
     }
 
@@ -361,6 +366,7 @@ public partial class FlowFormerPlusPlus<T> : OpticalFlowBase<T>
         Tensor<T>? upsampled = null;
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var costForward = FlowMatching<T>.CorrelationLookup(levels, flow, LookupRadius);   // [B, 81, H, W]
             var query = _queryEncoder2.Forward(FlowMatching<T>.Gelu(_queryEncoder1.Forward(costForward)));
             query = Engine.Reshape(Engine.TensorPermute(query, [0, 2, 3, 1]).Contiguous(), [batch * n, 1, QueryDim]);
