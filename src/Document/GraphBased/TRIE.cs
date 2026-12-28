@@ -752,6 +752,8 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
             }
             current = FlattenSpatialToTokens(current);
         }
+        if (current.Rank == 1)
+            current = Engine.Reshape(current, new[] { 1, current.Shape[0] });
         for (int i = VisualEncoderLayerCount + TextEncoderLayerCount; i < Layers.Count; i++)
         {
             current = Layers[i].Forward(current);

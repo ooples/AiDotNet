@@ -259,11 +259,27 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         InitializeTensor(_keyWeights);
         InitializeTensor(_valueWeights);
         InitializeTensor(_gateWeights);
-        _gateBias.Fill(NumOps.Zero);
+        // Positive gate bias (~2.0 so sigmoid(2) ~= 0.88) preserves initial state retention across
+        // sequences, matching Yang et al. (2024) GLA and GatedDeltaNetLayer. A zero bias gave
+        // sigmoid(0) = 0.5, decaying early-token memory by 0.5^32 ~= 2.3e-10 over 32 tokens.
+        _gateBias.Fill(NumOps.FromDouble(2.0));
         InitializeTensor(_outputWeights);
         _outputBias.Fill(NumOps.Zero);
         _residualNormGamma.Fill(NumOps.One);
         _residualNormBeta.Fill(NumOps.Zero);
+
+        RegisterTrainableParameters();
+    }
+
+    private void RegisterTrainableParameters()
+    {
+        RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_gateWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_gateBias, PersistentTensorRole.Biases);
+        RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
     }
 
     private void InitializeTensor(Tensor<T> tensor)
@@ -341,10 +357,13 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             var effectiveGateBias = Engine.TensorMatMul(Engine.Reshape(_gateBias, new[] { 1, totalDim }), _headGateSelector);
             gByHeadFlat = Engine.TensorAdd(Engine.TensorMatMul(input2D, effectiveGateWeights), effectiveGateBias);
         }
+        // Scale queries by 1 / sqrt(headDim) per Yang et al. (2024) GLA (fla/layers/gla.py) so the
+        // inner product k^T q stays O(1) as headDim grows instead of exploding and drowning out the residual.
+        var qScaled = Engine.TensorMultiplyScalar(q, NumOps.FromDouble(1.0 / Math.Sqrt(_headDimension)));
         var gateByHead = Engine.Reshape(Engine.Sigmoid(gByHeadFlat), new[] { batchSize, seqLen, _numHeads });
         var output = _carriesState && !IsTrainingMode
-            ? StreamingScan(q, k, v, gateByHead, batchSize, seqLen)
-            : Engine.GlaScanForward(q, k, v, gateByHead, _numHeads);
+            ? StreamingScan(qScaled, k, v, gateByHead, batchSize, seqLen)
+            : Engine.GlaScanForward(qScaled, k, v, gateByHead, _numHeads);
 
         // Output projection in 2D so LinearFusionPattern + 2D MatMulBackward fuse into single-launch GEMMs
         var outFlat = Engine.Reshape(output, new[] { rows2D, totalDim });
@@ -408,15 +427,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorAddInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGradient, negLR));
         Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
 
-        // Register trainable parameters for tape-based autodiff
-        RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_gateWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_gateBias, PersistentTensorRole.Biases);
-        RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
-
+        RegisterTrainableParameters();
     }
 
     private Tensor<T>[] GetAllTensors() =>
