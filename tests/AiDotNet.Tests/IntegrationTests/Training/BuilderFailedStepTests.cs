@@ -251,6 +251,8 @@ public partial class BuilderFailedStepTests
             OptimizationInputData<double, Matrix<double>, Vector<double>> inputData)
         {
             Counts = (inputData.XTrain.Rows, inputData.XValidation.Rows, inputData.XTest.Rows);
+            Assert.Equal(inputData.XTrain.Columns, inputData.XValidation.Columns);
+            Assert.Equal(inputData.XTrain.Columns, inputData.XTest.Columns);
             Assert.Equal(0, inputData.YValidation.Length);
             Assert.Equal(Counts.Test, inputData.YTest.Length);
             return base.Optimize(inputData);
@@ -281,6 +283,26 @@ public partial class BuilderFailedStepTests
         Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation unavailable", StringComparison.Ordinal));
         Assert.NotNull(result.OptimizationResult.ValidationResult.NoScoreReason);
         Assert.Null(result.OptimizationResult.TrainingResult.NoScoreReason);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task EmptyValidation_MatchesTheExpandedTrainingFeatures()
+    {
+        var (x, y) = Data();
+        var model = new RidgeRegression<double>();
+        var optimizer = new PartitionProbe(model);
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataSplitter(new OuterOnlySplitter(null, trainRows: 40))
+            .ConfigurePreprocessing(new AiDotNet.Preprocessing.FeatureGeneration.PolynomialFeatures<double>(
+                degree: 2, includeBias: false))
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .BuildAsync();
+
+        Assert.Equal((40, 0, 20), optimizer.Counts);
+        Assert.Equal(5, result.OptimizationResult.TrainingResult.X.Columns);
+        Assert.NotNull(result.OptimizationResult.ValidationResult.NoScoreReason);
     }
 
     [Fact(Timeout = 120000)]

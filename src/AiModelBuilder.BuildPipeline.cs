@@ -6883,6 +6883,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     preprocessingInfo = new PreprocessingInfo<T, TInput, TOutput> { TargetPipeline = _targetPipeline };
                 }
             }
+
+            // An empty partition cannot be transformed, but optimizers still check its feature shape.
+            // Match the final training shape after privileged columns are removed and features transformed.
+            if (validationUnavailable)
+            {
+                XVal = SelectRows(XTrain, Array.Empty<int>());
+                yVal = SelectRows(yTrain, Array.Empty<int>());
+            }
         }
 
         if (rowData is not null)
