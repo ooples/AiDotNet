@@ -6,8 +6,9 @@ using System.Text.RegularExpressions;
 namespace AiDotNet.TestImpact.TypeImpact;
 
 /// <summary>
-/// Deterministically assigns test classes not covered by any manual shard filter into balanced
-/// auto-generated shards so new test classes land in exactly one shard without manual hardcoding.
+/// Deterministically assigns test classes and unassigned methods not covered by any manual shard
+/// filter into balanced auto-generated shards so new tests land in exactly one shard without manual
+/// hardcoding.
 /// </summary>
 internal static class ShardAssignmentGenerator
 {
@@ -19,10 +20,13 @@ internal static class ShardAssignmentGenerator
             ?? throw new InvalidDataException($"{options.Shards} is not a JSON array of shards");
 
         var outputShards = new JsonArray();
-        var generatedShards = new JsonArray();
-        int totalAssigned = 0;
+        var usedNames = new HashSet<string>(StringComparer.Ordinal);
+        int totalAssignedUnits = 0;
+        int generatedShardCount = 0;
+        int nextAutoIndex = 1;
 
-        // Preserve all existing non-auto shards verbatim so regeneration is idempotent.
+        // Preserve all existing non-auto shards of indexed projects AND all shards of unindexed
+        // projects verbatim so regeneration is idempotent and never drops unindexed projects.
         foreach (var shard in manifest)
         {
             if (shard is null)
@@ -30,10 +34,16 @@ internal static class ShardAssignmentGenerator
                 continue;
             }
 
+            var project = (string?)shard["project"] ?? string.Empty;
             var name = (string?)shard["name"] ?? string.Empty;
-            if (!name.StartsWith(options.AutoShardPrefix, StringComparison.Ordinal))
+            bool isIndexedProject = options.Projects.ContainsKey(project);
+            if (!isIndexedProject || !name.StartsWith(options.AutoShardPrefix, StringComparison.Ordinal))
             {
                 outputShards.Add(shard.DeepClone());
+                if (name.Length > 0)
+                {
+                    usedNames.Add(name);
+                }
             }
         }
 
@@ -90,14 +100,19 @@ internal static class ShardAssignmentGenerator
                 .OrderBy(c => c.VsTestName, StringComparer.Ordinal)
                 .ToList();
 
-            var unassigned = new List<string>();
+            // Each unassigned item is either a whole class (when zero methods in the class are
+            // covered by manual shards) or individual exact method clauses (when a class has mixed
+            // partial coverage so already-covered methods are never duplicated).
+            var unassignedClauses = new List<(string Key, string Clause)>();
             foreach (var testClass in classes)
             {
-                bool hasUnassignedMethod = false;
+                int coveredCount = 0;
+                var unassignedMethods = new List<TestMethod>();
                 foreach (var method in testClass.Methods)
                 {
                     if (manualFilters.Any(f => f.Evaluate(method) != Tri.False))
                     {
+                        coveredCount++;
                         continue;
                     }
 
@@ -106,27 +121,38 @@ internal static class ShardAssignmentGenerator
                         continue;
                     }
 
-                    hasUnassignedMethod = true;
-                    break;
+                    unassignedMethods.Add(method);
                 }
 
-                if (hasUnassignedMethod)
+                if (unassignedMethods.Count == 0)
                 {
-                    unassigned.Add(testClass.VsTestName);
+                    continue;
+                }
+
+                if (coveredCount == 0)
+                {
+                    unassignedClauses.Add((testClass.VsTestName, $"FullyQualifiedName~{VsTestFilter.Escape(testClass.VsTestName)}."));
+                }
+                else
+                {
+                    foreach (var method in unassignedMethods.OrderBy(m => m.FullyQualifiedName, StringComparer.Ordinal))
+                    {
+                        unassignedClauses.Add((method.FullyQualifiedName, $"FullyQualifiedName={VsTestFilter.Escape(method.FullyQualifiedName)}"));
+                    }
                 }
             }
 
-            if (unassigned.Count == 0)
+            if (unassignedClauses.Count == 0)
             {
                 continue;
             }
 
-            int bucketCount = Math.Min(options.AutoShardCount, unassigned.Count);
-            var buckets = Enumerable.Range(0, bucketCount).Select(_ => new List<string>()).ToArray();
-            foreach (var className in unassigned)
+            int bucketCount = Math.Min(options.AutoShardCount, unassignedClauses.Count);
+            var buckets = Enumerable.Range(0, bucketCount).Select(_ => new List<(string Key, string Clause)>()).ToArray();
+            foreach (var item in unassignedClauses)
             {
-                int bucket = (int)(Fnv1a64(className) % (ulong)bucketCount);
-                buckets[bucket].Add(className);
+                int bucket = (int)(Fnv1a64(item.Key) % (ulong)bucketCount);
+                buckets[bucket].Add(item);
             }
 
             var categoryPrefix = manifestExcluded.Count == 0
@@ -140,10 +166,16 @@ internal static class ShardAssignmentGenerator
                     continue;
                 }
 
-                buckets[i].Sort(StringComparer.Ordinal);
-                var shardName = $"{options.AutoShardPrefix}{i + 1:D2}";
-                var classClauses = string.Join('|', buckets[i].Select(c => $"FullyQualifiedName~{VsTestFilter.Escape(c)}."));
-                var filter = $"{categoryPrefix}({classClauses})";
+                buckets[i].Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+                string shardName;
+                do
+                {
+                    shardName = $"{options.AutoShardPrefix}{nextAutoIndex++:D2}";
+                }
+                while (!usedNames.Add(shardName));
+
+                var clauses = string.Join('|', buckets[i].Select(c => c.Clause));
+                var filter = $"{categoryPrefix}({clauses})";
 
                 var shardObj = new JsonObject
                 {
@@ -152,26 +184,93 @@ internal static class ShardAssignmentGenerator
                     ["framework"] = framework,
                     ["filter"] = filter,
                 };
-                outputShards.Add(shardObj.DeepClone());
-
-                shardObj["classes"] = new JsonArray(buckets[i].Select(c => (JsonNode)c).ToArray());
-                generatedShards.Add(shardObj);
-                totalAssigned += buckets[i].Count;
+                outputShards.Add(shardObj);
+                generatedShardCount++;
+                totalAssignedUnits += buckets[i].Count;
             }
         }
 
-        var result = new JsonObject
+        // Write in the exact consumer schema: top-level `shard:` YAML for .yml/.yaml, or a bare
+        // JSON array for .json (never a `{ shards: [...] }` wrapper).
+        if (options.Out.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) ||
+            options.Out.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase))
         {
-            ["schemaVersion"] = 1,
-            ["assignedClasses"] = totalAssigned,
-            ["autoShardCount"] = generatedShards.Count,
-            ["generatedShards"] = generatedShards,
-            ["shards"] = outputShards,
-        };
+            File.WriteAllText(options.Out, SerializeAsShardYaml(outputShards));
+        }
+        else
+        {
+            File.WriteAllText(options.Out, outputShards.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
 
-        File.WriteAllText(options.Out, result.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        Console.WriteLine($"Assigned {totalAssigned} unassigned test class(es) into {generatedShards.Count} deterministic auto-shard(s); wrote {options.Out}");
+        // Immediately re-validate the generated manifest: zero unassigned, zero duplicates, zero
+        // duplicate shard names.
+        var (unassignedTotal, duplicateTotal, duplicateNamesTotal, _) =
+            ShardInventory.Evaluate(index, outputShards, options, failOnDuplicates: true, quiet: false);
+        if (unassignedTotal > 0 || duplicateTotal > 0 || duplicateNamesTotal > 0)
+        {
+            Console.WriteLine($"::error::Generated shard manifest failed re-validation: {unassignedTotal} unassigned, {duplicateTotal} duplicate(s), {duplicateNamesTotal} duplicate shard name(s).");
+            return 1;
+        }
+
+        Console.WriteLine($"Assigned {totalAssignedUnits} unassigned test target(s) into {generatedShardCount} deterministic auto-shard(s); re-validated and wrote {options.Out}");
         return 0;
+    }
+
+    /// <summary>Serializes a shard array into the exact `.github/test-shards.yml` top-level `shard:` YAML schema.</summary>
+    internal static string SerializeAsShardYaml(JsonArray shards)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("shard:");
+        foreach (var node in shards)
+        {
+            if (node is not JsonObject obj)
+            {
+                continue;
+            }
+
+            bool first = true;
+            foreach (var (key, value) in obj)
+            {
+                var prefix = first ? "  - " : "    ";
+                first = false;
+                sb.Append(prefix).Append(key).Append(": ").AppendLine(FormatYamlValue(value));
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    private static string FormatYamlValue(JsonNode? node)
+    {
+        if (node is null)
+        {
+            return "null";
+        }
+
+        if (node is JsonValue val)
+        {
+            if (val.TryGetValue<bool>(out var b))
+            {
+                return b ? "true" : "false";
+            }
+
+            if (val.TryGetValue<long>(out var l))
+            {
+                return l.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            if (val.TryGetValue<double>(out var d))
+            {
+                return d.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            if (val.TryGetValue<string>(out var s))
+            {
+                return "'" + s.Replace("'", "''") + "'";
+            }
+        }
+
+        return node.ToJsonString();
     }
 
     /// <summary>Stable 64-bit FNV-1a hash over UTF-8 bytes so bucket assignment never drifts across runtimes or platforms.</summary>

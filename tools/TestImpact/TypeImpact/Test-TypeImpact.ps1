@@ -192,7 +192,7 @@ try {
         }
     }
 
-    # --inventory --fail-on-duplicates: overlapping shards must be caught when strict duplicate detection is enabled.
+    # --inventory: duplicate detection is ON by default; --allow-duplicates explicitly opts out.
     $dupCases = 0
     $dupShards = Join-Path $work 'dup-shards.json'
     ConvertTo-Json -Depth 4 -InputObject @(
@@ -201,7 +201,7 @@ try {
         [ordered]@{ name = 'S3'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category=Slow' }
     ) | Set-Content -LiteralPath $dupShards -Encoding utf8
     $dupOut = Join-Path $work 'dup-inventory.json'
-    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --fail-on-duplicates --repo $repo --bin $bin `
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --repo $repo --bin $bin `
         --project 'Fixture.csproj=FixtureTests' --shards $dupShards --out $dupOut | Out-Null
     $dupExit = $LASTEXITCODE
     $dupReport = Get-Content -LiteralPath $dupOut -Raw | ConvertFrom-Json
@@ -209,45 +209,128 @@ try {
     $dupCases++
     if ($dupExit -ne 1 -or ($dupClasses -join ',') -cne 'AlphaTests') {
         $failures++
-        Write-Host "FAIL: inventory: duplicate shard detection (exit=$dupExit, duplicates=[$($dupClasses -join ', ')])"
+        Write-Host "FAIL: inventory: default duplicate detection (exit=$dupExit, duplicates=[$($dupClasses -join ', ')])"
     }
     else {
-        Write-Host 'pass: inventory: --fail-on-duplicates catches classes matched by multiple shards'
+        Write-Host 'pass: inventory: duplicate detection is ON by default and catches overlapping shards'
     }
 
-    # --assign-unassigned: automatically discovers unsharded classes, assigns each to exactly one deterministic shard,
-    # and passes strict --inventory --fail-on-duplicates with zero unsharded and zero duplicates.
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --allow-duplicates --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $dupShards --out $dupOut | Out-Null
+    $allowDupExit = $LASTEXITCODE
+    $dupCases++
+    if ($allowDupExit -ne 0) {
+        $failures++
+        Write-Host "FAIL: inventory: --allow-duplicates opt-out (exit=$allowDupExit)"
+    }
+    else {
+        Write-Host 'pass: inventory: --allow-duplicates explicitly opts out of duplicate failure'
+    }
+
+    # Unfiltered shard overlapping another non-nightly shard must be caught as duplicate.
+    $unfilteredDupShards = Join-Path $work 'unfiltered-dup-shards.json'
+    ConvertTo-Json -Depth 4 -InputObject @(
+        [ordered]@{ name = 'All'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = '' },
+        [ordered]@{ name = 'Extra'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'FullyQualifiedName~AlphaTests.' }
+    ) | Set-Content -LiteralPath $unfilteredDupShards -Encoding utf8
+    $unfilteredDupOut = Join-Path $work 'unfiltered-dup-inventory.json'
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $unfilteredDupShards --out $unfilteredDupOut | Out-Null
+    $unfilteredDupExit = $LASTEXITCODE
+    $dupCases++
+    if ($unfilteredDupExit -ne 1) {
+        $failures++
+        Write-Host "FAIL: inventory: unfiltered shard overlap not caught (exit=$unfilteredDupExit)"
+    }
+    else {
+        Write-Host 'pass: inventory: unfiltered shard overlapping another shard is caught as duplicate'
+    }
+
+    # Disjoint methods of the same class in different shards must NOT be flagged as duplicates.
+    $disjointShards = Join-Path $work 'disjoint-shards.json'
+    ConvertTo-Json -Depth 4 -InputObject @(
+        [ordered]@{ name = 'Alpha-M1'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category!=Slow&FullyQualifiedName=Fixture.Tests.AlphaTests.Predicts' },
+        [ordered]@{ name = 'Alpha-M2'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category!=Slow&FullyQualifiedName=Fixture.Tests.AlphaTests.PredictsAgain' },
+        [ordered]@{ name = 'Rest'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category!=Slow&FullyQualifiedName!~Fixture.Tests.AlphaTests.' },
+        [ordered]@{ name = 'Slow'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category=Slow' }
+    ) | Set-Content -LiteralPath $disjointShards -Encoding utf8
+    $disjointOut = Join-Path $work 'disjoint-inventory.json'
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $disjointShards --out $disjointOut | Out-Null
+    $disjointExit = $LASTEXITCODE
+    $dupCases++
+    if ($disjointExit -ne 0) {
+        $failures++
+        Write-Host "FAIL: inventory: disjoint methods falsely flagged as duplicate (exit=$disjointExit)"
+    }
+    else {
+        Write-Host 'pass: inventory: disjoint methods of the same class are not flagged as duplicates'
+    }
+
+    # --assign-unassigned: mixed partial methods + unindexed project preservation + bare JSON array + Generate+Revalidate.
     $partialShards = Join-Path $work 'partial-shards.json'
     ConvertTo-Json -Depth 4 -InputObject @(
-        [ordered]@{ name = 'Manual-Alpha'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category!=Slow&FullyQualifiedName~Fixture.Tests.AlphaTests.' },
-        [ordered]@{ name = 'Manual-Slow'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category=Slow' }
+        [ordered]@{ name = 'Manual-Alpha-M1'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category!=Slow&FullyQualifiedName=Fixture.Tests.AlphaTests.Predicts' },
+        [ordered]@{ name = 'Manual-Slow'; project = 'Fixture.csproj'; framework = 'net10.0'; filter = 'Category=Slow' },
+        [ordered]@{ name = 'Other-Manual'; project = 'Other.csproj'; framework = 'net10.0'; filter = '' },
+        [ordered]@{ name = 'AutoAssigned - 99'; project = 'Other.csproj'; framework = 'net10.0'; filter = 'FullyQualifiedName~Other' }
     ) | Set-Content -LiteralPath $partialShards -Encoding utf8
     $genOut1 = Join-Path $work 'gen-plan-1.json'
     & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --assign-unassigned --auto-shard-count 2 --repo $repo --bin $bin `
         --project 'Fixture.csproj=FixtureTests' --shards $partialShards --out $genOut1 | Out-Null
     $genExit1 = $LASTEXITCODE
-    $genPlan1 = Get-Content -LiteralPath $genOut1 -Raw | ConvertFrom-Json
-    $combinedShards = Join-Path $work 'combined-shards.json'
-    ConvertTo-Json -Depth 6 -InputObject @($genPlan1.shards) | Set-Content -LiteralPath $combinedShards -Encoding utf8
+    $genShards1 = @(Get-Content -LiteralPath $genOut1 -Raw | ConvertFrom-Json)
+    $allFilters = ($genShards1 | ForEach-Object { $_.filter }) -join ' '
+    $hasMethod2Exact = $allFilters.Contains('FullyQualifiedName=Fixture.Tests.AlphaTests.PredictsAgain')
+    $hasWholeAlpha = $allFilters.Contains('FullyQualifiedName~Fixture.Tests.AlphaTests.')
+    $preservedOther = @($genShards1 | Where-Object { $_.project -eq 'Other.csproj' }).Count
 
     $verifyOut = Join-Path $work 'verify-inventory.json'
-    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --fail-on-duplicates --repo $repo --bin $bin `
-        --project 'Fixture.csproj=FixtureTests' --shards $combinedShards --out $verifyOut | Out-Null
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $genOut1 --out $verifyOut | Out-Null
     $verifyExit = $LASTEXITCODE
     $verifyReport = Get-Content -LiteralPath $verifyOut -Raw | ConvertFrom-Json
     $dupCases++
-    if ($genExit1 -ne 0 -or $genPlan1.assignedClasses -lt 1 -or $verifyExit -ne 0 -or $verifyReport.unassignedClasses -ne 0 -or $verifyReport.duplicateClasses -ne 0) {
+    if ($genExit1 -ne 0 -or -not $hasMethod2Exact -or $hasWholeAlpha -or $preservedOther -ne 2 -or $verifyExit -ne 0 -or $verifyReport.unassignedClasses -ne 0 -or $verifyReport.duplicateClasses -ne 0) {
         $failures++
-        Write-Host "FAIL: assign-unassigned: genExit=$genExit1 assigned=$($genPlan1.assignedClasses) verifyExit=$verifyExit unassigned=$($verifyReport.unassignedClasses) duplicates=$($verifyReport.duplicateClasses)"
+        Write-Host "FAIL: assign-unassigned: genExit=$genExit1 method2Exact=$hasMethod2Exact wholeAlpha=$hasWholeAlpha preservedOther=$preservedOther verifyExit=$verifyExit unassigned=$($verifyReport.unassignedClasses) duplicates=$($verifyReport.duplicateClasses)"
     }
     else {
-        Write-Host "pass: assign-unassigned: all $($genPlan1.assignedClasses) unsharded classes land in exactly one shard (0 unassigned, 0 duplicates)"
+        Write-Host 'pass: assign-unassigned: mixed partial methods, unindexed project preservation, bare array output, and Generate+Revalidate'
     }
 
-    # Determinism & idempotency: regenerating from the already-assigned manifest produces identical shard filters.
+    # Consumer YAML parsing compatibility (.yml output uses top-level `shard:` key).
+    $genYaml = Join-Path $work 'gen-shards.yml'
+    & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --assign-unassigned --auto-shard-count 2 --repo $repo --bin $bin `
+        --project 'Fixture.csproj=FixtureTests' --shards $partialShards --out $genYaml | Out-Null
+    $yamlExit = $LASTEXITCODE
+    $yamlText = Get-Content -LiteralPath $genYaml -Raw
+    $yamlStartsWithShard = $yamlText.StartsWith("shard:")
+    $yqCmd = Get-Command yq -ErrorAction SilentlyContinue
+    $yamlRevalidateOk = $true
+    if ($yqCmd) {
+        $parsedFromYaml = @(yq -o=json -I=0 '.shard' $genYaml | ConvertFrom-Json)
+        $yamlJson = Join-Path $work 'yaml-roundtrip.json'
+        ConvertTo-Json -Depth 6 -InputObject @($parsedFromYaml) | Set-Content -LiteralPath $yamlJson -Encoding utf8
+        & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --inventory --repo $repo --bin $bin `
+            --project 'Fixture.csproj=FixtureTests' --shards $yamlJson --out $verifyOut | Out-Null
+        if ($LASTEXITCODE -ne 0 -or $parsedFromYaml.Count -ne $genShards1.Count) {
+            $yamlRevalidateOk = $false
+        }
+    }
+    $dupCases++
+    if ($yamlExit -ne 0 -or -not $yamlStartsWithShard -or -not $yamlRevalidateOk) {
+        $failures++
+        Write-Host "FAIL: assign-unassigned: consumer YAML compatibility (exit=$yamlExit startsWithShard=$yamlStartsWithShard revalidate=$yamlRevalidateOk)"
+    }
+    else {
+        Write-Host 'pass: assign-unassigned: generated YAML matches consumer .shard schema and passes re-validation'
+    }
+
+    # Determinism & idempotency: regenerating from the already-assigned manifest produces identical shard output.
     $genOut2 = Join-Path $work 'gen-plan-2.json'
     & dotnet (Join-Path $here 'bin/Release/net10.0/TypeImpact.dll') --assign-unassigned --auto-shard-count 2 --repo $repo --bin $bin `
-        --project 'Fixture.csproj=FixtureTests' --shards $combinedShards --out $genOut2 | Out-Null
+        --project 'Fixture.csproj=FixtureTests' --shards $genOut1 --out $genOut2 | Out-Null
     $genExit2 = $LASTEXITCODE
     $text1 = Get-Content -LiteralPath $genOut1 -Raw
     $text2 = Get-Content -LiteralPath $genOut2 -Raw

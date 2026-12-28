@@ -33,12 +33,50 @@ internal static class ShardInventory
         var manifest = JsonNode.Parse(File.ReadAllText(options.Shards))?.AsArray()
             ?? throw new InvalidDataException($"{options.Shards} is not a JSON array of shards");
 
+        var (unassignedTotal, duplicateTotal, duplicateNamesTotal, result) = Evaluate(index, manifest, options, options.FailOnDuplicates, quiet: false);
+        File.WriteAllText(options.Out, result.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        Console.WriteLine($"{unassignedTotal} test class(es) selected by no shard, {duplicateTotal} in multiple shards, {duplicateNamesTotal} duplicate shard name(s); wrote {options.Out}");
+        bool failed = unassignedTotal > 0 || duplicateNamesTotal > 0 || (options.FailOnDuplicates && duplicateTotal > 0);
+        return failed ? 1 : 0;
+    }
+
+    internal static (int UnassignedTotal, int DuplicateTotal, int DuplicateNamesTotal, JsonObject Result) Evaluate(
+        AssemblyIndex index,
+        JsonArray manifest,
+        Options options,
+        bool failOnDuplicates,
+        bool quiet)
+    {
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        var duplicateShardNames = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var shard in manifest)
+        {
+            if (shard is null)
+            {
+                continue;
+            }
+
+            var name = (string?)shard["name"] ?? string.Empty;
+            if (name.Length > 0 && !seenNames.Add(name))
+            {
+                duplicateShardNames.Add(name);
+            }
+        }
+
+        if (!quiet)
+        {
+            foreach (var dupName in duplicateShardNames)
+            {
+                Console.WriteLine($"::error::Duplicate shard name '{dupName}' in shard manifest. Shard names must be globally unique.");
+            }
+        }
+
         var report = new JsonArray();
         int unassignedTotal = 0;
         int duplicateTotal = 0;
         foreach (var (project, assembly) in options.Projects.OrderBy(p => p.Key, StringComparer.Ordinal))
         {
-            var filters = new List<(string Name, VsTestFilter Filter, bool NightlyOnly)>();
+            var filters = new List<(string Name, VsTestFilter? Filter, bool NightlyOnly)>();
             var deliberate = new SortedSet<string>(options.ExcludedCategories, StringComparer.OrdinalIgnoreCase);
             bool unfiltered = false;
             foreach (var shard in manifest)
@@ -54,6 +92,7 @@ internal static class ShardInventory
                 if (text.Length == 0)
                 {
                     unfiltered = true;
+                    filters.Add((shardName, null, nightlyOnly));
                     continue;
                 }
 
@@ -68,55 +107,60 @@ internal static class ShardInventory
             var unassigned = new List<(string Name, int Methods)>();
             var duplicates = new List<(string Name, List<string> Shards)>();
             int excludedClasses = 0;
-            if (!unfiltered)
+
+            foreach (var testClass in classes)
             {
-                foreach (var testClass in classes)
+                int lost = 0;
+                bool anyExcluded = false;
+                var duplicateShards = new SortedSet<string>(StringComparer.Ordinal);
+                foreach (var method in testClass.Methods)
                 {
-                    int lost = 0;
-                    bool anyExcluded = false;
-                    var matchingShards = new SortedSet<string>(StringComparer.Ordinal);
-                    foreach (var method in testClass.Methods)
+                    bool anyMatch = false;
+                    var methodShards = new SortedSet<string>(StringComparer.Ordinal);
+                    foreach (var (shardName, filter, nightlyOnly) in filters)
                     {
-                        bool anyMatch = false;
-                        foreach (var (shardName, filter, nightlyOnly) in filters)
+                        bool matched = filter is null || filter.Evaluate(method) != Tri.False;
+                        if (matched)
                         {
-                            if (filter.Evaluate(method) != Tri.False)
+                            anyMatch = true;
+                            if (!nightlyOnly)
                             {
-                                anyMatch = true;
-                                if (!nightlyOnly)
-                                {
-                                    matchingShards.Add(shardName);
-                                }
+                                methodShards.Add(shardName);
                             }
                         }
-
-                        if (anyMatch)
-                        {
-                            continue;
-                        }
-
-                        if (method.CertainCategories.Concat(method.PossibleCategories).Any(deliberate.Contains))
-                        {
-                            anyExcluded = true;
-                            continue;
-                        }
-
-                        lost++;
                     }
 
-                    if (lost > 0)
+                    if (methodShards.Count > 1)
                     {
-                        unassigned.Add((testClass.VsTestName, lost));
-                    }
-                    else if (anyExcluded)
-                    {
-                        excludedClasses++;
+                        duplicateShards.UnionWith(methodShards);
                     }
 
-                    if (matchingShards.Count > 1)
+                    if (anyMatch)
                     {
-                        duplicates.Add((testClass.VsTestName, matchingShards.ToList()));
+                        continue;
                     }
+
+                    if (method.CertainCategories.Concat(method.PossibleCategories).Any(deliberate.Contains))
+                    {
+                        anyExcluded = true;
+                        continue;
+                    }
+
+                    lost++;
+                }
+
+                if (lost > 0)
+                {
+                    unassigned.Add((testClass.VsTestName, lost));
+                }
+                else if (anyExcluded)
+                {
+                    excludedClasses++;
+                }
+
+                if (duplicateShards.Count > 0)
+                {
+                    duplicates.Add((testClass.VsTestName, duplicateShards.ToList()));
                 }
             }
 
@@ -124,20 +168,23 @@ internal static class ShardInventory
             duplicates.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
             unassignedTotal += unassigned.Count;
             duplicateTotal += duplicates.Count;
-            Console.WriteLine($"{project}: {classes.Count} test class(es), {filters.Count} shard filter(s)" +
-                (unfiltered ? " (an unfiltered shard runs everything)" : string.Empty) +
-                $"; {unassigned.Count} selected by no shard, {duplicates.Count} in multiple shards, {excludedClasses} kept out by deliberate categories ({string.Join(", ", deliberate)})");
-            foreach (var (name, methods) in unassigned)
+            if (!quiet)
             {
-                Console.WriteLine($"::error::{name} ({methods} test(s)) is selected by no shard in {project}. " +
-                    $"Add 'FullyQualifiedName~{VsTestFilter.Escape(name)}.' to the shard that should own it (or to an 'Unassigned' shard) in .github/test-shards.yml.");
-            }
-
-            if (options.FailOnDuplicates)
-            {
-                foreach (var (name, shards) in duplicates)
+                Console.WriteLine($"{project}: {classes.Count} test class(es), {filters.Count} shard filter(s)" +
+                    (unfiltered ? " (includes an unfiltered shard)" : string.Empty) +
+                    $"; {unassigned.Count} selected by no shard, {duplicates.Count} in multiple shards, {excludedClasses} kept out by deliberate categories ({string.Join(", ", deliberate)})");
+                foreach (var (name, methods) in unassigned)
                 {
-                    Console.WriteLine($"::error::{name} is selected by multiple shards in {project}: {string.Join(", ", shards)}.");
+                    Console.WriteLine($"::error::{name} ({methods} test(s)) is selected by no shard in {project}. " +
+                        $"Add 'FullyQualifiedName~{VsTestFilter.Escape(name)}.' to the shard that should own it (or to an 'Unassigned' shard) in .github/test-shards.yml.");
+                }
+
+                if (failOnDuplicates)
+                {
+                    foreach (var (name, shards) in duplicates)
+                    {
+                        Console.WriteLine($"::error::{name} has test method(s) selected by multiple shards in {project}: {string.Join(", ", shards)}.");
+                    }
                 }
             }
 
@@ -163,11 +210,9 @@ internal static class ShardInventory
             ["schemaVersion"] = 1,
             ["unassignedClasses"] = unassignedTotal,
             ["duplicateClasses"] = duplicateTotal,
+            ["duplicateShardNames"] = new JsonArray(duplicateShardNames.Select(n => (JsonNode)n).ToArray()),
             ["projects"] = report,
         };
-        File.WriteAllText(options.Out, result.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        Console.WriteLine($"{unassignedTotal} test class(es) selected by no shard, {duplicateTotal} in multiple shards; wrote {options.Out}");
-        bool failed = unassignedTotal > 0 || (options.FailOnDuplicates && duplicateTotal > 0);
-        return failed ? 1 : 0;
+        return (unassignedTotal, duplicateTotal, duplicateShardNames.Count, result);
     }
 }

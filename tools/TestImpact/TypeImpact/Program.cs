@@ -442,7 +442,7 @@ internal sealed class Options
     public int CatalogMaxEntryPoints { get; private set; } = 10;
     public List<string> Unmappable { get; } = [];
     public bool Inventory { get; private set; }
-    public bool FailOnDuplicates { get; private set; }
+    public bool FailOnDuplicates { get; private set; } = true;
     public bool AssignUnassigned { get; private set; }
     public int AutoShardCount { get; private set; } = 2;
     public string AutoShardPrefix { get; private set; } = "AutoAssigned - ";
@@ -478,6 +478,7 @@ internal sealed class Options
                 case "--dispatch-threshold": options.DispatchThreshold = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--inventory": options.Inventory = true; break;
                 case "--fail-on-duplicates": options.FailOnDuplicates = true; break;
+                case "--allow-duplicates": options.FailOnDuplicates = false; break;
                 case "--assign-unassigned": options.AssignUnassigned = true; break;
                 case "--auto-shard-count": options.AutoShardCount = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--auto-shard-prefix": options.AutoShardPrefix = Next(); break;
