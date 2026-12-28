@@ -3180,8 +3180,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// When the splitter yields no validation partition, one is produced by re-applying <b>the same
     /// splitter</b> to its own training partition. That keeps the caller's methodology at both
     /// levels: a purged outer split gets a purged inner split, so early stopping can never validate
-    /// against a set built by a leakier rule than the one they chose. Only if that inner split is
-    /// impossible does the validation slot fall back to mirroring test.
+    /// against a set built by a leakier rule than the one they chose. An impossible inner split
+    /// leaves validation empty. The outer test rows remain reserved for evaluation.
     /// </para>
     /// </remarks>
     private bool TrySplitWithConfiguredSplitter(
@@ -3236,10 +3236,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 return true;
             }
 
-            _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
-            xVal = (TInput)(object)r.XTest;
-            yVal = (TOutput)(object)(r.yTest ?? Vector<T>.Empty());
+            xVal = SelectRows(xTrain, Array.Empty<int>());
+            yVal = SelectRows(yTrain, Array.Empty<int>());
             return true;
         }
 
@@ -3265,7 +3263,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             if (r.XValidation is not null)
             {
                 xVal = (TInput)(object)r.XValidation;
-                yVal = r.yValidation is not null ? (TOutput)(object)r.yValidation : yTest;
+                yVal = r.yValidation is TOutput validationTargets ? validationTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no validation targets.");
                 return true;
             }
 
@@ -3276,16 +3275,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     out var valTX, out var valTY))
             {
                 xTrain = (TInput)(object)innerTX;
-                if (innerTY is not null) yTrain = (TOutput)(object)innerTY;
+                yTrain = innerTY is TOutput trainingTargets ? trainingTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no inner training targets.");
                 xVal = (TInput)(object)valTX;
-                yVal = valTY is not null ? (TOutput)(object)valTY : yTest;
+                yVal = valTY is TOutput innerTargets ? innerTargets
+                    : throw new InvalidOperationException($"Splitter '{splitter.Description}' returned no inner validation targets.");
                 return true;
             }
 
-            _trainingNotices.Add(
-                $"Validation uses the test partition: the training partition of splitter '{splitter.Description}' cannot be split again.");
-            xVal = (TInput)(object)r.XTest;
-            yVal = yTest;
+            xVal = SelectRows(xTrain, Array.Empty<int>());
+            yVal = SelectRows(yTrain, Array.Empty<int>());
             return true;
         }
 
@@ -3321,7 +3320,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!TryInner(splitter, () => splitter.Split(trainX, trainY), out var inner)
-            || inner.XTrain.Rows == 0 || inner.XTest.Rows == 0)
+            || inner.XTrain.Rows == 0 || (inner.XValidation ?? inner.XTest).Rows == 0)
         {
             return false;
         }
@@ -3329,7 +3328,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         innerX = inner.XTrain;
         innerY = inner.yTrain;
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        valY = inner.XValidation is null ? inner.yTest : inner.yValidation;
         return true;
     }
 
@@ -3346,7 +3345,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             result = split();
             return true;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        // Only library splitters have a known rejection contract for a smaller partition.
+        // A user splitter's failure, even an ArgumentException, must keep its original stack.
+        catch (Exception ex) when (splitter.GetType().Assembly == typeof(DataSplitterBase<T>).Assembly
+            && ((ex.GetType() == typeof(ArgumentException) && ex is ArgumentException { ParamName: null })
+                || ex is InvalidOperationException { Message: "No splits generated." }))
         {
             System.Diagnostics.Trace.TraceWarning(
                 $"Splitter '{splitter.Description}' could not subdivide its training partition for a validation set " +
@@ -3379,7 +3382,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
 
         if (!TryInner(splitter, () => splitter.SplitTensor(trainX, trainY), out var inner)
-            || Rows(inner.XTrain) == 0 || Rows(inner.XTest) == 0)
+            || Rows(inner.XTrain) == 0 || Rows(inner.XValidation ?? inner.XTest) == 0)
         {
             return false;
         }
@@ -3387,7 +3390,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         innerX = inner.XTrain;
         innerY = inner.yTrain;
         valX = inner.XValidation is { } validationX ? validationX : inner.XTest;
-        valY = inner.yValidation is { } validationY ? validationY : inner.yTest;
+        valY = inner.XValidation is null ? inner.yTest : inner.yValidation;
         return true;
     }
 
@@ -6687,7 +6690,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         TOutput? yVal = default;
         TInput? XTest = default;
         TOutput? yTest = default;
-
+        bool validationUnavailable = false;
         // The row data as the model sees it: for the training rows, and for models that train on every row.
         int[] trainRows = Array.Empty<int>();
         TrainingRowData<T, TInput, TOutput>? trainRowData = null;
@@ -6809,6 +6812,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     embargo: splitEmbargo);
             }
 
+            validationUnavailable = _configuredDataSplitter is not null && XVal is not null && !HasRows(XVal);
+            if (validationUnavailable)
+            {
+                _trainingNotices.Add(
+                    $"Validation unavailable: the training partition of splitter '{_configuredDataSplitter!.Description}' cannot be split again. " +
+                    "Training scores are in-sample. Test rows are reserved for evaluation.");
+            }
+
             // Privileged features ride as the last columns, so the split kept them on their rows. They are removed
             // here, before preparation, preprocessing and every later reader: the student only ever sees x.
             _privilegedTrainFeatures = null;
@@ -6821,7 +6832,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int privilegedCount = privilegedKd.PrivilegedFeatureCount;
                 (XTrain, _privilegedTrainFeatures) = SplitPrivilegedColumns(XTrain, privilegedCount, keepPrivileged: true);
 #pragma warning disable CS8604 // XVal and XTest are assigned by DataSplitter.Split above
-                XVal = SplitPrivilegedColumns(XVal, privilegedCount, keepPrivileged: false).Observable;
+                if (!validationUnavailable) XVal = SplitPrivilegedColumns(XVal, privilegedCount, keepPrivileged: false).Observable;
                 XTest = SplitPrivilegedColumns(XTest, privilegedCount, keepPrivileged: false).Observable;
 #pragma warning restore CS8604
             }
@@ -6837,7 +6848,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 yTrain = _targetPipeline.FitTransform(yTrain);
 #pragma warning disable CS8604 // yVal / yTest are assigned by DataSplitter.Split above
-                yVal = _targetPipeline.Transform(yVal);
+                if (!validationUnavailable) yVal = _targetPipeline.Transform(yVal);
                 yTest = _targetPipeline.Transform(yTest);
 #pragma warning restore CS8604
             }
@@ -6849,7 +6860,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
                 // Transform (NOT FitTransform) validation and test data using training-fitted pipeline
 #pragma warning disable CS8604 // XVal and XTest are assigned by DataSplitter.Split above
-                XVal = _preprocessingPipeline.Transform(XVal);
+                if (!validationUnavailable) XVal = _preprocessingPipeline.Transform(XVal);
                 XTest = _preprocessingPipeline.Transform(XTest);
 #pragma warning restore CS8604
 
@@ -8014,6 +8025,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // ============================================================================
         // Finalize Training Infrastructure (after optimization)
         // ============================================================================
+
+        // Optimizers may internally use training fitness when no validation rows exist.
+        // Never publish that proxy as a held-out score, even if the optimizer aliases the two results.
+        if (validationUnavailable)
+        {
+            optimizationResult.ValidationResult = new OptimizationResult<T, TInput, TOutput>.DatasetResult
+            {
+                NoScoreReason = "The configured splitter could not provide a separate validation set."
+            };
+        }
 
         // Every partition of a model without scores says why, also one that was never evaluated and would read as 0.
         var noScoreReason = MissingScores.ReasonFor(model) ?? MissingScores.ReasonFor(_model);

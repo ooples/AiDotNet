@@ -227,40 +227,60 @@ public partial class BuilderFailedStepTests
         Assert.NotNull(thrown.InnerException);
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task FailedInnerSplit_FailsTheBuild_InsteadOfValidatingOnTheTestRows()
+    [Theory(Timeout = 120000)]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(ArgumentException))]
+    [InlineData(typeof(System.IO.IOException))]
+    public async Task FailedInnerSplit_FailsTheBuild_InsteadOfValidatingOnTheTestRows(Type exceptionType)
     {
-        var failure = new System.IO.IOException(Reason);
-
-        var thrown = await Assert.ThrowsAsync<System.IO.IOException>(() => Builder()
+        var failure = (Exception)Activator.CreateInstance(exceptionType, Reason)!;
+        var thrown = await Assert.ThrowsAsync(exceptionType, () => Builder()
             .ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40))
             .BuildAsync());
 
         Assert.Same(failure, thrown);
     }
 
-    /// <summary>
-    /// A splitter whose rule does not fit its own training partition (groups given for all rows, too few rows for its folds)
-    /// says so with one of these two. That is no fault: the build goes on, and says what it validates on.
-    /// </summary>
-    [Theory(Timeout = 120000)]
-    [InlineData(typeof(InvalidOperationException))]
-    [InlineData(typeof(ArgumentException))]
-    public async Task RuleThatCannotSplitAgain_IsReported(Type refusal)
+    private sealed partial class PartitionProbe : NormalOptimizer<double, Matrix<double>, Vector<double>>
     {
-        var failure = (Exception?)Activator.CreateInstance(refusal, Reason);
+        public PartitionProbe(IFullModel<double, Matrix<double>, Vector<double>> model) : base(model) { }
 
-        var result = await Builder().ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40)).BuildAsync();
+        public (int Train, int Validation, int Test) Counts { get; private set; }
 
-        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation uses the test partition", StringComparison.Ordinal));
+        public override OptimizationResult<double, Matrix<double>, Vector<double>> Optimize(
+            OptimizationInputData<double, Matrix<double>, Vector<double>> inputData)
+        {
+            Counts = (inputData.XTrain.Rows, inputData.XValidation.Rows, inputData.XTest.Rows);
+            Assert.Equal(0, inputData.YValidation.Length);
+            Assert.Equal(Counts.Test, inputData.YTest.Length);
+            return base.Optimize(inputData);
+        }
     }
 
-    [Fact(Timeout = 120000)]
-    public async Task TrainingPartitionTooSmallToSplitAgain_IsReported()
+    [Theory(Timeout = 120000)]
+    [InlineData(false, 3, 57)]
+    [InlineData(true, 40, 20)]
+    public async Task CannotSplitAgain_ReportsMissingValidationAndPreservesTestRows(bool grouped, int train, int test)
     {
-        var result = await Builder().ConfigureDataSplitter(new OuterOnlySplitter(null, trainRows: 3)).BuildAsync();
+        // The groups describe the full data. They cannot be reused as labels for its 40-row training subset.
+        IDataSplitter<double> splitter = grouped
+            ? new AiDotNet.Preprocessing.DataPreparation.Splitting.GroupBased.GroupKFoldSplitter<double>(
+                Enumerable.Range(0, 60).Select(i => i / 10).ToArray(), k: 3, shuffle: false)
+            : new OuterOnlySplitter(null, trainRows: 3);
+        var (x, y) = Data();
+        var model = new RidgeRegression<double>();
+        var optimizer = new PartitionProbe(model);
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(model)
+            .ConfigureOptimizer(optimizer)
+            .ConfigureDataSplitter(splitter)
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .BuildAsync();
 
-        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation uses the test partition", StringComparison.Ordinal));
+        Assert.Equal((train, 0, test), optimizer.Counts);
+        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation unavailable", StringComparison.Ordinal));
+        Assert.NotNull(result.OptimizationResult.ValidationResult.NoScoreReason);
+        Assert.Null(result.OptimizationResult.TrainingResult.NoScoreReason);
     }
 
     [Fact(Timeout = 120000)]
