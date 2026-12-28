@@ -63,13 +63,17 @@ public abstract partial class AudioNeuralNetworkBase<T>
     /// <summary>
     /// Extracts target row <paramref name="rowIndex"/> from a single or batched target tensor, preserving trailing axes.
     /// </summary>
+    /// <remarks>For batched audio, also of one recording, <c>[batch, length]</c> holds labels and
+    /// <c>[batch, frames, vocabulary]</c> distributions, so labels stay labels when there are as many as symbols in the
+    /// vocabulary. The target of audio without a batch axis is returned as it is.</remarks>
     private protected Tensor<T> SliceBatchTargetRow(
         Tensor<T> target,
         int rowIndex,
         int rows,
+        bool batched,
         Func<int, bool>? isDistributionWidth = null)
     {
-        if (rows == 1) return target;
+        if (!batched || (rows == 1 && (target.Rank < 2 || target.Shape[0] != 1))) return target;
         int perRow = target.Length / rows;
         int width = target.Rank >= 2 ? target.Shape[^1] : 0;
         int[] rowShape;
@@ -77,7 +81,7 @@ public abstract partial class AudioNeuralNetworkBase<T>
         {
             rowShape = target.Shape.ToArray().Skip(1).ToArray();
         }
-        else if (width > 0 && isDistributionWidth is not null && isDistributionWidth(width) && perRow % width == 0)
+        else if (width > 0 && target.Shape[0] != rows && isDistributionWidth is not null && isDistributionWidth(width) && perRow % width == 0)
         {
             rowShape = new[] { perRow / width, width };
         }
@@ -227,7 +231,7 @@ public abstract partial class AudioNeuralNetworkBase<T>
         int rows = input.Rank == 1 ? 1 : input.Shape[0];
         var parsed = new int[rows][];
         for (int r = 0; r < rows; r++)
-            parsed[r] = parseRow(SliceBatchTargetRow(target, r, rows, isDistributionWidth));
+            parsed[r] = parseRow(SliceBatchTargetRow(target, r, rows, input.Rank > 1, isDistributionWidth));
         return parsed;
     }
 

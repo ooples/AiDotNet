@@ -1,4 +1,5 @@
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Audio;
 using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
@@ -19,7 +20,6 @@ internal sealed class CanaryQwenNetwork<T> : ILayerAliasOwner<T>
     public void RebindLayerAliases(IReadOnlyList<ILayer<T>> previousLayers, IReadOnlyList<ILayer<T>> replacementLayers)
         => LayerAliasGraph.Rebind(this, previousLayers, replacementLayers);
 
-    private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     // Qwen3's tokenizer (Qwen2.5's added tokens, then <tool_response>, </tool_response>, <think>, </think>) with the
     // release's audio locator tag added.
     private static readonly Lazy<QwenTokenizer> QwenText = new(() => new QwenTokenizer(
@@ -119,22 +119,26 @@ internal sealed class CanaryQwenNetwork<T> : ILayerAliasOwner<T>
         return Llm.CausalLmLoss(logits ?? throw new InvalidOperationException("The decoder has no head."), labels);
     }
 
-    /// <summary>The transcript by greedy decoding after the prompt, without the end token.</summary>
-    public int[] Greedy(Tensor<T> prompt, int maxTokens)
+    /// <summary>The transcript by greedy decoding after the prompt, without the end token. <paramref name="confidence"/>
+    /// is the mean probability the decoder gave those tokens (0 without any).</summary>
+    public int[] Greedy(Tensor<T> prompt, int maxTokens, out double confidence)
     {
         var cache = new LlamaCache<T>();
         var answer = new List<int>();
+        var choices = new List<Tensor<T>>();
         var input = prompt;
         for (int step = 0; step < maxTokens; step++)
         {
             var (_, logits) = Llm.Forward(_engine.Reshape(input, new[] { 1, input.Shape[0], _llmWidth }), null, null, cache, lastLogitsOnly: true);
             var row = logits ?? throw new InvalidOperationException("The decoder has no head.");
-            int best = 0;
-            for (int v = 1; v < _vocabulary; v++) if (NumOps.GreaterThan(row.GetFlat(v), row.GetFlat(best))) best = v;
+            var scores = _engine.TensorSlice(row, new[] { 0, 0, 0 }, new[] { 1, 1, _vocabulary });
+            int best = AudioEngineOps.FirstArgMaxSequential(_engine, scores);
             if (best == EndToken) break;
             answer.Add(best);
+            choices.Add(ConformerAsrNetwork<T>.Chosen(_engine, _engine.TensorLogSoftmax(scores, axis: -1)));
             input = TokenEmbeddings(new[] { best });
         }
+        confidence = ConformerAsrNetwork<T>.MeanProbability(_engine, choices);
         return answer.ToArray();
     }
 }
