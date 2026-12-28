@@ -301,6 +301,7 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         // Process through EdgeConv layers and collect features
         foreach (var edgeConvLayer in _edgeConvLayers)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             x = edgeConvLayer.Forward(x);
             edgeFeatures.Add(x);
         }

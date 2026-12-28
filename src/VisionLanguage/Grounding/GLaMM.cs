@@ -287,6 +287,7 @@ public partial class GLaMM<T> : VisionLanguageModelBase<T>, IGroundedConversatio
         var regionFeatures = RegionFeatures(levels, regions);
         for (int step = 0; step < maxNewTokens; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var (embeddings, _, _) = Network.Multimodal(ids, null, imageFeatures, regionFeatures, Tokenizer.BboxId);
             var (_, logits) = Network.Llm.ForwardWithLogits(embeddings);
             int last = logits.Shape[1] - 1, vocabulary = logits.Shape[2];

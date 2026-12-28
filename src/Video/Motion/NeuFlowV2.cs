@@ -277,6 +277,7 @@ public partial class NeuFlowV2<T> : OpticalFlowBase<T>
         iterContext = new Tensor<T>([batch, c, h8, w8]);
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             (iterContext, var delta) = _refineS8.Forward(FlowMatching<T>.CorrelationLookup(pyramid8, flow, Radius), context8, iterContext, flow);
             flow = Engine.TensorAdd(flow, delta);
         }
