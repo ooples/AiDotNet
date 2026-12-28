@@ -29,17 +29,21 @@ public class ModelCoverageBaselineTests
     /// Record the measured report and its source whenever changing this baseline. LOWERING it
     /// means models that were covered no longer are: establish why before editing this constant,
     /// because the point of the gate is that the number cannot quietly fall.
+    /// Updated 2026-12-27 to 1782 of 1782 (100.0%) after #3331 / #3335 deleted duplicate/obsolete
+    /// annotated model classes (AutoInt/FTTransformer/GANDALF duplicate wrappers, Wav2Vec2, Gpt4Vision,
+    /// MCDDetector, ESDDetector, ModifiedZScoreDetector).
     /// </summary>
-    private const int BaselineTestedCount = 1787;
+    private const int BaselineTestedCount = 1782;
 
     /// <summary>
     /// Total annotated models at the same measurement. Only a floor: the census grows as models are
     /// added, and a growing census must not by itself trip the tested-count gate. It fell from 1816
     /// to 1783 in PR #2294, which deleted 41 annotated model classes that duplicated another
     /// implementation of the same paper (the TTS, diffusion-audio, video-generation, continual-learning,
-    /// probabilistic-forecasting, Grounded SAM 2 and GLaMM copies), while models were added elsewhere.
+    /// probabilistic-forecasting, Grounded SAM 2 and GLaMM copies), while models were added elsewhere,
+    /// and to 1782 after #3331 / #3335 removed redundant wrappers.
     /// </summary>
-    private const int BaselineTotalModels = 1787;
+    private const int BaselineTotalModels = 1782;
 
     [Fact]
     public void ThisAssemblyPublishesAMeasuredCoverageFigure()

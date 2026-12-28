@@ -212,6 +212,7 @@ public partial class GeneticAlgorithmRegression<T> : RegressionBase<T>, ITrainin
 
         // A configured pipeline may fill in missing features, so only the rows the search itself sees must be complete.
         AiDotNet.Helpers.RegressionTrainingRows.Validate(x, y, missingFeaturesAllowed: configured is not null);
+        BuildCancellation.ThrowIfRequested();
 
         // Preprocess the data if pipeline is configured
         var pipeline = configured?.CopyToFit();

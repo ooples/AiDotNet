@@ -326,7 +326,12 @@ public partial class DPCTGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<T
 
     /// <inheritdoc />
     public async Task FitAsync(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs = null, CancellationToken ct = default)
-        => await Task.Run(() => Fit(data, columns, epochs, ct), ct).ConfigureAwait(false);
+        => await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            using var cancellation = AiDotNet.Helpers.BuildCancellation.Enter(ct);
+            Fit(data, columns, epochs, ct);
+        }, ct).ConfigureAwait(false);
 
     private void Fit(Matrix<T> data, IReadOnlyList<ColumnMetadata> columns, int? epochs, CancellationToken ct)
     {

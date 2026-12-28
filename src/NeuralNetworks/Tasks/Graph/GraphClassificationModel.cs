@@ -395,6 +395,7 @@ public partial class GraphClassificationModel<T> : GraphModelLayoutBase<T>
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Sum of label * log(prob) per graph; the cross-entropy is its negation
             var graphLogLikelihoods = new T[task.TrainGraphs.Count];
             int correctTrain = 0;

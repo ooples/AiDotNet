@@ -484,10 +484,16 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
                 hasReshapedToSequence = true;
             }
 
-            // TransformerDecoderLayer requires encoder output as cross-attention context
+            // TransformerDecoderLayer requires encoder output as cross-attention context.
+            // DETR-style models (e.g. TableTransformer) also supply learned object queries as the
+            // initial decoder input instead of feeding encoder tokens into the decoder.
             if (layer is TransformerDecoderLayer<T> decoderLayer)
             {
-                encoderOutput ??= output;
+                if (encoderOutput is null)
+                {
+                    encoderOutput = output;
+                    output = CreateDecoderInput(encoderOutput) ?? output;
+                }
                 output = decoderLayer.Forward(output, encoderOutput);
             }
             else
@@ -505,6 +511,18 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     /// </summary>
     private protected virtual Tensor<T>? KeyPaddingMask(Tensor<T> input) => null;
 
+    /// <summary>
+    /// Optional initial decoder query tensor (e.g. DETR learned object queries <c>[B, NumQueries, HiddenDim]</c>)
+    /// supplied to the first <see cref="TransformerDecoderLayer{T}"/> instead of reusing the encoder tokens.
+    /// </summary>
+    private protected virtual Tensor<T>? CreateDecoderInput(Tensor<T> encoderOutput) => null;
+
+    /// <summary>
+    /// Whether this model supplies custom decoder queries via <see cref="CreateDecoderInput"/> during both
+    /// inference and training forward passes.
+    /// </summary>
+    private protected virtual bool UsesDecoderInput => false;
+
     /// <summary>Runs one layer, handing the key-padding mask to the self-attention encoder layers.</summary>
     private static Tensor<T> ForwardLayer(ILayer<T> layer, Tensor<T> input, Tensor<T>? keyMask)
     {
@@ -515,17 +533,16 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
     }
 
     /// <summary>
-    /// The training forward. When the input carries padding (<see cref="KeyPaddingMask"/>), the layers run in order
-    /// with the mask handed to the encoder layers, as in inference; otherwise the base training forward runs.
+    /// The training forward. When the input carries padding (<see cref="KeyPaddingMask"/>) or the model supplies
+    /// decoder queries (<see cref="UsesDecoderInput"/>), runs <see cref="Forward"/> so training and inference share
+    /// the exact same graph; otherwise the base training forward runs.
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
         var keyMask = KeyPaddingMask(input);
-        if (keyMask is null) return base.ForwardForTraining(input);
+        if (keyMask is null && !UsesDecoderInput) return base.ForwardForTraining(input);
         EnsureLayerRandomSeedsWired();
-        var output = input;
-        foreach (var layer in Layers) output = ForwardLayer(layer, output, keyMask);
-        return output;
+        return Forward(input);
     }
 
     /// <summary>

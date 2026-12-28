@@ -95,6 +95,7 @@ internal static class HistogramBooster
 
         for (int iteration = 0; iteration < settings.NumberOfIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             ForRows(y.Length, parallel, (from, to) => Derivatives(objective, y, weights, raw, gradients, hessians, unitHessian, from, to));
 
             var grown = new BoostedTree[objective.Outputs];
