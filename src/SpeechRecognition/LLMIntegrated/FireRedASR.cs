@@ -22,9 +22,8 @@ namespace AiDotNet.SpeechRecognition.LLMIntegrated;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// The defaults are FireRedASR-AED-L (section 2.1 and Table 1): 80-dimensional log-mel features, two stride-2 3x3 convolutions of 32 channels with ReLU, 16 Conformer blocks of width 1280 with relative attention and a 33-wide depthwise kernel, and a 16-layer pre-norm Transformer decoder with fixed sinusoidal positions whose output layer shares the token embedding. The vocabulary is 7,832 tokens (1,000 English BPE tokens, 6,827 Chinese characters and 5 special tokens) and training is cross-entropy. The paper does not state the head count or feed-forward width; these use 20 heads (64 dimensions each) and four times the width. FireRedASR-LLM, the paper's encoder-adapter-LLM variant, is a separate class. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The paper's blocks use relative
-/// positional encoding; these use rotary position encoding, the relative scheme
-/// <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/> provides.
+/// The defaults are FireRedASR-AED-L (section 2.1 and Table 1): 80-dimensional log-mel features, two stride-2 3x3 convolutions of 32 channels with ReLU, 16 Conformer blocks of width 1280 with relative attention and a 33-wide depthwise kernel, and a 16-layer pre-norm Transformer decoder with fixed sinusoidal positions whose output layer shares the token embedding. The vocabulary is 7,832 tokens (1,000 English BPE tokens, 6,827 Chinese characters and 5 special tokens) and training is cross-entropy. The paper does not state the head count or feed-forward width; these use 20 heads (64 dimensions each) and four times the width. FireRedASR-LLM, the paper's encoder-adapter-LLM variant, is a separate class. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The attention uses
+/// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
 /// <example>
@@ -58,6 +57,8 @@ public partial class FireRedASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    // Predict gives the decoder's scores of the first token only.
+    private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
     private readonly FireRedASROptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -99,16 +100,17 @@ public partial class FireRedASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for FireRedASR.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyAttention(encoded, _options.MaxTextLength);
+            tokens = _network.GreedyAttention(encoded, out confidence, _options.MaxTextLength);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -123,14 +125,14 @@ public partial class FireRedASR<T> : AudioNeuralNetworkBase<T>, ISpeechRecognize
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("FireRedASR does not support streaming.");
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }

@@ -788,7 +788,7 @@ public partial class WhisperModel<T> : AudioNeuralNetworkBase<T>, ISpeechRecogni
         if (rows == 0) throw new ArgumentException("No audio.", nameof(input));
         return new[] { features }.Concat(Enumerable.Range(0, rows).SelectMany(r =>
         {
-            var row = SliceBatchTargetRow(target, r, rows, width => width == Recognizer.Vocabulary);
+            var row = SliceBatchTargetRow(target, r, rows, features.Rank > 2, width => width == Recognizer.Vocabulary);
             var (read, said) = Recognizer.TrainingRows(row, _language ?? "en");
             return new[] { read, said };
         })).ToArray();
