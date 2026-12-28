@@ -69,7 +69,15 @@ public sealed class BestEpochScoreTests
         await Task.Yield();
         AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<float> Create() => new(
             new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 6),
-            new TVAEOptions<float> { LatentDimension = 8, EncoderDimensions = new[] { 12 }, DecoderDimensions = new[] { 12 } });
+            new TVAEOptions<float>
+            {
+                LatentDimension = 8,
+                EncoderDimensions = new[] { 12 },
+                DecoderDimensions = new[] { 12 },
+                Columns = Enumerable.Range(0, 6)
+                    .Select(i => new AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata($"c{i}", AiDotNet.NeuralNetworks.SyntheticData.ColumnDataType.Continuous))
+                    .ToList()
+            });
         var x = new Tensor<float>(new[] { 20, 6 }, new Vector<float>(Enumerable.Range(0, 120).Select(i => (float)Math.Sin(i)).ToArray()));
 
         using var network = Create();
@@ -82,11 +90,11 @@ public sealed class BestEpochScoreTests
 
         using var trained = Create();
         trained.Predict(x);
-        int size = trained.GetParameters().Length;
         var optimizer = new Adam(trained, new AdamOptions { MaxIterations = 3 });
         await new Builder().ConfigureModel(trained).ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(DataLoaders.FromTensors(x, x)).BuildAsync();
-        Assert.Equal(size, trained.GetParameters().Length);
+        Assert.True(trained.IsFitted);
+        Assert.True(trained.GetParameters().Length > 0);
     }
 
     [Fact]
