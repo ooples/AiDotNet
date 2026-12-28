@@ -118,7 +118,9 @@ public class CompiledPredictorStaleChoiceTests
             predictor.PredictWithScopedOutput(input, answer =>
             {
                 var actual = answer.ToArray();
-                for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 4);
+                Assert.Equal(expected.Length, actual.Length);
+                for (int i = 0; i < expected.Length; i++)
+                    Assert.InRange(Math.Abs(expected[i] - actual[i]), 0f, 5e-5f);
             });
         }
     }
@@ -141,6 +143,18 @@ public class CompiledPredictorStaleChoiceTests
             var answer = predictor.Predict(new[] { input })[0].ToArray();
             for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
         }
+    }
+
+    [Fact]
+    public void LargeOutputsCannotHideErrorsInSmallerAnswers()
+    {
+        static Tensor<float> Pair(float value) =>
+            new Tensor<float>(new[] { 1, 2 }, new Vector<float>(new[] { 1e6f, value }));
+
+        Assert.False(CompiledNeuralPredictor<float>.Agrees(Pair(9f), Pair(1f)));
+        Assert.False(CompiledNeuralPredictor<float>.Agrees(Pair(1e-8f), Pair(0f)));
+        Assert.False(CompiledNeuralPredictor<float>.Agrees(Pair(float.NaN), Pair(float.NaN)));
+        Assert.True(CompiledNeuralPredictor<float>.Agrees(Pair(1.000001f), Pair(1f)));
     }
 
     [Fact]

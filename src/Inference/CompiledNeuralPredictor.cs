@@ -805,10 +805,18 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
                     if (probeDiscrepancy <= ValueStabilityTolerance)
                     {
+                        AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
+                        var original = ClonePlanOutput(plan.Execute());
+                        var eager = CaptureCompatiblePredict(_model, input);
+                        if (!Agrees(original, eager))
+                        {
+                            stability.TryMarkPermanentlyDisabled();
+                            _planDisagreed = true;
+                            return new[] { eager };
+                        }
                         slot.LastCompared = new ComparedInput(input);
                         stability.MarkVerified();
-                        AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                        return Compiled(ClonePlanOutput(plan.Execute()));
+                        return Compiled(original);
                     }
                     if (stability.TryMarkPermanentlyDisabled())
                     {
@@ -829,7 +837,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
 
                 replayed = ClonePlanOutput(plan.Execute());
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
-                if (discrepancy <= ValueStabilityTolerance)
+                if (Agrees(replayed, reference))
                 {
                     slot.LastCompared = new ComparedInput(input);
                     stability.MarkVerified();
@@ -895,28 +903,21 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             && AllElementsEqual(input.Contiguous().AsSpan().ToArray(), _values);
     }
 
-    // Rounding grows with the size of the answers, so the tolerance does too.
-    private static bool Agrees(Tensor<T> answer, Tensor<T> expected)
+    // Compare each output on its own scale, as for saved and reloaded answers.
+    internal static bool Agrees(Tensor<T> answer, Tensor<T> expected)
     {
         if (!answer.Shape.ToArray().SequenceEqual(expected.Shape.ToArray())) return false;
         var left = ConversionsHelper.ToDoubles<T>(answer.Contiguous().AsSpan());
         var right = ConversionsHelper.ToDoubles<T>(expected.Contiguous().AsSpan());
-        double difference = 0, scale = 1;
         for (int i = 0; i < left.Length; i++)
         {
             double a = left[i], b = right[i];
-            if (a.Equals(b))
-            {
-                if (!double.IsNaN(b) && !double.IsInfinity(b)) scale = Math.Max(scale, Math.Abs(b));
-                continue;
-            }
-
+            if (double.IsNaN(a) || double.IsNaN(b)) return false;
+            if (a == b) continue;
             double distance = Math.Abs(a - b);
-            if (double.IsNaN(distance) || double.IsInfinity(distance)) return false;
-            difference = Math.Max(difference, distance);
-            scale = Math.Max(scale, Math.Abs(b));
+            if (double.IsInfinity(distance) || distance > 1e-5 * Math.Abs(b)) return false;
         }
-        return difference <= ValueStabilityTolerance * scale;
+        return true;
     }
 
     private static Tensor<T> EagerPredict(NeuralNetworkBase<T> model, Tensor<T> input)
