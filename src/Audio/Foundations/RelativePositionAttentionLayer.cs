@@ -167,13 +167,15 @@ internal sealed partial class RelativePositionAttentionLayer<T> : LayerBase<T>, 
         return _output.Forward(Engine.Reshape(Engine.TensorPermute(attended, new[] { 1, 2, 0, 3 }).Contiguous(), new[] { batch, length, _channels }));
     }
 
-    // Transformer-XL's rel_shift: padding a column on the left and reading the rows again at the new width moves row i by i.
+    // Transformer-XL's rel_shift: key j of query i is at length - 1 - i + j, one place further left in each row. Read from
+    // length - 1 on in rows one shorter, every query's keys start at 0. Transformer-XL pads a column to the same end, which
+    // cost more here than the rest of the attention.
     private Tensor<T> RelativeShift(Tensor<T> scores, int rows, int length)
     {
+        if (length == 1) return scores;
         int span = (2 * length) - 1;
-        var padded = Engine.Reshape(Engine.TensorConstantPad(scores, new[] { 1, 0 }, NumOps.Zero), new[] { rows, span + 1, length });
-        var shifted = Engine.Reshape(Engine.TensorSlice(padded, new[] { 0, 1, 0 }, new[] { rows, span, length }).Contiguous(), new[] { rows, length, span });
-        return Engine.TensorSlice(shifted, new[] { 0, 0, 0 }, new[] { rows, length, length }).Contiguous();
+        var aligned = Engine.TensorSlice(Engine.Reshape(scores, new[] { rows, length * span }), new[] { 0, length - 1 }, new[] { rows, length * (span - 1) });
+        return Engine.TensorSlice(Engine.Reshape(aligned.Contiguous(), new[] { rows, length, span - 1 }), new[] { 0, 0, 0 }, new[] { rows, length, length }).Contiguous();
     }
 
     // 0 where query i may attend to key j, negative infinity elsewhere: [1, L, L].
