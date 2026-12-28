@@ -187,7 +187,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     /// <summary>
     /// The configured splitter's rows. Without validation rows of its own, it splits its training rows once more; when
-    /// they cannot be split, validation uses the test rows, as it does without row data.
+    /// the rule cannot be reapplied, the validation indices are empty and the test rows remain held out.
     /// </summary>
     private static (int[] Train, int[] Validation, int[] Test) SplitRowsWith(
         IDataSplitter<T> splitter, TInput x, TOutput y, bool ownValidation)
@@ -195,26 +195,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         WarnIfOnlyTheFirstFoldIsUsed(splitter);
         var (train, validation, test) = SplitOnce(splitter, x, y);
         if (validation is not null || !ownValidation) return (train, validation ?? Array.Empty<int>(), test);
-        if (train.Length < 4) return (train, test, test);
-
-        try
+        if (train.Length >= 4)
         {
-            var inner = SplitOnce(splitter, SelectRows(x, train), SelectRows(y, train));
-            int[] innerValidation = inner.Validation ?? inner.Test;
-            if (inner.Train.Length > 0 && innerValidation.Length > 0)
+            var trainX = SelectRows(x, train);
+            var trainY = SelectRows(y, train);
+            if (TryInner(splitter, () => SplitOnce(splitter, trainX, trainY), out var inner))
             {
-                return (inner.Train.Select(r => train[r]).ToArray(),
-                    innerValidation.Select(r => train[r]).ToArray(), test);
+                int[] innerValidation = inner.Validation ?? inner.Test;
+                if (inner.Train.Length > 0 && innerValidation.Length > 0)
+                {
+                    return (inner.Train.Select(r => train[r]).ToArray(),
+                        innerValidation.Select(r => train[r]).ToArray(), test);
+                }
             }
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
-        {
-            System.Diagnostics.Trace.TraceWarning(
-                $"Splitter '{splitter.Description}' could not subdivide its training partition for a validation set " +
-                $"({ex.Message}); validation will mirror the test partition.");
-        }
 
-        return (train, test, test);
+        return (train, Array.Empty<int>(), test);
     }
 
     private static (int[] Train, int[]? Validation, int[] Test) SplitOnce(IDataSplitter<T> splitter, TInput x, TOutput y)
