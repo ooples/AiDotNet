@@ -67,6 +67,9 @@ public sealed class BestEpochScoreTests
     public async Task ScoringAModelWithItsOwnLearningRule_KeepsItsWeights()
     {
         await Task.Yield();
+        var columns = Enumerable.Range(0, 6)
+            .Select(i => new AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata(
+                $"c{i}", AiDotNet.NeuralNetworks.SyntheticData.ColumnDataType.Continuous, columnIndex: i)).ToArray();
         AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<float> Create() => new(
             new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 6),
             new TVAEOptions<float>
@@ -74,9 +77,7 @@ public sealed class BestEpochScoreTests
                 LatentDimension = 8,
                 EncoderDimensions = new[] { 12 },
                 DecoderDimensions = new[] { 12 },
-                Columns = Enumerable.Range(0, 6)
-                    .Select(i => new AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata($"c{i}", AiDotNet.NeuralNetworks.SyntheticData.ColumnDataType.Continuous))
-                    .ToList()
+                Columns = columns
             });
         var x = new Tensor<float>(new[] { 20, 6 }, new Vector<float>(Enumerable.Range(0, 120).Select(i => (float)Math.Sin(i)).ToArray()));
 
@@ -95,6 +96,12 @@ public sealed class BestEpochScoreTests
             .ConfigureDataLoader(DataLoaders.FromTensors(x, x)).BuildAsync();
         Assert.True(trained.IsFitted);
         Assert.True(trained.GetParameters().Length > 0);
+        // Scoring must retain the same encoded width as an independent fit on the same columns.
+        using var direct = Create();
+        var table = new Matrix<float>(20, 6);
+        x.AsSpan().CopyTo(table.AsWritableSpan());
+        direct.Fit(table, columns, 1);
+        Assert.Equal(direct.GetParameters().Length, trained.GetParameters().Length);
     }
 
     [Fact]
