@@ -93,7 +93,6 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int p = data.Columns;
 
         if (_scorer is null
@@ -120,6 +119,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
 
         for (int i = 0; i < _populationSize; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             population[i] = new bool[p];
             // Initialize with approximately _nFeaturesToSelect features
             var indices = Enumerable.Range(0, p)
@@ -135,6 +135,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         // Evolution loop
         for (int gen = 0; gen < _nGenerations; gen++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Sort by fitness (descending)
             var sortedIndices = PreprocessingTensorOps.StableOrder(
                 new Tensor<T>(fitness, new[] { _populationSize }), descending: true);
@@ -152,6 +153,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             // Fill rest of population with offspring
             for (int i = _eliteSize; i < _populationSize; i++)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Tournament selection for parents
                 int parent1 = TournamentSelection(fitness, random);
                 int parent2 = TournamentSelection(fitness, random);
@@ -184,6 +186,8 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
         // Compute feature frequency scores: the summed fitness of the chromosomes that select each feature
         var featureScores = WrapperScoringOps.ScoreSums(
             population.Select(WrapperScoringOps.Positions).ToList(), fitnessTensor, p);
+        BuildCancellation.ThrowIfRequested();
+        _nInputFeatures = p;
         _featureScores = featureScores.ToVector();
 
         // Select from best chromosome, respecting _nFeaturesToSelect
@@ -329,6 +333,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
 
             for (int i = 0; i < pop; i++)
             {
+                BuildCancellation.ThrowIfRequested();
                 int rowOff = i * p;
                 Array.Clear(population, rowOff, p);
                 for (int j = 0; j < p; j++) { randKeys[j] = random.Next(); featIdx[j] = j; }
@@ -350,6 +355,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             int eliteCount = Math.Min(_eliteSize, pop);
             for (int gen = 0; gen < _nGenerations; gen++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = 0; i < pop; i++) popOrder[i] = i;
                 Array.Sort(popOrder, 0, pop, Comparer<int>.Create((a, b) =>
                 {
@@ -366,6 +372,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
 
                 for (int i = eliteCount; i < pop; i++)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     int p1 = TournamentSelectionCpuFast(fitness, pop, random);
                     int p2 = TournamentSelectionCpuFast(fitness, pop, random);
                     int dstOff = i * p;
@@ -420,6 +427,7 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
             Array.Clear(featureScores, 0, p);
             for (int i = 0; i < pop; i++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double fi = fitness[i];
                 int rowOff = i * p;
                 for (int j = 0; j < p; j++)
@@ -440,6 +448,8 @@ public class GeneticAlgorithmFS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, I
                 for (int j = 0; j < p; j++)
                     Unsafe.Add(ref sRef, j) = (float)featureScores[j];
             }
+            BuildCancellation.ThrowIfRequested();
+            _nInputFeatures = p;
             _featureScores = scoreVec;
 
             int bestOff = bestIdx * p;

@@ -149,6 +149,7 @@ public partial class ConjugateGradientOptimizer<T, TInput, TOutput> : GradientBa
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             _iteration++;
 

@@ -38,7 +38,8 @@ internal static class ProphetEstimation
                 for (int p = 0; p < right.Length; p++) right[p] += ProphetPosterior.Dot(normal[p], q, 0);
             }
 
-            double[] target = Solve(posterior, normal, right, q, noise * noise);
+            double[] target = Solve(posterior, normal, right, q, noise * noise, cancellation);
+            if (cancellation.IsCancellationRequested || AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) break;
             double density = posterior.LogDensity(q, squares, noise);
             double[] next = target;
             double nextSquares = posterior.SquaredError(next);
@@ -71,7 +72,7 @@ internal static class ProphetEstimation
     /// Minimises |J z - J q - r|²/2 + v·(Σ ridge·z²/2 + Σ|changes|/tau), v the squared noise, from the coefficients
     /// <paramref name="q"/>.
     /// </summary>
-    private static double[] Solve(ProphetPosterior posterior, double[][] normal, double[] right, double[] q, double variance)
+    private static double[] Solve(ProphetPosterior posterior, double[][] normal, double[] right, double[] q, double variance, CancellationToken cancellation)
     {
         int count = q.Length;
         double limit = variance / posterior.LaplaceScale;
@@ -94,6 +95,7 @@ internal static class ProphetEstimation
         // Every change of the active set lowers the objective, so the search ends; the bound is for rounding.
         for (int round = 0; round < 20 * count + 100; round++)
         {
+            if (cancellation.IsCancellationRequested || AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) return q;
             double[] target = SolveActive(system, right, active, sign, limit);
             int first = -1;
             double share = 1.0;

@@ -190,6 +190,7 @@ public partial class LevenbergMarquardtOptimizer<T, TInput, TOutput> : GradientB
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             _iteration++;
 

@@ -205,6 +205,7 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
 
             // Full-batch gradient: one honest gradient over all the data, exactly once per iteration.

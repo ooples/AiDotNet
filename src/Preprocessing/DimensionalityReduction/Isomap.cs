@@ -105,8 +105,6 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
-        _nFeaturesIn = data.Columns;
 
         var x = Tensor<T>.FromMatrix(data);
 
@@ -128,6 +126,8 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 "The neighborhood graph is disconnected. Try increasing n_neighbors.");
         }
 
+        _nSamples = data.Rows;
+        _nFeaturesIn = data.Columns;
         _geodesicDistances = geodesic.ToMatrix();
 
         // Step 4: Apply classical MDS to geodesic distance matrix
@@ -163,6 +163,7 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var dist = graph;
         for (int k = 0; k < n; k++)
         {
+            BuildCancellation.ThrowIfRequested();
             var throughK = engine.TensorAdd(engine.TensorNarrow(dist, 1, k, 1), engine.TensorNarrow(dist, 0, k, 1));
             dist = engine.TensorMin(dist, throughK);
         }
@@ -188,6 +189,8 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int step = 0; step < n; step++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Closest unsettled vertex for every source (first index among equal distances)
             var open = engine.TensorWhere(settled, infinite, dist);
             var closest = engine.Reshape(AiDotNet.AnomalyDetection.AnomalyTensorOps.FirstArgMinRows(open), new[] { n, 1 });

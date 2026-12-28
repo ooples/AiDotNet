@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LinearAlgebra;
@@ -401,6 +402,7 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var previous = Tensor<T>.FromMatrix(_labelDistributions);
 
             // Propagate: new_dist = transition_matrix @ old_dist

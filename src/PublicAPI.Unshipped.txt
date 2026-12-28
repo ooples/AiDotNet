@@ -36888,3 +36888,4 @@ static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMathJsonl(string! path
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMultipleChoiceJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MultipleChoiceEvalItem!>!
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.ScoreExactNumericMatch(string! predictedText, string! goldAnswerText) -> bool
 static AiDotNet.Evaluation.DownstreamEvaluationRunner.SelectChoiceByNormalizedLogProb(System.ReadOnlySpan<double> choiceLogProbs, System.ReadOnlySpan<int> choiceTokenLens) -> int
+override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.FitSurvival(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events) -> void

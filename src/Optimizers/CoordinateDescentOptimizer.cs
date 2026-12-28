@@ -200,6 +200,7 @@ public partial class CoordinateDescentOptimizer<T, TInput, TOutput> : GradientBa
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
 
             var newSolution = UpdateSolution(currentSolution, inputData);

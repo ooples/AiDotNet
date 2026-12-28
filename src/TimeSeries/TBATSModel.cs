@@ -509,6 +509,7 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             int limit = Math.Max(1, (periods[i] - 1) / 2);
             while (harmonics[i] < limit)
             {
+                if (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) return harmonics;
                 harmonics[i]++;
                 double score = Aic(harmonics);
                 if (score < best)
@@ -840,8 +841,18 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
             }
         }
 
-        double[] best = HoltWintersEstimation.MinimizeFromStarts(
-            InnovationSquares, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+        double[] best;
+        try
+        {
+            best = HoltWintersEstimation.MinimizeFromStarts(
+                InnovationSquares, starts, steps, Math.Max(1, _tbatsOptions.MaxIterations), Math.Max(_tbatsOptions.Tolerance, 0.0));
+        }
+        catch (OperationCanceledException) when (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested)
+        {
+            // The regression seed and its initial weights already define a complete forecast.
+            best = starts[0];
+        }
+
         _smoothing = best.Take(smoothing).ToArray();
         _arCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing).Take(order).ToArray());
         _maCoefficients = ArimaEstimation.ToVector<T>(best.Skip(smoothing + order).ToArray());
