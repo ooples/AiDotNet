@@ -85,6 +85,7 @@ public sealed class GR00TFlowMatchingActionHead<T>
         T dtT = _numOps.FromDouble(dt);
         for (int step = 0; step < _numIntegrationSteps; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             double t = (step + 0.5) * dt;
             var velocity = _velocityNetwork(x, t, system2Latent);
             if (velocity.Length != actionDimension)

@@ -240,6 +240,7 @@ public partial class SEARAFT<T> : OpticalFlowBase<T>
 
             for (int iter = 0; iter < NumIterations; iter++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var corr = FlowMatching<T>.CorrelationLookup(pyramid, flow, CorrelationRadius);
 
                 // BasicMotionEncoder

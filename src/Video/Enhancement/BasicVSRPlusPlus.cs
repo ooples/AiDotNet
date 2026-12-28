@@ -734,6 +734,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
 
         for (int iter = 0; iter < _numPropagations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Backward propagation (last -> first): SECOND-ORDER grid propagation (Chan et al. 2022,
             // Sec. 3.1). Each frame aggregates BOTH its immediate successor (i+1) and its second successor
             // (i+2). GridSample maps a target pixel p to source p + flow[p], so aligning frame i+1 onto

@@ -44,6 +44,7 @@ internal sealed class RealBasicVsrCore<T>
         LastCleaningPasses = 0;
         for (int pass = 0; pass < MaxCleaningPasses; pass++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             LastCleaningPasses++;
             var residues = BasicVsrBlocks.Run(layers, _cleaningOut, _cleaning.Forward(engine, layers, frames));
             frames = engine.TensorAdd(frames, residues);
