@@ -182,11 +182,11 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
                 if (oobPos > 0)
                 {
                     var oobTensor = Tensor<int>.FromVector(Vector<int>.Wrap(oobRows), new[] { oobPos });
-                    var lengths = tree.PathLengths(data, oobTensor);
+                    var lengths = tree.PathLengths(data, oobTensor).Cast<double>().ToArray();
                     for (int k = 0; k < oobPos; k++)
                     {
                         int r = oobRows[k];
-                        oobPathSum[r] += NumOps.ToDouble(lengths[k]);
+                        oobPathSum[r] += lengths[k];
                         oobTreeCount[r]++;
                     }
                 }
@@ -202,20 +202,22 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
             double cVal = NumOps.ToDouble(AveragePathLength(_trainingSampleSize, NumOps));
             if (cVal > 0)
             {
-                var calibrationScores = new Vector<T>(X.Rows);
+                var trainingDouble = Tensor<T>.FromVector(trainingScores).Cast<double>().ToArray();
+                var calibrationDouble = new double[X.Rows];
                 for (int r = 0; r < X.Rows; r++)
                 {
                     if (oobTreeCount[r] > 0)
                     {
                         double avgLen = oobPathSum[r] / oobTreeCount[r];
-                        calibrationScores[r] = NumOps.FromDouble(Math.Pow(2.0, -avgLen / cVal));
+                        calibrationDouble[r] = Math.Pow(2.0, -avgLen / cVal);
                     }
                     else
                     {
-                        calibrationScores[r] = trainingScores[r];
+                        calibrationDouble[r] = trainingDouble[r];
                     }
                 }
 
+                var calibrationScores = new Tensor<double>(calibrationDouble, [X.Rows]).Cast<T>().ToVector();
                 SetThresholdFromContamination(calibrationScores);
             }
             else
