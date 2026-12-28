@@ -112,6 +112,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         int n = x.Rows;
         int d = x.Columns;
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         // Normalize features to zero-mean unit-variance for scale-invariant epsilon.
@@ -234,6 +236,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         }
 
         // Assign labels based on highest-dimensional cluster membership
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var labelIds = AssignLabels(n, _subspaceClusterInfos);
         Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
 
@@ -338,6 +341,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var currentNeighbors = GetNeighbors(within, n, current);
 
@@ -399,6 +403,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var currentNeighbors = GetNeighbors(within, n, current);
 

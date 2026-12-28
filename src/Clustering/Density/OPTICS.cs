@@ -132,6 +132,8 @@ public partial class OPTICS<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         if (n < _options.MinSamples)

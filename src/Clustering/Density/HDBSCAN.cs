@@ -128,6 +128,8 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         int minSamples = _options.MinSamples ?? _options.MinClusterSize;
@@ -148,12 +150,15 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         }
 
         // Step 2: Compute core distances
+        BuildCancellation.ThrowIfRequested();
         var coreDistances = ComputeCoreDistances(distMatrix, n, minSamples);
 
         // Step 3: Compute mutual reachability distances
+        BuildCancellation.ThrowIfRequested();
         var mrdMatrix = ComputeMutualReachabilityDistances(distMatrix, coreDistances, n);
 
         // Step 4: Build minimum spanning tree
+        BuildCancellation.ThrowIfRequested();
         var mst = BuildMinimumSpanningTree(mrdMatrix, n);
 
         // Step 5: Build the single-linkage dendrogram of the MST and condense it top-down

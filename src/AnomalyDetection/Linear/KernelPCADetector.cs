@@ -224,11 +224,10 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
         BuildCancellation.ThrowIfRequested();
 
-        _scoresRoots = false;
         int n = X.Rows;
         var engine = Engine;
         var data = Rows(X);
-        var kernel = KernelValues(data, data);
+        var kernel = KernelValues(data, data, false);
         var rowMeans = engine.ReduceMean(kernel, new[] { 1 }, false);
         var centered = engine.TensorAddScalar(
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.SubtractColumn(kernel, rowMeans), rowMeans), engine.TensorMean(rowMeans));
@@ -255,6 +254,9 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
             vectors = AnomalyTensorOps.FromDoubles<double>(solver.Vectors(Math.Max(1, kept)), Math.Max(1, kept), n);
         }
 
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
+        _scoresRoots = false;
         _fittedShare = total > 0.0 ? Math.Min(1.0, variances.Take(kept).Sum() / total) : 1.0;
         var roots = variances.Take(kept).Select(v => 1.0 / Math.Sqrt(v)).ToArray();
         // No variance at all is kept as one axis of length zero
@@ -296,13 +298,13 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
         AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X)), X.Rows, X.Columns);
 
     // Version 0 had no coefficient in the polynomial kernel
-    private double GammaFor(int columns) => _scoresRoots && _kernel == KernelType.Polynomial ? 1.0 : _gamma ?? 1.0 / columns;
+    private double GammaFor(int columns, bool scoresRoots) => scoresRoots && _kernel == KernelType.Polynomial ? 1.0 : _gamma ?? 1.0 / columns;
 
     // k(a, b) for the rows of a ([m, d]) and b ([n, d]).
-    private Tensor<double> KernelValues(Tensor<double> a, Tensor<double> b)
+    private Tensor<double> KernelValues(Tensor<double> a, Tensor<double> b, bool scoresRoots)
     {
         var engine = Engine;
-        double gamma = GammaFor(a.Shape[1]);
+        double gamma = GammaFor(a.Shape[1], scoresRoots);
         return _kernel == KernelType.RBF
             ? engine.TensorExp(engine.TensorMultiplyScalar(AnomalyTensorOps.PairwiseSquaredDistances(a, b), -gamma))
             : OfProducts(engine.TensorMatMul(a, engine.TensorTranspose(b)), gamma);
@@ -335,14 +337,14 @@ public partial class KernelPCADetector<T> : AnomalyDetectorBase<T>
         var training = Rows(trainingData);
         var means = rowMeans.AsTensor().Cast<double>();
         double grandMean = engine.TensorMean(means);
-        double gamma = GammaFor(X.Columns);
+        double gamma = GammaFor(X.Columns, _scoresRoots);
         var directions = engine.TensorTranspose(AnomalyTensorOps.ToTensor(axes).Cast<double>());
 
         // Hoffmann (2007): the squared length of a centred row in the kernel's space, k(x, x) - 2 mean k(x, .) + mean k(., .),
         // minus its squared projections on the axes. Blocks of rows bound the size of the kernel matrix.
         var scores = AnomalyTensorOps.MapRowBlocks(Rows(X), trainingData.Rows, rows =>
         {
-            var kernel = KernelValues(rows, training);
+            var kernel = KernelValues(rows, training, _scoresRoots);
             var kernelMeans = engine.ReduceMean(kernel, new[] { 1 }, false);
             var self = _kernel == KernelType.RBF
                 ? Tensor<double>.CreateOnes(new[] { rows.Shape[0] })

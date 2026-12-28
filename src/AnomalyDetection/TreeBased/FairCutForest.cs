@@ -126,6 +126,8 @@ public partial class FairCutForest<T> : AnomalyDetectorBase<T>, ITrainingNoticeS
         ValidateInput(X);
 
         int n = X.Rows;
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _inputDim = X.Columns;
         _effectiveMaxSamples = Math.Min(_maxSamples, n);
 

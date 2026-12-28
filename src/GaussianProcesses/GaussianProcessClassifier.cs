@@ -116,6 +116,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     /// </remarks>
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T> _f;
+    private bool _isFitted;
 
     /// <summary>
     /// The Hessian of the negative log-likelihood, used in the Laplace approximation.
@@ -241,6 +242,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     public void Fit(Matrix<T> X, Vector<T> y)
     {
         BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _X = X;
         _originalLabels = y;
 
@@ -264,6 +266,8 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
 
         // Calculate the log marginal likelihood
         _logMarginalLikelihood = CalculateLogMarginalLikelihood();
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = true;
     }
 
     /// <summary>
@@ -579,16 +583,14 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     /// <inheritdoc/>
     public T GetLogMarginalLikelihood()
     {
+        EnsureFitted();
         return _logMarginalLikelihood;
     }
 
     /// <inheritdoc/>
     public (int predictedClass, T probability, T variance) Predict(Vector<T> x)
     {
-        if (_X.IsEmpty || _f.IsEmpty)
-        {
-            throw new InvalidOperationException("Model must be trained before prediction. Call Fit() first.");
-        }
+        EnsureFitted();
 
         // Calculate kernel vector between test point and training points
         var kStar = CalculateKernelVector(_X, x);
@@ -623,6 +625,7 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     /// <inheritdoc/>
     public Matrix<T> PredictProbabilities(Matrix<T> X)
     {
+        EnsureFitted();
         if (_numClasses != 2)
         {
             throw new NotSupportedException(
@@ -664,10 +667,20 @@ public class GaussianProcessClassifier<T> : IGaussianProcessClassifier<T>
     /// <inheritdoc/>
     public void UpdateKernel(IKernelFunction<T> kernel)
     {
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _kernel = kernel;
         if (!_X.IsEmpty && !_y.IsEmpty)
         {
             Fit(_X, _originalLabels);
+        }
+    }
+
+    private void EnsureFitted()
+    {
+        if (!_isFitted || _X.IsEmpty || _f.IsEmpty)
+        {
+            throw new InvalidOperationException("Model must be trained before prediction. Call Fit() first.");
         }
     }
 

@@ -182,6 +182,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
             bool decay = false;
             while (!Minimize(data, mu, iterations, learningRate, decay, stage + 1))
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 (_W1, _b1, _W2, _b2) = start;
                 learningRate *= 0.5;
                 decay = true;
@@ -222,6 +223,7 @@ public class DAGMANonlinear<T> : ContinuousOptimizationBase<T>
 
         for (int i = 0; i < iterations; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var step = ComputeObjectiveAndGradients(data, mu);
             if (!ValidObjective(step.H, step.Objective)) return false;
 

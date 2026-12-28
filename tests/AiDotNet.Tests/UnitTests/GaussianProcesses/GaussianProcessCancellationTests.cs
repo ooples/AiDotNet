@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using AiDotNet.GaussianProcesses;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -49,6 +50,29 @@ public class GaussianProcessCancellationTests
             $"Cancellation took {sw.Elapsed.TotalSeconds:F2}s (limit {maxSeconds:F2}s).");
     }
 
+    private sealed class CancellingKernel : IKernelFunction<double>
+    {
+        private readonly GaussianKernel<double> _inner = new GaussianKernel<double>(1.0);
+        private readonly CancellationTokenSource _source;
+        private int _remaining;
+
+        public CancellingKernel(CancellationTokenSource source, int cancelAfter = 3)
+        {
+            _source = source;
+            _remaining = cancelAfter;
+        }
+
+        public double Calculate(Vector<double> x1, Vector<double> x2)
+        {
+            double value = _inner.Calculate(x1, x2);
+            if (Interlocked.Decrement(ref _remaining) == 0)
+                _source.Cancel();
+            return value;
+        }
+
+        public void AssertCheckpointReached() => Assert.True(_remaining <= 0 && _source.IsCancellationRequested);
+    }
+
     [Fact]
     public void StandardGaussianProcess_CancelsPromptly_WhenCancelled()
     {
@@ -66,42 +90,46 @@ public class GaussianProcessCancellationTests
     public void StudentTGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(80);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new StudentTGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             maxIterations: 200);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
     public void HeteroscedasticGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(250);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new HeteroscedasticGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             maxIterations: 200);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
+        Assert.Throws<InvalidOperationException>(() => gp.Predict(x.GetRow(0)));
     }
 
     [Fact]
     public void VariationalGaussianProcess_Gaussian_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(250);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new VariationalGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             likelihood: VGPLikelihood.Gaussian);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
@@ -114,15 +142,16 @@ public class GaussianProcessCancellationTests
             y[i] = rawY[i] > 0 ? 1.0 : 0.0;
         }
 
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new VariationalGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             likelihood: VGPLikelihood.Bernoulli,
             maxIterations: 5000);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
@@ -142,15 +171,16 @@ public class GaussianProcessCancellationTests
     public void SparseVariationalGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(120);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new SparseVariationalGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             numInducingPoints: 30,
             maxIterations: 1000);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
@@ -163,14 +193,17 @@ public class GaussianProcessCancellationTests
             y[i] = rawY[i] > 0 ? 1.0 : 0.0;
         }
 
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gpc = new GaussianProcessClassifier<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             maxIterations: 500);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gpc.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gpc.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
+        Assert.Throws<InvalidOperationException>(() => gpc.Predict(x.GetRow(0)));
+        Assert.Throws<InvalidOperationException>(() => gpc.PredictProbabilities(x));
     }
 
     [Fact]
@@ -204,64 +237,145 @@ public class GaussianProcessCancellationTests
             Y[i, 1] = y[i] * 0.5;
         }
 
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new MultiTaskGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             numTasks: 2,
             hyperparameterOptimizationSteps: 500);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, Y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, Y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
     public void DeepGaussianProcess_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(100);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new DeepGaussianProcess<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             numLayers: 2,
             hiddenWidth: 3,
             numInducingPoints: 20);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
+        Assert.Throws<InvalidOperationException>(() => gp.Predict(x.GetRow(0)));
     }
 
     [Fact]
     public void GPWithMCMC_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, y) = CreateDataset(60);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gp = new GPWithMCMC<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             numSamples: 500,
             burnIn: 200,
             thinning: 2,
             seed: 42);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
-
-        AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+        kernel.AssertCheckpointReached();
     }
 
     [Fact]
     public void BayesianGPLVM_CancelsPromptly_WhenCancelledMidFit()
     {
         var (x, _) = CreateDataset(80, cols: 5);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
         var gplvm = new BayesianGPLVM<double>(
-            new GaussianKernel<double>(1.0),
+            kernel,
             latentDimensions: 2,
             numInducingPoints: 15,
             maxIterations: 500);
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        using var scope = BuildCancellation.Enter(cts.Token);
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gplvm.Fit(x), cts.Token);
+        kernel.AssertCheckpointReached();
+        Assert.False(gplvm.IsFitted);
+        Assert.Throws<InvalidOperationException>(() => gplvm.Transform(x));
+    }
 
-        AssertCancelsPromptly(() => gplvm.Fit(x), cts.Token);
+    [Fact]
+    public void GPWithMCMC_CancelledDuringFinalSample_RejectsPredictionUntilRefit()
+    {
+        const int rows = 8;
+        var (x, y) = CreateDataset(rows);
+        using var cts = new CancellationTokenSource();
+        // Each fit evaluates one upper triangle for the base kernel and one for the only sample.
+        var kernel = new CancellingKernel(cts, cancelAfter: 4 * rows * (rows + 1) / 2);
+        var gp = new GPWithMCMC<double>(kernel, numSamples: 1, burnIn: 1, thinning: 1, seed: 42);
+        gp.Fit(x, y);
+        Assert.True(gp.IsTrained);
+
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.Fit(x, y), cts.Token);
+
+        kernel.AssertCheckpointReached();
+        Assert.False(gp.IsTrained);
+        Assert.Throws<InvalidOperationException>(() => gp.Predict(x.GetRow(0)));
+        gp.Fit(x, y);
+        Assert.True(gp.IsTrained);
+        _ = gp.Predict(x.GetRow(0));
+    }
+
+    [Fact]
+    public void SparseGaussianProcess_CancelledKernelUpdate_RejectsPrediction()
+    {
+        var (x, y) = CreateDataset(12);
+        var gp = new SparseGaussianProcess<double>(new GaussianKernel<double>(1.0));
+        gp.Fit(x, y);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
+
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.UpdateKernel(kernel), cts.Token);
+
+        kernel.AssertCheckpointReached();
+        Assert.Throws<InvalidOperationException>(() => gp.Predict(x.GetRow(0)));
+    }
+
+    [Fact]
+    public void GaussianProcessClassifier_CancelledBeforeKernelUpdate_PreservesFit()
+    {
+        var (x, _) = CreateDataset(6);
+        var y = new Vector<double>(new[] { 0.0, 1.0, 0.0, 1.0, 0.0, 1.0 });
+        var gp = new GaussianProcessClassifier<double>(new GaussianKernel<double>(1.0), maxIterations: 3);
+        gp.Fit(x, y);
+        var expected = gp.Predict(x.GetRow(0));
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.UpdateKernel(new GaussianKernel<double>(0.1)), cts.Token);
+
+        Assert.Equal(expected, gp.Predict(x.GetRow(0)));
+    }
+
+    [Fact]
+    public void MultiOutputGaussianProcess_CancelledKernelUpdate_RejectsPrediction()
+    {
+        var (x, _) = CreateDataset(8);
+        var (targets, _) = CreateDataset(8, cols: 2);
+        var gp = new MultiOutputGaussianProcess<double>(new GaussianKernel<double>(1.0),
+            noiseVariance: 0.01, hyperparameterOptimizationSteps: 0);
+        gp.FitMultiOutput(x, targets);
+        using var cts = new CancellationTokenSource();
+        var kernel = new CancellingKernel(cts);
+
+        using (BuildCancellation.Enter(cts.Token))
+            AssertCancelsPromptly(() => gp.UpdateKernel(kernel), cts.Token);
+
+        kernel.AssertCheckpointReached();
+        Assert.Throws<InvalidOperationException>(() => gp.PredictMultiOutput(x.GetRow(0)));
     }
 
     [Fact]

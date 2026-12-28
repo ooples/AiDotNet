@@ -304,6 +304,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     protected override void FitCore(Matrix<T> X, Vector<T> y)
     {
         Guard.NotNull(X);
+        _isTrained = false;
         _X = X;
         Guard.NotNull(y);
 
@@ -347,6 +348,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var xi = GetRow(FittedX, i);
             for (int j = i; j < n; j++)
             {
@@ -402,6 +404,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         // Precompute Cholesky factors and alpha vectors for efficiency
         PrecomputeForSamples();
 
+        BuildCancellation.ThrowIfRequested();
         _isTrained = true;
     }
 
@@ -497,7 +500,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
     /// </remarks>
     public (Vector<T> Means, Vector<T> Variances) PredictBatch(Matrix<T> Xtest)
     {
-        if (!_isTrained)
+        if (!IsTrained)
             throw new InvalidOperationException("Model must be trained first.");
 
         int m = Xtest.Rows;
@@ -745,6 +748,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
 
         foreach (var sample in _samples)
         {
+            BuildCancellation.ThrowIfRequested();
             double lengthscale = sample[0];
             double outputVar = sample[1];
             double noiseVar = sample[2];
@@ -770,6 +774,7 @@ public partial class GPWithMCMC<T> : GaussianProcessBase<T>
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var xi = GetRow(FittedX, i);
             for (int j = i; j < n; j++)
             {

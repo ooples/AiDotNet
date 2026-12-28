@@ -115,17 +115,12 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         ValidateInputData(x);
 
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
-        RetainLabelledTrainingRows(x);
-        _treeLeft = null;
-        _treeRight = null;
-        _treeCenters = null;
-        _treeLeafLabels = null;
 
         if (_options.NumClusters <= 0)
         {
@@ -135,6 +130,13 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         if (_options.NumClusters >= n)
         {
             // Each point is its own cluster
+            NumFeatures = d;
+            RetainLabelledTrainingRows(x);
+            _treeLeft = null;
+            _treeRight = null;
+            _treeCenters = null;
+            _treeLeafLabels = null;
+            _hierarchy = null;
             NumClusters = n;
             Labels = ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.Range(0, n));
             ClusterCenters = x.Clone();
@@ -150,9 +152,10 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
             CreateClusterInfo(x, clusterAssignments, 0, Enumerable.Range(0, n).ToList())
         };
 
+        List<BisectionNode>? hierarchy = null;
         if (_options.BuildHierarchy)
         {
-            _hierarchy = new List<BisectionNode>
+            hierarchy = new List<BisectionNode>
             {
                 new BisectionNode
                 {
@@ -176,6 +179,7 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
         while (currentNumClusters < _options.NumClusters)
         {
             // Select cluster to bisect
+            BuildCancellation.ThrowIfRequested();
             int clusterToSplit = SelectClusterToBisect(clusterInfos);
 
             if (clusterToSplit < 0 || clusterInfos[clusterToSplit].Indices.Count < _options.MinClusterSizeForBisection)
@@ -233,9 +237,9 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
             treeCenters.Add(rightCenter);
 
             // Record hierarchy
-            if (_options.BuildHierarchy && _hierarchy is not null)
+            if (_options.BuildHierarchy && hierarchy is not null)
             {
-                _hierarchy.Add(new BisectionNode
+                hierarchy.Add(new BisectionNode
                 {
                     ClusterId = rightClusterId,
                     ParentId = leftClusterId,
@@ -261,6 +265,10 @@ public partial class BisectingKMeans<T> : ClusteringBase<T>
             finalLabels[i] = mapped;
         }
 
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
+        RetainLabelledTrainingRows(x);
+        _hierarchy = hierarchy;
         Labels = ClusteringTensorOps.FromIntArray<T>(finalLabels);
 
         // Build final cluster centers (every renumbered cluster has members)

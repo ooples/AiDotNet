@@ -83,6 +83,9 @@ public class StopTypesCancellationTests
         }
         else
         {
+            if (caught is not null)
+                return (false, sw.Elapsed.TotalSeconds, $"failed before cancellation: {caught}");
+
             // Work finished in < delayMs; verify pre-cancelled token stops immediately
             using var preCts = new CancellationTokenSource();
             preCts.Cancel();
@@ -182,6 +185,8 @@ public class StopTypesCancellationTests
             restored.Deserialize(bytes);
             var predRestored = restored.Predict(x);
             Assert.Equal(x.Rows, predRestored.Length);
+            for (int i = 0; i < pred.Length; i++)
+                Assert.Equal(pred[i], predRestored[i], 10);
 
             // Bad input
             if (name == "SymbolicRegression")

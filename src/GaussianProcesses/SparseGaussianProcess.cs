@@ -397,11 +397,12 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
         if (_X.IsEmpty && !_inducingPoints.IsEmpty) throw WithoutTrainingRows(nameof(UpdateKernel));
+        BuildCancellation.ThrowIfRequested();
         ResetSelectedKernels();
         _kernel = kernel;
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            FitCore(_X, _y);
+            RunFit(() => FitCore(_X, _y));
         }
     }
 

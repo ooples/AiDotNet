@@ -146,6 +146,7 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
         }
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _isFitted = false;
         _trainingData = X.Clone();
         _nFeatures = X.Columns;
 

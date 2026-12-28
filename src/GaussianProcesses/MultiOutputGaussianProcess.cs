@@ -348,11 +348,12 @@ public partial class MultiOutputGaussianProcess<T> : GaussianProcessBase<T>
     /// </remarks>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        BuildCancellation.ThrowIfRequested();
         ResetSelectedKernels();
         _kernel = kernel;
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_Y.IsEmpty)
         {
-            FitMultiOutputCore(_X, _Y);
+            RunFit(() => FitMultiOutputCore(_X, _Y));
         }
     }
 

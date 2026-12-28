@@ -528,6 +528,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// <inheritdoc/>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        BuildCancellation.ThrowIfRequested();
         ResetSelectedKernels();
         // Update all layers with the new kernel
         foreach (var layer in _layers)
@@ -537,7 +538,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            FitCore(_X, _y);
+            RunFit(() => FitCore(_X, _y));
         }
     }
 

@@ -94,12 +94,11 @@ public partial class KMedoids<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
-        NumFeatures = d;
-        NumClusters = k;
 
         if (k > n)
         {
@@ -113,6 +112,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
         var distMatrix = ComputeDistanceMatrix(x, n, metric);
 
         // Initialize medoids
+        BuildCancellation.ThrowIfRequested();
         int[] medoids;
         switch (_options.Init)
         {
@@ -128,6 +128,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
         }
 
         // Run selected algorithm
+        BuildCancellation.ThrowIfRequested();
         switch (_options.Algorithm)
         {
             case KMedoidsAlgorithm.FastPAM:
@@ -141,6 +142,9 @@ public partial class KMedoids<T> : ClusteringBase<T>
                 break;
         }
 
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
+        NumClusters = k;
         _medoidIndices = medoids;
 
         // Assign labels and compute inertia

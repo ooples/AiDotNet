@@ -243,6 +243,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
         if (X.Rows != y.Length)
             throw new ArgumentException("Number of rows in X must match length of y.");
 
+        _isTrained = false;
         _X = X;
         int n = X.Rows;
 
@@ -301,6 +302,7 @@ public partial class HeteroscedasticGaussianProcess<T> : GaussianProcessBase<T>
             prevLoss = loss;
         }
 
+        BuildCancellation.ThrowIfRequested();
         _isTrained = true;
     }
 

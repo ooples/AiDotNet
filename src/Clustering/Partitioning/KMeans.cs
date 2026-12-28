@@ -114,9 +114,9 @@ public partial class KMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         ValidateInputData(x);
-        NumFeatures = x.Columns;
 
         // The data, its row norms and the convergence threshold serve every initialization.
         var data = new KMeansData(x, UsesEuclideanDistance, AbsoluteTolerance(x));
@@ -130,6 +130,7 @@ public partial class KMeans<T> : ClusteringBase<T>
             runs.Add(FitSingle(data));
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         Matrix<T>? bestCenters = null;
         Vector<T>? bestLabels = null;
         T bestInertia = NumOps.MaxValue;
@@ -142,6 +143,8 @@ public partial class KMeans<T> : ClusteringBase<T>
             _numIterations = runs[best].Iterations;
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        NumFeatures = x.Columns;
         ClusterCenters = bestCenters;
         Labels = bestLabels;
         Inertia = bestInertia;
@@ -272,6 +275,7 @@ public partial class KMeans<T> : ClusteringBase<T>
         int iterations = 0;
         while (iterations < _options.MaxIterations)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Assignment step: assign each point to nearest center
             labels = AssignLabelIndices(data, centers);
             iterations++;

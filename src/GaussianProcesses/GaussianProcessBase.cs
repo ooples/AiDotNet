@@ -62,12 +62,28 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         ResetSelectedKernels();
         try
         {
-            fit(selected);
+            RunFit(() => fit(selected));
         }
         catch
         {
             _inputFeatures = previousWidth;
             ResetSelectedKernels();
+            throw;
+        }
+    }
+
+    /// <summary>Reject incomplete state after a failed fit, including refits on retained training rows.</summary>
+    private protected void RunFit(Action fit)
+    {
+        try
+        {
+            fit();
+            BuildCancellation.ThrowIfRequested();
+        }
+        catch
+        {
+            // Derived processes update their training data and factors in place.
+            _fitDiscarded = true;
             throw;
         }
 
@@ -120,7 +136,7 @@ public abstract partial class GaussianProcessBase<T> : ModelBase<T, Matrix<T>, V
         if (_fitDiscarded)
         {
             throw new InvalidOperationException(
-                "The model was not fitted since its features were selected. Fit it before using it.");
+                "The last fit failed or the selected features changed. Fit the model before using it.");
         }
     }
 

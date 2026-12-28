@@ -128,6 +128,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumComponents;
 
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         if (n < k)
@@ -189,6 +191,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         }
 
         // Use best result
+        BuildCancellation.ThrowIfRequested();
         _weights = bestWeights;
         _means = bestMeans;
         _covariances = bestCovariances;

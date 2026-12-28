@@ -165,6 +165,8 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _inputDim = X.Columns;
         _leakySlope = LeakySlope;
 

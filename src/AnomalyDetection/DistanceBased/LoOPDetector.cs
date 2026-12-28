@@ -75,7 +75,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
                 "contain duplicates. Refit the detector on the training data and save it again.");
         }
 
-        FitDistances(rows, trainingData.Rows);
+        (_fittedDistances, _normalization) = FitDistances(rows, trainingData.Rows);
         AllowForRounding();
     }
 
@@ -148,16 +148,22 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
 
         // Probabilistic distance of every training point: the root mean square distance to its neighbours
         int n = X.Rows;
+        BuildCancellation.ThrowIfRequested();
         var rows = RowDistances.Create(X, _metric);
         // A copy: changing the caller's matrix afterwards must not change the fitted model
-        _trainingData = X.Clone();
-        FitDistances(rows, n);
-        SetThresholdFromContamination(Score(rows, rows.Fitted, _fittedDistances ?? throw new InvalidOperationException("Model not properly fitted.")));
+        var trainingData = X.Clone();
+        var (distances, normalization) = FitDistances(rows, n);
+        var scores = Score(rows, rows.Fitted, distances, normalization);
+        BuildCancellation.ThrowIfRequested();
+        SetThresholdFromContamination(scores);
+        _trainingData = trainingData;
+        _fittedDistances = distances;
+        _normalization = normalization;
         _isFitted = true;
     }
 
     // The probabilistic distance of every training row and their normalization nPLOF
-    private void FitDistances(RowDistances rows, int n)
+    private (double[] Distances, double Normalization) FitDistances(RowDistances rows, int n)
     {
         var nearest = rows.Nearest(rows.Fitted, _k, true, out var neighbors);
         var probabilistic = new double[n];
@@ -187,8 +193,7 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
             }
         }
 
-        _fittedDistances = probabilistic;
-        _normalization = finite > 0 ? _lambda * Math.Sqrt(squares / finite) : 0.0;
+        return (probabilistic, finite > 0 ? _lambda * Math.Sqrt(squares / finite) : 0.0);
     }
 
     /// <inheritdoc/>
@@ -199,13 +204,13 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
         var rows = RowDistances.Create(
             _trainingData ?? throw new InvalidOperationException("Model not properly fitted."), _metric);
         return Score(rows, rows.Prepare(X),
-            _fittedDistances ?? throw new InvalidOperationException("Model not properly fitted."));
+            _fittedDistances ?? throw new InvalidOperationException("Model not properly fitted."), _normalization);
     }
 
     // LoOP = max(0, erf(PLOF / (sqrt(2) nPLOF))) (Kriegel et al. 2009). The first training row equal to a point is left
     // out, so a training row passed back in gets the neighbourhood and score it had in training; further duplicates are
     // neighbours at distance 0.
-    private Vector<T> Score(RowDistances rows, RowDistances.Query query, double[] probabilistic)
+    private Vector<T> Score(RowDistances rows, RowDistances.Query query, double[] probabilistic, double normalization)
         => RowDistances.ToVector<T>(rows.Score(query, (q, distances) =>
         {
             double squares = 0.0;
@@ -222,8 +227,8 @@ public partial class LoOPDetector<T> : AnomalyDetectorBase<T>
                 return 0.0;
             }
 
-            return _normalization > 0.0 && !double.IsPositiveInfinity(plof)
-                ? StatisticalSpecialFunctions.Erf(plof / (Math.Sqrt(2.0) * _normalization))
+            return normalization > 0.0 && !double.IsPositiveInfinity(plof)
+                ? StatisticalSpecialFunctions.Erf(plof / (Math.Sqrt(2.0) * normalization))
                 : 1.0;
         }));
 

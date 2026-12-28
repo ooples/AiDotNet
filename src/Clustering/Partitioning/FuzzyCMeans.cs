@@ -112,6 +112,8 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumClusters;
         double m = _options.Fuzziness;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
         NumClusters = k;
 
@@ -158,6 +160,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
             }
         }
 
+        BuildCancellation.ThrowIfRequested();
         _membershipMatrix = bestMemberships ?? new Matrix<T>(n, k);
         ClusterCenters = centers;
 

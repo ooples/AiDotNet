@@ -218,6 +218,7 @@ public partial class BayesianGPLVM<T>
         if (data.Rows < _numInducingPoints)
             throw new ArgumentException($"Data must have at least {_numInducingPoints} points.", nameof(data));
 
+        _isFitted = false;
         _observedData = data;
         int n = data.Rows;
         int d = data.Columns;
@@ -231,6 +232,7 @@ public partial class BayesianGPLVM<T>
         // Optimize ELBO using gradient descent
         OptimizeELBO();
 
+        BuildCancellation.ThrowIfRequested();
         _isFitted = true;
     }
 

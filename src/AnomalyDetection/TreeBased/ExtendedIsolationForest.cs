@@ -115,6 +115,8 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         if (X.Rows < 2)
             throw new ArgumentException("At least 2 samples are required for isolation forest.", nameof(X));
 
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _nFeatures = X.Columns;
         int effectiveExtension = _extensionLevel == -1 ? _nFeatures - 1 : Math.Min(_extensionLevel, _nFeatures - 1);
 

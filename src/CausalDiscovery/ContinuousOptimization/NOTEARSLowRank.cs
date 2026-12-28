@@ -210,7 +210,11 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
             // Define the objective + gradient function for L-BFGS
             var optimized = optimizer.Minimize(
                 initialParams,
-                (Vector<T> p) => EvaluateAugmentedLagrangian(p, X, d, rank, currentAlpha, currentRho),
+                (Vector<T> p) =>
+                {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                    return EvaluateAugmentedLagrangian(p, X, d, rank, currentAlpha, currentRho);
+                },
                 _innerIterations,
                 innerTolerance);
 

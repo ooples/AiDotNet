@@ -90,9 +90,9 @@ public partial class GMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
 
         // Algorithm 1 of Hamerly and Elkan: k-means from the present centers over all rows, then a test of each cluster;
         // repeated until no cluster is split.
@@ -126,6 +126,8 @@ public partial class GMeans<T> : ClusteringBase<T>
         var currentCenters = CenterRows(current, currentK, d);
 
         // Set final results
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
         NumClusters = currentCenters.Count;
         ClusterCenters = NumClusters > 0
             ? Matrix<T>.FromRows(currentCenters.Cast<IEnumerable<T>>().ToArray())

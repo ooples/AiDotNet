@@ -114,6 +114,8 @@ public partial class SelfOrganizingMap<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         int width = _options.GridWidth;

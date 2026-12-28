@@ -114,12 +114,11 @@ public partial class CLARANS<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
         int k = _options.NumClusters;
-        NumFeatures = d;
-        NumClusters = k;
 
         if (k >= n)
         {
@@ -135,7 +134,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
         // Compute max neighbors to explore
         int maxNeighbor = _options.MaxNeighbor ?? Math.Max(250, (int)(0.0125 * k * (n - k)));
 
-        _bestCost = NumOps.MaxValue;
+        T bestCost = NumOps.MaxValue;
         int[]? bestMedoids = null;
 
         // Run numLocal iterations
@@ -180,13 +179,16 @@ public partial class CLARANS<T> : ClusteringBase<T>
             }
 
             // Update best if improved
-            if (IsLower(currentCost, _bestCost))
+            if (IsLower(currentCost, bestCost))
             {
-                _bestCost = currentCost;
+                bestCost = currentCost;
                 bestMedoids = (int[])currentMedoids.Clone();
             }
         }
 
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
+        NumClusters = k;
         _medoidIndices = bestMedoids ?? SelectRandomMedoids(n, k, rand);
 
         // Set cluster centers as medoid points
@@ -197,6 +199,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
             ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, _medoidIndices).ToMatrix()));
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        _bestCost = bestCost;
         IsTrained = true;
     }
 

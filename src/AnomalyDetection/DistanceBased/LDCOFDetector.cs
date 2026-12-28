@@ -159,6 +159,7 @@ public partial class LDCOFDetector<T> : AnomalyDetectorBase<T>
 
         // A large cluster whose members all sit on its center has average 0, up to the rounding of that center; use 1 so
         // the ratio stays finite (its members then score their plain distance, 0).
+        _isFitted = false;
         _averageDistances = RowDistances.ToVector<T>(Enumerable.Range(0, k)
             .Select(c => isLarge[c] && varies[c] && totals[c] > 0 ? totals[c] / counts[c] : 1.0).ToArray());
         _isLargeCluster = RowDistances.ToVector<T>(isLarge.Select(l => l ? 1.0 : 0.0).ToArray());

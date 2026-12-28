@@ -102,10 +102,8 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
-        RetainLabelledTrainingRows(x);
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
 
         if (n < _options.NumClusters)
         {
@@ -114,32 +112,38 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
         // Build affinity matrix
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-        _affinityMatrix = BuildAffinityMatrix(x);
+        var affinity = BuildAffinityMatrix(x);
 
         // Compute graph Laplacian (self-affinities are ignored, as in scikit-learn / SciPy's csgraph.laplacian)
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-        var (laplacian, sqrtDegree) = ComputeLaplacian(_affinityMatrix, n);
+        var (laplacian, sqrtDegree) = ComputeLaplacian(affinity, n);
 
         // Eigenvectors of the k smallest eigenvalues, with scikit-learn's spectral_embedding conventions:
         // for a normalized Laplacian the eigenvectors of L_sym are mapped back by D^(-1/2) (the eigenvectors
         // of the random-walk Laplacian), and each vector's sign is fixed so its largest-magnitude entry is positive.
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-        _embedding = ComputeEigenvectors(laplacian, n, _options.NumClusters);
+        var embedding = ComputeEigenvectors(laplacian, n, _options.NumClusters);
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.Normalization != LaplacianNormalization.Unnormalized)
         {
-            _embedding = Engine.TensorDivide(
-                Tensor<T>.FromMatrix(_embedding),
+            embedding = Engine.TensorDivide(
+                Tensor<T>.FromMatrix(embedding),
                 Engine.TensorBroadcastTo(sqrtDegree, new[] { n, _options.NumClusters })).ToMatrix();
         }
 
-        _embedding = DeterministicSignFlip(_embedding);
+        embedding = DeterministicSignFlip(embedding);
 
         // Cluster the embedding
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-        Labels = ClusterEmbedding(_embedding, n, _options.NumClusters);
+        var labels = ClusterEmbedding(embedding, n, _options.NumClusters);
 
         // Compute cluster centers in original space
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        RetainLabelledTrainingRows(x);
+        NumFeatures = d;
+        _affinityMatrix = affinity;
+        _embedding = embedding;
+        Labels = labels;
         ComputeClusterCenters(x);
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
