@@ -372,6 +372,7 @@ public partial class RAFT<T> : OpticalFlowBase<T>
     private List<Tensor<T>> ForwardIterative(Tensor<T> frame1, Tensor<T> frame2)
     {
         ThrowIfNotInitialized();
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
 
         var correlationConv = _correlationConv ?? throw new InvalidOperationException("Correlation conv not initialized.");
         var flowHead = _flowHead ?? throw new InvalidOperationException("Flow head not initialized.");

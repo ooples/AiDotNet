@@ -295,8 +295,27 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
             throw new ArgumentException($"Input must have shape [N, {_inputFeatureDim}].", nameof(input));
         }
 
-        var edgeFeatures = new List<Tensor<T>>();
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+
         Tensor<T> x = input;
+
+        if (_edgeConvLayers.Count == 0)
+        {
+            for (int i = 0; i < Layers.Count; i++)
+            {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                x = Layers[i].Forward(x);
+
+                if (Layers[i] is AiDotNet.PointCloud.Layers.MaxPoolingLayer<T>)
+                {
+                    _globalFeatures = new Vector<T>(x.Data.ToArray());
+                }
+            }
+
+            return x;
+        }
+
+        var edgeFeatures = new List<Tensor<T>>();
 
         // Process through EdgeConv layers and collect features
         foreach (var edgeConvLayer in _edgeConvLayers)

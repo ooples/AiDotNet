@@ -1,7 +1,11 @@
+using AiDotNet.ActivationFunctions;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.PointCloud.Layers;
 using AiDotNet.PointCloud.Models;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Motion;
@@ -129,5 +133,77 @@ public class VideoPointCloudVisionLanguageCancellationTests
         using var scope = BuildCancellation.Enter(cts.Token);
 
         Assert.Throws<OperationCanceledException>(() => model.EstimateFlow(frame0, frame1));
+    }
+
+    [Fact]
+    public void RAFT_EstimateFlow_ThrowsBeforeFeatureExtractionWhenPreCancelled()
+    {
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputHeight: 16,
+            inputWidth: 16,
+            inputDepth: 3,
+            outputSize: 2);
+        var model = new RAFT<float>(
+            architecture,
+            options: new RAFTOptions { NumFeatures = 16, NumIterations = 4 });
+        // Mismatched channel count (1 instead of 3) would fail inside ExtractFeatures if it ran.
+        var badFrame0 = new Tensor<float>([1, 1, 16, 16]);
+        var badFrame1 = new Tensor<float>([1, 1, 16, 16]);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        Assert.Throws<OperationCanceledException>(() => model.EstimateFlow(badFrame0, badFrame1));
+    }
+
+    [Fact]
+    public void DGCNN_CustomArchitectureLayers_RunsInferenceAndRespectsCancellation()
+    {
+        var model = new CustomLayerDGCNN(new DGCNNOptions
+        {
+            NumClasses = 4,
+            InputFeatureDim = 3,
+            KnnK = 3,
+            EdgeConvChannels = [8],
+            ClassifierChannels = [],
+            UseDropout = false
+        });
+        model.UseCustomLayers(
+            new EdgeConvLayer<float>(3, 8, 3),
+            new AiDotNet.PointCloud.Layers.MaxPoolingLayer<float>(8),
+            new DenseLayer<float>(4, activationFunction: new IdentityActivation<float>()));
+
+        var cloud = new Tensor<float>([8, 3]);
+
+        var output = model.ForwardWithMemory(cloud);
+        Assert.NotNull(output);
+        Assert.Equal(4, output.Length);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        Assert.Throws<OperationCanceledException>(() => model.ForwardWithMemory(cloud));
+    }
+
+    private sealed class CustomLayerDGCNN : DGCNN<float>
+    {
+        public CustomLayerDGCNN(DGCNNOptions options) : base(options)
+        {
+        }
+
+        public void UseCustomLayers(params ILayer<float>[] layers)
+        {
+            Architecture.Layers.Clear();
+            foreach (var layer in layers)
+            {
+                Architecture.Layers.Add(layer);
+            }
+
+            InitializeLayers();
+        }
     }
 }
