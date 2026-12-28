@@ -17,6 +17,17 @@ namespace AiDotNet.Tests.UnitTests.Optimizers;
 /// </summary>
 public class EarlyStoppingTests
 {
+    /// <summary>Scores from before the patience starts neither use it up nor are the best that later ones must beat.</summary>
+    [Fact]
+    public void Patience_CountsFromItsFirstIteration()
+    {
+        var optimizer = new RecordingOptimizer(OptionsFor(higherIsBetter: false, patience: 3));
+        optimizer.StartPatienceAt(5);
+        Assert.False(optimizer.Record(0, 1.0));
+        for (int i = 1; i < 8; i++) Assert.False(optimizer.Record(i, 2.0));
+        Assert.True(optimizer.Record(8, 2.0));
+    }
+
     private static OptimizationAlgorithmOptions<double, Matrix<double>, Vector<double>> OptionsFor(
         bool higherIsBetter, int patience, double minDelta = 0.0) => new()
         {
@@ -45,6 +56,8 @@ public class EarlyStoppingTests
                     FitnessScore = fitness,
                     FitDetectionResult = new FitDetectorResult<double> { FitType = fitType },
                 });
+
+        public void StartPatienceAt(int iteration) => PatienceStartsAt = iteration;
 
         // Bypasses the divergence guard, which ends a run on a non-finite fitness before the rule is asked.
         public void AddHistory(double fitness) => IterationHistoryList.Add(new OptimizationIterationInfo<double>

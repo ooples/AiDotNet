@@ -1,4 +1,4 @@
-﻿using AiDotNet.LearningRateSchedulers;
+using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -151,6 +151,8 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
         OnnxSession = new InferenceSession(onnxModelPath);
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         ApplyOptions(options);
         _numFeatures = 1;
@@ -172,6 +174,8 @@ public partial class Mamba2<T> : ForecastingModelBase<T>
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         ApplyOptions(options);
         _numFeatures = (options ??= new Mamba2Options<T>()).NumFeatures;

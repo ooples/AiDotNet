@@ -100,6 +100,8 @@ public partial class ThreeDMF<T> : VideoStabilizationBase<T>
                 {
                     InitialLearningRate = _options.LearningRate
                 }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 

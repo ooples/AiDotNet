@@ -347,15 +347,24 @@ public partial class SupportVectorRegression<T> : NonLinearRegressionBase<T>
     {
         if (_useOLS && _olsCoefficients is not null)
         {
+            if (input is null)
+            {
+                throw new ArgumentNullException(nameof(input));
+            }
+
+            if (input.Columns != _olsCoefficients.Length)
+            {
+                throw new ArgumentException(
+                    $"Input has {input.Columns} features, but model was trained with {_olsCoefficients.Length} features.",
+                    nameof(input));
+            }
+
             if (input.Rows == 0)
             {
                 return new Vector<T>(0);
             }
 
-            // pred = intercept + x[:, :k] · coef, k = min(columns, coefficient count)
-            int k = Math.Min(input.Columns, _olsCoefficients.Length);
-            var used = k == input.Columns ? input : input.GetSubMatrix(0, 0, input.Rows, k);
-            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(used, _olsCoefficients), _olsIntercept);
+            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(input, _olsCoefficients), _olsIntercept);
         }
 
         EnsureCanPredict(input);

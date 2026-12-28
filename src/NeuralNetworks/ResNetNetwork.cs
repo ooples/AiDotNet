@@ -62,10 +62,14 @@ namespace AiDotNet.NeuralNetworks;
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Deep Residual Learning for Image Recognition", "https://arxiv.org/abs/1512.03385", Year = 2016, Authors = "Kaiming He, Xiangyu Zhang, Shaoqing Ren, Jian Sun")]
 [PaperOptimizer(OptimizerKind.SgdMomentum, LearningRate = 0.1, Momentum = 0.9, WeightDecay = 1e-4, ReferenceBatchSize = 256,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 Schedule = LearningRateSchedulerType.ReduceOnPlateau,
-                Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4.")]
+                Source = "He et al. 2016, Sec. 3.4 (Implementation): SGD, lr 0.1 divided by 10 when the error plateaus, momentum 0.9, weight decay 1e-4. The authors' released networks are Caffe's, whose velocity carries the learning rate. The paper names no gradient clipping, and torchvision's reference training has none.")]
 public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => InferenceForwardDeclaredBy(typeof(ResNetNetwork<T>)) && !HasBatchSizeDependentWeights();

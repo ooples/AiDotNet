@@ -720,6 +720,18 @@ public partial class QuantileRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        if (Coefficients.Length > 0 && input.Columns != Coefficients.Length)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {Coefficients.Length} features.",
+                nameof(input));
+        }
+
         // Coefficients . row + Intercept for every row at once.
         return Engine.Add(
             Engine.MatrixVectorMultiply(input, Coefficients), Engine.Fill(input.Rows, Intercept));

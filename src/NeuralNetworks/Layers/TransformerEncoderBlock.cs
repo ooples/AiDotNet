@@ -97,6 +97,25 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     private readonly LayerNormalizationLayer<T> _norm2;
     private readonly DropoutLayer<T>? _attnDropout;
     private readonly DropoutLayer<T>? _ffnDropout;
+    private DropoutLayer<T>? _hiddenDropout;
+
+    /// <summary>
+    /// Whether dropout also follows the first feed-forward layer, as in the Vision Transformer (after every dense layer
+    /// except the query, key and value projections). Set it before the first forward pass.
+    /// </summary>
+    internal bool DropsHiddenUnits
+    {
+        get => _dropsHiddenUnits;
+        set
+        {
+            _dropsHiddenUnits = value;
+            if (!value || _dropoutRate <= 0 || _hiddenDropout is not null) return;
+            _hiddenDropout = new DropoutLayer<T>(_dropoutRate);
+            RegisterSubLayer(_hiddenDropout);
+        }
+    }
+
+    private bool _dropsHiddenUnits;
 
     /// <inheritdoc />
     public override bool SupportsTraining => true;
@@ -305,6 +324,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         var normed2 = postNorm ? afterAttn : _norm2.Forward(afterAttn);
         var normed2Flat = Engine.Reshape(normed2, new[] { flatN, featureDim });
         var ffnUpOut = _ffnUp.Forward(normed2Flat);
+        if (_hiddenDropout is not null) ffnUpOut = _hiddenDropout.Forward(ffnUpOut);
         var ffnDownOut = _ffnDown.Forward(ffnUpOut);
         var ffnReshaped = Engine.Reshape(ffnDownOut, afterAttn._shape);
         if (_ffnDropout is not null) ffnReshaped = _ffnDropout.Forward(ffnReshaped);
@@ -318,7 +338,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
     /// keep more, so it counts as keeping a result.
     /// </summary>
     protected internal override bool KeepsResultsBetweenCalls =>
-        GetType() != typeof(TransformerEncoderBlock<T>) || new LayerBase<T>?[] { _attention, _norm1, _ffnUp, _ffnDown, _norm2, _attnDropout, _ffnDropout }
+        GetType() != typeof(TransformerEncoderBlock<T>) || new LayerBase<T>?[] { _attention, _norm1, _ffnUp, _ffnDown, _norm2, _attnDropout, _ffnDropout, _hiddenDropout }
             .Any(layer => layer is not null && layer.KeepsResultsBetweenCalls);
 
     /// <inheritdoc/>
@@ -332,6 +352,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         _norm2.SetTrainingMode(isTraining);
         _attnDropout?.SetTrainingMode(isTraining);
         _ffnDropout?.SetTrainingMode(isTraining);
+        _hiddenDropout?.SetTrainingMode(isTraining);
     }
 
     private static void SetSubParams(LayerBase<T> layer, Vector<T> source, ref int offset)
@@ -374,6 +395,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         _norm2.ResetState();
         _attnDropout?.ResetState();
         _ffnDropout?.ResetState();
+        _hiddenDropout?.ResetState();
     }
 
     /// <summary>
@@ -389,6 +411,7 @@ public partial class TransformerEncoderBlock<T> : LayerBase<T>, IShapeContract
         metadata["NumHeads"] = _numHeads.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["FfnDim"] = _ffnDim.ToString(System.Globalization.CultureInfo.InvariantCulture);
         metadata["DropoutRate"] = _dropoutRate.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["DropsHiddenUnits"] = _dropsHiddenUnits.ToString();
         metadata["NormPlacement"] = _normPlacement.ToString();
         metadata["LayerNormEpsilon"] = _layerNormEpsilon.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
         // Persist the FFN inner activation so the deserialized block rebuilds the

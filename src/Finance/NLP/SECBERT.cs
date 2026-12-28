@@ -90,6 +90,8 @@ public partial class SECBERT<T> : FinancialBertModelBase<T>, ITrainingObjectiveP
         Options = _options;
         _options.Validate();
         _optimizer = optimizer ?? CreatePaperOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 
@@ -112,6 +114,8 @@ public partial class SECBERT<T> : FinancialBertModelBase<T>, ITrainingObjectiveP
         Options = _options;
         _options.Validate();
         _optimizer = optimizer ?? CreatePaperOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 

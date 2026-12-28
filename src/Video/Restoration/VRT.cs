@@ -100,6 +100,9 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => _optimizer;
+
     /// <summary>
     /// The loss function for training.
     /// </summary>
@@ -224,6 +227,8 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
             {
                 InitialLearningRate = _options.LearningRate,
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }

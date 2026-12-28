@@ -92,6 +92,9 @@ public static class LayerCloning
         if (source is LearnedPositionalEmbeddingLayer<T> positions && clone is LearnedPositionalEmbeddingLayer<T> newPositions)
             newPositions.PositionTable.TableStart = positions.PositionTable.TableStart;
         CopyRecurrentStarts(source, clone);
+        // The reference changes the bias layout and must precede shape resolution.
+        if (source is InvertedResidualBlock<T> block && clone is InvertedResidualBlock<T> clonedBlock)
+            clonedBlock.Reference = block.Reference;
 
         // Post-construction configuration that changes the parameter layout must be on the clone before the
         // tensors are installed, or the clone is one weight short of the original.

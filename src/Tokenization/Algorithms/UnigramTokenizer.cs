@@ -406,13 +406,21 @@ namespace AiDotNet.Tokenization.Algorithms
                 throw new ArgumentNullException(nameof(corpus));
 
             specialTokens ??= SpecialTokens.Default();
-            var corpusList = corpus.ToList();
+            BuildCancellation.ThrowIfRequested();
+            var corpusList = new List<string>();
+            foreach (var item in corpus)
+            {
+                BuildCancellation.ThrowIfRequested();
+                corpusList.Add(item);
+            }
+            BuildCancellation.ThrowIfRequested();
 
             // Build initial vocabulary from substrings
             var substringCounts = new Dictionary<string, int>();
             var normalizedTexts = corpusList.Select(text => text.Replace(" ", "\u2581"));
             foreach (var normalized in normalizedTexts)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int i = 0; i < normalized.Length; i++)
                 {
                     for (int len = 1; len <= Math.Min(16, normalized.Length - i); len++)

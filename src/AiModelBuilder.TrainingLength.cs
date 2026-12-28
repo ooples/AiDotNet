@@ -151,6 +151,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return optimizer as OptimizerBase<T, TInput, TOutput>;
     }
 
+    // The running-statistics horizon is measured in training forwards. Some networks make
+    // several per Train call. Divide before adding one to avoid overflow.
+    internal static int SettlingEpochs(long settlingForwards, long callsPerEpoch, int forwardsPerCall)
+        => settlingForwards <= 0 ? 0 : (int)Math.Min(int.MaxValue,
+            1 + (settlingForwards - 1) / Math.Max(1, callsPerEpoch) / Math.Max(1, forwardsPerCall));
+
+    // The steps of an epoch that move the running statistics. A single row left over at the end has no variance, so a dense
+    // batch norm keeps its statistics there; not counting it for the others too only makes them wait a little longer.
+    internal static long SettlingSteps(long samples, int batchSize)
+        => Math.Max(Math.Min(samples, 1), StepsPerEpoch(samples, batchSize) - (batchSize > 1 && samples % batchSize == 1 ? 1 : 0));
+
+    // callsTrain: whether the run steps through Train, the only route that repeats a batch.
+    internal static int SettlingEpochs(IOwnTrainingSetup<T> model, long callsPerEpoch, bool callsTrain)
+        => SettlingEpochs(model.StatisticsSettlingSteps, callsPerEpoch,
+            callsTrain && model is NeuralNetworks.NeuralNetworkBase<T> network ? network.UpdatesPerTrainingCall : 1);
+
     /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
     private void ReportUnusedFitnessCalculator(string rule, OptimizationAlgorithmOptions<T, TInput, TOutput>? options = null)
     {
@@ -179,7 +195,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// The end of each epoch, and of the run, for a loop that trains a model through its own <c>Train</c>: schedules, the
     /// best epoch, early stopping, callbacks and the monitor.
     /// </summary>
-    private sealed class DirectTrainingRun
+    private sealed class DirectTrainingRun : IDisposable
     {
         private readonly AiModelBuilder<T, TInput, TOutput> _builder;
         private readonly IFullModel<T, TInput, TOutput> _model;
@@ -232,6 +248,20 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _bestEpoch = _lastEpochReason is null ? new BestEpoch(model) : null;
         }
 
+        /// <summary>
+        /// Starts the run, and keeps early stopping waiting until the model's running statistics have settled: a batch
+        /// normalization that keeps 0.99 per step scores at chance for hundreds of steps, however well it trains.
+        /// </summary>
+        /// <param name="updates">The run's <c>Train</c> calls, or 0 when that is not known.</param>
+        /// <param name="epochs">The run's epochs.</param>
+        /// <param name="stepsPerEpoch">The <c>Train</c> calls of one epoch.</param>
+        public void Begin(long updates, long epochs, long stepsPerEpoch)
+        {
+            _trainee.BeginTrainingRun(updates, epochs);
+            if (_optimizer is null) return;
+            _optimizer.PatienceStartsAt = SettlingEpochs(_trainee, stepsPerEpoch, callsTrain: true);
+        }
+
         /// <summary>Ends an epoch.</summary>
         /// <param name="epoch">The epoch, counted from 0.</param>
         /// <param name="meanLoss">
@@ -265,9 +295,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _bestEpoch is null ? null : () => _bestEpoch.Keep(_lastEpoch, _model));
         }
 
+        public void Dispose()
+        {
+            // A failed fit must not leave the shared optimizer in its settling window.
+            if (_optimizer is not null) _optimizer.PatienceStartsAt = 0;
+        }
+
         /// <summary>Leaves the model in the state of the epoch the build returns, and reports which one that is.</summary>
         public void Finish()
         {
+            // The optimizer's settling window is cleared on disposal, including failed runs.
             if (_bestEpoch is { Epoch: > 0 })
             {
                 _bestEpoch.Restore(_lastEpoch);

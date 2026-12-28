@@ -103,11 +103,13 @@ public partial class BIRCH<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
         if (_options.BranchingFactor < 2)
         {
             throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
 
         // Build the CF tree point by point (Zhang et al. 1996, as scikit-learn's Birch builds it): a point joins the
         // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
@@ -372,6 +374,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         var centers = _subclusterCenters;
         var labels = _subclusterLabels;

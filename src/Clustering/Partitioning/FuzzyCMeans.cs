@@ -111,13 +111,14 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumClusters;
         double m = _options.Fuzziness;
-        NumFeatures = d;
-        NumClusters = k;
-
         if (m <= 1)
         {
             throw new ArgumentException("Fuzziness must be greater than 1.");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
+        NumClusters = k;
 
         var rand = Options.Seed.HasValue
             ? RandomHelper.CreateSeededRandom(Options.Seed.Value)
@@ -265,6 +266,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         if (ClusterCenters is null || NumClusters == 0)
         {
