@@ -66,8 +66,16 @@ public class RNNTransducerOptions : ModelOptions
     /// <summary>Gets or sets the joint network hidden dimension.</summary>
     public int JointDim { get; set; } = 512;
 
-    /// <summary>Gets or sets the vocabulary size (subword tokens).</summary>
-    public int VocabSize { get; set; } = 5000;
+    /// <summary>Output vocabulary size, blank (token 0) included.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
 
     #endregion
 

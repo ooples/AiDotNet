@@ -159,7 +159,7 @@ public class ConformerFamilyPaperTests
     {
         await Task.Yield();
         var o = new ParakeetCTCOptions();
-        Assert.Equal((24, 1024, 8, 9, 256, 1024), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.ConvKernel, o.SubsamplingChannels, o.VocabSize));
+        Assert.Equal((24, 1024, 8, 9, 256, o.Vocabulary.Length), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.ConvKernel, o.SubsamplingChannels, o.VocabSize));
         using var model = new ParakeetCTC<double>(Architecture(), new ParakeetCTCOptions
         {
             EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 16, SubsamplingChannels = 4,
@@ -230,12 +230,12 @@ public class ConformerFamilyPaperTests
     {
         await Task.Yield();
         // ESPnet LibriSpeech train_asr_conformer10_hop_length160: 12 x 512 Conformer, 8 heads, kernel 31, 6-layer decoder,
-        // CTC weight 0.3, label smoothing 0.1, 5000 BPE tokens.
+        // CTC weight 0.3, label smoothing 0.1. The published 5,000 BPE tokens come with a tokenizer; without one the size is that of the built-in list.
         var e = new ESPnetASROptions();
-        Assert.Equal((12, 512, 8, 31, 6, 2048, 0.3, 0.1, 5000), (e.NumEncoderLayers, e.EncoderDim, e.NumAttentionHeads, e.ConvKernel, e.AttentionDecoderLayers, e.AttentionDecoderFeedForward, e.CtcWeight, e.LabelSmoothing, e.VocabSize));
+        Assert.Equal((12, 512, 8, 31, 6, 2048, 0.3, 0.1, e.Vocabulary.Length), (e.NumEncoderLayers, e.EncoderDim, e.NumAttentionHeads, e.ConvKernel, e.AttentionDecoderLayers, e.AttentionDecoderFeedForward, e.CtcWeight, e.LabelSmoothing, e.VocabSize));
         // OWSM v3.1 medium: 18 x 1024 E-Branchformer, 16 heads, 4096 cgMLP units, 18-layer decoder, 50,002 tokens, absolute positions.
         var o = new OWSMOptions();
-        Assert.Equal((18, 1024, 16, 4096, 18, 4096, 50002, 0.0), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.CgmlpDim, o.AttentionDecoderLayers, o.AttentionDecoderFeedForward, o.VocabSize, o.RopeTheta));
+        Assert.Equal((18, 1024, 16, 4096, 18, 4096, o.Vocabulary.Length, 0.0), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.CgmlpDim, o.AttentionDecoderLayers, o.AttentionDecoderFeedForward, o.VocabSize, o.RopeTheta));
         Assert.True(o.ToConfiguration().AbsolutePositions);
         // ESPnet LibriSpeech E-Branchformer: 1024 feed-forward units at width 512.
         Assert.Equal(1024, new EBranchformerOptions().EncoderDim * new EBranchformerOptions().FeedForwardMultiplier);
@@ -272,7 +272,7 @@ public class ConformerFamilyPaperTests
         // Table 1: Tiny is width 288 with 6 + 6 layers, Base 416 with 8 + 8; both 8 heads; 32,768 tokens.
         var tiny = new AiDotNet.SpeechRecognition.Streaming.MoonshineOptions();
         var baseline = new AiDotNet.SpeechRecognition.Streaming.MoonshineBaseOptions();
-        Assert.Equal((288, 6, 6, 8, 32768), (tiny.EncoderDim, tiny.NumEncoderLayers, tiny.NumDecoderLayers, tiny.NumAttentionHeads, tiny.VocabSize));
+        Assert.Equal((288, 6, 6, 8, tiny.Vocabulary.Length), (tiny.EncoderDim, tiny.NumEncoderLayers, tiny.NumDecoderLayers, tiny.NumAttentionHeads, tiny.VocabSize));
         Assert.Equal((416, 8, 8, 8), (baseline.EncoderDim, baseline.NumEncoderLayers, baseline.NumDecoderLayers, baseline.NumAttentionHeads));
         using var model = new AiDotNet.SpeechRecognition.Streaming.Moonshine<double>(Architecture(), new AiDotNet.SpeechRecognition.Streaming.MoonshineOptions
         {
@@ -300,7 +300,7 @@ public class ConformerFamilyPaperTests
         await Task.Yield();
         // FireRedASR-AED-L (Table 1, section 2.1): width 1280, 16/16 layers, kernel 33, 7,832 tokens, tied decoder output.
         var f = new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions();
-        Assert.Equal((1280, 16, 16, 33, 7832, 80), (f.EncoderDim, f.NumEncoderLayers, f.NumDecoderLayers, f.ConvKernel, f.VocabSize, f.NumMels));
+        Assert.Equal((1280, 16, 16, 33, f.Vocabulary.Length, 80), (f.EncoderDim, f.NumEncoderLayers, f.NumDecoderLayers, f.ConvKernel, f.VocabSize, f.NumMels));
         Assert.True(f.ToConfiguration().DecoderTiedOutput);
         // Universal-1 (section 3.2): 24 x 1024 Conformer, 8 heads, 8-second chunks, absolute positions, 2,048 WordPieces.
         var a = new AiDotNet.SpeechRecognition.ProprietaryAPI.AssemblyAIUniversal2Options();
@@ -308,7 +308,7 @@ public class ConformerFamilyPaperTests
         Assert.True(a.ToConfiguration().AbsolutePositions);
         // Canary-1B (section 3): 24 + 24 layers at width 1024, kernel 9, 128 mels.
         var c = new NeMoMultitaskOptions();
-        Assert.Equal((24, 24, 1024, 9, 128, 4128), (c.NumEncoderLayers, c.NumDecoderLayers, c.EncoderDim, c.ConvKernel, c.NumMels, c.VocabSize));
+        Assert.Equal((24, 24, 1024, 9, 128, c.Vocabulary.Length), (c.NumEncoderLayers, c.NumDecoderLayers, c.EncoderDim, c.ConvKernel, c.NumMels, c.VocabSize));
         Assert.Equal((32, 4), (new CanaryFlashOptions().NumEncoderLayers, new CanaryFlashOptions().NumDecoderLayers));
         // Mohamed et al. 2019, section 3.1: 10 + 10 blocks of width 1024, 16 heads, 2048 units, 512-dimensional decoder embedding.
         var t = new ConvTransformerOptions();
@@ -384,7 +384,7 @@ public class ConformerFamilyPaperTests
         Assert.Equal(new[] { 2, 2, 3, 4, 3, 2 }, d.NumLayersPerStack);
         Assert.Equal(new[] { 192, 256, 384, 512, 384, 256 }, d.EncoderDims);
         Assert.Equal(new[] { 1, 2, 4, 8, 4, 2 }, d.Downsampling);
-        Assert.Equal((500, 512, 2), (d.VocabSize, d.DecoderDim, d.ContextSize));
+        Assert.Equal((d.Vocabulary.Length, 512, 2), (d.VocabSize, d.DecoderDim, d.ContextSize));
         using var model = new StreamingZipformer<double>(Architecture(), TinyZipformer());
         var network = model.Network ?? throw new InvalidOperationException("native model");
         var audio = Voice(8000, 180);

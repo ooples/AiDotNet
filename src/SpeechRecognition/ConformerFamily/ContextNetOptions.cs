@@ -35,7 +35,7 @@ public class ContextNetOptions : ModelOptions
         WidthScaling = other.WidthScaling;
         SqueezeExcitationRatio = other.SqueezeExcitationRatio;
         NumMels = other.NumMels;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
         ModelPath = other.ModelPath;
         OnnxOptions = new OnnxModelOptions(other.OnnxOptions);
         DropoutRate = other.DropoutRate;
@@ -90,21 +90,16 @@ public class ContextNetOptions : ModelOptions
     /// <summary>Gets or sets the number of mel filterbank channels in the input features.</summary>
     public int NumMels { get; set; } = 80;
 
-    /// <summary>Output vocabulary size; must equal <see cref="Vocabulary"/>'s length.</summary>
-    /// <value>The token count. Defaults to the built-in character tokenizer's size.</value>
-    /// <remarks>
-    /// <para>
-    /// DERIVED FROM <see cref="Vocabulary"/>, not set independently. This defaulted to 1024 -- the
-    /// paper's wordpiece configuration -- while the shipped tokenizer holds 34 characters. The model
-    /// then built a 1024-class output layer that no tokenizer here could decode, so the documented
-    /// default configuration could not produce text. There is no 1k wordpiece model in this
-    /// repository to ship as the default; supply one through <see cref="Vocabulary"/> to train the
-    /// paper's configuration, and this follows it.
-    /// </para>
-    /// <para><b>For Beginners:</b> This is how many different tokens the model can output, and it has
-    /// to match the token list exactly -- otherwise the model emits IDs the decoder cannot name.</para>
-    /// </remarks>
-    public int VocabSize { get; set; } = GetDefaultVocabulary().Length;
+    /// <summary>Output vocabulary size, blank (token 0) included.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
     /// <summary>Gets or sets the path of the pretrained ONNX model. The ONNX constructor sets it from its modelPath argument; setting it here does not load a model.</summary>
     public string? ModelPath { get; set; }
     /// <summary>Gets or sets the ONNX Runtime settings used when the model is loaded from an ONNX file.</summary>
@@ -120,7 +115,7 @@ public class ContextNetOptions : ModelOptions
     /// <para>Index 0 is the CTC blank, which the decoder never emits. Index 5 (<c>|</c>) is the word
     /// separator and decodes to a space.</para>
     /// <para><b>For Beginners:</b> The list of pieces the model can output, in id order. Replace it to
-    /// use your own tokenizer, and set <see cref="VocabSize"/> to its length.</para>
+    /// use your own tokenizer; <see cref="VocabSize"/> follows it.</para>
     /// </remarks>
     public string[] Vocabulary { get; set; } = GetDefaultVocabulary();
 

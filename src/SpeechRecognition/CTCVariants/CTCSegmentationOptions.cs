@@ -39,7 +39,7 @@ public class CTCSegmentationOptions : ModelOptions
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
         TimeMaskRatio = other.TimeMaskRatio;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
         Vocabulary = (string[])other.Vocabulary.Clone();
         Language = other.Language;
         ModelPath = other.ModelPath;
@@ -103,7 +103,15 @@ public class CTCSegmentationOptions : ModelOptions
     public double TimeMaskRatio { get; set; } = 0.05;
 
     /// <summary>Output vocabulary size, blank (token 0) included.</summary>
-    public int VocabSize { get; set; } = 5000;
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
 
     /// <summary>The text of each token; tokens past the list decode as Unicode code points, and tokens in angle brackets
     /// decode to nothing.</summary>
