@@ -549,6 +549,10 @@ public class DocumentAiIssue2985Tests
         Assert.Equal(3, imgOut.Rank);
         Assert.Equal(4, imgOut.Shape[2]);
 
+        // A single text sequence has no batch axis to identify which document it belongs to.
+        using var twoPages = new Tensor<double>(new[] { 2, 3, 32, 32 });
+        Assert.Throws<ArgumentException>(() => model.PredictMultimodal(singleText, twoPages));
+
         var acts = model.GetNamedLayerActivations(singleText);
         Assert.NotEmpty(acts);
     }

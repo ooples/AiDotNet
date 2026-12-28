@@ -62,6 +62,7 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
     Authors = "Bo Zong, Qi Song, Martin Renqiang Min, Wei Cheng, Cristian Lumezanu, Daeki Cho, Haifeng Chen")]
 public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 {
+    private const double DefaultLearningRate = 0.0001;
     private const int RowsPerMixtureDimension = 4;
     private const double MinimumCumulativeStepBudget = 1.0;
     private const double MaximumBoostedLearningRate = 0.005;
@@ -154,11 +155,12 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     /// <param name="hiddenDim">Dimensions of hidden layers. Default is 10.</param>
     /// <param name="numMixtures">Number of GMM components. Default is 2.</param>
     /// <param name="epochs">Number of training epochs. Default is 10000.</param>
-    /// <param name="learningRate">Learning rate. Default is 0.0001.</param>
+    /// <param name="learningRate">Learning rate. The default (0.0001) is boosted for short training schedules.
+    /// Other values are used as supplied.</param>
     /// <param name="contamination">Expected proportion of anomalies. Default is 0.1 (10%).</param>
     /// <param name="randomSeed">Random seed for reproducibility. Default is 42.</param>
     public DAGMMDetector(int latentDim = 2, int hiddenDim = 10, int numMixtures = 2,
-        int epochs = 10000, double learningRate = 0.0001,
+        int epochs = 10000, double learningRate = DefaultLearningRate,
         double contamination = 0.1, int randomSeed = 42)
         : base(contamination, randomSeed)
     {
@@ -318,7 +320,7 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
         // When a caller requests far fewer epochs than the paper's 10,000-epoch schedule at lr=1e-4,
         // ensure Adam still has enough cumulative step budget (~1.0) to move out of initialization.
         // At default (10,000 epochs, lr=1e-4), totalSteps * _learningRate >= 1.0 so effectiveLr == _learningRate.
-        double effectiveLr = totalSteps > 0 && totalSteps * _learningRate < MinimumCumulativeStepBudget
+        double effectiveLr = _learningRate == DefaultLearningRate && totalSteps > 0 && totalSteps * _learningRate < MinimumCumulativeStepBudget
             ? Math.Max(_learningRate, Math.Min(MaximumBoostedLearningRate, MinimumCumulativeStepBudget / totalSteps))
             : _learningRate;
         var values = AnomalyTensorOps.ToTensor(data);

@@ -320,7 +320,8 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         var data = AnomalyTensorOps.ToTensor(X);
         var adam = new AdamUpdate<T>(4, weightDecay: TrainingWeightDecay);
         double effectiveLr = _learningRate * LearningRateMultiplier;
-        int numBatches = Math.Max(1, n / _batchSize);
+        // Round up so balancing never exceeds the caller's batch size, even for a partial final batch.
+        int numBatches = 1 + (n - 1) / _batchSize;
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {

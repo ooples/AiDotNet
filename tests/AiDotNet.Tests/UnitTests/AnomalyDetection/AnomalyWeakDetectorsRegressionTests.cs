@@ -84,6 +84,32 @@ public class AnomalyWeakDetectorsRegressionTests
         return (auc, 0.5 * (tpr + tnr));
     }
 
+    [Fact]
+    public void DAGMMDetector_ShortScheduleHonorsDifferentCustomLearningRates()
+    {
+        var (train, test, _) = MakeCorrelatedOutlierSplit(72, 8, 6, seed: 17);
+        var slow = new DAGMMDetector<double>(epochs: 2, learningRate: 0.0002, randomSeed: 42);
+        var fast = new DAGMMDetector<double>(epochs: 2, learningRate: 0.0008, randomSeed: 42);
+        slow.Fit(train);
+        fast.Fit(train);
+
+        // Both rates used to be promoted to 0.005, producing identical fits.
+        Assert.NotEqual(slow.ScoreAnomalies(test).ToArray(), fast.ScoreAnomalies(test).ToArray());
+    }
+
+    [Fact]
+    public void AutoencoderDetector_PartialBatchStillTakesASecondStep()
+    {
+        var (train, test, _) = MakeCorrelatedOutlierSplit(71, 8, 6, seed: 23);
+        Assert.Equal(63, train.Rows);
+        var split = new AutoencoderDetector<double>(epochs: 1, batchSize: 32, randomSeed: 42);
+        var full = new AutoencoderDetector<double>(epochs: 1, batchSize: 63, randomSeed: 42);
+        split.Fit(train);
+        full.Fit(train);
+
+        Assert.NotEqual(split.ScoreAnomalies(test).ToArray(), full.ScoreAnomalies(test).ToArray());
+    }
+
     [Fact(Timeout = 120000)]
     public async Task DAGMMDetector_ShortEpochSchedule_ConvergesAndSeparatesOutliers()
     {
