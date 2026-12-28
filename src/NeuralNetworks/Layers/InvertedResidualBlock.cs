@@ -941,7 +941,7 @@ internal static class MobileNetInitialization
     internal static void Convolution<T>(ConvolutionalLayer<T> conv, Random random)
     {
         conv.MaterializeParameters();
-        double fanOut = (double)conv.OutputDepth / conv.Groups * conv.KernelSize * conv.KernelSize;
+        double fanOut = (double)conv.OutputDepth * conv.KernelSize * conv.KernelSize;
         Normal(conv.GetFilters(), random, Math.Sqrt(2.0 / fanOut));
         if (conv.UseBias) Zero(conv.GetBiases());
     }

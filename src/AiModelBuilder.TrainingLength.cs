@@ -179,7 +179,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// The end of each epoch, and of the run, for a loop that trains a model through its own <c>Train</c>: schedules, the
     /// best epoch, early stopping, callbacks and the monitor.
     /// </summary>
-    private sealed class DirectTrainingRun
+    private sealed class DirectTrainingRun : IDisposable
     {
         private readonly AiModelBuilder<T, TInput, TOutput> _builder;
         private readonly IFullModel<T, TInput, TOutput> _model;
@@ -280,10 +280,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 _bestEpoch is null ? null : () => _bestEpoch.Keep(_lastEpoch, _model));
         }
 
+        public void Dispose()
+        {
+            // A failed fit must not leave the shared optimizer in its settling window.
+            if (_optimizer is not null) _optimizer.PatienceStartsAt = 0;
+        }
+
         /// <summary>Leaves the model in the state of the epoch the build returns, and reports which one that is.</summary>
         public void Finish()
         {
-            if (_optimizer is not null) _optimizer.PatienceStartsAt = 0;
+            // The optimizer's settling window is cleared on disposal, including failed runs.
             if (_bestEpoch is { Epoch: > 0 })
             {
                 _bestEpoch.Restore(_lastEpoch);

@@ -140,7 +140,7 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(EfficientNetNetwork<T>));
 
-        _optimizer = optimizer ?? TensorFlowRmsProp.CreateFor(this);
+        _optimizer = optimizer ?? TensorFlowRmsProp.CreateFor(this, allowOtherRecipes: true);
 
         InitializeLayers();
     }

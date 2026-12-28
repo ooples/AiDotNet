@@ -611,6 +611,8 @@ internal static class PaperOptimizerFactory
             {
                 scheduled.ScheduleForRun = scheduleForRun;
                 scheduled.RecipeForBatch = recipeForBatch;
+                if (recipeForBatch is not null)
+                    scheduled.RecipeReferenceBatch = EffectiveReferenceBatch(recipe);
             }
             return built;
         }
