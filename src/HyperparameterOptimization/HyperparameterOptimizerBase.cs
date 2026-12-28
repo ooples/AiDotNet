@@ -226,10 +226,16 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IRecords
 
         trial.Parameters = parameters;
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+
         try
         {
             var objectiveValue = objectiveFunction(parameters);
             trial.Complete(objectiveValue);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
         }
         catch (OutOfMemoryException)
         {
@@ -256,6 +262,8 @@ public abstract class HyperparameterOptimizerBase<T, TInput, TOutput> : IRecords
         }
         catch (AggregateException ex)
         {
+            if (AiDotNet.Helpers.BuildCancellation.Caused(ex, AiDotNet.Helpers.BuildCancellation.Token))
+                throw;
             trial.Fail();
             trial.UserAttributes["error"] = $"AggregateException: {ex.InnerException?.Message ?? ex.Message}";
         }
