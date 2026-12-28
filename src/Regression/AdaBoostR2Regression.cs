@@ -180,7 +180,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     {
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
-        _ensemble.Clear();
+        var ensemble = new List<(DecisionTreeRegression<T> Tree, T Weight)>();
         var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
         int n = x.Rows;
 
@@ -189,6 +189,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
 
         for (int i = 0; i < _options.NumberOfEstimators; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             treeOptions.Seed = _random.Next();
 
             // Drucker (1997) AdaBoost.R2: each regressor is grown on a sample of n rows drawn WITH REPLACEMENT with
@@ -213,9 +214,9 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
                 // kept (here with unit weight), so the model always predicts with a fitted learner rather than zeros.
                 // A tree option that forbids every split (e.g. MinSamplesLeaf above half the rows) gives a constant
                 // first learner, the training mean of its bootstrap sample.
-                if (_ensemble.Count == 0)
+                if (ensemble.Count == 0)
                 {
-                    _ensemble.Add((tree, NumOps.One));
+                    ensemble.Add((tree, NumOps.One));
                 }
 
                 break;
@@ -229,11 +230,13 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             beta = MathHelper.Max(beta, NumOps.FromDouble(1e-10));
             var weight = NumOps.Log(NumOps.Divide(NumOps.One, beta));
 
-            _ensemble.Add((tree, weight));
+            ensemble.Add((tree, weight));
 
             sampleWeights = UpdateSampleWeights(sampleWeights, errors, beta, maxError);
         }
 
+        _ensemble.Clear();
+        _ensemble.AddRange(ensemble);
         RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }

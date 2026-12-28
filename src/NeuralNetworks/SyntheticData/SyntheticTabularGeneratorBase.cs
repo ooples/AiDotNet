@@ -65,6 +65,7 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
     {
         int epochCount = epochs ?? DefaultEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        IsFitted = false;
 
         // Clone and index columns, then compute statistics
         _columns = PrepareColumns(data, columns);
@@ -80,12 +81,14 @@ public abstract class SyntheticTabularGeneratorBase<T> : ISyntheticTabularGenera
     {
         int epochCount = epochs ?? DefaultEpochs;
         ValidateFitInputs(data, columns, epochCount);
+        IsFitted = false;
 
         _columns = PrepareColumns(data, columns);
 
         await Task.Run(() =>
         {
             ct.ThrowIfCancellationRequested();
+            using var cancellation = BuildCancellation.Enter(ct);
             FitInternal(data, _columns, epochCount);
         }, ct).ConfigureAwait(false);
 

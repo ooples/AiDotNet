@@ -500,6 +500,7 @@ public class AIMGenerator<T> : SyntheticTabularGeneratorBase<T>
 
         for (int iteration = 0; iteration < _options.NumIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var omega = _potentials.ToDictionary(kv => kv.Key, kv => kv.Value.Values, StringComparer.Ordinal);
             var nu = mu;
             var currentLoss = loss;

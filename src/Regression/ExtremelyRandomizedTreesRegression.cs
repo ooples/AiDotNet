@@ -216,10 +216,10 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
-        _trees.Clear();
         // System.Random is not thread-safe and the trees are grown in parallel: each tree's seed is drawn here, in
         // order, and the tree samples from its own generator. A seeded fit is then the same on every run.
         var treeSeeds = new List<int>(_options.NumberOfTrees);
@@ -227,6 +227,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
 
         var treeTasks = treeSeeds.Select(treeSeed => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             var treeRandom = RandomHelper.CreateSeededRandom(treeSeed);
             // Extremely randomized trees: random thresholds, grown on the whole training set. This used to grow
             // ordinary best-split trees on bootstrap samples -- a random forest under another name.

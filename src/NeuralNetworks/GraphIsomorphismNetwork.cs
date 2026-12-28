@@ -329,6 +329,7 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             TrainStepWithAdjacency(nodeFeatures, adjacencyMatrix, labels);
         }
     }
@@ -467,8 +468,10 @@ public partial class GraphIsomorphismNetwork<T> : GraphModelLayoutBase<T>
         var allLabels = graphLabels.ToArray();
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int g = 0; g < graphs.Count; g++)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Slice this graph's label row out as a fresh [1, numClasses] copy.
                 var graphLabel = new Tensor<T>(
                     allLabels.AsSpan(g * graphLabelClasses, graphLabelClasses).ToArray(), [1, graphLabelClasses]);

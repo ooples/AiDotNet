@@ -550,6 +550,7 @@ public partial class A3CAgent<T> : DeepReinforcementLearningAgentBase<T>, IGradi
     /// </remarks>
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_trajectory.Count == 0)
             return NumOps.Zero;
 

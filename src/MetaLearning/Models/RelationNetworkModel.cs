@@ -26,8 +26,8 @@ namespace AiDotNet.MetaLearning.Models;
 /// <para>
 /// The adapted state of a Relation Network for one task: its own copy of the embedding module, the support set's
 /// embeddings and labels, and the learned comparison. <see cref="Predict"/> returns each example's relation score
-/// with every class, <c>[rows, NumClasses]</c>, for Tensor and Matrix outputs - a class with no support example
-/// scores zero - and the class with the highest score for a Vector output.
+/// with every support class, <c>[rows, ways]</c>, for Tensor and Matrix outputs, and the class with the highest
+/// score for a Vector output.
 /// </para>
 /// <para><b>For Beginners:</b> After the Relation Network sees the support examples (the few
 /// labeled examples for each class), this model remembers them and uses them to classify
@@ -57,7 +57,6 @@ public class RelationNetworkModel<T, TInput, TOutput> : IModel<TInput, TOutput, 
     private readonly Tensor<T> _membership;
     private readonly int[] _shotSlots;
     private readonly int[] _classSlots;
-    private readonly Tensor<T> _classColumns;
 
     /// <summary>
     /// Initializes a new instance of the RelationNetworkModel around one relation module.
@@ -108,9 +107,6 @@ public class RelationNetworkModel<T, TInput, TOutput> : IModel<TInput, TOutput, 
         _membership = episode.Membership;
         _classSlots = episode.ClassSlots;
         _shotSlots = RelationScorer<T>.ShotSlots(parts.Labels);
-        int numClasses = parts.Options.NumClasses;
-        // classColumns[c, slot_c] = 1: each episode column moves to its class label's column.
-        _classColumns = AiDotNetEngine.Current.TensorOneHot<T>(PrototypeEpisode<T>.IndexTensor(_classSlots), numClasses);
 
         _scorer = new RelationScorer<T>(
             parts.RelationType, parts.Hidden, parts.Options.AggregationMethod, parts.Heads, parts.RelationWeights,
@@ -138,7 +134,41 @@ public class RelationNetworkModel<T, TInput, TOutput> : IModel<TInput, TOutput, 
             return (TOutput)(object)engine.TensorIndexSelect(slots, best, 0).ToVector();
         }
 
-        return ClassifierOutputs<T>.ToOutput<TOutput>(engine.TensorMatMul(scores, _classColumns));
+        return ClassifierOutputs<T>.ToOutput<TOutput>(scores);
+    }
+
+    /// <summary>
+    /// Scores query predictions against original class labels by mapping each label to its episode slot column.
+    /// </summary>
+    internal (T Loss, T Accuracy) Score(TInput input, TOutput expected, ILossFunction<T> loss)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var query = ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input));
+        var scores = _scorer.Scores(_support, query, _membership, _shotSlots);
+        var labels = ClassifierOutputs<T>.ClassIds(expected, scores.Shape[0], nameof(expected));
+        if (labels.Length == 0 || _classSlots.Length == 0) return (ops.Zero, ops.Zero);
+
+        var column = new Dictionary<int, int>();
+        for (int c = 0; c < _classSlots.Length; c++) column[_classSlots[c]] = c;
+        var best = engine.TensorArgMax(scores, 1).ToArray();
+        int correct = 0;
+        var columns = new int[labels.Length];
+        var known = new double[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            bool has = column.TryGetValue(labels[i], out int c);
+            columns[i] = has ? c : 0;
+            known[i] = has ? 1.0 : 0.0;
+            if (has && best[i] == c) correct++;
+        }
+
+        var oneHot = engine.TensorMultiply(
+            engine.TensorOneHot<T>(PrototypeEpisode<T>.IndexTensor(columns), scores.Shape[1]),
+            engine.TensorBroadcastTo(new Tensor<double>(known, new[] { labels.Length, 1 }).Cast<T>(), scores._shape));
+        T lossValue = loss.ComputeTapeLoss(scores, oneHot)[0];
+        return (lossValue, ops.FromDouble((double)correct / labels.Length));
     }
 
     /// <inheritdoc/>
@@ -232,7 +262,7 @@ public class RelationNetworkModel<T, TInput, TOutput> : IModel<TInput, TOutput, 
             IFullModel<T, TInput, TOutput> encoder, TInput supportInputs, TOutput supportOutputs,
             RelationNetworkOptions<T, TInput, TOutput> options)
         {
-            var labelTensor = ClassifierOutputs<T>.Labels(supportOutputs, options.NumClasses);
+            var labelTensor = ClassifierOutputs<T>.Labels(supportOutputs, int.MaxValue);
             var labels = AiDotNetEngine.Current.TensorRound(labelTensor).Cast<int>().ToArray();
             if (labels.Length == 0)
             {

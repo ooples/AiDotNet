@@ -149,6 +149,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
 
         while (!policyStable && iterations < 100)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Modified Policy Evaluation (limited sweeps)
             ModifiedPolicyEvaluation();
 
@@ -167,6 +168,7 @@ public partial class ModifiedPolicyIterationAgent<T> : ReinforcementLearningAgen
         // largest value change in a sweep falls below Theta, the evaluation tolerance.
         for (int sweep = 0; sweep < _options.MaxEvaluationSweeps; sweep++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var oldValues = new List<T>();
             var newValues = new List<T>();
             foreach (var stateKey in _valueTable.Keys.ToList())
