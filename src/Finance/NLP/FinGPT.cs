@@ -74,6 +74,8 @@ public partial class FinGPT<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 
@@ -97,6 +99,8 @@ public partial class FinGPT<T> : FinancialDecoderModelBase<T>
         _options.Validate();
         _optimizer = optimizer
             ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 

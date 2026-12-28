@@ -10002,7 +10002,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ? _baseTrainOptimizer
                 : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool useStreamingDefaults = (configuredOptimizer is null
+                || (StreamWithDefaultSettings && !BaseTrainOptimizerTakesPrecedence
+                    && ReferenceEquals(configuredOptimizer, TrainingOptimizer)))
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
@@ -16256,6 +16258,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected internal virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => null;
 
+    /// <summary>Whether the model's classic optimizer recipe leaves the streaming settings to the caller.</summary>
+    private protected virtual bool StreamWithDefaultSettings => false;
+
     /// <summary>
     /// Why this instance cannot train, or null when it can: for example, it wraps an ONNX inference session instead of
     /// native layers. Training then throws <see cref="NotSupportedException"/> with this reason.
@@ -19086,7 +19091,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 ? _baseTrainOptimizer
                 : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool useStreamingDefaults = (configuredOptimizer is null
+                || (StreamWithDefaultSettings && !BaseTrainOptimizerTakesPrecedence
+                    && ReferenceEquals(configuredOptimizer, TrainingOptimizer)))
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         // Memory-bounded streaming training path (optimizer-in-backward). The

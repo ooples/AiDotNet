@@ -156,6 +156,8 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
     }
 
     /// <summary>
@@ -182,6 +184,8 @@ public partial class Autoformer<T> : ForecastingModelBase<T>
         _random = RandomHelper.CreateSeededRandom((_options.Seed ?? 42) + 1);
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         InitializeLayers();
     }
 
