@@ -571,21 +571,25 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         var z = DecoderInput(embeddings);
         int nodes = z.Shape[z.Rank - 2], graphs = oneGraph ? 1 : z.Shape[0];
         z = Engine.Reshape(z, new[] { graphs, nodes, z.Shape[z.Rank - 1] });
-        var scores = Engine.BatchMatMul(z, Engine.TensorPermute(z, new[] { 0, 2, 1 }));
+        Tensor<T> scores;
         if (_decoderType == LinkPredictionDecoder.Distance)
         {
-            // -||a - b|| = -sqrt(max(0, |a|^2 + |b|^2 - 2 a.b) + eps).
-            // Using Euclidean distance rather than squared distance avoids saturating sigmoid
-            // into IEEE-754 underflow (vanishing gradients) when initial embedding norms are > 1.
-            var squares = Engine.ReduceSum(Engine.TensorMultiply(z, z), new[] { 2 }, keepDims: true);
-            var onesRow = Tensor<T>.CreateDefault(new[] { graphs, 1, nodes }, NumOps.One);
-            var onesCol = Tensor<T>.CreateDefault(new[] { graphs, nodes, 1 }, NumOps.One);
-            var rowSquares = Engine.BatchMatMul(squares, onesRow);
-            var colSquares = Engine.BatchMatMul(onesCol, Engine.TensorPermute(squares, new[] { 0, 2, 1 }));
-            var distSq = Engine.ReLU(Engine.TensorSubtract(
-                Engine.TensorAdd(rowSquares, colSquares),
-                Engine.TensorMultiplyScalar(scores, NumOps.FromDouble(2.0))));
+            // Subtract before squaring. The Gram identity loses the small residual of nearby
+            // embeddings. Accumulate one feature at a time to avoid a [graphs,nodes,nodes,dim] tensor.
+            Tensor<T> PerFeature(int feature)
+            {
+                var column = Engine.TensorNarrow(z, 2, feature, 1).Contiguous();
+                return SquaredDifference(column, Engine.TensorPermute(column, new[] { 0, 2, 1 }));
+            }
+
+            var distSq = PerFeature(0);
+            for (int d = 1; d < z.Shape[2]; d++)
+                distSq = Engine.TensorAdd(distSq, PerFeature(d));
             scores = Engine.TensorNegate(Engine.TensorSqrt(Engine.TensorAddScalar(distSq, NumOps.FromDouble(1e-12))));
+        }
+        else
+        {
+            scores = Engine.BatchMatMul(z, Engine.TensorPermute(z, new[] { 0, 2, 1 }));
         }
 
         return oneGraph ? Engine.Reshape(scores, new[] { nodes, nodes }) : scores;

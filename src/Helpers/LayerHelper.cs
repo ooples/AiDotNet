@@ -31997,6 +31997,8 @@ public static partial class LayerHelper<T>
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (hiddenDimension < 2) throw new ArgumentOutOfRangeException(nameof(hiddenDimension),
+            "The denoiser requires at least two features for layer normalization.");
 
         // The denoising MLP runs ONCE PER reverse-diffusion step (DiffusionSteps x
         // NumGranularities times per Predict), so its hidden width must be the per-position model

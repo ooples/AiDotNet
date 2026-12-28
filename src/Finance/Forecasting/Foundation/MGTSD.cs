@@ -75,7 +75,6 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
     private ILayer<T>? _outputProjection;
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
     private readonly MGTSDOptions<T> _options;
 
     private int _contextLength;
@@ -148,8 +147,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
         if (!File.Exists(onnxModelPath)) throw new FileNotFoundException($"ONNX model not found: {onnxModelPath}");
         options = ResolveOptions(architecture, options); _options = options; Options = _options;
         _useNativeMode = false; OnnxModelPath = onnxModelPath; OnnxSession = new InferenceSession(onnxModelPath);
-        _optimizer = optimizer
-    ?? CreateRecipeOptimizer(); _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _optimizer = optimizer ?? CreateRecipeOptimizer();
         CopyOptionsToFields(options);
     }
 
@@ -175,7 +173,6 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
                 InitialLearningRate = 1e-5,
                 UseAdaptiveBetas = false
             });
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
         InitializeLayers();
@@ -215,7 +212,9 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
     {
         Guard.Positive(options.ContextLength, nameof(options.ContextLength));
         Guard.Positive(options.ForecastHorizon, nameof(options.ForecastHorizon));
-        Guard.Positive(options.HiddenDimension, nameof(options.HiddenDimension));
+        if (options.HiddenDimension < 2)
+            throw new ArgumentOutOfRangeException(nameof(options.HiddenDimension),
+                "The denoiser requires at least two features for layer normalization.");
         Guard.Positive(options.NumLayers, nameof(options.NumLayers));
         Guard.Positive(options.NumHeads, nameof(options.NumHeads));
         Guard.Positive(options.DiffusionSteps, nameof(options.DiffusionSteps));
@@ -976,6 +975,20 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
 
+        bool wasTraining = IsTrainingMode;
+        try
+        {
+            if (wasTraining) SetTrainingMode(false);
+            return EvaluateDenoisingObjective(input, target);
+        }
+        finally
+        {
+            if (wasTraining) SetTrainingMode(true);
+        }
+    }
+
+    private T EvaluateDenoisingObjective(Tensor<T> input, Tensor<T> target)
+    {
         int fh = _forecastHorizon;
         using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
 
@@ -993,7 +1006,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
             horizons = Engine.TensorConcatenate(new[] { horizons, new Tensor<T>(new[] { batch, fh - horizons.Shape[1] }) }, 1);
         var finest = Engine.TensorDivide(Engine.TensorSubtract(horizons, mean), std);
 
-        int baseRows = batch * _numGranularities;
+        int baseRows = checked(batch * _numGranularities);
         var (coarsen, guide) = GranularityMaps();
         var x0Base = Engine.Reshape(Engine.TensorMatMul(finest, coarsen), new[] { baseRows, fh });
         var guidanceBase = Engine.Reshape(Engine.TensorMatMul(finest, guide), new[] { baseRows, fh });
@@ -1006,43 +1019,66 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
         if (_numGranularities > 1) condBase = Engine.TensorRepeatInterleave(condBase, _numGranularities, 0);
 
         int gridCount = DeterministicDenoisingObjectiveRows;
-        int totalRows = gridCount * baseRows;
-        var timesteps = new int[totalRows];
-        var noise = new Tensor<T>(new[] { totalRows, fh });
+        int totalRows = checked(gridCount * baseRows);
         var rand = RandomHelper.CreateSeededRandom(Architecture?.RandomSeed ?? 12345);
-        SeededNoiseTensors.WriteStandardNormal(noise.AsWritableSpan(), rand);
+        var masks = Engine.Reshape(GranularityMask(), new[] { _numGranularities, fh });
 
-        for (int q = 0; q < gridCount; q++)
+        // Only elementwise means can be reduced independently. Custom losses may compare
+        // rows, so give them the original layout once, without retaining denoiser activations.
+        const int maxRows = 2048;
+        bool meanLoss = LossFunction.GetType() == typeof(MeanSquaredErrorLoss<T>)
+            || LossFunction.GetType() == typeof(MeanAbsoluteErrorLoss<T>);
+        var allPredictions = meanLoss ? null : new Tensor<T>(new[] { totalRows, fh });
+        double weightedLoss = 0;
+        for (int offset = 0; offset < totalRows;)
         {
-            int step = (int)((long)q * _diffusionSteps / gridCount);
-            if (step >= _diffusionSteps) step = _diffusionSteps - 1;
-            int offset = q * baseRows;
-            for (int r = 0; r < baseRows; r++)
-                timesteps[offset + r] = step;
+            BuildCancellation.ThrowIfRequested();
+            int rows = Math.Min(maxRows, totalRows - offset);
+            var timesteps = new int[rows];
+            var indices = new int[rows];
+            var levels = new int[rows];
+            // Preserve the grid-major order and the single seeded stream across chunk boundaries.
+            for (int r = 0; r < rows; r++)
+            {
+                int q = (offset + r) / baseRows;
+                timesteps[r] = (int)((long)q * _diffusionSteps / gridCount);
+                indices[r] = (offset + r) % baseRows;
+                levels[r] = indices[r] % _numGranularities;
+            }
+
+            var rowIndex = new Tensor<int>(new[] { rows }, new Vector<int>(indices));
+            var x0Tiled = Engine.TensorIndexSelect(x0Base, rowIndex, 0);
+            var guidanceTiled = Engine.TensorIndexSelect(guidanceBase, rowIndex, 0);
+            var condTiled = Engine.TensorIndexSelect(condBase, rowIndex, 0);
+            var maskTiled = Engine.TensorIndexSelect(masks, new Tensor<int>(new[] { rows }, new Vector<int>(levels)), 0);
+            var noise = new Tensor<T>(new[] { rows, fh });
+            SeededNoiseTensors.WriteStandardNormal(noise.AsWritableSpan(), rand);
+            var perRow = new[] { rows, 1 };
+            var stepIndex = new Tensor<int>(new[] { rows }, new Vector<int>(timesteps));
+            var signalScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtAlphasCumprod), stepIndex, 0), perRow);
+            var noiseScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtOneMinusAlphasCumprod), stepIndex, 0), perRow);
+
+            var noised = Engine.TensorMultiply(
+                Engine.TensorAdd(Engine.TensorMultiply(x0Tiled, signalScale), Engine.TensorMultiply(noise, noiseScale)),
+                maskTiled);
+            var stepEmb = DiffusionTimestepEmbeddings(timesteps);
+            var pack = Engine.TensorConcatenate(new[] { noised, condTiled, guidanceTiled, stepEmb }, 1);
+
+            var predicted = pack;
+            foreach (var layer in _denoisingLayers) predicted = layer.Forward(predicted);
+            if (_outputProjection is not null) predicted = _outputProjection.Forward(predicted);
+
+            predicted = Engine.TensorMultiply(predicted, maskTiled);
+            if (allPredictions is null)
+                weightedLoss += NumOps.ToDouble(LossFunction.ComputeLoss(predicted, x0Tiled)) * rows;
+            else
+                predicted.AsSpan().CopyTo(allPredictions.AsWritableSpan().Slice(offset * fh, rows * fh));
+            offset += rows;
         }
 
-        var x0Tiled = Engine.TensorTile(x0Base, new[] { gridCount, 1 });
-        var guidanceTiled = Engine.TensorTile(guidanceBase, new[] { gridCount, 1 });
-        var condTiled = Engine.TensorTile(condBase, new[] { gridCount, 1 });
-        var maskTiled = Engine.Reshape(Engine.TensorTile(GranularityMask(), new[] { gridCount * batch, 1 }), new[] { totalRows, fh });
-
-        var perRow = new[] { totalRows, 1 };
-        var stepIndex = new Tensor<int>(new[] { totalRows }, new Vector<int>(timesteps));
-        var signalScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtAlphasCumprod), stepIndex, 0), perRow);
-        var noiseScale = Engine.Reshape(Engine.TensorIndexSelect(Tensor<T>.FromVector(_sqrtOneMinusAlphasCumprod), stepIndex, 0), perRow);
-
-        var noised = Engine.TensorMultiply(
-            Engine.TensorAdd(Engine.TensorMultiply(x0Tiled, signalScale), Engine.TensorMultiply(noise, noiseScale)),
-            maskTiled);
-        var stepEmb = DiffusionTimestepEmbeddings(timesteps);
-        var pack = Engine.TensorConcatenate(new[] { noised, condTiled, guidanceTiled, stepEmb }, 1);
-
-        var predicted = pack;
-        foreach (var layer in _denoisingLayers) predicted = layer.Forward(predicted);
-        if (_outputProjection is not null) predicted = _outputProjection.Forward(predicted);
-
-        predicted = Engine.TensorMultiply(predicted, maskTiled);
-        return _lossFunction.ComputeLoss(predicted, x0Tiled);
+        return allPredictions is null
+            ? NumOps.FromDouble(weightedLoss / totalRows)
+            : LossFunction.ComputeLoss(allPredictions, Engine.TensorTile(x0Base, new[] { gridCount, 1 }));
     }
 
     #endregion

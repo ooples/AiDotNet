@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Data.Structures;
@@ -152,5 +153,21 @@ public sealed class LinkPredictionPairTrainingTests
         Assert.Equal(new[] { samples, Nodes, 4 }, embeddings.Shape.ToArray());
         Assert.All(embeddings.ToArray(), v => Assert.False(double.IsNaN(v)));
         Assert.NotEqual(before, model.GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void DistancePreservesSmallDifferencesBetweenFloatEmbeddings()
+    {
+        var model = new LinkPredictionModel<float>(
+            new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.BinaryClassification,
+                NetworkComplexity.Simple, inputSize: 2, outputSize: 1) { RandomSeed = 5 },
+            options: new LinkPredictionOptions { HiddenDim = 4, EmbeddingDim = 2, NumLayers = 2, DropoutRate = 0, DecoderType = LinkPredictionDecoder.Distance });
+        const float delta = 1f / 8192f;
+        var embeddings = new Tensor<float>(new[] { 2, 2 }, new Vector<float>(new[] { 1f, 1f, 1f + delta, 1f }));
+        var method = typeof(LinkPredictionModel<float>).GetMethod("ScoreEveryPair", BindingFlags.Instance | BindingFlags.NonPublic);
+        var scores = Assert.IsType<Tensor<float>>(method!.Invoke(model, new object[] { embeddings }));
+        Assert.InRange(Math.Abs(scores[0, 1] + Math.Sqrt(delta * delta + 1e-12)), 0, 1e-9);
+        Assert.Equal(scores[0, 1], scores[1, 0]);
+        Assert.Equal(-1e-6f, scores[0, 0]);
     }
 }
