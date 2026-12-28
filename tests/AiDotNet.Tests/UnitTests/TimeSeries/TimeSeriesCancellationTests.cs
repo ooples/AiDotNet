@@ -111,7 +111,7 @@ public class TimeSeriesCancellationTests
 
         Assert.Equal(1, passes);
         Assert.Equal(0, fit.Iterations);
-        Assert.True(double.IsFinite(fit.LogLikelihood));
+        Assert.True(!double.IsNaN(fit.LogLikelihood) && !double.IsInfinity(fit.LogLikelihood));
         var expected = LinearGaussianStateSpaceEm.SmoothStates(observations, [0.0],
             transition, observation, processNoise, observationNoise);
         Assert.NotNull(expected);

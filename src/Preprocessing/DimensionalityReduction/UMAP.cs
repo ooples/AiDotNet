@@ -191,51 +191,46 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var previous = (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding);
         try
         {
-            FitEmbedding(data);
+            _nSamples = data.Rows;
+            _nFeatures = data.Columns;
+
+            if (_nNeighbors >= _nSamples)
+            {
+                throw new ArgumentException(
+                    $"Number of neighbors ({_nNeighbors}) must be less than number of samples ({_nSamples}).");
+            }
+
+            var random = _randomState.HasValue
+                ? RandomHelper.CreateSeededRandom(_randomState.Value)
+                : RandomHelper.CreateSeededRandom(42);
+
+            // Convert to double array and store for transform
+            _trainingData = new double[_nSamples, _nFeatures];
+            for (int i = 0; i < _nSamples; i++)
+            {
+                for (int j = 0; j < _nFeatures; j++)
+                {
+                    _trainingData[i, j] = NumOps.ToDouble(data[i, j]);
+                }
+            }
+
+            // Step 1: Compute k-nearest neighbors
+            ComputeKNN(_trainingData);
+
+            // Step 2: Compute fuzzy simplicial set (graph weights)
+            var graph = ComputeFuzzySimplicialSet();
+
+            // Step 3: Initialize embedding
+            _embedding = InitializeEmbedding(_nSamples, random);
+
+            // Step 4: Optimize embedding
+            OptimizeLayout(graph, random);
         }
         catch (OperationCanceledException)
         {
             (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding) = previous;
             throw;
         }
-    }
-
-    private void FitEmbedding(Matrix<T> data)
-    {
-        _nSamples = data.Rows;
-        _nFeatures = data.Columns;
-
-        if (_nNeighbors >= _nSamples)
-        {
-            throw new ArgumentException(
-                $"Number of neighbors ({_nNeighbors}) must be less than number of samples ({_nSamples}).");
-        }
-
-        var random = _randomState.HasValue
-            ? RandomHelper.CreateSeededRandom(_randomState.Value)
-            : RandomHelper.CreateSeededRandom(42);
-
-        // Convert to double array and store for transform
-        _trainingData = new double[_nSamples, _nFeatures];
-        for (int i = 0; i < _nSamples; i++)
-        {
-            for (int j = 0; j < _nFeatures; j++)
-            {
-                _trainingData[i, j] = NumOps.ToDouble(data[i, j]);
-            }
-        }
-
-        // Step 1: Compute k-nearest neighbors
-        ComputeKNN(_trainingData);
-
-        // Step 2: Compute fuzzy simplicial set (graph weights)
-        var graph = ComputeFuzzySimplicialSet();
-
-        // Step 3: Initialize embedding
-        _embedding = InitializeEmbedding(_nSamples, random);
-
-        // Step 4: Optimize embedding
-        OptimizeLayout(graph, random);
     }
 
     private void ComputeKNN(double[,] data)
