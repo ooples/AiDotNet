@@ -2183,8 +2183,6 @@ AiDotNet.Audio.SpeechRecognition.ConformerOptions.ConvKernel.get -> int
 override AiDotNet.Audio.Generation.SoundStream<T>.GetExtraTrainableLayers() -> System.Collections.Generic.IEnumerable<AiDotNet.NeuralNetworks.Layers.LayerBase<T>?>!
 override AiDotNet.Audio.Generation.SoundStream<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
 AiDotNet.Audio.SpeechRecognition.ConformerOptions.ConvKernel.set -> void
-AiDotNet.Audio.SpeechRecognition.ConformerOptions.RopeTheta.get -> double
-AiDotNet.Audio.SpeechRecognition.ConformerOptions.RopeTheta.set -> void
 AiDotNet.Audio.SpeechRecognition.ConformerOptions.PredictionDim.get -> int
 AiDotNet.Audio.SpeechRecognition.ConformerOptions.PredictionDim.set -> void
 AiDotNet.Audio.SpeechRecognition.ConformerOptions.PredictionLayers.get -> int
@@ -4017,8 +4015,6 @@ AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.FeedForwardMultiplier.get
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.PredictionDim.get -> int
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.PredictionLayers.get -> int
 AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.PredictionDim.set -> void
@@ -4093,8 +4089,6 @@ AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.FeedForwardMult
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.FrequencyMasks.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.FrequencyMasks.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.FrequencyMaskWidth.get -> int
@@ -4142,9 +4136,7 @@ AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.ConvKernel.get -> int
 AiDotNet.TextToSpeech.EndToEnd.PiperOptions.EosId.get -> int
 AiDotNet.TextToSpeech.EndToEnd.PiperOptions.EosId.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.RopeTheta.get -> double
 AiDotNet.TextToSpeech.EndToEnd.PiperOptions.InterspersePad.get -> bool
-AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.RopeTheta.set -> void
 AiDotNet.TextToSpeech.EndToEnd.PiperOptions.InterspersePad.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.PredictionLayers.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.PredictionLayers.get -> int
@@ -4717,8 +4709,6 @@ AiDotNet.SpeechRecognition.Foundation.UniSpeech<T>.LoadTorchWeights(System.Func<
 override AiDotNet.SpeechRecognition.Streaming.StreamingZipformer<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
 AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.FrequencyMasks.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.FrequencyMasks.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.FrequencyMaskWidth.set -> void
@@ -4786,9 +4776,7 @@ AiDotNet.SpeechRecognition.LLMIntegrated.SeedASROptions.TrainingScope.get -> AiD
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.FeedForwardMultiplier.get -> int
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.FeedForwardMultiplier.set -> void
-AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.RopeTheta.get -> double
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.PredictionLayers.get -> int
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.PredictionLayers.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.SubsamplingChannels.get -> int
@@ -4889,8 +4877,6 @@ AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.FeedForwardMultip
 AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.PredictionDim.get -> int
 override AiDotNet.SpeechRecognition.Multilingual.USM<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 AiDotNet.SpeechRecognition.Multilingual.USM<T>.PretrainingLoss(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! audio, System.Random? random = null) -> T
@@ -5111,8 +5097,6 @@ AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.FeedForwardMultiplier.get -> 
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.RopeTheta.set -> void
-AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.RopeTheta.get -> double
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.SubsamplingChannels.get -> int
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.SubsamplingChannels.set -> void
 AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.FrequencyMasks.get -> int
@@ -5149,8 +5133,6 @@ AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.FeedForwardMultiplier.get
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.AttentionDecoderLayers.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.AttentionDecoderLayers.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.ReverseDecoderLayers.get -> int
@@ -5601,8 +5583,6 @@ AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.FeedForwardUnits
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.FeedForwardUnits.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.AttentionChunkSize.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.AttentionChunkSize.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.AttentionLeftChunks.get -> int
@@ -5687,8 +5667,6 @@ AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.FeedForwardMultip
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.AttentionChunkSize.get -> int
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.AttentionChunkSize.set -> void
 AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.PredictionDim.get -> int
@@ -12224,8 +12202,6 @@ AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.FeedForwardMulti
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.MergeKernel.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.MergeKernel.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.AttentionDecoderLayers.get -> int
@@ -12267,8 +12243,6 @@ AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.FeedForwar
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.RopeTheta.set -> void
-AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.RopeTheta.get -> double
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.PredictionLayers.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.PredictionLayers.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.FrequencyMasks.get -> int
@@ -12283,8 +12257,6 @@ AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FeedForwardMultip
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FrequencyMasks.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FrequencyMasks.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FrequencyMaskWidth.get -> int
@@ -12295,8 +12267,6 @@ AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.TimeMaskRatio.get
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.TimeMaskRatio.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.AttentionDecoderLayers.get -> int
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.AttentionDecoderLayers.set -> void
 AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.AttentionDecoderFeedForward.get -> int
@@ -12481,8 +12451,6 @@ AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.FeedForwardMultiplier
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.NumDecoderLayers.get -> int
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.NumDecoderLayers.set -> void
 override AiDotNet.SpeechRecognition.LLMIntegrated.SALM<T>.PreprocessAudio(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! rawAudio) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -12490,8 +12458,6 @@ override AiDotNet.SpeechRecognition.LLMIntegrated.SALM<T>.ForwardForTraining(AiD
 override AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLM<T>.OutputFeatureWidth.get -> int
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.LlmRmsEpsilon.get -> double
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.LlmRmsEpsilon.set -> void
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.LoraRank.get -> int
@@ -12674,9 +12640,7 @@ AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.SubsamplingChannels.set ->
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.LeftContextFrames.set -> void
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.LookaheadFrames.get -> int
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.LookaheadFrames.set -> void
-AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.RopeTheta.get -> double
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.PredictionDim.get -> int
-AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.PredictionDim.set -> void
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.PredictionLayers.get -> int
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.PredictionLayers.set -> void
@@ -12711,8 +12675,6 @@ AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.FeedForwardMultiplier.get -
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DecoderFeedForwardDim.get -> int
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DecoderFeedForwardDim.set -> void
 AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.SubsamplingChannels.get -> int
@@ -12803,8 +12765,6 @@ AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.FeedForwardMultiplier.get -> 
 AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.RopeTheta.set -> void
 override AiDotNet.SpeechRecognition.Streaming.FastEmit<T>.OutputFeatureWidth.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DecoderFeedForwardDim.get -> int
 AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DecoderFeedForwardDim.set -> void
@@ -12831,8 +12791,6 @@ AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.FeedForwardMultiplier.get -
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.PredictionDim.set -> void
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.PredictionDim.get -> int
 AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.PredictionLayers.get -> int
@@ -13089,8 +13047,6 @@ AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.FeedForwardMultiplier.get -> 
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.FeedForwardMultiplier.set -> void
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.ConvKernel.get -> int
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.ConvKernel.set -> void
-AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.RopeTheta.get -> double
-AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.AttentionDecoderLayers.get -> int
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.AttentionDecoderLayers.set -> void
 AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.AttentionDecoderFeedForward.get -> int
@@ -15778,8 +15734,6 @@ override AiDotNet.Finance.Forecasting.Foundation.Chronos<T>.GetNamedLayerActivat
 *REMOVED*AiDotNet.Audio.Speaker.SpeakerEmbeddingOptions.MaxFrames.set -> void
 *REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.ConvKernelSize.get -> int
 *REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.ConvKernelSize.set -> void
-*REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.FeedForwardExpansionFactor.get -> int
 *REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.FeedForwardExpansionFactor.set -> void
 *REMOVED*AiDotNet.Audio.SpeechRecognition.ConformerOptions.LabelSmoothing.get -> double
@@ -16753,12 +16707,8 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.AlibabaASR.SenseVoiceOptions.UseCifAlignment.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.DropoutRate.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FeedForwardExpansionFactor.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTCOptions.FeedForwardExpansionFactor.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.FeedForwardExpansionFactor.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducerOptions.FeedForwardExpansionFactor.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformerOptions.DropoutRate.get -> double
@@ -16986,16 +16936,12 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.AdapterActivation.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.AdapterDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.AdapterDim.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.NumAdapterLayers.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.NumAdapterLayers.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.UseAdapterLayerNormalization.get -> bool
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.UseAdapterLayerNormalization.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.UseQwen2Decoder.get -> bool
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLMOptions.UseQwen2Decoder.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeechOptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeechOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.OLMoASROptions.DropoutRate.get -> double
@@ -17006,8 +16952,6 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.OLMoASROptions.MaxAudioLengthSeconds.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.Phi4AudioOptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.Phi4AudioOptions.DropoutRate.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.SALMOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.SeedASROptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.SeedASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.LLMIntegrated.SpeechGPTASR<T>
@@ -17072,40 +17016,26 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.Multilingual.XLSROptions.NumMels.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DecoderDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DecoderDim.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.SupportedLanguagesList.get -> string![]!
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.SupportedLanguagesList.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.SupportedLanguagesList.get -> string![]!
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.CanaryQwenOptions.SupportedLanguagesList.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DecoderDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DecoderDim.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.DecoderDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.DecoderDim.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.NumDecoderLayers.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.NemotronSpeechOptions.NumDecoderLayers.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.FeedForwardDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.FeedForwardDim.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetCTCOptions.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.FeedForwardDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.FeedForwardDim.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetRNNTOptions.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.FeedForwardDim.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.FeedForwardDim.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.NeMo.ParakeetTDTOptions.MaxDurationTokens.get -> int
@@ -17116,12 +17046,8 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AssemblyAIUniversal2Options.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AssemblyAIUniversal2Options.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AssemblyAIUniversal2Options.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribeOptions.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.AzureSpeechSTTOptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.DeepgramNova2Options.DropoutRate.get -> double
@@ -17144,20 +17070,12 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.GroqWhisperOptions.MaxAudioLengthSeconds.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.GroqWhisperOptions.SampleRate.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.GroqWhisperOptions.SampleRate.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.RevAIOptions.DropoutRate.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SarvamASROptions.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.ProprietaryAPI.SpeechmaticsASROptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Robust.AVHuBERTOptions.NumMels.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Robust.AVHuBERTOptions.NumMels.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Robust.NoiseRobustASROptions.DropoutRate.get -> double
 *REMOVED*AiDotNet.SpeechRecognition.Robust.NoiseRobustASROptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Robust.NoiseRobustASROptions.Language.get -> string!
@@ -17198,8 +17116,6 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.EmformerRNNTOptions.EncoderDim.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.EmformerRNNTOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.EmformerRNNTOptions.MaxTextLength.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.FastEmitOptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.KyutaiMoshi<T>
@@ -17258,8 +17174,6 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.NumMels.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.NumMels.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingZipformerOptions.DropoutRate.get -> double
@@ -17271,8 +17185,6 @@ override AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv9Seg<T>.
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingZipformerOptions.NumAttentionHeads.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingZipformerOptions.NumAttentionHeads.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.StreamingZipformerOptions.NumEncoderLayers.set -> void
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.DropoutRate.get -> double
-*REMOVED*AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.DropoutRate.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.MaxTextLength.get -> int
 *REMOVED*AiDotNet.SpeechRecognition.Streaming.TDTDecoderOptions.MaxTextLength.set -> void
 *REMOVED*AiDotNet.SpeechRecognition.WhisperFamily.DistilWhisperOptions.DropoutRate.get -> double
@@ -36732,6 +36644,21 @@ AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.get -> string?
 AiDotNet.Video.Options.VideoGigaGANOptions.LpipsWeightsPath.set -> void
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.get -> AiDotNet.Data.Vision.Benchmarks.ImageTensorLayout
 AiDotNet.Data.Vision.ImageFolderDatasetOptions.Layout.set -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.TryApplyLearningRule(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> bool
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMasks.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMasks.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMaskWidth.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.FrequencyMaskWidth.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMasks.get -> int
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMasks.set -> void
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMaskRatio.get -> double
+AiDotNet.Audio.SpeechRecognition.FastConformerOptions.TimeMaskRatio.set -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.OutputFeatureWidth.get -> int
+*REMOVED*AiDotNet.Audio.SpeechRecognition.FastConformerOptions.Variant.get -> string!
+*REMOVED*AiDotNet.Audio.SpeechRecognition.FastConformerOptions.Variant.set -> void
+*REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultFastConformerLayers(int encoderDim = 512, int numLayers = 17, int numHeads = 8, int feedForwardDim = 2048, int convKernelSize = 9, int downsampleFactor = 8, int numMels = 80, int vocabSize = 5000, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
 override AiDotNet.Audio.Emotion.SpeechEmotionRecognizer<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Audio.Enhancement.NeuralNoiseReducer<T>.PrepareInputForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Layers.UNetDiscriminator<T>.UNetDiscriminator(int numChannels = 64, int numBlocks = 4) -> void
@@ -36799,6 +36726,7 @@ override AiDotNet.Regression.DeepHit<T>.RegisterState(AiDotNet.Models.ModelState
 override AiDotNet.Regression.DeepSurv<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Regression.SymbolicRegression<T>.ValidateInputs(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! y) -> void
 override AiDotNet.NeuralNetworks.SyntheticData.NeuralSyntheticTabularGeneratorBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Neural.DeepState<T>.ResolveLazyLayerShapes() -> void
 AiDotNet.Video.Options.VideoHyperparameterOptions.VideoHyperparameterOptions(AiDotNet.Video.Options.VideoHyperparameterOptions! other) -> void
 override AiDotNet.Finance.Forecasting.Neural.TCN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
 override AiDotNet.Finance.Forecasting.Neural.MQCNN<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
@@ -36809,3 +36737,154 @@ AiDotNet.Models.Options.AudioNeuralNetworkOptions.AudioNeuralNetworkOptions(AiDo
 AiDotNet.Models.Options.PanopticSegmentationOptions.PanopticSegmentationOptions(AiDotNet.Models.Options.PanopticSegmentationOptions! other) -> void
 AiDotNet.Models.Options.CustomBackboneSegmentationOptions.CustomBackboneSegmentationOptions(AiDotNet.Models.Options.CustomBackboneSegmentationOptions! other) -> void
 override AiDotNet.Classification.MultiLabel.LabelPowerset<T>.Predict(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! features) -> AiDotNet.Tensors.LinearAlgebra.Matrix<T>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.AssignedBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.Assignments.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.BudgetBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ContextLength.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.KvCacheBudgetPlan(string! modelName, int contextLength, double budgetBytes, double assignedBytes, double optimalTotalDeltaKl, double uniformFp16Bytes, double uniformInt4Bytes, double uniformInt4DeltaKl, double uniformInt2Bytes, double uniformInt2DeltaKl, double reductionVsUniformInt4Pct, double reductionVsUniformInt2Pct, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment!>! assignments) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ModelName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.OptimalTotalDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ReductionVsUniformInt2Pct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.ReductionVsUniformInt4Pct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformFp16Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt2Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt2DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt4Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan.UniformInt4DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.HeadIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KeyRhtInt4RelMse.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.KvHeadSensitivity(int layerIdx, int headIdx, double keyDeltaKlInt4, double keyDeltaKlInt2, double valDeltaKlInt4, double valDeltaKlInt2, double keyRhtInt4RelMse, double valRhtInt4RelMse) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity.ValRhtInt4RelMse.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KeyBits.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KeyBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.KvLayerBitAssignment(int layerIdx, int keyBits, int valBits, double keyBytes, double valBytes, double layerDeltaKl) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.LayerDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.ValBits.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerBitAssignment.ValBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.HeadDim.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.Heads.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlFp16.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KeyDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KvHeads.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.KvLayerSensitivity(int layerIdx, int kvHeads, int headDim, double keyDeltaKlFp16, double keyDeltaKlInt4, double keyDeltaKlInt2, double valDeltaKlFp16, double valDeltaKlInt4, double valDeltaKlInt2, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvHeadSensitivity!>! heads) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.LayerIdx.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlFp16.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlInt2.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity.ValDeltaKlInt4.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.GroupName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.MixedPrecisionGroup(string! groupName, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption!>! options) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup.Options.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.BranchAndBoundNodesVisited.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.BudgetBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.CertifiedExactIntegerOptimum.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.LpRelaxationLowerBound.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.MixedPrecisionKnapsackSolution(double budgetBytes, double totalBytes, double totalDeltaKl, double lpRelaxationLowerBound, double optimalityGapAbs, double optimalityGapPct, bool certifiedExactIntegerOptimum, int branchAndBoundNodesVisited, int[]! selectedOptionIndices, System.Collections.Generic.IReadOnlyList<string!>! selectedFormats) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.OptimalityGapAbs.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.OptimalityGapPct.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.SelectedFormats.get -> System.Collections.Generic.IReadOnlyList<string!>!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.SelectedOptionIndices.get -> int[]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.TotalBytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution.TotalDeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.Bytes.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.DeltaKl.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.FormatName.get -> string!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionOption.MixedPrecisionOption(string! formatName, double bytes, double deltaKl) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.BiasB.get -> double[]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.FrobErrorAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.FrobErrorBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Lambda.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.MatrixA.get -> double[,]!
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.MoeRouterAlignmentResult(int numTokens, int numExperts, int topK, double lambda, double optimalTemperature, double frobErrorBefore, double frobErrorAfter, double topKJaccardBefore, double topKJaccardAfter, double top1FlipRateBefore, double top1FlipRateAfter, double routingL1Before, double routingL1After, double routerKlBefore, double routerKlAfter, double[,]! matrixA, double[]! biasB) -> void
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.NumExperts.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.NumTokens.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.OptimalTemperature.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RouterKlAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RouterKlBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RoutingL1After.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.RoutingL1Before.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Top1FlipRateAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.Top1FlipRateBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopK.get -> int
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopKJaccardAfter.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult.TopKJaccardBefore.get -> double
+AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentSolver
+AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRooflineBenchmark.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.EnableRooflineBenchmark.set -> void
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.UseExactKnapsackBitAllocation.get -> bool
+AiDotNet.Deployment.Optimization.Quantization.QuantizationConfiguration.UseExactKnapsackBitAllocation.set -> void
+AiDotNet.Diagnostics.DequantGemvRooflineBenchmark
+AiDotNet.Diagnostics.QuantizedKernelSpec
+AiDotNet.Diagnostics.QuantizedKernelSpec.EffectiveBitsPerWeight.get -> double
+AiDotNet.Diagnostics.QuantizedKernelSpec.FormatName.get -> string!
+AiDotNet.Diagnostics.QuantizedKernelSpec.QuantizedKernelSpec(string! formatName, double effectiveBitsPerWeight, double unpackOpsPerWeight, double scaleReadBytesPerRow) -> void
+AiDotNet.Diagnostics.QuantizedKernelSpec.ScaleReadBytesPerRow.get -> double
+AiDotNet.Diagnostics.QuantizedKernelSpec.UnpackOpsPerWeight.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult
+AiDotNet.Diagnostics.RooflineBenchmarkResult.AchievedGbPerSec.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.ArithmeticIntensityFlopPerByte.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BottleneckClassification.get -> string!
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BytesReadInputOutput.get -> long
+AiDotNet.Diagnostics.RooflineBenchmarkResult.BytesReadWeights.get -> long
+AiDotNet.Diagnostics.RooflineBenchmarkResult.EffectiveBitsPerWeight.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.FormatName.get -> string!
+AiDotNet.Diagnostics.RooflineBenchmarkResult.InDim.get -> int
+AiDotNet.Diagnostics.RooflineBenchmarkResult.MeasuredMedianMicroseconds.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.OutDim.get -> int
+AiDotNet.Diagnostics.RooflineBenchmarkResult.PercentOfPeakBandwidth.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.RooflineBenchmarkResult(string! formatName, int outDim, int inDim, double effectiveBitsPerWeight, long bytesReadWeights, long bytesReadInputOutput, long totalBytesRead, double arithmeticIntensityFlopPerByte, double measuredMedianMicroseconds, double achievedGbPerSec, double percentOfPeakBandwidth, double theoreticalMinMicroseconds, string! bottleneckClassification) -> void
+AiDotNet.Diagnostics.RooflineBenchmarkResult.TheoreticalMinMicroseconds.get -> double
+AiDotNet.Diagnostics.RooflineBenchmarkResult.TotalBytesRead.get -> long
+AiDotNet.Evaluation.DownstreamEvaluationRunner
+AiDotNet.Evaluation.MathEvalItem
+AiDotNet.Evaluation.MathEvalItem.GoldAnswerText.get -> string!
+AiDotNet.Evaluation.MathEvalItem.GoldNumber.get -> string!
+AiDotNet.Evaluation.MathEvalItem.MathEvalItem(string! question, string! goldAnswerText, string! goldNumber) -> void
+AiDotNet.Evaluation.MathEvalItem.Question.get -> string!
+AiDotNet.Evaluation.MultipleChoiceEvalItem
+AiDotNet.Evaluation.MultipleChoiceEvalItem.ChoiceLabels.get -> string![]!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.ChoiceTexts.get -> string![]!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.GoldChoiceIdx.get -> int
+AiDotNet.Evaluation.MultipleChoiceEvalItem.Id.get -> string!
+AiDotNet.Evaluation.MultipleChoiceEvalItem.MultipleChoiceEvalItem(string! id, string! question, string![]! choiceLabels, string![]! choiceTexts, int goldChoiceIdx) -> void
+AiDotNet.Evaluation.MultipleChoiceEvalItem.Question.get -> string!
+AiDotNet.Evaluation.NeedleRetrievalTask
+AiDotNet.Evaluation.NeedleRetrievalTask.ContextTokens.get -> int
+AiDotNet.Evaluation.NeedleRetrievalTask.DepthFraction.get -> double
+AiDotNet.Evaluation.NeedleRetrievalTask.ExpectedNeedle.get -> string!
+AiDotNet.Evaluation.NeedleRetrievalTask.NeedleRetrievalTask(int contextTokens, double depthFraction, string! prompt, string! expectedNeedle) -> void
+AiDotNet.Evaluation.NeedleRetrievalTask.Prompt.get -> string!
+AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>.QuantizationRooflineReport.get -> System.Collections.Generic.IReadOnlyList<AiDotNet.Diagnostics.RooflineBenchmarkResult!>?
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.ComputeKvTensorBytes(int kvHeads, int headDim, int seqLen, int bits) -> double
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.ProfileLayerFromActivations(int layerIdx, int kvHeads, int headDim, System.ReadOnlySpan<float> keyTensor, System.ReadOnlySpan<float> valTensor, double klScalePerRelMse = 0.05) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheSensitivityProfiler.SolveOptimalAllocation(string! modelName, System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.KvLayerSensitivity!>! layers, int contextLength, double budgetBytes) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.KvCacheBudgetPlan!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver.SolveExact(System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup!>! groups, double budgetBytes, int maxBnbNodes = 200000) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolution!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionKnapsackSolver.SolveLpRelaxation(System.Collections.Generic.IReadOnlyList<AiDotNet.Deployment.Optimization.Quantization.Calibration.MixedPrecisionGroup!>! groups, double budgetBytes) -> (double LpLowerBound, double FeasibleBytes, double FeasibleKl, int[]! GreedyIndices)
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentSolver.FitAlignment(double[,]! rQuant, double[,]! rRef, int topK, double lambda = 0.01) -> AiDotNet.Deployment.Optimization.Quantization.Calibration.MoeRouterAlignmentResult!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter.ComputeTokenWeights(System.Collections.Generic.IReadOnlyList<string!>! tokenTexts, double reasoningWeight = 3, double answerWeight = 5, double fillerWeight = 1) -> double[]!
+static AiDotNet.Deployment.Optimization.Quantization.Calibration.ReasoningTraceKlWeighter.ComputeWeightedKl(System.ReadOnlySpan<double> tokenKls, System.ReadOnlySpan<double> tokenWeights) -> double
+static AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.EvaluateRoofline(AiDotNet.Diagnostics.QuantizedKernelSpec! spec, int outDim, int inDim, double measuredMedianMicroseconds, double peakTflopsFp32 = 35.6, double peakBandwidthGbPerSec = 936) -> AiDotNet.Diagnostics.RooflineBenchmarkResult!
+static AiDotNet.Diagnostics.DequantGemvRooflineBenchmark.MeasureCpuInt2Gemv(int outDim = 1024, int inDim = 1024, int iterations = 15, double peakBandwidthGbPerSec = 50) -> AiDotNet.Diagnostics.RooflineBenchmarkResult!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.BuildNeedleRetrievalSuite(int trialsPerCell = 4, int seed = 101, int[]? contextLengths = null, double[]? depthFractions = null) -> System.Collections.Generic.List<AiDotNet.Evaluation.NeedleRetrievalTask!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.ExtractFinalNumericAnswer(string! text) -> string!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMathJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MathEvalItem!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.LoadMultipleChoiceJsonl(string! path, int maxItems = -1) -> System.Collections.Generic.List<AiDotNet.Evaluation.MultipleChoiceEvalItem!>!
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.ScoreExactNumericMatch(string! predictedText, string! goldAnswerText) -> bool
+static AiDotNet.Evaluation.DownstreamEvaluationRunner.SelectChoiceByNormalizedLogProb(System.ReadOnlySpan<double> choiceLogProbs, System.ReadOnlySpan<int> choiceTokenLens) -> int

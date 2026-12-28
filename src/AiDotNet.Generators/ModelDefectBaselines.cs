@@ -40,7 +40,6 @@ internal static class ModelDefectBaselines
             "CreateDefaultEmotion2VecLayers(int, int, int, int, int, int, double)",
             "CreateDefaultEncoderDecoderVLMLayers",
             "CreateDefaultETSformerLayers",
-            "CreateDefaultFastConformerLayers",
             "CreateDefaultGenreClassifierLayers",
             "CreateDefaultLLaVAMLPProjectorLayers",
             "CreateDefaultMERTLayers",
