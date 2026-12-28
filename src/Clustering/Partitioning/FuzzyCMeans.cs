@@ -265,6 +265,7 @@ public partial class FuzzyCMeans<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         if (ClusterCenters is null || NumClusters == 0)
         {

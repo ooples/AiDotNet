@@ -306,6 +306,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         // Training rows keep their labels; any other row joins its most similar exemplar
         return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);
