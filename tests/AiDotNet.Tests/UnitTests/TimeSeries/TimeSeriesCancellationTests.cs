@@ -92,6 +92,52 @@ public class TimeSeriesCancellationTests
     }
 
     [Fact]
+    public void StateSpaceEm_CancellationAfterSmoothingReturnsTheCompletedPass()
+    {
+        using var cts = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(cts.Token);
+        double[][] observations = [[1.0], [2.0], [1.5], [3.0]];
+        double[,] transition = { { 0.8 } }, observation = { { 1.0 } };
+        double[,] processNoise = { { 0.1 } }, observationNoise = { { 0.2 } };
+        int passes = 0;
+        var fit = LinearGaussianStateSpaceEm.Estimate(observations, [0.0],
+            transition, observation, processNoise, observationNoise, 20, 0.0,
+            iteration =>
+            {
+                Assert.Equal(0, iteration);
+                passes++;
+                cts.Cancel();
+            });
+
+        Assert.Equal(1, passes);
+        Assert.Equal(0, fit.Iterations);
+        Assert.True(double.IsFinite(fit.LogLikelihood));
+        var expected = LinearGaussianStateSpaceEm.SmoothStates(observations, [0.0],
+            transition, observation, processNoise, observationNoise);
+        Assert.NotNull(expected);
+        Assert.Equal(observations.Length, fit.Smoothed.Length);
+        for (int i = 0; i < observations.Length; i++)
+            Assert.Equal(expected![i], fit.Smoothed[i]);
+    }
+
+    [Fact]
+    public void HoltWintersEstimation_CancelsDuringSimplexBeforeAnotherRestart()
+    {
+        using var cts = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(cts.Token);
+        int calls = 0;
+        var error = Assert.ThrowsAny<OperationCanceledException>(() =>
+            HoltWintersEstimation.Minimize(point =>
+            {
+                // One start value, one vertex probe, two initial values, then reflection.
+                if (++calls == 5) cts.Cancel();
+                return point[0] * point[0];
+            }, [1.0], [0.1], maxIterations: 100));
+        Assert.Equal(cts.Token, error.CancellationToken);
+        Assert.InRange(calls, 5, 6);
+    }
+
+    [Fact]
     public void HoltWintersEstimation_Minimize_CancelsPromptly()
     {
         using var cts = new CancellationTokenSource();

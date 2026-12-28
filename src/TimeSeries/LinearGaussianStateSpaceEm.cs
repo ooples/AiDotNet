@@ -39,7 +39,7 @@ internal static class LinearGaussianStateSpaceEm
     /// observation column), EM stops at the last matrices that did smooth.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The filter cannot run with the starting matrices.</exception>
-    internal static Fit Estimate(double[][] y, double[] mean0, double[,] a, double[,] h, double[,] q, double[,] r, int maxIterations, double tolerance)
+    internal static Fit Estimate(double[][] y, double[] mean0, double[,] a, double[,] h, double[,] q, double[,] r, int maxIterations, double tolerance, Action<int>? onPassCompleted = null)
     {
         Fit? fit = null;
         double[,] currentA = a, currentH = h, currentQ = q, currentR = r;
@@ -64,7 +64,8 @@ internal static class LinearGaussianStateSpaceEm
                 Smoothed = pass.States.Skip(1).ToArray(),
                 Iterations = iteration,
             };
-            if (iteration == passes) break;
+            onPassCompleted?.Invoke(iteration);
+            if (iteration == passes || AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) break;
             if (iteration > 0 && Math.Abs(pass.LogLikelihood - previous) <= tolerance * (Math.Abs(previous) + 1.0)) break;
             var next = MStep(y, currentA, pass);
             if (next is null) break;
