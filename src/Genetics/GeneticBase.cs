@@ -87,15 +87,11 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <summary>
     /// The current population of individuals.
     /// </summary>
-    /// <remarks>Not part of <see cref="Serialize"/>: <see cref="SavePopulation"/> and <see cref="LoadPopulation"/> keep it in a file of its own.</remarks>
-    [AiDotNet.Attributes.ExternalState]
     protected List<ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>> Population { get; set; }
 
     /// <summary>
     /// The best individual found so far.
     /// </summary>
-    /// <remarks><see cref="Serialize"/> writes it itself, so generated state would hold it a second time, in a form that cannot be rebuilt.</remarks>
-    [AiDotNet.Attributes.ExternalState]
     protected ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>? BestIndividual { get; set; }
 
     /// <summary>
