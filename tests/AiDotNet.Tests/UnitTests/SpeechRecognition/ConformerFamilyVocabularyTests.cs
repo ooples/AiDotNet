@@ -84,34 +84,44 @@ public class ConformerFamilyVocabularyTests
     {
         const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         if (type.GetMethod("ToConfiguration", any, null, Type.EmptyTypes, null) is not { } convert) return;
-        object options = Activator.CreateInstance(type)!;
+        object options = New(type);
         if (convert.Invoke(options, null) is not ConformerAsrConfiguration { AttentionDecoderLayers: > 0 } network) return;
-        var tokens = (string[])type.GetProperty("Vocabulary")!.GetValue(options)!;
+        var tokens = Read<string[]>(Property(type, "Vocabulary"), options);
         Assert.StartsWith("<", tokens[network.DecoderStartToken ?? network.VocabSize - 1]);
         Assert.StartsWith("<", tokens[network.DecoderEndToken ?? network.VocabSize - 1]);
-        if (type.GetProperty("EndToken") is not null) return; // Moonshine names its tokens itself.
+        if (options is not AiDotNet.Models.ISavedOptionsUpgrade upgrade) return; // Moonshine names its tokens itself.
         Assert.Equal("<s>", tokens[network.DecoderStartToken ?? -1]);
         Assert.Equal("</s>", tokens[network.DecoderEndToken ?? -1]);
+        ConformerAsrConfiguration Convert() => convert.Invoke(options, null) as ConformerAsrConfiguration
+            ?? throw new InvalidOperationException($"{type.Name} gave no configuration.");
 
-        type.GetProperty("Vocabulary")!.SetValue(options, Vocabulary);
-        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Property(type, "Vocabulary").SetValue(options, Vocabulary);
+        network = Convert();
         Assert.Equal((0, 0), (network.DecoderStartToken, network.DecoderEndToken));
         // An output of another size belongs to another tokenizer, whose last token bounds the sentence.
-        type.GetProperty("VocabSize")!.SetValue(options, 9);
-        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Property(type, "VocabSize").SetValue(options, 9);
+        network = Convert();
         Assert.Equal((8, 8), (network.DecoderStartToken, network.DecoderEndToken));
 
         // A file from before these options existed was trained with the last token, also at the size of its list.
-        type.GetProperty("VocabSize")!.SetValue(options, 4);
-        ((AiDotNet.Models.ISavedOptionsUpgrade)options).UpgradeSaved(new[] { "VocabSize", "Vocabulary" });
-        network = (ConformerAsrConfiguration)convert.Invoke(options, null)!;
+        Property(type, "VocabSize").SetValue(options, 4);
+        upgrade.UpgradeSaved(new[] { "VocabSize", "Vocabulary" });
+        network = Convert();
         Assert.Equal((3, 3), (network.DecoderStartToken, network.DecoderEndToken));
     }
+
+    private static object New(Type type) => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} was not created.");
+
+    private static PropertyInfo Property(Type type, string name)
+        => type.GetProperty(name) ?? throw new InvalidOperationException($"{type.Name} has no {name}.");
+
+    private static TValue Read<TValue>(PropertyInfo property, object owner)
+        => property.GetValue(owner) is TValue value ? value : throw new InvalidOperationException($"{property.Name} has no value.");
 
     // A recognizer of the given options, small enough for a test.
     private static NeuralNetworkBase<double> Small(Type type, int? size)
     {
-        object options = Activator.CreateInstance(type)!;
+        object options = New(type);
         void Set(string name, object value)
         {
             if (type.GetProperty(name) is { } property && property.PropertyType == value.GetType() && property.SetMethod is { IsPublic: true }) property.SetValue(options, value);
@@ -133,7 +143,7 @@ public class ConformerFamilyVocabularyTests
 
         foreach (string name in new[] { "NumLayersPerStack" }) Set(name, new[] { 1, 1, 1, 1, 1, 1 });
         ((AiDotNet.Models.Options.ModelOptions)options).Seed = 3;
-        if (size is { } set) type.GetProperty("VocabSize")!.SetValue(options, set);
+        if (size is { } set) Property(type, "VocabSize").SetValue(options, set);
 
         string name0 = type.Name.Substring(0, type.Name.Length - "Options".Length);
         var model = type.Assembly.GetExportedTypes().Single(t => t.Name == name0 + "`1" && t.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == type)))
@@ -162,13 +172,13 @@ public class ConformerFamilyVocabularyTests
         using var loaded = Small(type, size is null ? 50 : null);
         loaded.Deserialize(saved.Serialize());
         Assert.Equal(expected, ((ISpeechRecognizer<double>)loaded).Transcribe(Audio()).Text);
-        Assert.Equal(size ?? 34, type.GetProperty("VocabSize")!.GetValue(loaded.GetOptions()));
+        Assert.Equal(size ?? 34, Property(type, "VocabSize").GetValue(loaded.GetOptions()));
 
         const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var network = saved.GetType().GetProperty("Network", any);
         if (network?.GetValue(saved) is ConformerAsrNetwork<double> from)
         {
-            var to = (ConformerAsrNetwork<double>)network.GetValue(loaded)!;
+            var to = Read<ConformerAsrNetwork<double>>(network, loaded);
             Assert.Equal((from.StartToken, from.EndToken, from.SentenceBoundary), (to.StartToken, to.EndToken, to.SentenceBoundary));
             // The networks that read the waveform directly: also the scores behind the text.
             Tensor<double> logits = saved.Predict(Audio()), again = loaded.Predict(Audio());
@@ -187,10 +197,10 @@ public class ConformerFamilyVocabularyTests
     [MemberData(nameof(OptionsWithVocabulary))]
     public void OutputSize_FollowsTheVocabulary_UnlessSet(Type type)
     {
-        var tokens = type.GetProperty("Vocabulary")!;
-        var size = type.GetProperty("VocabSize")!;
-        object options = Activator.CreateInstance(type)!;
-        Assert.Equal(((string[])tokens.GetValue(options)!).Length, size.GetValue(options));
+        var tokens = Property(type, "Vocabulary");
+        var size = Property(type, "VocabSize");
+        object options = New(type);
+        Assert.Equal(Read<string[]>(tokens, options).Length, size.GetValue(options));
 
         tokens.SetValue(options, Vocabulary);
         Assert.Equal(4, size.GetValue(options));
