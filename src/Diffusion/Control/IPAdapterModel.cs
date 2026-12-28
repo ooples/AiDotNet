@@ -454,6 +454,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;

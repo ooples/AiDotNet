@@ -4040,6 +4040,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Action? restoreGradNormFlag = null;
             bool callbacksBegun = false;
             long monitorSamplesSeen = 0L;
+            Optimizers.OptimizerBase<T, TInput, TOutput>? streamingPatience = null;
 
             // #1790: guarantee OnTrainEnd fires once OnTrainBegin has succeeded (and the monitor/distillation sessions
             // close even when setup throws before the loop) — symmetric with the non-streaming path.
@@ -4239,6 +4240,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     return samples / batchSize * StepsPerEpoch(batchSize, rows) + StepsPerEpoch(samples % batchSize, rows);
                 }
 
+                // The training forwards of one epoch that move the running statistics, also those of a micro-batch whose
+                // gradients only accumulate. A rank splits its own part of a distilled batch, and the ranks must agree on the
+                // epoch, so there each batch counts as the one forward that every rank is sure to make.
+                long ForwardsFor(long samples)
+                {
+                    long batchSize = Math.Max(1, distLoader?.GlobalBatchSize ?? rawLoader.BatchSize);
+                    if (distillationStep is null || distLoader is not null) return SettlingSteps(samples, (int)batchSize);
+                    int rows = DistillationBatchSize(_knowledgeDistillationOptions
+                        ?? throw new InvalidOperationException("Distillation has no options."));
+                    return samples / batchSize * SettlingSteps(batchSize, rows) + SettlingSteps(samples % batchSize, rows);
+                }
+
                 // Fits the schedule to the updates from this epoch on. Each distillation generation restarts the optimizer,
                 // so it is a run of its own.
                 bool updatesAreCounted = true, rateIsSettled = false;
@@ -4250,6 +4263,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         UpdatesFor(samples), end - fromEpoch, streamingOptions?.MaxSteps - globalStep,
                         UpdatesFor(Math.Max(0, samples - samplesDone)));
                     BeginStreamingRun(updatesAreCounted ? length.Updates : 0, length.Epochs);
+                    // A new distillation generation can replace the optimizer.
+                    if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                    streamingPatience = UnwrapOptimizer(_optimizer);
+                    if (streamingPatience is not null && _model is IOwnTrainingSetup<T> setup)
+                    {
+                        // Only an ordinary Train call repeats its batch; distilled and accumulated steps run it once.
+                        bool callsTrain = distillationStep is null && gradientAccumulationSteps <= 1
+                            && distCoordinator is null or { CompiledOptimizerUpdate: true };
+                        streamingPatience.PatienceStartsAt = SettlingEpochs(setup, ForwardsFor(samples), callsTrain);
+                    }
                 }
 
                 // A batch whose samples differ in shape takes one update per sample. How many such batches follow is not
@@ -5182,6 +5205,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                // The network may have replaced that optimizer since, and the replacement took its wait over.
+                if (UnwrapOptimizer(_optimizer) is { } lastOptimizer) lastOptimizer.PatienceStartsAt = 0;
                 // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
@@ -5592,7 +5618,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && network.ResolveTrainingOptimizer() is IOptimizer<T, TInput, TOutput> current
             && !ReferenceEquals(current, _optimizer))
         {
+            // Early stopping reads the wait from the optimizer in use, so the replacement takes it over.
+            var replaced = UnwrapOptimizer(_optimizer);
             _optimizer = current;
+            if (replaced is not null && UnwrapOptimizer(current) is { } successor && !ReferenceEquals(replaced, successor))
+            {
+                successor.PatienceStartsAt = replaced.PatienceStartsAt;
+                replaced.PatienceStartsAt = 0;
+            }
         }
     }
 
@@ -5665,9 +5698,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // The batches come from xTrain: a model whose objective is defined over the whole training set (GloVe's
         // corpus counts, Hopfield's Hebbian sums) reads it there, so its fit does not depend on the batch size.
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
-        var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
+        using var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
-        neuralNetwork.BeginTrainingRun(length.Updates, length.Epochs);
+        run.Begin(length.Updates, length.Epochs, SettlingSteps(rows, batchSize));
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

@@ -125,6 +125,7 @@ public class ASHAOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase<T, 
             // Main ASHA loop
             while (trialId < nTrials || configQueue.Count > 0)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 // Either promote an existing configuration or start a new one
                 ConfigurationState configToRun;
 

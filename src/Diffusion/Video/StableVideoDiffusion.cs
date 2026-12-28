@@ -1,4 +1,4 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
 using AiDotNet.Enums;
@@ -390,6 +390,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise using VideoUNet with image conditioning
             var noisePrediction = PredictVideoNoise(
@@ -635,6 +636,7 @@ public partial class StableVideoDiffusion<T> : VideoDiffusionModelBase<T>
         // Denoising with end-image guidance blending
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Predict noise
             var noisePrediction = PredictVideoNoise(modelInput, timestep, imageEmbedding, motionEmbedding);

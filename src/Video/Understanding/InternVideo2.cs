@@ -103,10 +103,8 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
 
     #region Native Mode Fields
 
-    /// <summary>
-    /// The optimizer used for training.
-    /// </summary>
-    private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
 
     /// <summary>
     /// The loss function for training.
@@ -232,7 +230,9 @@ public partial class InternVideo2<T> : NeuralNetworkBase<T>
         _imageSize = architecture.InputHeight > 0 ? architecture.InputHeight : 224;
 
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        var trainingOptimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

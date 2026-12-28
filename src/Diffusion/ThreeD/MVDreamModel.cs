@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -371,6 +371,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         // Denoising loop with multi-view attention
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 // Text conditioning per view; the camera enters through the time embedding
@@ -507,6 +508,7 @@ public partial class MVDreamModel<T> : ThreeDDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 var combinedConditions = new Tensor<T>[numViews];

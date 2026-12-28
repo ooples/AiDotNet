@@ -193,6 +193,23 @@ public class EnsembleAnomalyDetectionTests
         AssertPredictClassifiesCorrectly(predictions, OutlierIndex);
     }
 
+    [Fact(Timeout = 120000)]
+    public async Task FeatureBagging_WrongFeatureCount_ThrowsArgumentException()
+    {
+        await Task.Yield();
+        var detector = new FeatureBaggingDetector<double>();
+        var data = CreateTestData();
+        detector.Fit(data);
+
+        var fewerCols = new Matrix<double>(2, data.Columns - 1);
+        var extraCols = new Matrix<double>(2, data.Columns + 1);
+
+        Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(fewerCols));
+        Assert.Throws<ArgumentException>(() => detector.ScoreAnomalies(extraCols));
+        Assert.Throws<ArgumentException>(() => detector.Predict(fewerCols));
+        Assert.Throws<ArgumentException>(() => detector.Predict(extraCols));
+    }
+
     #endregion
 
     #region RandomSubspaceDetector Tests

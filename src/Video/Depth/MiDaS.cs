@@ -1,4 +1,4 @@
-﻿using AiDotNet.Optimizers;
+using AiDotNet.Optimizers;
 using AiDotNet.LearningRateSchedulers;
 using System.IO;
 using AiDotNet.Attributes;
@@ -147,6 +147,8 @@ public partial class MiDaS<T> : NeuralNetworkBase<T>
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         InitializeLayers();
     }

@@ -276,6 +276,7 @@ public abstract class CrossValidatorBase<T, TInput, TOutput> : IRecordsUsedSeed,
 
         foreach (var (trainIndices, validationIndices) in folds)
         {
+            BuildCancellation.ThrowIfRequested();
             _runningFold = foldIndex + 1;
 
             // Reset optimizer state before each fold to ensure independent evaluations

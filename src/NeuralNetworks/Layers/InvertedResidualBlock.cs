@@ -256,6 +256,21 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
 
     private readonly int _seRatio;
 
+    /// <summary>
+    /// The published network this block belongs to, which fixes its normalization, its convolution biases and its
+    /// squeeze-and-excitation gate. Set it before the first forward pass.
+    /// </summary>
+    internal InvertedResidualReference Reference { get; set; }
+
+    private ConvolutionalLayer<T> Convolution(int outputs, int kernel, int stride, int groups = 1)
+        => new(outputs, kernel, stride, kernel / 2, new IdentityActivation<T>(), groups: groups,
+            // The batch norm after each convolution has the shift; the reference's convolutions have no bias.
+            biasMode: Reference == InvertedResidualReference.None ? BiasMode.Auto : BiasMode.Never);
+
+    private BatchNormalizationLayer<T> Norm() => Reference == InvertedResidualReference.MobileNetV3
+        ? new(epsilon: LayerHelper<T>.MobileNetV3NormEpsilon, momentum: LayerHelper<T>.MobileNetV3NormMomentum)
+        : new();
+
     /// <inheritdoc/>
     /// <remarks>
     /// Resolves input channels + spatial dims, allocates expansion /
@@ -284,15 +299,8 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         // Expansion layer (1×1 conv) — only if expansion ratio > 1.
         if (_hasExpansion)
         {
-            var expandConv = new ConvolutionalLayer<T>(
-                outputDepth: hiddenDim,
-                kernelSize: 1,
-                stride: 1,
-                padding: 0,
-                activationFunction: new IdentityActivation<T>());
-            var expandBn = new BatchNormalizationLayer<T>();
-            _expandConv = expandConv;
-            _expandBn = expandBn;
+            _expandConv = Convolution(hiddenDim, kernel: 1, stride: 1);
+            _expandBn = Norm();
         }
 
         int dwInputChannels = _hasExpansion ? hiddenDim : inChannels;
@@ -301,31 +309,25 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         // conv. The old code omitted groups, so it did C× more FLOPs than MobileNet's
         // design (the dominant cost on the heavy-channel blocks). groups=dwInputChannels
         // routes ConvolutionalLayer to Engine.DepthwiseConv2D with a [C,1,3,3] kernel.
-        _dwConv = new ConvolutionalLayer<T>(
-            outputDepth: dwInputChannels,
-            kernelSize: KernelSize,
-            stride: Stride,
-            padding: KernelSize / 2,
-            activationFunction: new IdentityActivation<T>(),
-            groups: dwInputChannels);
-        _dwBn = new BatchNormalizationLayer<T>();
+        _dwConv = Convolution(dwInputChannels, KernelSize, Stride, groups: dwInputChannels);
+        _dwBn = Norm();
 
         if (_useSE)
         {
-            _se = new SqueezeAndExcitationLayer<T>(
-                dwInputChannels,
-                _seRatio,
-                firstActivation: (IActivationFunction<T>?)null,
-                secondActivation: (IActivationFunction<T>?)null);
+            // MobileNetV3 (Howard et al. 2019, Sec. 5.3): the bottleneck is a quarter of the expansion, rounded to a
+            // multiple of 8 as every width of the network, and the gate is a hard sigmoid.
+            _se = Reference == InvertedResidualReference.MobileNetV3
+                ? SqueezeAndExcitationLayer<T>.ForMobileNetV3(dwInputChannels,
+                    LayerHelper<T>.MakeDivisibleChannels(dwInputChannels / _seRatio, 1.0))
+                : new SqueezeAndExcitationLayer<T>(
+                    dwInputChannels,
+                    _seRatio,
+                    firstActivation: (IActivationFunction<T>?)null,
+                    secondActivation: (IActivationFunction<T>?)null);
         }
 
-        _projectConv = new ConvolutionalLayer<T>(
-            outputDepth: OutChannels,
-            kernelSize: 1,
-            stride: 1,
-            padding: 0,
-            activationFunction: new IdentityActivation<T>());
-        _projectBn = new BatchNormalizationLayer<T>();
+        _projectConv = Convolution(OutChannels, kernel: 1, stride: 1);
+        _projectBn = Norm();
 
         RegisterSubLayer(_dwConv);
         RegisterSubLayer(_dwBn);
@@ -598,6 +600,12 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
             throw new InvalidOperationException(
                 "Run a forward pass before loading weights so the inverted residual block's lazy sub-layers are initialized.");
 
+        if (Reference == InvertedResidualReference.MobileNetV3)
+        {
+            LoadMobileNetV3Weights(source, prefix);
+            return;
+        }
+
         static void CopyConvZeroBias(ConvolutionalLayer<T> conv, AiDotNet.ModelLoading.TorchTensorSource src, string weightName)
         {
             conv.MaterializeParameters();
@@ -630,6 +638,39 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         CopyConvZeroBias(_projectConv, source, $"{prefix}.conv.{convIndex}.weight");
         AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(
             _projectBn, source, $"{prefix}.conv.{convIndex + 1}.", _projectConv.OutputDepth);
+    }
+
+    // torchvision's mobilenet_v3 InvertedResidual: block.0 (expansion), then the depthwise stage, the squeeze-and-excitation
+    // (fc1, fc2 as 1x1 convolutions) and the projection, each a Conv2dNormActivation (0: convolution, 1: batch norm).
+    private void LoadMobileNetV3Weights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        int index = 0;
+        foreach (var (conv, norm) in Stages())
+        {
+            if (ReferenceEquals(conv, _projectConv) && _se is not null) _se.LoadTorchWeights(source, $"{prefix}.block.{index++}");
+            conv.MaterializeParameters();
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.Conv2d(conv, source, $"{prefix}.block.{index}.0.weight",
+                conv.GetFilters().Shape.ToArray(), null);
+            AiDotNet.TextToSpeech.CodecBased.TorchParameters.BatchNorm(norm, source, $"{prefix}.block.{index++}.1.", conv.OutputDepth);
+        }
+    }
+
+    // The convolutions with their batch norms, in the order they run.
+    private IEnumerable<(ConvolutionalLayer<T> Conv, BatchNormalizationLayer<T> Norm)> Stages()
+    {
+        if (_expandConv is not null && _expandBn is not null) yield return (_expandConv, _expandBn);
+        if (_dwConv is not null && _dwBn is not null) yield return (_dwConv, _dwBn);
+        if (_projectConv is not null && _projectBn is not null) yield return (_projectConv, _projectBn);
+    }
+
+    /// <summary>
+    /// torchvision's initialization of MobileNetV2 and V3: every convolution N(0, 2 / fan-out), biases zero. The batch norms
+    /// start at scale one and shift zero already. The block's shape must be resolved.
+    /// </summary>
+    internal void InitializeLikeReference(Random random)
+    {
+        foreach (var (conv, _) in Stages()) MobileNetInitialization.Convolution(conv, random);
+        _se?.InitializeLikeReference(random);
     }
 
     // --- ILayerSerializationExtras: serialize internal BN running stats ---
@@ -872,7 +913,105 @@ public partial class InvertedResidualBlock<T> : LayerBase<T>, ILayerSerializatio
         metadata["UseSE"] = _useSE.ToString();
         metadata["KernelSize"] = KernelSize.ToString();
         metadata["ExpandedChannels"] = ExpandedChannels.ToString();
+        metadata["SERatio"] = _seRatio.ToString();
+        metadata["Reference"] = Reference.ToString();
         return metadata;
     }
 
+}
+
+/// <summary>The published network an <see cref="InvertedResidualBlock{T}"/> reproduces.</summary>
+internal enum InvertedResidualReference
+{
+    /// <summary>None: the block's own arguments decide.</summary>
+    None = 0,
+
+    /// <summary>Sandler et al. 2018: convolutions without bias.</summary>
+    MobileNetV2 = 1,
+
+    /// <summary>Howard et al. 2019: convolutions without bias, batch norm ε 1e-3 with an average decay of 0.99, and a
+    /// hard-sigmoid squeeze-and-excitation gate over a bottleneck that is a multiple of 8.</summary>
+    MobileNetV3 = 2,
+}
+
+/// <summary>torchvision's initialization shared by MobileNetV2 and MobileNetV3.</summary>
+internal static class MobileNetInitialization
+{
+    /// <summary>N(0, 2 / fan-out) for a convolution's weights, and zero for its bias.</summary>
+    internal static void Convolution<T>(ConvolutionalLayer<T> conv, Random random)
+    {
+        conv.MaterializeParameters();
+        double fanOut = (double)conv.OutputDepth * conv.KernelSize * conv.KernelSize;
+        Normal(conv.GetFilters(), random, Math.Sqrt(2.0 / fanOut));
+        if (conv.UseBias) Zero(conv.GetBiases());
+    }
+
+    /// <summary>N(0, <paramref name="std"/>²).</summary>
+    internal static void Normal<T>(Tensor<T> weights, Random random, double std)
+    {
+        AiDotNet.TextToSpeech.CodecBased.TorchParameters.Gaussian<T>(random, weights.Length, std).AsSpan().CopyTo(weights.AsWritableSpan());
+        Written(weights);
+    }
+
+    internal static void Zero<T>(Tensor<T>? values)
+    {
+        if (values is null) return;
+        values.AsWritableSpan().Clear();
+        Written(values);
+    }
+
+    private static void Written<T>(Tensor<T> values)
+    {
+        values.IncrementVersion();
+        AiDotNetEngine.Current.InvalidatePersistentTensor(values);
+    }
+
+    /// <summary>
+    /// Sizes the layers of a new network for its picture, one after the other, and gives every one torchvision's initial
+    /// weights: convolutions by <see cref="Convolution{T}"/>, linear layers N(0, 0.01²) with a zero bias. The last layer has
+    /// <paramref name="outputs"/> outputs.
+    /// </summary>
+    internal static void Initialize<T>(IEnumerable<ILayer<T>> layers, int channels, int height, int width, int outputs, Random random)
+    {
+        var shape = new[] { 1, channels, height, width };
+        foreach (var layer in layers.OfType<LayerBase<T>>())
+        {
+            layer.ResolveFromShape(shape);
+            switch (layer)
+            {
+                case ConvolutionalLayer<T> conv when conv.KernelSize == 1 && shape[2] == 1 && shape[3] == 1 && conv.UseBias:
+                    // MobileNetV3's first classifier layer, a linear layer written as a convolution of one pixel.
+                    conv.MaterializeParameters();
+                    Normal(conv.GetFilters(), random, 0.01);
+                    Zero(conv.GetBiases());
+                    break;
+                case ConvolutionalLayer<T> conv:
+                    Convolution(conv, random);
+                    break;
+                case InvertedResidualBlock<T> block:
+                    block.InitializeLikeReference(random);
+                    break;
+                case DenseLayer<T> dense:
+                    int inputs = shape.Skip(1).Aggregate(1, (a, b) => a * b);
+                    var weights = AiDotNet.TextToSpeech.CodecBased.TorchParameters.Gaussian<double>(random, inputs * outputs, 0.01);
+                    AiDotNet.TextToSpeech.CodecBased.TorchParameters.Linear(AiDotNetEngine.Current, dense, inputs, outputs,
+                        weights.ToArray(), null);
+                    break;
+                case DropoutLayer<T>:
+                    // Keeps the shape; its own output shape is not known before the first forward.
+                    continue;
+            }
+
+            var output = layer.GetOutputShape();
+            // Layers report the shape of one picture or of a batch of one.
+            shape = output.Length switch
+            {
+                4 => output,
+                3 => new[] { 1, output[0], output[1], output[2] },
+                2 => new[] { 1, output[1] },
+                1 => new[] { 1, output[0] },
+                _ => throw new InvalidOperationException($"{layer.GetType().Name} reports no usable output shape."),
+            };
+        }
+    }
 }

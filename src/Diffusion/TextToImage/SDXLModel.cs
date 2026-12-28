@@ -1,4 +1,4 @@
-﻿using AiDotNet.Diffusion.Conditioning;
+using AiDotNet.Diffusion.Conditioning;
 using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
@@ -572,6 +572,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
             // Denoising loop
             foreach (var timestep in Scheduler.Timesteps)
             {
+                BuildCancellation.ThrowIfRequested();
                 latents = DenoiseStep(latents, timestep, modelInput =>
                 {
                     Tensor<T> noisePrediction;
@@ -777,6 +778,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             // Cancellation observed at the boundary, NOT mid-step — a half-applied
             // UNet forward would leave the scheduler in an inconsistent state.
@@ -890,6 +892,7 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
         int stepIndex = 0;
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 // Check at the boundary, NOT mid-step — a half-applied UNet
@@ -1472,6 +1475,7 @@ public class SDXLRefiner<T>
         // Denoising loop (only the remaining steps), in the scheduler's sampling coordinates
         foreach (var timestep in remainingTimesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latent = DiffusionSamplingSteps.DenoiseStep(_scheduler, latent, timestep, modelInput =>
             {
                 if (promptEmbedding != null && negativeEmbedding != null)

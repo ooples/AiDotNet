@@ -372,6 +372,7 @@ public partial class RAFT<T> : OpticalFlowBase<T>
     private List<Tensor<T>> ForwardIterative(Tensor<T> frame1, Tensor<T> frame2)
     {
         ThrowIfNotInitialized();
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
 
         var correlationConv = _correlationConv ?? throw new InvalidOperationException("Correlation conv not initialized.");
         var flowHead = _flowHead ?? throw new InvalidOperationException("Flow head not initialized.");
@@ -405,6 +406,7 @@ public partial class RAFT<T> : OpticalFlowBase<T>
 
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var correlation = LookupCorrelation(correlationPyramid, flow);
             var corrFeatures = correlationConv.Forward(correlation);
 
@@ -769,6 +771,11 @@ public partial class RAFT<T> : OpticalFlowBase<T>
         int savedIters = NumIterations;
         NumIterations = 1;
         try { _ = PredictCore(new Tensor<T>([1, c * 2, 32, 32])); }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally { NumIterations = savedIters; }
     }
 

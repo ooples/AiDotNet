@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using AiDotNet.Attributes;
 using AiDotNet.Diffusion.NoisePredictors;
 using AiDotNet.Diffusion.VAE;
@@ -335,6 +335,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 
@@ -394,6 +395,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             var noisePrediction = PredictVideoNoise(modelInput, timestep, imageEmbedding, motionEmbedding);
             latents = SchedulerStepVideo(latents, noisePrediction, timestep);
@@ -481,6 +483,7 @@ public partial class VideoCrafterModel<T> : VideoDiffusionModelBase<T>
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             var modelInput = ScaleModelInputForStep(latents, timestep);
             Tensor<T> noisePrediction;
 

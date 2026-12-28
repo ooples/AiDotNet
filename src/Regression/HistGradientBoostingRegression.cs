@@ -103,7 +103,10 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         var loss = _options.Loss;
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets, loss), Settings(), stratify: false);
         _fittedLoss = loss;
+        _numFeatures = x.Columns;
     }
+
+    private int _numFeatures;
 
     /// <summary>Predicts the target of each row.</summary>
     /// <param name="input">The features, one row per sample; NaN marks a missing value.</param>
@@ -231,6 +234,12 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
     private double[][] RawScores(Matrix<T> input)
     {
         if (_model is null) throw new InvalidOperationException("Train the model before predicting.");
+        if (_numFeatures > 0 && input.Columns != _numFeatures)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {_numFeatures} features.",
+                nameof(input));
+        }
         var soft = new SoftTreeSettings(_options.UseSoftTree, _options.SoftTreeTemperature, _options.ScaleSoftTreeTemperature,
             _options.SoftTreeSpread, _model.Spreads);
         return _model.RawScores(DecisionTreeRegression<T>.ToColumns(input), input.Rows,

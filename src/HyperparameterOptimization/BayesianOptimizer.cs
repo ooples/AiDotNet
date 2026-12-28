@@ -95,6 +95,7 @@ public class BayesianOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBase
         {
             for (int i = 0; i < nTrials; i++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var trial = new HyperparameterTrial<T>(i);
                 Dictionary<string, object> parameters;
 

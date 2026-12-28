@@ -35,6 +35,7 @@ public class MobileNetV2Options : ModelHyperparameterOptions
         InputChannels = other.InputChannels;
         Pretrained = other.Pretrained;
         FreezeBackbone = other.FreezeBackbone;
+        DropoutRate = other.DropoutRate;
         PretrainedWeightsPath = other.PretrainedWeightsPath;
         DisableFusedOptimizerStep = other.DisableFusedOptimizerStep;
     }
@@ -76,6 +77,12 @@ public class MobileNetV2Options : ModelHyperparameterOptions
     public bool FreezeBackbone { get; set; }
 
     /// <summary>
+    /// Gets or sets the share of the features dropped before the classification head during training. Default: 0.2.
+    /// </summary>
+    /// <remarks>The authors' code (tensorflow/models, slim/nets/mobilenet) and torchvision use it; the paper does not mention it.</remarks>
+    public double DropoutRate { get; set; } = 0.2;
+
+    /// <summary>
     /// Gets or sets an optional local checkpoint path or URL for pretrained weights.
     /// When <see langword="null"/> and <see cref="Pretrained"/> is <see langword="true"/>, the published ImageNet checkpoint is downloaded and cached automatically.
     /// </summary>
@@ -101,6 +108,7 @@ public class MobileNetV2Options : ModelHyperparameterOptions
         MobileNetV2WidthMultiplier.Alpha050 => 0.50,
         MobileNetV2WidthMultiplier.Alpha075 => 0.75,
         MobileNetV2WidthMultiplier.Alpha100 => 1.0,
+        MobileNetV2WidthMultiplier.Alpha125 => 1.25,
         MobileNetV2WidthMultiplier.Alpha130 => 1.3,
         MobileNetV2WidthMultiplier.Alpha140 => 1.4,
         _ => 1.0
@@ -119,6 +127,8 @@ public class MobileNetV2Options : ModelHyperparameterOptions
             throw new ArgumentOutOfRangeException(nameof(InputWidth), "Input width must be greater than 0.");
         if (InputChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(InputChannels), "Input channels must be greater than 0.");
+        if (!(DropoutRate >= 0.0 && DropoutRate < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(DropoutRate), "Dropout rate must be between 0.0 (inclusive) and 1.0 (exclusive).");
     }
 
     /// <summary>
