@@ -54,7 +54,7 @@ AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	Options.EmbeddingDropoutRate	0	
 AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	Options.VirtualBatchSize	null	pytorch_tabular 826a4c002b43, src/pytorch_tabular/config/config.py, ModelConfig, TrainerConfig and OptimizerConfig (PyTorch Adam has fixed betas)
 AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	Options.MaxGradNorm	0	pytorch_tabular 826a4c002b43, src/pytorch_tabular/config/config.py, ModelConfig, TrainerConfig and OptimizerConfig (PyTorch Adam has fixed betas)
 AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, EnableGradientClipping=False)	pytorch_tabular 826a4c002b43, src/pytorch_tabular/config/config.py, ModelConfig, TrainerConfig and OptimizerConfig (PyTorch Adam has fixed betas)
-AiDotNet.NeuralNetworks.WGAN`1	Optimizer	RootMeanSquarePropagationOptimizer(InitialLearningRate=5E-05)	Arjovsky et al., arXiv:1701.07875, algorithm 1
+AiDotNet.NeuralNetworks.WGAN`1	Optimizer	RootMeanSquarePropagationOptimizer(InitialLearningRate=5E-05, Decay=0.99, EnableGradientClipping=False, MaxGradientNorm=0)	Arjovsky et al., arXiv:1701.07875, Algorithm 1 applies RMSProp and clips only critic weights. martinarjovsky/WassersteinGAN main.py uses torch.optim.RMSprop with the default alpha=0.99 (pytorch/pytorch v0.1.12, torch/optim/rmsprop.py).
 AiDotNet.NeuralRadianceFields.Models.InstantNGP`1	Optimizer	AdamOptimizer(InitialLearningRate=0.01)	Mueller et al., arXiv:2201.05989, section 4, Adam with 1e-2 for neural radiance fields
 AiDotNet.Optimizers.AMSGradOptimizer`3	InitialLearningRate	0.001	PyTorch 2.9.0, torch/optim/adam.py
 AiDotNet.Optimizers.AMSGradOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/adam.py
