@@ -127,12 +127,13 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumComponents;
 
-        NumFeatures = d;
-
         if (n < k)
         {
             throw new ArgumentException($"Number of samples ({n}) must be >= number of components ({k}).");
         }
+
+        IsTrained = false;
+        NumFeatures = d;
 
         T bestLowerBound = NumOps.MinValue;
         Vector<T>? bestWeights = null;
@@ -601,6 +602,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         // Assign to component with highest probability (first on ties)
         return ClusteringTensorOps.FromIntArray<T>(
@@ -615,6 +617,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public Matrix<T> PredictProba(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         return Normalize(LogProbabilities(x, NumClusters), out _).ToMatrix();
     }
@@ -627,6 +630,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
     public T Score(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         // Sum over samples of log sum_c w_c N(x_i | mu_c, Sigma_c)
         Normalize(LogProbabilities(x, NumClusters), out var logSumExp);

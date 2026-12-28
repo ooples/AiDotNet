@@ -277,6 +277,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
             // nothing reads — the defect that diverged MusicFlamingo's training.
             _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
+            if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+            else SetBaseTrainOptimizer(optimizer);
             _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
             InitializeLayers();
         }
@@ -369,6 +371,8 @@ public partial class ITransformer<T> : ForecastingModelBase<T>
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
     ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? options.LossFunction ?? new MeanSquaredErrorLoss<T>();
 
         InitializeLayers();

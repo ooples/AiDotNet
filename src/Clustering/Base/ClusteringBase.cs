@@ -324,6 +324,25 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
         }
     }
 
+    /// <summary>
+    /// Validates that prediction/transform input is non-null and matches the trained feature count.
+    /// </summary>
+    /// <param name="x">The input matrix to validate.</param>
+    private protected void ValidateFeatureCount(Matrix<T> x)
+    {
+        if (x is null)
+        {
+            throw new ArgumentNullException(nameof(x));
+        }
+
+        if (NumFeatures > 0 && x.Columns != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"Input has {x.Columns} features, but model was trained with {NumFeatures} features.",
+                nameof(x));
+        }
+    }
+
     /// <inheritdoc/>
     public abstract Vector<T> Predict(Matrix<T> input);
 
@@ -342,6 +361,7 @@ public abstract partial class ClusteringBase<T> : IClustering<T>, IConfigurableM
             throw new InvalidOperationException("Transform requires cluster centers.");
         }
 
+        ValidateFeatureCount(x);
         return ClusteringTensorOps.Distances(x, ActiveCenters(ClusterCenters, NumClusters));
     }
 

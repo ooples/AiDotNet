@@ -1,7 +1,9 @@
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -21,8 +23,21 @@ public class VisionTransformerTests : NeuralNetworkModelTestBase<float>
 
     private const int ImageSize = 32;
 
+    // The published head starts at zero, so an untrained network answers the same for every picture. The invariants run on
+    // an untrained network, so its head gets weights here; ImageClassifierReferenceTests checks the zeros.
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new VisionTransformer<float>(
+    {
+        var network = Create();
+        var head = (DenseLayer<float>)network.Layers[network.Layers.Count - 1];
+        var random = ModelTestHelpers.CreateSeededRandom(5);
+        var weights = new Vector<float>((int)head.ParameterCount);
+        for (int i = 0; i < weights.Length; i++) weights[i] = (float)(0.1 * (random.NextDouble() - 0.5));
+        head.SetParameters(weights);
+        return network;
+    }
+
+    private static VisionTransformer<float> Create()
+        => new(
             new VisionTransformerOptions
             {
                 ImageHeight = ImageSize,

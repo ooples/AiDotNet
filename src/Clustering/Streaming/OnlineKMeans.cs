@@ -284,6 +284,7 @@ public partial class OnlineKMeans<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         int n = x.Rows;
         int k = NumClusters;

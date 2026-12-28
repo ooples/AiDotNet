@@ -384,6 +384,18 @@ public partial class PartialLeastSquaresRegression<T> : RegressionBase<T>
     /// </remarks>
     public override Vector<T> Predict(Matrix<T> input)
     {
+        if (input is null)
+        {
+            throw new ArgumentNullException(nameof(input));
+        }
+
+        if (Coefficients.Length > 0 && input.Columns != Coefficients.Length)
+        {
+            throw new ArgumentException(
+                $"Input has {input.Columns} features, but model was trained with {Coefficients.Length} features.",
+                nameof(input));
+        }
+
         // Use base linear prediction: input * Coefficients + Intercept
         var predictions = input.Multiply(Coefficients);
         return Engine.Add(predictions, Engine.Fill(predictions.Length, Intercept));
