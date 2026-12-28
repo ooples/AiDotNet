@@ -378,6 +378,8 @@ public class ClassificationRegressionSerializationParityAuditTests
         return (trainX, trainY, testX);
     }
 
+    private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
     private static void AssertVectorsEqual(Vector<double> expected, Vector<double> actual, string context)
     {
         if (expected.Length != actual.Length)
@@ -388,7 +390,7 @@ public class ClassificationRegressionSerializationParityAuditTests
             double e = expected[i];
             double a = actual[i];
             if (e.Equals(a)) continue;
-            if (!double.IsFinite(e) || !double.IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+            if (!IsFinite(e) || !IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
             {
                 throw new Exception($"{context}: index {i} mismatch: expected {e:G10}, actual {a:G10}");
             }
@@ -407,7 +409,7 @@ public class ClassificationRegressionSerializationParityAuditTests
                 double e = expected[r, c];
                 double a = actual[r, c];
                 if (e.Equals(a)) continue;
-                if (!double.IsFinite(e) || !double.IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+                if (!IsFinite(e) || !IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
                 {
                     throw new Exception($"{context}: [{r},{c}] mismatch: expected {e:G10}, actual {a:G10}");
                 }
