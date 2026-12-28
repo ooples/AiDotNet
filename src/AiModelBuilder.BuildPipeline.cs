@@ -4225,16 +4225,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     return samples / batchSize * StepsPerEpoch(batchSize, rows) + StepsPerEpoch(samples % batchSize, rows);
                 }
 
-                // The training forwards of one epoch. Every one moves the running statistics, also a micro-batch whose
+                // The training forwards of one epoch that move the running statistics, also those of a micro-batch whose
                 // gradients only accumulate. A rank splits its own part of a distilled batch, and the ranks must agree on the
                 // epoch, so there each batch counts as the one forward that every rank is sure to make.
                 long ForwardsFor(long samples)
                 {
                     long batchSize = Math.Max(1, distLoader?.GlobalBatchSize ?? rawLoader.BatchSize);
-                    if (distillationStep is null || distLoader is not null) return StepsPerEpoch(samples, (int)batchSize);
+                    if (distillationStep is null || distLoader is not null) return SettlingSteps(samples, (int)batchSize);
                     int rows = DistillationBatchSize(_knowledgeDistillationOptions
                         ?? throw new InvalidOperationException("Distillation has no options."));
-                    return samples / batchSize * StepsPerEpoch(batchSize, rows) + StepsPerEpoch(samples % batchSize, rows);
+                    return samples / batchSize * SettlingSteps(batchSize, rows) + SettlingSteps(samples % batchSize, rows);
                 }
 
                 // Fits the schedule to the updates from this epoch on. Each distillation generation restarts the optimizer,
@@ -5191,6 +5191,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             finally
             {
                 if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                // The network may have replaced that optimizer since, and the replacement took its wait over.
+                if (UnwrapOptimizer(_optimizer) is { } lastOptimizer) lastOptimizer.PatienceStartsAt = 0;
                 // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
@@ -5601,7 +5603,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             && network.ResolveTrainingOptimizer() is IOptimizer<T, TInput, TOutput> current
             && !ReferenceEquals(current, _optimizer))
         {
+            // Early stopping reads the wait from the optimizer in use, so the replacement takes it over.
+            var replaced = UnwrapOptimizer(_optimizer);
             _optimizer = current;
+            if (replaced is not null && UnwrapOptimizer(current) is { } successor && !ReferenceEquals(replaced, successor))
+            {
+                successor.PatienceStartsAt = replaced.PatienceStartsAt;
+                replaced.PatienceStartsAt = 0;
+            }
         }
     }
 
@@ -5676,7 +5685,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var trainingSetScope = NeuralNetworks.NeuralNetworkBase<T>.ScopeTrainingSetExamples(rows, new object(), xTrain);
         using var run = new DirectTrainingRun(this, model, neuralNetwork, resolvedOptimizer, evaluationData, epochBridge, finalFit: finalFit);
         var length = Training.TrainingRunLength.Of(StepsPerEpoch(rows, batchSize), epochs, maxSteps);
-        run.Begin(length.Updates, length.Epochs, StepsPerEpoch(rows, batchSize));
+        run.Begin(length.Updates, length.Epochs, SettlingSteps(rows, batchSize));
         for (int epoch = 0; epoch < epochs && !(iterations >= maxSteps); epoch++)
         {
             if (varianceReductionOptimizer is { VarianceReductionConfigured: true }

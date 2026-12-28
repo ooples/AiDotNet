@@ -157,6 +157,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         => settlingForwards <= 0 ? 0 : (int)Math.Min(int.MaxValue,
             1 + (settlingForwards - 1) / Math.Max(1, callsPerEpoch) / Math.Max(1, forwardsPerCall));
 
+    // The steps of an epoch that move the running statistics. A single row left over at the end has no variance, so a dense
+    // batch norm keeps its statistics there; not counting it for the others too only makes them wait a little longer.
+    internal static long SettlingSteps(long samples, int batchSize)
+        => Math.Max(Math.Min(samples, 1), StepsPerEpoch(samples, batchSize) - (batchSize > 1 && samples % batchSize == 1 ? 1 : 0));
+
     // callsTrain: whether the run steps through Train, the only route that repeats a batch.
     internal static int SettlingEpochs(IOwnTrainingSetup<T> model, long callsPerEpoch, bool callsTrain)
         => SettlingEpochs(model.StatisticsSettlingSteps, callsPerEpoch,

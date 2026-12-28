@@ -130,7 +130,7 @@ public class EarlyStoppingTrainingPathTests
         int during = 0;
         await Assert.ThrowsAnyAsync<Exception>(() => OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40,
             optimizer: optimizer, onEpoch: () => { during = optimizer.PatienceStartsAt; throw new InvalidOperationException("stop here"); }));
-        Assert.Equal(9, during);
+        Assert.Equal(11, during);
         Assert.Equal(0, optimizer.PatienceStartsAt);
     }
 
@@ -151,8 +151,9 @@ public class EarlyStoppingTrainingPathTests
     public async Task OwnOptimizer_WithBatchNorm_WaitsForItsStatistics()
     {
         await Task.Yield();
-        // 33 of the 48 rows train, in batches of 8: five steps an epoch. A keep of 0.9 settles in 44 steps, 0.5 in 7.
-        Assert.Equal(9 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
+        // 33 of the 48 rows train, in batches of 8. The last batch is a single row, which has no variance and leaves the
+        // statistics as they are, so four steps an epoch count. A keep of 0.9 settles in 44 steps, 0.5 in 7.
+        Assert.Equal(11 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
         Assert.Equal(2 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40, momentum: 0.5)).Epochs);
         var brief = await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 0.0, planned: 3);
         Assert.Equal(3, brief.Epochs);

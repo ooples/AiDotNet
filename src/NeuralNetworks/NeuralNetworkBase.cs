@@ -16865,14 +16865,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // its own sentinel later, so taking that sentinel here would block our own step.
         using var batchRateGuard = FitsPaperRateToBatch ? new BatchRateGuard(this) : default;
         var restoreRate = FitPaperRateToBatch(input);
-        // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
-        // matches the loss actually optimized.
-        _hasBeenTrained = true;
         try
         {
             for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
             {
                 BuildCancellation.ThrowIfRequested();
+                // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
+                // matches the loss actually optimized.
+                _hasBeenTrained = true;
                 RunWithTrainingStepHooks(input, expectedOutput, () =>
                 {
                     if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))

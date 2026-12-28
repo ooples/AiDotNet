@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.Enums;
+using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
@@ -162,6 +163,8 @@ public class ImageClassifierReviewTests
             Assert.ThrowsAny<OperationCanceledException>(() =>
                 model.Train(new Tensor<double>(new[] { 3, 3, 32, 32 }), new Tensor<double>(new[] { 3, 5 })));
         Assert.Equal(full, optimizer.GetCurrentLearningRate());
+        // Nothing was trained, so the loss may still be chosen.
+        model.SetLossFunction(new MeanSquaredErrorLoss<double>());
     }
 
     private sealed class HeldNetwork : MobileNetV2Network<double>
