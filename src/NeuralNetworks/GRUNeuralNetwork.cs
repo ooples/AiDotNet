@@ -132,10 +132,20 @@ public partial class GRUNeuralNetwork<T> : SequenceModelLayoutBase<T>
                     InitialLearningRate = options.LearningRate,
                     EnableGradientClipping = false
                 }));
+        if (optimizer is not null)
+        {
+            SetBaseTrainOptimizer(optimizer);
+        }
         _options = options;
         Options = _options;
         InitializeGRULayers();
     }
+
+    /// <inheritdoc/>
+    private protected override double? DefaultBaseOptimizerLearningRate => _options.LearningRate;
+
+    /// <inheritdoc/>
+    private protected override bool DefaultBaseOptimizerUseAMSGrad => true;
 
     /// <summary>
     /// Initializes the layers of the neural network based on the provided architecture.

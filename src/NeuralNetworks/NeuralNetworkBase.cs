@@ -16867,9 +16867,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         RequireArchitectureAgreesWithInput();
         // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
         // matches the loss actually optimized.
+        BuildCancellation.ThrowIfRequested();
         _hasBeenTrained = true;
         for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
         {
+            BuildCancellation.ThrowIfRequested();
             RunWithTrainingStepHooks(input, expectedOutput, () =>
             {
                 if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
@@ -23455,23 +23457,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             var compact = new Models.Options.Adam8BitOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 UseBFloat16MomentStorage = true,
-                UseAMSGrad = false,
+                UseAMSGrad = DefaultBaseOptimizerUseAMSGrad,
             };
             if (DefaultBaseOptimizerLearningRate is { } compactRate) compact.InitialLearningRate = compactRate;
             return _baseTrainOptimizer = new Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>(this, compact);
         }
 
-        // Standard Adam with AMSGrad pinned OFF locally (not relying on the
+        // Standard Adam with AMSGrad pinned OFF by default (not relying on the
         // AdamOptimizerOptions default) so the fused compiled-training kernel can map
         // this optimizer and engage — if that external default ever flips, the fused
-        // fast path must not silently regress.
-        var standard = new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = false };
+        // fast path must not silently regress. Subclasses that mathematically require
+        // AMSGrad (e.g. GRUNeuralNetwork) opt in via DefaultBaseOptimizerUseAMSGrad.
+        var standard = new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { UseAMSGrad = DefaultBaseOptimizerUseAMSGrad };
         if (DefaultBaseOptimizerLearningRate is { } rate) standard.InitialLearningRate = rate;
         return _baseTrainOptimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, standard);
     }
 
     /// <summary>The learning rate of the shared default optimizer, or null for the optimizer's own default.</summary>
     private protected virtual double? DefaultBaseOptimizerLearningRate => null;
+
+    /// <summary>Whether the shared default Adam optimizer enables AMSGrad (false by default so fused training engages).</summary>
+    private protected virtual bool DefaultBaseOptimizerUseAMSGrad => false;
 
     /// <summary>
     /// G2 proactive rung: whether to store optimizer moments as BF16 (half the fp32 footprint, minimal
@@ -23981,6 +23987,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     internal virtual void SetBaseTrainOptimizer(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer)
+        => SetBaseTrainOptimizer(optimizer, explicitlyConfigured: true);
+
+    internal void SetBaseTrainOptimizer(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        bool explicitlyConfigured)
     {
         // A different optimizer is a different trajectory: the eager path starts it from its own (fresh) state, so
         // the fused path must not keep stepping this model's compiled plan with the previous optimizer's
@@ -23999,7 +24010,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             RestartFusedSessions(disabled: FusedTrainingDisabledByConfiguration);
         }
         _baseTrainOptimizer = optimizer;
-        _baseTrainOptimizerExplicitlyConfigured = optimizer is not null;
+        _baseTrainOptimizerExplicitlyConfigured = optimizer is not null && explicitlyConfigured;
         _baseTrainOptimizerLearningRate = null;
     }
 
@@ -29654,6 +29665,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     // Training steps that have drawn a pair so far; see PrepareTrainingPair.
     private long _trainingPairDraws;
+
+    /// <summary>
+    /// Resets per-run stochastic training draw counters so a final refit from scratch draws the same
+    /// seeded sequence as a fresh direct training run.
+    /// </summary>
+    internal virtual void ResetTrainingRandomState()
+    {
+        _trainingPairDraws = 0;
+    }
 
     /// <summary>
     /// Turns the caller's (input, target) into the pair this model actually trains on.

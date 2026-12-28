@@ -185,6 +185,7 @@ namespace AiDotNet.NeuralNetworks
             // LR=2e-5 to 5e-5. Framework default LR=1e-3 is too aggressive
             // for BERT-class encoders at random init.
             _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> { InitialLearningRate = 5e-5 });
+            SetBaseTrainOptimizer(_optimizer);
 
             // Only build default TE encoder layers when this IS the TE class.
             // Subclasses (SGPT, BGE, ColBERT, InstructorEmbedding, SPLADE, SimCSE,

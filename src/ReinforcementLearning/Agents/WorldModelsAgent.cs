@@ -510,6 +510,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// per call.</remarks>
     public override T Train()
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         // OUTSIDE THE STEP ARENA. A stage step runs several tapes (the dream alone runs one per imagined step), and
         // every top-level tape rewinds the active arena when it is disposed; the batches, latents and carried LSTM
         // state outlive the tape that made them. Same rule as CreditAssignmentGradientComputer.
@@ -845,7 +846,6 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
             });
 
         var search = _cycle.ControllerSearch ?? cma.CreateSearchState(_controllerParameters);
-        _cycle.ControllerSearch = search;
 
         var generation = cma.Ask(search, Random);
         // Each candidate is dreamed in order (the rollouts draw from the agent's generator).
@@ -864,7 +864,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         loss = NumOps.Negate(_lastDreamReturn);
 
         bool finished = search.Generation >= _options.ControllerGenerations || search.IsDegenerate;
-        if (finished) _cycle.ControllerSearch = null;
+        _cycle.ControllerSearch = finished ? null : search;
         return finished;
     }
 
@@ -891,6 +891,7 @@ public partial class WorldModelsAgent<T> : DeepReinforcementLearningAgentBase<T>
         var weights = new double[_options.NumMixtures];
         for (int step = 0; step < _options.RolloutLength && remaining > 0; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var action = ControllerForward(controller, z, memory);
             var top = StepMemory(z, action, hidden, cell);
             memory = top;

@@ -87,6 +87,30 @@ public class TADAMPaperTests
             for (int k = 0; k < 2; k++) Assert.Equal(expected[q, k], probabilities[new[] { q, k }], 10);
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1)]
+    public void Adapt_Predict_ReturnsQueryByWaysShapeRegardlessOfNumClasses(int configuredNumClasses)
+    {
+        var algorithm = new TADAMAlgorithm<double, Matrix<double>, Tensor<double>>(
+            new TADAMOptions<double, Matrix<double>, Tensor<double>>(new TensorEmbeddingModel(2, 2))
+            {
+                NumClasses = configuredNumClasses,
+                EmbeddingDimension = 2,
+                TaskEmbeddingDimension = 3,
+                NormalizeEmbeddings = false,
+                UseTaskConditioning = false,
+                GradientClipThreshold = null,
+                Seed = 11,
+            });
+
+        var probabilities = algorithm.Adapt(Task()).Predict(Task().QuerySetX);
+
+        Assert.Equal(new[] { 3, 2 }, probabilities.Shape.ToArray());
+        for (int q = 0; q < 3; q++)
+            Assert.Equal(1.0, probabilities[new[] { q, 0 }] + probabilities[new[] { q, 1 }], 10);
+    }
+
     [Fact]
     public void EpisodeLoss_IsTheQueryCrossEntropyOfTheMetric()
     {

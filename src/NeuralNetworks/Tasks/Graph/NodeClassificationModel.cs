@@ -372,6 +372,7 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
 
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             // One gradient-descent step over all nodes via the GradientTape
             // autodiff path and the model's own optimizer. (learningRate is
             // retained for API compatibility; the configured optimizer governs

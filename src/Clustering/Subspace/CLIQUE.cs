@@ -2,6 +2,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -112,6 +113,8 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         ValidateInputData(x);
+        IsTrained = false;
+        BuildCancellation.ThrowIfRequested();
 
         int n = x.Rows;
         int d = x.Columns;
@@ -139,6 +142,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int k = 2; k <= maxDim && currentLevelUnits.Count > 0; k++)
         {
+            BuildCancellation.ThrowIfRequested();
             var nextLevelUnits = FindDenseUnitsKD(cells, n, d, currentLevelUnits, k, densityThreshold);
             if (nextLevelUnits.Count == 0) break;
 
@@ -205,13 +209,16 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         // The clusters that label points, in the order the fit labelled with them
         var sortedClusters = LabelClusters();
-        var clusterLabels = _clusterLabels ?? Enumerable.Range(0, sortedClusters.Count).ToArray();
+        var clusterLabels = _clusterLabels is { Length: > 0 } && _clusterLabels.Length == sortedClusters.Count
+            ? _clusterLabels
+            : Enumerable.Range(0, sortedClusters.Count).ToArray();
 
         // For each new point, check if it falls within any cluster's dense units
         for (int i = 0; i < n; i++)
         {
             for (int c = 0; c < sortedClusters.Count; c++)
             {
+                if (clusterLabels[c] < 0) continue;
                 var cluster = sortedClusters[c];
                 // Check if the point falls within any dense unit of this cluster
                 bool inCluster = false;
@@ -290,6 +297,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int dim = 0; dim < d; dim++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Count points in each cell
             var cellCounts = new int[_options.NumIntervals];
             var cellPoints = new List<int>[_options.NumIntervals];
@@ -332,6 +340,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         foreach (var candidate in candidates)
         {
+            BuildCancellation.ThrowIfRequested();
             // Count points in this k-D cell
             var points = new List<int>();
 
@@ -361,8 +370,10 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         for (int i = 0; i < previousLevel.Count; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = i + 1; j < previousLevel.Count; j++)
             {
+                if (((j - i) & 255) == 0) BuildCancellation.ThrowIfRequested();
                 var unit1 = previousLevel[i];
                 var unit2 = previousLevel[j];
 
@@ -418,6 +429,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
         foreach (var group in subspaceGroups)
         {
+            BuildCancellation.ThrowIfRequested();
             var dims = group.Value[0].Dimensions;
             var unitsInSubspace = group.Value;
 
@@ -443,6 +455,7 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var unit = unitsInSubspace[current];
                     cluster.DenseUnits.Add(unit);
@@ -493,9 +506,13 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
     /// <summary>The clusters that label points: those of the deepest space searched, in order of discovery.</summary>
     private List<SubspaceClusterInternal> LabelClusters()
-        => (_subspaceClustersInternal ?? new List<SubspaceClusterInternal>())
-            .Where(c => c.Dimensions.Length == _labelDimensions)
-            .ToList();
+    {
+        var all = _subspaceClustersInternal ?? new List<SubspaceClusterInternal>();
+        int targetDims = _labelDimensions > 0
+            ? _labelDimensions
+            : all.Select(c => c.Dimensions.Length).DefaultIfEmpty(0).Max();
+        return all.Where(c => c.Dimensions.Length == targetDims).ToList();
+    }
 
     /// <summary>The label of the first cluster containing each point, or -1.</summary>
     private static int[] AssignLabels(int n, List<SubspaceClusterInternal> clusters, int[] clusterLabels)

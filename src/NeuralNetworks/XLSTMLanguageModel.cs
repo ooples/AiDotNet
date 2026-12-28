@@ -105,6 +105,7 @@ public partial class XLSTMLanguageModel<T> : TokenLanguageModelLayoutBase<T>
                 {
                     InitialLearningRate = _options.LearningRate,
                 }));
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 
