@@ -478,16 +478,24 @@ public sealed class FinanceRoundTwoRegressionTests
     }
 
     [Fact]
-    public void GatRejectsABatchOfWindowsInsteadOfTrainingOnRawPanels()
+    public void GatTrainsABatchOfWindowsOnPerWindowTokensAndGraphs()
     {
-        // The stack reads per-window asset tokens and that window's graph; a [batch, lookback, assets] tensor fed to
-        // the standard step would reach the graph-attention layer as raw node features (or train on a stale graph).
+        // A [batch, lookback, assets] batch builds per-window asset tokens and per-window TMFG graphs
+        // rather than feeding raw panels to the graph-attention layer.
         const int assets = 12;
-        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = assets, CorrelationWindow = 40, Seed = 11 };
+        var options = new GraphAttentionPortfolioOptions<double> { NumAssets = assets, CorrelationWindow = 40, DropoutRate = 0.0, Seed = 11 };
         var model = new GraphAttentionPortfolio<double>(options);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(11);
         var batch = new Tensor<double>(new[] { 2, 40, assets });
         var holding = new Tensor<double>(new[] { 2, 20, assets });
+        for (int i = 0; i < batch.Length; i++) batch[i] = (rng.NextDouble() - 0.5) * 0.02;
+        for (int i = 0; i < holding.Length; i++) holding[i] = 0.002 + ((rng.NextDouble() - 0.5) * 0.02);
 
-        Assert.ThrowsAny<ArgumentException>(() => model.Train(batch, holding));
+        var before = model.GetParameters().ToArray();
+        model.Train(batch, holding);
+        var after = model.GetParameters().ToArray();
+
+        Assert.False(double.IsNaN(model.GetLastLoss()) || double.IsInfinity(model.GetLastLoss()));
+        Assert.Contains(Enumerable.Range(0, before.Length), i => before[i] != after[i]);
     }
 }

@@ -278,59 +278,64 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
 
     /// <inheritdoc />
     /// <remarks>
-    /// Two-frame interpolation models accept either:
+    /// Two-frame interpolation models accept:
     /// <list type="bullet">
-    ///   <item>A rank-4 frame sequence <c>[N, C, H, W]</c> — calls
-    ///         <see cref="InterpolateSequence"/>. Rank-4 input is always treated
-    ///         as a sequence; previously this routed even-channel sequences
-    ///         (RGBA, 2-channel optical flow, etc.) into the pair-concat path
-    ///         and split them by channel instead of frame.</item>
-    ///   <item>A channel-concatenated frame pair <c>[2C, H, W]</c> emitted by the
-    ///         standard test scaffold — splits and calls <see cref="Interpolate"/>
-    ///         with t = 0.5. Batched channel-concatenated input <c>[B, 2C, H, W]</c>
-    ///         is no longer auto-detected (it is indistinguishable from a frame
-    ///         sequence with even C); callers needing batched pair-concat must
-    ///         iterate the batch dimension and call <see cref="Interpolate"/>
-    ///         directly.</item>
+    ///   <item>A rank-3 channel-concatenated frame pair <c>[2C, H, W]</c> — splits
+    ///         along the channel axis and calls <see cref="Interpolate"/> with
+    ///         <c>t = 0.5</c>, returning <c>[C, H, W]</c>.</item>
+    ///   <item>A rank-4 batched channel-concatenated frame pair <c>[B, 2C, H, W]</c>
+    ///         (when <c>B == 1</c> with positive even channels, or when the channel
+    ///         count equals <c>2 * NumChannels</c>) — splits along the channel axis
+    ///         and calls <see cref="Interpolate"/> with <c>t = 0.5</c>, returning
+    ///         <c>[B, C, H, W]</c>.</item>
+    ///   <item>A rank-4 frame sequence <c>[N, C, H, W]</c> with <c>N &gt;= 2</c>
+    ///         (including RGB <c>C = 3</c>, RGBA <c>C = 4</c>, or other non-<c>2 * NumChannels</c>
+    ///         channel layouts) — calls <see cref="InterpolateSequence"/>.</item>
     /// </list>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        // Rank-4 always means a frame *sequence* [N, C, H, W]. Treating it as
-        // a channel-concatenated pair purely on "C is even" misclassified
-        // RGBA (C=4), depth-with-confidence (C=2), and any other multi-channel
-        // sequence input. The unambiguous channel-concat shape is rank-3
-        // [2C, H, W] — that's what we keep here.
-        bool isPairConcat = input.Rank == 3 && input.Shape[0] % 2 == 0 && input.Shape[0] > 0;
-        if (isPairConcat) return InterpolatePairConcat(input);
 
-        // Common caller mistake: passing batched pair-concat [1, 2C, H, W]
-        // expecting channel-split semantics. With rank-4 → InterpolateSequence,
-        // that input would die in the sequence path with the unhelpful
-        // "At least 2 frames are required" message. Detect and redirect.
-        if (input.Rank == 4 && input.Shape[0] == 1 && input.Shape[1] % 2 == 0 && input.Shape[1] > 0)
+        // Rank-3 [2C, H, W] is unambiguously a single channel-concatenated frame pair.
+        if (input.Rank == 3 && input.Shape[0] % 2 == 0 && input.Shape[0] > 0)
         {
-            throw new ArgumentException(
-                $"Input shape [{input.Shape[0]}, {input.Shape[1]}, {input.Shape[2]}, {input.Shape[3]}] " +
-                "looks like a batched channel-concatenated frame pair, but rank-4 input is treated " +
-                "as a frame sequence [N, C, H, W] and the leading dim is 1, so InterpolateSequence " +
-                "would reject it. If you intended a pair-concat, drop the batch dim and pass " +
-                $"[{input.Shape[1]}, {input.Shape[2]}, {input.Shape[3]}] (rank-3), or iterate the " +
-                "batch and call Interpolate(frame0, frame1) per pair. If this really is a " +
-                "single-frame sequence, pad to at least 2 frames before calling Predict.",
-                nameof(input));
+            return InterpolatePairConcat(input);
+        }
+
+        // Rank-4 [B, 2C, H, W] batched channel-concatenated frame pair:
+        // - Leading dim == 1 with positive even channels cannot be a frame sequence
+        //   (which requires at least 2 frames).
+        // - Two sets of the configured frame channels identify concatenated pairs.
+        //   A sequence of six-channel frames must not be split into RGB pairs.
+        if (input.Rank == 4 && input.Shape[0] > 0 && input.Shape[1] % 2 == 0 && input.Shape[1] > 0)
+        {
+            bool isSingleBatchPair = input.Shape[0] == 1;
+            int frameChannels = Architecture.InputDepth > 0 ? Architecture.InputDepth : NumChannels;
+            bool matchesDoubleModelChannels = frameChannels > 0 && input.Shape[1] / 2 == frameChannels;
+            if (isSingleBatchPair || matchesDoubleModelChannels)
+            {
+                return InterpolateBatchedPairConcat(input);
+            }
         }
 
         return InterpolateSequence(input);
     }
 
+    private Tensor<T> InterpolateBatchedPairConcat(Tensor<T> pairs)
+    {
+        int batch = pairs.Shape[0];
+        int channels = pairs.Shape[1] / 2;
+        int height = pairs.Shape[2];
+        int width = pairs.Shape[3];
+
+        var frame0 = Engine.TensorSlice(pairs, [0, 0, 0, 0], [batch, channels, height, width]);
+        var frame1 = Engine.TensorSlice(pairs, [0, channels, 0, 0], [batch, channels, height, width]);
+        return Interpolate(frame0, frame1, t: 0.5);
+    }
+
     private Tensor<T> InterpolatePairConcat(Tensor<T> pair)
     {
-        // Predict only routes rank-3 [2C, H, W] tensors here (see the rank-4
-        // disambiguation in Predict). Rank-4 batched pair-concat is therefore
-        // unreachable from the public surface; callers that need batched
-        // pair-concat should iterate batches and call Interpolate directly.
         int channels = pair.Shape[0] / 2;
         int height = pair.Shape[1];
         int width = pair.Shape[2];

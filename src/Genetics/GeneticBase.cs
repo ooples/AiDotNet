@@ -92,6 +92,7 @@ public abstract partial class GeneticBase<T, TInput, TOutput> :
     /// <summary>
     /// The best individual found so far.
     /// </summary>
+    [AiDotNet.Attributes.Scratch]
     protected ModelIndividual<T, TInput, TOutput, ModelParameterGene<T>>? BestIndividual { get; set; }
 
     /// <summary>

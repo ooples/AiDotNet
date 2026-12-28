@@ -117,6 +117,7 @@ public partial class VisionMambaModel<T> : ImageClassifierModelLayoutBase<T>
         _optimizer = optimizer
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? throw new InvalidOperationException("Vision Mamba declares its paper recipe.");
+        SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();
     }
 

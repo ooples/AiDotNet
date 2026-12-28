@@ -532,6 +532,7 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         _optimizer = optimizer ?? new RootMeanSquarePropagationOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             CreatePaperOptimizerOptions());
+        SetBaseTrainOptimizer(_optimizer);
         _options = options ?? new DifferentiableNeuralComputerOptions();
         Options = _options;
         AuxiliaryLossWeight = NumOps.FromDouble(0.005);
@@ -613,6 +614,7 @@ public partial class DifferentiableNeuralComputer<T> : SequenceModelLayoutBase<T
         _optimizer = optimizer ?? new RootMeanSquarePropagationOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             CreatePaperOptimizerOptions());
+        SetBaseTrainOptimizer(_optimizer);
         _options = options ?? new DifferentiableNeuralComputerOptions();
         Options = _options;
         AuxiliaryLossWeight = NumOps.FromDouble(0.005);

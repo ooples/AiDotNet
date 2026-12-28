@@ -135,6 +135,7 @@ public partial class PolicyIterationAgent<T> : ReinforcementLearningAgentBase<T>
 
         while (!policyStable && iterations < 100)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Policy Evaluation
             PolicyEvaluation();
 
@@ -151,6 +152,7 @@ public partial class PolicyIterationAgent<T> : ReinforcementLearningAgentBase<T>
     {
         for (int iter = 0; iter < _options.MaxEvaluationIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var oldValues = new List<T>();
             var newValues = new List<T>();
 

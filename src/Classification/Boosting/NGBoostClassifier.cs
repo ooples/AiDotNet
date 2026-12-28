@@ -192,8 +192,10 @@ public partial class NGBoostClassifier<T> : EnsembleClassifierBase<T>
         double bestScore = double.MaxValue;
         int roundsWithoutImprovement = 0;
         double learningRate = _options.LearningRate;
+        BuildCancellation.ThrowIfRequested();
         for (int iter = 0; iter < _options.NumberOfIterations && parameters > 0; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             int[] batch = SampleRows(n);
             int m = batch.Length;
             var batchLabels = new int[m];

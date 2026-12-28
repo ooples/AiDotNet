@@ -320,6 +320,31 @@ public class WordEmbeddingObjectiveTests
         Assert.Throws<ArgumentException>(() => model.SetLossFunction(new AiDotNet.LossFunctions.HuberLoss<double>()));
     }
 
+    [Fact]
+    public void GloVe_ForwardForTraining_DependsOnContextWord()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 4);
+        var model = new GloVe<double>(architecture,
+            new GloVeOptions { VocabSize = 20, EmbeddingDimension = 4, Seed = 5 });
+
+        Tensor<double> Score(double context)
+        {
+            var t = new Tensor<double>(new[] { 2 });
+            t[0] = 1;
+            t[1] = context;
+            return model.ForwardForTraining(t);
+        }
+
+        var a = Score(2);
+        var b = Score(3);
+        Assert.Equal(2, a.Shape[0]);
+        Assert.Equal(2, b.Shape[0]);
+        int width = a.Length / a.Shape[0];
+        double diff = Enumerable.Range(0, width).Max(k => Math.Abs(a.GetFlat(k) - b.GetFlat(k)));
+        Assert.True(diff > 1e-9, $"GloVe training score for token 1 must depend on context word (diff={diff:E2}).");
+    }
+
     private static double MaxAbsDiff(Vector<double> a, Vector<double> b)
     {
         double max = 0;

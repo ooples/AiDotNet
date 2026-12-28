@@ -73,6 +73,10 @@ public sealed class FusedCompiledTrainingOptOutInventoryTests
         // predictions. The visual chat models resize their images on host pixels.
         "RepViTSAM", "SAMHQ", "VisualChatModelBase",
 
+        // TimesNet folds each step's series by FFT periods chosen from the batch itself (#3337), so no single
+        // traced shape/period plan applies to the next batch.
+        "TimesNet",
+
         // Video models whose step depends on values computed on the host from the step's own data, which a compiled
         // plan would bake at trace time and replay for every later step (the opt-out also covers their declared and
         // custom objectives, which would otherwise descend the first step's frozen draw):
