@@ -9,6 +9,7 @@ using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
@@ -60,6 +61,7 @@ internal static class TrainingDefaultsGate
         var declared = new HashSet<string>(StringComparer.Ordinal);
         UseShippedTrainingSettings(network.GetOptions());
         var optimizer = network.ResolveTrainingOptimizer();
+        PrepareSchedule(optimizer);
         var optimizerOptions = optimizer.GetOptions();
         if (DeclaredRecipe(network.GetType(), optimizer, optimizerOptions) is { } stated)
         {
@@ -98,6 +100,15 @@ internal static class TrainingDefaultsGate
         }
 
         Check(fixture, testMethod, optimizer, settings, new HashSet<string>(StringComparer.Ordinal));
+    }
+
+    // The factory uses a holding schedule until it knows the run length. Inspect the
+    // schedule a bounded run installs, using the fixture in RecipeScheduleRunLengthTests.
+    // BeginTrainingRun preserves caller-provided schedules and does not take a training step.
+    internal static void PrepareSchedule<T>(IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (optimizer is GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> scheduled)
+            scheduled.BeginTrainingRun(steps: 324, epochs: 12);
     }
 
     private static ModelOptions? OptionsOf(object model) => model switch

@@ -1,7 +1,12 @@
 using System;
 using System.Threading.Tasks;
+using AiDotNet.Attributes;
 using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Preprocessing.Scalers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -12,6 +17,28 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// <summary>What the model gates accept and how they describe a value.</summary>
 public sealed class ModelGateChecksTests
 {
+    [Fact]
+    public void DefaultsReadTheFittedScheduleWithoutReplacingTheCallersSchedule()
+    {
+        using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 1));
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            LearningRate = 0.001, Schedule = LearningRateSchedulerType.MultiStep,
+            MilestoneFractions = new[] { 0.75, 0.90 }, DecayRate = 0.1
+        };
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(network, recipe));
+        Assert.IsType<ConstantLRScheduler>(optimizer.LearningRateScheduler);
+        TrainingDefaultsGate.PrepareSchedule(optimizer);
+        Assert.IsType<MultiStepLRScheduler>(optimizer.LearningRateScheduler);
+
+        var custom = new ConstantLRScheduler(0.002);
+        optimizer.SetLearningRateScheduler(custom);
+        TrainingDefaultsGate.PrepareSchedule(optimizer);
+        Assert.Same(custom, optimizer.LearningRateScheduler);
+    }
+
     [Fact]
     public async Task ResultCloneChecksTheFittedTransformsAndRejectsEvenOneBitOfDrift()
     {
