@@ -147,7 +147,8 @@ public partial class SALMONN<T> : AudioNeuralNetworkBase<T>, IAudioLanguageModel
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _tokenizer = LanguageModelTokenizerFactory.CreateForBackbone(LanguageModelBackbone.Vicuna);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();

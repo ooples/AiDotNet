@@ -106,7 +106,8 @@ public partial class MT3<T> : AudioNeuralNetworkBase<T>, IMusicTranscriber<T>
         _optimizer = optimizer ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate });
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         InitializeLayers();
     }

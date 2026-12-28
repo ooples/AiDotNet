@@ -97,7 +97,8 @@ internal partial class WavLMSER<T> : AudioClassifierBase<T>, IEmotionRecognizer<
                 WeightDecay = _options.WeightDecay,
                 EnableGradientClipping = false,
             });
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         // Neither the paper nor released training code gives a clipping norm, so the gradients are not clipped.
         MaxGradNorm = NumOps.Zero;
         base.SampleRate = _options.SampleRate;

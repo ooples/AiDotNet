@@ -151,7 +151,8 @@ public partial class MusicSourceSeparator<T> : AudioNeuralNetworkBase<T>, IMusic
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         // Set base class properties
         base.SampleRate = _options.SampleRate;

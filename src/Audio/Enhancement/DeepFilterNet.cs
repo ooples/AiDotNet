@@ -368,7 +368,8 @@ public partial class DeepFilterNet<T> : AudioNeuralNetworkBase<T>, IAudioEnhance
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         int nFft = NextPowerOfTwo(_fftSize);
         _stft = new ShortTimeFourierTransform<T>(nFft: nFft, hopLength: _hopSize,

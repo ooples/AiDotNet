@@ -127,7 +127,8 @@ public partial class AudioSep<T> : AudioClassifierBase<T>, IAudioEventDetector<T
                     _options.LearningRate, _options.WarmupSteps, decayMode: LinearWarmupScheduler.DecayMode.Constant),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch,
             });
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;

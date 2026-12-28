@@ -102,7 +102,8 @@ public partial class MPSENet<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
-        AdoptConfiguredOptimizer(_optimizer);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FFTSize);
         _enhancement = new SpectrumEnhancement<T>(_options.FFTSize, _options.HopLength, (int)(_options.SegmentSeconds * _options.SampleRate),
