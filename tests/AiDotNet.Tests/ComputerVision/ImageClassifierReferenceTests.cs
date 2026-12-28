@@ -3,10 +3,12 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -316,6 +318,129 @@ public class ImageClassifierReferenceTests
         optimizer.SetLearningRateScheduler(new AiDotNet.LearningRateSchedulers.ConstantLRScheduler(0.002));
         Assert.Null(optimizer.UseRateForBatch(1));
     }
+
+    /// <summary>Training in parts takes the rate of the whole batch, as <c>Train</c> does, also when it is called directly.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task AccumulatedTraining_FitsTheRateToTheWholeBatch()
+    {
+        await Task.Yield();
+        var net = SmallV2();
+        net.TrainWithGradientAccumulation(Pictures(3, 32), OneHot(), 2);
+        Assert.Equal(0.045 * Rows / 96, StepOptimizer(net).GetCurrentLearningRate(), 12);
+    }
+
+    /// <summary>A restored optimizer still knows the batch its rate was fitted to.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task RestoredOptimizer_GivesASmallerBatchTheSameRate()
+    {
+        await Task.Yield();
+        var net = SmallV2();
+        net.Train(Pictures(3, 32), OneHot());
+        var trained = StepOptimizer(net);
+        var restored = StepOptimizer(SmallV2());
+        restored.Deserialize(trained.Serialize());
+
+        double full = 0.045 * Rows / 96;
+        Assert.Equal(full, restored.GetCurrentLearningRate(), 12);
+        restored.FitRecipeRateToBatch(1);
+        Assert.Equal(full, restored.GetCurrentLearningRate(), 12);
+        foreach (var optimizer in new[] { trained, restored })
+        {
+            optimizer.BeginTrainingRun(400, 100);
+            Assert.NotNull(optimizer.UseRateForBatch(1));
+            Assert.Equal(full / Rows, optimizer.GetCurrentLearningRate(), 12);
+        }
+    }
+
+    /// <summary>A copied block keeps the biases, batch norms and gate of its network, and so its answers.</summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task CopiedBlock_AnswersLikeTheOriginal(int network)
+    {
+        await Task.Yield();
+        var block = new InvertedResidualBlock<double>(16, useSE: network == 2) { Reference = (InvertedResidualReference)network };
+        block.SetTrainingMode(false);
+        var x = new Tensor<double>(new[] { 2, 16, 8, 8 }, new Vector<double>(Hash("block", 2 * 16 * 64)));
+        var expected = block.Forward(x).ToArray();
+        var copy = (InvertedResidualBlock<double>)LayerCloning.Clone(block);
+        copy.SetTrainingMode(false);
+        Assert.Equal(block.ParameterCount, copy.ParameterCount);
+        Assert.Equal(expected, copy.Forward(x).ToArray());
+
+        var gate = SqueezeAndExcitationLayer<double>.ForMobileNetV3(16, 8);
+        var pooled = new Tensor<double>(new[] { 2, 8, 8, 16 }, new Vector<double>(Hash("gate", 2 * 16 * 64).Select(v => 3 * v).ToArray()));
+        Assert.Equal(gate.Forward(pooled).ToArray(), LayerCloning.Clone(gate).Forward(pooled).ToArray());
+    }
+
+    /// <summary>PyTorch 2.16: <c>_calculate_fan_in_and_fan_out</c> gives 512 · 9 for a depthwise 3x3 convolution of 512.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task DepthwiseConvolution_StartsWithPyTorchsSpread()
+    {
+        await Task.Yield();
+        var conv = new ConvolutionalLayer<double>(512, 3, 1, 1, new AiDotNet.ActivationFunctions.IdentityActivation<double>(), groups: 512);
+        conv.ResolveFromShape(new[] { 512, 8, 8 });
+        MobileNetInitialization.Convolution(conv, new Random(1));
+        double std = Math.Sqrt(conv.GetFilters().ToArray().Average(w => w * w));
+        Assert.InRange(std, 0.95 * Math.Sqrt(2.0 / (512 * 9)), 1.05 * Math.Sqrt(2.0 / (512 * 9)));
+    }
+
+    /// <summary>An explicit seed of the architecture outranks the one in the options, and no first weight passes ±2.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task VisionTransformer_StartsFromTheArchitecturesSeed()
+    {
+        await Task.Yield();
+        VisionTransformer<double> Create(int? architectureSeed, int? optionsSeed) => new(
+            new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 8, inputWidth: 8, inputDepth: 1, outputSize: Classes) { RandomSeed = architectureSeed },
+            options: new VisionTransformerOptions
+            {
+                ImageHeight = 8, ImageWidth = 8, InputChannels = 1, PatchSize = 1, HiddenDim = 32, NumLayers = 1, NumHeads = 4,
+                MlpDim = 64, NumClasses = Classes, Seed = optionsSeed
+            });
+
+        var first = Create(5, 1).GetParameters().ToArray();
+        Assert.Equal(first, Create(5, 2).GetParameters().ToArray());
+        Assert.NotEqual(first, Create(6, 1).GetParameters().ToArray());
+        // One pixel, one channel: the spread is 1, so one weight in 22 would pass 2 without drawing again. Cut there, a normal
+        // distribution keeps a spread of 0.88. The patch layer shows its weights once it has seen an image.
+        var weights = new List<double>();
+        for (int seed = 1; seed <= 20; seed++)
+        {
+            var network = Create(seed, null);
+            network.Predict(new Tensor<double>(new[] { 1, 1, 8, 8 }));
+            weights.AddRange(network.Layers[0].GetParameters().ToArray().Take(32));
+        }
+        Assert.All(weights, w => Assert.InRange(w, -2.0, 2.0));
+        Assert.InRange(Math.Sqrt(weights.Average(w => w * w)), 0.80, 0.96);
+    }
+
+    [PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.001, Variant = "own", Source = "test")]
+    private sealed class AdamEfficientNet : EfficientNetNetwork<double>, AiDotNet.Interfaces.IPaperOptimizerVariant
+    {
+        public AdamEfficientNet() : base(new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+            NeuralNetworkTaskType.MultiClassClassification, inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: Classes),
+            options: new EfficientNetOptions { NumClasses = Classes, CustomInputHeight = 32 })
+        {
+        }
+
+        public string PaperOptimizerVariant => "own";
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task DerivedNetwork_KeepsItsOwnRecipe()
+    {
+        await Task.Yield();
+        Assert.IsType<AdamOptimizer<double, Tensor<double>, Tensor<double>>>(new AdamEfficientNet().ResolveTrainingOptimizer());
+    }
+
+    private static MobileNetV2Network<double> SmallV2() => new(new MobileNetV2Options
+    {
+        WidthMultiplier = MobileNetV2WidthMultiplier.Alpha035, NumClasses = Classes, InputHeight = 32, InputWidth = 32
+    });
+
+    private static GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>> StepOptimizer(NeuralNetworkBase<double> net)
+        => (GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>)net.ResolveTrainingOptimizer();
 
     [Fact(Timeout = 120000)]
     public async Task VisionTransformer_HeadStartsAtZero()

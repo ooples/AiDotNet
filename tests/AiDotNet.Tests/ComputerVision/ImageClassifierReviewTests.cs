@@ -87,6 +87,8 @@ public class ImageClassifierReviewTests
                 ImageHeight = 4, ImageWidth = 4, InputChannels = 1, PatchSize = 1, HiddenDim = 128,
                 NumLayers = 1, NumHeads = 4, MlpDim = 64, NumClasses = 5, Seed = optionSeed
             });
+            // The patch layer learns its channels from the first image, and shows its weights from then on.
+            network.Predict(new Tensor<double>(new[] { 1, 1, 4, 4 }));
             return network.Layers[0].GetParameters().ToArray();
         }
         var first = Projection(1);

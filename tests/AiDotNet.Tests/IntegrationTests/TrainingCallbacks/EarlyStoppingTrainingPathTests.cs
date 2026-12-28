@@ -53,17 +53,18 @@ public class EarlyStoppingTrainingPathTests
             Seed = 7,
         });
 
-    private static NeuralNetworkArchitecture<float> Architecture() => new(
+    private static NeuralNetworkArchitecture<float> Architecture(double? normMomentum = null) => new(
         inputType: InputType.OneDimensional,
         taskType: NeuralNetworkTaskType.Regression,
         inputSize: InDim,
         outputSize: 1,
-        layers: new List<ILayer<float>>
+        layers: new ILayer<float>?[]
         {
             new InputLayer<float>(InDim),
             new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
+            normMomentum is { } momentum ? new BatchNormalizationLayer<float>(1e-5, momentum) : null,
             new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()),
-        })
+        }.OfType<ILayer<float>>().ToList())
     {
         RandomSeed = 7,
     };
@@ -88,7 +89,8 @@ public class EarlyStoppingTrainingPathTests
     // ---- The builder's loop for a network that trains with its own optimizer ----
 
     private static async Task<(int Epochs, int? Returned)> OwnOptimizerEpochs(
-        bool norm, bool earlyStopping, double minDelta, int planned, double momentum = 0.9)
+        bool norm, bool earlyStopping, double minDelta, int planned, double momentum = 0.9,
+        AdamOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null, Func<bool>? onEpoch = null)
     {
         var (rows, targets) = LinearRows();
         var x = new Tensor<float>(new[] { Rows, InDim });
@@ -112,11 +114,24 @@ public class EarlyStoppingTrainingPathTests
         int epochs = 0;
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(new FeedForwardNeuralNetwork<float>(architecture,
-                optimizer: Optimizer(earlyStopping, planned, minDelta), lossFunction: new MeanSquaredErrorLoss<float>()))
+                optimizer: optimizer ?? Optimizer(earlyStopping, planned, minDelta), lossFunction: new MeanSquaredErrorLoss<float>()))
             .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
-            .ConfigureTrainingCallback(_ => { epochs++; return true; })
+            .ConfigureTrainingCallback(_ => { epochs++; return onEpoch?.Invoke() ?? true; })
             .BuildAsync();
         return (epochs, result.ReturnedEpoch);
+    }
+
+    /// <summary>A run that fails gives the optimizer its usual patience back for the next one.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_AfterAFailedRun_HasItsUsualPatience()
+    {
+        await Task.Yield();
+        var optimizer = Optimizer(true, 40, 1e6);
+        int during = 0;
+        await Assert.ThrowsAnyAsync<Exception>(() => OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40,
+            optimizer: optimizer, onEpoch: () => { during = optimizer.PatienceStartsAt; throw new InvalidOperationException("stop here"); }));
+        Assert.Equal(9, during);
+        Assert.Equal(0, optimizer.PatienceStartsAt);
     }
 
     /// <summary>Without batch normalization the patience counts from the first epoch.</summary>
@@ -148,7 +163,7 @@ public class EarlyStoppingTrainingPathTests
 
     // The whole set is one batch, so every epoch is one full-gradient step and its loss falls smoothly.
     private static async Task<int> StreamingEpochs(
-        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1)
+        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1, double? normMomentum = null, int planned = Planned)
     {
         var (x, y) = LinearRows();
         StreamingDataLoader<float, Tensor<float>, Tensor<float>> Loader() => new(
@@ -157,11 +172,11 @@ public class EarlyStoppingTrainingPathTests
             batchSize: Rows,
             prefetchCount: 1,
             numWorkers: 1);
-        var optimizer = Optimizer(earlyStopping, minDelta: minDelta, batchSize: Rows);
+        var optimizer = Optimizer(earlyStopping, planned, minDelta, batchSize: Rows);
         int epochs = 0;
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(new FeedForwardNeuralNetwork<float>(
-                Architecture(), optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>()))
+                Architecture(normMomentum), optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>()))
             .ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
@@ -184,6 +199,15 @@ public class EarlyStoppingTrainingPathTests
         Assert.Equal(StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: true, minDelta: 0.0, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: false, minDelta: 1e6, validation));
+    }
+
+    /// <summary>With batch normalization the patience counts from the epoch in which its statistics have settled.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Streaming_WithBatchNorm_WaitsForItsStatistics()
+    {
+        await Task.Yield();
+        // One step an epoch, and a keep of 0.5 settles in 7 steps.
+        Assert.Equal(7 + StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation: false, normMomentum: 0.5, planned: 40));
     }
 
     /// <summary>Every epoch is validated and judged, however rarely validation also runs between steps.</summary>

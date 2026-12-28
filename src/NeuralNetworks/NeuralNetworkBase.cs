@@ -10729,8 +10729,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             TrainWithGradientAccumulationStep(input, target, batchSize);
         else
         {
-            OnSplitTrainingStepStarting(new[] { (input, target) });
-            RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+            // The parts make one step on the whole batch, so the paper's rate goes by its rows and not by a part's.
+            using var batchRateGuard = FitsPaperRateToBatch && Volatile.Read(ref _batchRateThread) != Environment.CurrentManagedThreadId
+                ? new BatchRateGuard(this) : default;
+            var restoreRate = FitPaperRateToBatch(input);
+            try
+            {
+                OnSplitTrainingStepStarting(new[] { (input, target) });
+                RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+            }
+            finally
+            {
+                restoreRate?.Invoke();
+            }
         }
     }
 

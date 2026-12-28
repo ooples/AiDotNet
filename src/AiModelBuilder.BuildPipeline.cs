@@ -4251,6 +4251,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 int firstEpoch = firstEpochHasEnded ? startEpoch + 1 : startEpoch;
                 if (!stepBudgetReached && firstEpoch < epochs)
                     BeginScheduledRun(firstEpoch, firstEpochHasEnded ? 0 : cursorSamplesInEpoch);
+                WaitForStreamedStatistics(Math.Max(1, UpdatesFor(Math.Max(0, rawLoader.SampleCount))));
 
                 // Train for the specified number of epochs
                 for (int epoch = startEpoch; epoch < epochs && !stepBudgetReached; epoch++)
@@ -5167,6 +5168,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                WaitForStreamedStatistics(0);
                 // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();
