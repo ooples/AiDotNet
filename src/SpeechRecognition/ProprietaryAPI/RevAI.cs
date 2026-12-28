@@ -30,9 +30,8 @@ namespace AiDotNet.SpeechRecognition.ProprietaryAPI;
 /// defaults for the rest: a kernel-15 convolution, CTC weight 0.3, reverse weight 0.3 and label smoothing 0.1. The
 /// loss is w L_CTC + (1 - w)((1 - r) L_left-to-right + r L_right-to-left). Transcription decodes the left-to-right decoder
 /// greedily; the release also offers CTC prefix beam search with attention rescoring. The release's language-specific
-/// layers, which control verbatimicity, are not modelled. WeNet's blocks use relative positional encoding; these use
-/// rotary position encoding, the relative scheme <see cref="AiDotNet.NeuralNetworks.Layers.ConformerBlockLayer{T}"/>
-/// provides.
+/// layers, which control verbatimicity, are not modelled. The attention uses Transformer-XL
+/// relative positions (Dai et al. 2019) with the relative shift of the paper; WeNet's own code leaves that shift out.
 /// </para>
 /// </remarks>
 /// <example>
@@ -60,6 +59,7 @@ public partial class RevAI<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
+    private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly RevAIOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -101,16 +101,17 @@ public partial class RevAI<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
         if (ResolveReturnTimestamps(includeTimestamps)) throw new NotSupportedException("Word-level timestamps are not supported for RevAI.");
         var waveform = PreprocessAudio(audio);
         List<int> tokens;
-        if (_network is null) tokens = ConformerAsrNetwork<T>.GreedyCtc(Logits(waveform, training: false));
+        double confidence;
+        if (_network is null) (tokens, confidence) = CtcGreedyDecoding.Decode(Logits(waveform, training: false), int.MaxValue);
         else
         {
             using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
             var encoded = _network.Encode(_network.FeatureTensor(waveform), training: false);
-            tokens = _network.GreedyAttention(encoded, _options.MaxTextLength);
+            tokens = _network.GreedyAttention(encoded, out confidence, _options.MaxTextLength);
         }
         return new TranscriptionResult<T>
         {
-            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(tokens.Count > 0 ? 1.0 : 0.0),
+            Text = Text(tokens), Language = language ?? _options.Language, Confidence = NumOps.FromDouble(confidence),
             DurationSeconds = audio.Length / (double)SampleRate, Segments = Array.Empty<TranscriptionSegment<T>>(),
         };
     }
@@ -125,14 +126,14 @@ public partial class RevAI<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     /// <inheritdoc/>
     public IStreamingTranscriptionSession<T> StartStreamingSession(string? language = null) => throw new NotSupportedException("RevAI does not support streaming.");
 
-    // Each token is its vocabulary entry; tokens past the vocabulary list decode as Unicode code points.
+    // Each token is its vocabulary entry; a token past the vocabulary list is SentencePiece's unknown sign "⁇".
     private string Text(List<int> tokens)
     {
         var sb = new System.Text.StringBuilder();
         foreach (int t in tokens)
         {
             if (t < _options.Vocabulary.Length) { string s = _options.Vocabulary[t]; sb.Append(s == "|" ? " " : s.StartsWith("<", StringComparison.Ordinal) ? string.Empty : s); }
-            else if (t <= 0x10FFFF) sb.Append(char.ConvertFromUtf32(t));
+            else sb.Append(UnknownTokenText);
         }
         return sb.ToString().Trim();
     }

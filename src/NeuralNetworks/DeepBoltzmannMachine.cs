@@ -397,9 +397,11 @@ public partial class DeepBoltzmannMachine<T> : VectorModelLayoutBase<T>
             T sampleCount = NumOps.FromDouble(layerInput.Shape[0]);
             for (int epoch = 0; epoch < pretrainingEpochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var batchLosses = new List<T>();
                 for (int i = 0; i < layerInput.Shape[0]; i += _batchSize)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var batchSize = Math.Min(_batchSize, layerInput.Shape[0] - i);
                     var batch = layerInput.Slice(i, 0, i + batchSize, layerInput.Shape[1]);
                     tmpRBM.TrainWithContrastiveDivergence(batch.ToVector(), pretrainingLearningRate);

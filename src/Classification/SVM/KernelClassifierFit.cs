@@ -156,6 +156,7 @@ internal static class KernelClassifierFit
         {
             for (int k = 0; k < machines.Count; k++)
             {
+                BuildCancellation.ThrowIfRequested();
                 int round = Math.Max(0, history.Count - 1);
                 double before = finished;
                 fits[k] = FitMachine(
@@ -172,8 +173,12 @@ internal static class KernelClassifierFit
         else
         {
             double share = settings.CacheMegabytes / Math.Min(machines.Count, Environment.ProcessorCount);
-            Parallel.For(0, machines.Count, k => fits[k] = FitMachine(
-                x, columns, machines[k], weights, kernel, settings, share, false, null));
+            Parallel.For(0, machines.Count, new ParallelOptions { CancellationToken = BuildCancellation.Token }, k =>
+            {
+                BuildCancellation.ThrowIfRequested();
+                fits[k] = FitMachine(
+                    x, columns, machines[k], weights, kernel, settings, share, false, null);
+            });
             foreach (var fit in fits) finished = Append(history, finished, fit.Solution);
         }
 

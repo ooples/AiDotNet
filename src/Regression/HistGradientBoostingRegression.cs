@@ -98,6 +98,7 @@ public partial class HistGradientBoostingRegression<T> : ModelBase<T, Matrix<T>,
         if (y is null) throw new ArgumentNullException(nameof(y));
         if (x.Rows != y.Length) throw new ArgumentException($"There are {x.Rows} rows and {y.Length} targets.");
 
+        BuildCancellation.ThrowIfRequested();
         double[] targets = y.Select(NumOps.ToDouble).ToArray();
         var loss = _options.Loss;
         _model = HistogramBooster.Fit(DecisionTreeRegression<T>.ToColumns(x), targets, null, Objective(targets, loss), Settings(), stratify: false);

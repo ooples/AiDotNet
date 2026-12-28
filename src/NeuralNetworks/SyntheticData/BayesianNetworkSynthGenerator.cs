@@ -197,6 +197,7 @@ public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
 
         while (remaining.Count > 0)
         {
+            BuildCancellation.ThrowIfRequested();
             int parentCount = Math.Min(k, attached.Count);
             var candidates = new List<(int Child, List<int> Parents)>();
             var scores = new List<Tensor<T>>();
@@ -455,6 +456,7 @@ public class BayesianNetworkSynthGenerator<T> : SyntheticTabularGeneratorBase<T>
 
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             bool improved = false;
 
             for (int child = 0; child < _numFeatures; child++)

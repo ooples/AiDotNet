@@ -3544,6 +3544,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         ClearSerializedTapeState();
         // The moments and the step count of their bias correction start over together.
         foreach (var counter in GetStepCounterFields()) counter.SetValue(this, 0);
+        ModelOwnStepCount = 0;
         DisposeCachedGpuGradBuffers();
         SetLastDeviceGradientNorm(null);
         _lastStepGradientNormSq = null;

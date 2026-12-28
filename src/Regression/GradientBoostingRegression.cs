@@ -208,27 +208,30 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var residuals = DecisionTreeRegression<T>.ToDoubles(y);
         double mean = residuals.Average();
-        _initialPrediction = NumOps.FromDouble(mean);
-        double baseline = NumOps.ToDouble(_initialPrediction);
+        T initialPrediction = NumOps.FromDouble(mean);
+        double baseline = NumOps.ToDouble(initialPrediction);
         for (int i = 0; i < residuals.Length; i++) residuals[i] -= baseline;
 
-        FeatureImportances = new Vector<T>(x.Columns);
-        _trees = new List<DecisionTreeRegression<T>>(_options.NumberOfTrees);
+        var trees = new List<DecisionTreeRegression<T>>(_options.NumberOfTrees);
         var allRows = Enumerable.Range(0, x.Rows).ToArray();
         int sampleSize = _options.SubsampleRatio < 1 ? Math.Max(1, (int)(x.Rows * _options.SubsampleRatio)) : x.Rows;
 
         // Boosting is sequential: each tree fits the residuals the trees before it left.
         for (int treeIndex = 0; treeIndex < _options.NumberOfTrees; treeIndex++)
         {
+            BuildCancellation.ThrowIfRequested();
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(Random.Next()));
             tree.TrainOnColumns(columns, residuals, sampleSize < x.Rows ? DrawRows(allRows, sampleSize) : allRows);
-            _trees.Add(tree);
+            trees.Add(tree);
 
             // Every row moves, sampled or not.
             var step = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
             for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
         }
 
+        _initialPrediction = initialPrediction;
+        _trees = trees;
+        FeatureImportances = new Vector<T>(x.Columns);
         RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }

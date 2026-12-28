@@ -229,6 +229,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
     /// </remarks>
     public override async Task TrainAsync(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         // Every fit starts its own stream from the seed in the options, so one seed always gives the same model.
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
@@ -237,8 +238,6 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
             throw new ArgumentException(
                 $"Target count ({y.Length}) must match the number of feature rows ({x.Rows}).", nameof(y));
         }
-
-        _trees.Clear();
 
         // Every random draw happens here, in tree order, before any tree trains: the trees run in parallel,
         // and drawing from the shared generator inside them made the forest depend on thread scheduling.
@@ -250,6 +249,7 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
 
         var treeTasks = Enumerable.Range(0, _options.NumberOfTrees).Select(i => new Func<DecisionTreeRegression<T>>(() =>
         {
+            BuildCancellation.ThrowIfRequested();
             // Every inherited tree option reaches the trees (MinImpurityDecrease was dropped)
             var tree = new DecisionTreeRegression<T>(_options.CreateMemberTreeOptions(seeds[i]));
 
@@ -258,9 +258,14 @@ public partial class QuantileRegressionForests<T> : AsyncDecisionTreeRegressionB
             return tree;
         }));
 
-        _trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
-        var leafTasks = _trees.Select(tree => new Func<int[]>(() => tree.ApplyLeaves(x, tree.NumberLeaves())));
+        var trees = await ParallelProcessingHelper.ProcessTasksInParallel(treeTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        var leafTasks = trees.Select(tree => new Func<int[]>(() =>
+        {
+            BuildCancellation.ThrowIfRequested();
+            return tree.ApplyLeaves(x, tree.NumberLeaves());
+        }));
         var leaves = await ParallelProcessingHelper.ProcessTasksInParallel(leafTasks, _options.MaxDegreeOfParallelism).ConfigureAwait(false);
+        _trees = trees;
         _trainLeaves = leaves.SelectMany(tree => tree).ToArray();
         _trainY = y.Clone();
         RecordColumnSpreads(columns);
