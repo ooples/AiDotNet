@@ -453,6 +453,7 @@ public partial class ControlNetModel<T> : LatentDiffusionModelBase<T>, AiDotNet.
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
