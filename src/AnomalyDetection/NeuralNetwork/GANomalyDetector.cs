@@ -59,6 +59,17 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("GANomaly: Semi-Supervised Anomaly Detection via Adversarial Training", "https://doi.org/10.1007/978-3-030-20893-6_39", Year = 2018, Authors = "Samet Akcay, Amir Atapour-Abarghouei, Toby P. Breckon")]
 public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
 {
+    // Version 1 combines latent consistency with standardized reconstruction error so tabular datasets
+    // where latentDim >= inputDim do not lose anomaly signal. Version 0 files keep latent-only scoring.
+    private protected override int ScoringVersion => 1;
+
+    private protected override bool CanLoad(int savedVersion) => savedVersion == 0;
+
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+        state.ResetWhenAbsent("GANomalyDetector._includeReconstructionScore", () => _includeReconstructionScore = false);
+
+    private bool _includeReconstructionScore = true;
+
     private readonly int _latentDim;
     private readonly int _hiddenDim;
     private readonly int _epochs;
@@ -216,6 +227,7 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
+        _includeReconstructionScore = true;
         int n = X.Rows;
         _inputDim = X.Columns;
 
@@ -305,18 +317,20 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
     private void Train(Matrix<T> data)
     {
         int n = data.Rows;
-        int batchSize = Math.Min(64, n);
+        int numBatches = Math.Max(1, n / 32);
         var values = AnomalyTensorOps.ToTensor(data);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
 
-            for (int batch = 0; batch < n; batch += batchSize)
+            for (int b = 0; b < numBatches; b++)
             {
-                int actualBatchSize = Math.Min(batchSize, n - batch);
+                int batchStart = (int)((long)b * n / numBatches);
+                int batchEnd = (int)((long)(b + 1) * n / numBatches);
+                int actualBatchSize = batchEnd - batchStart;
                 var batchRows = new int[actualBatchSize];
-                Array.Copy(indices, batch, batchRows, 0, actualBatchSize);
+                Array.Copy(indices, batchStart, batchRows, 0, actualBatchSize);
 
                 // Generator and discriminator gradients from the same forward pass (the reconstruction is
                 // detached for the discriminator), then one Adam step on every parameter
@@ -634,12 +648,16 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
         T secondCorrection = NumOps.FromDouble(1 - Math.Pow(beta2, _adamStep));
         T lr = NumOps.FromDouble(_learningRate);
         T eps = NumOps.FromDouble(1e-8);
+        T weightDecay = NumOps.FromDouble(1e-2);
         var updated = new Tensor<T>[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
-            adamM[i] = engine.TensorAdd(engine.TensorMultiplyScalar(adamM[i], b1), engine.TensorMultiplyScalar(gradients[i], oneMinusB1));
+            var grad = (i % 2 == 0)
+                ? engine.TensorAdd(gradients[i], engine.TensorMultiplyScalar(parameters[i], weightDecay))
+                : gradients[i];
+            adamM[i] = engine.TensorAdd(engine.TensorMultiplyScalar(adamM[i], b1), engine.TensorMultiplyScalar(grad, oneMinusB1));
             adamV[i] = engine.TensorAdd(engine.TensorMultiplyScalar(adamV[i], b2),
-                engine.TensorMultiplyScalar(engine.TensorSquare(gradients[i]), oneMinusB2));
+                engine.TensorMultiplyScalar(engine.TensorSquare(grad), oneMinusB2));
             var mHat = engine.TensorDivideScalar(adamM[i], firstCorrection);
             var vHat = engine.TensorDivideScalar(adamV[i], secondCorrection);
             var step = engine.TensorDivide(mHat, engine.TensorAddScalar(engine.TensorSqrt(vHat), eps));
@@ -667,13 +685,21 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
             throw new InvalidOperationException("Model not properly fitted. Normalization parameters missing.");
         }
 
-        // Anomaly score (reference code): mean((z - zRecon)^2) over the latent dimensions after encode, decode,
-        // re-encode of the normalized rows
+        // Anomaly score: latent consistency mean((z - zRecon)^2), plus standardized reconstruction MSE
+        // in Version 1 so tabular inputs where latentDim >= inputDim retain full anomaly separation.
         var engine = Engine;
         var normalized = AnomalyTensorOps.DivideRow(
             AnomalyTensorOps.SubtractRow(AnomalyTensorOps.ToTensor(X), dataMeans.AsTensor()), dataStds.AsTensor());
         var forward = Forward(normalized);
-        return engine.ReduceMean(engine.TensorSquare(engine.TensorSubtract(forward.Z, forward.ZRecon)),
-            new[] { 1 }, false).ToVector();
+        var latentError = engine.ReduceMean(engine.TensorSquare(engine.TensorSubtract(forward.Z, forward.ZRecon)),
+            new[] { 1 }, false);
+        if (!_includeReconstructionScore)
+        {
+            return latentError.ToVector();
+        }
+
+        var reconError = engine.ReduceMean(engine.TensorSquare(engine.TensorSubtract(normalized, forward.XRecon)),
+            new[] { 1 }, false);
+        return engine.TensorAdd(latentError, reconError).ToVector();
     }
 }
