@@ -154,7 +154,13 @@ function Get-MeasuredPoint([string] $Point, [object[]] $Evidence) {
     foreach ($row in $rows) {
         if ($row.outcome -cne 'Passed') { $missing.Add("$($row.test) did not pass"); continue }
         if (-not (Test-Passed $row.test)) { $missing.Add((Get-TestGap $row.test)); continue }
-        if ($Point -cne 'builder') {
+        # Each builder measurement represents a single train, save, load and clone sequence.
+        if ($Point -ceq 'builder') {
+            foreach ($quantity in $required.builder[0]) {
+                if ($quantity -cnotin $row.quantities) { $missing.Add((Get-Unmeasured "not compared: $quantity ($($row.test))")) }
+            }
+        }
+        else {
             $kind = Get-Field $row 'referenceKind'
             $fixture = Get-Field $row 'fixture'
             if ($kind -cnotin $kinds) { $missing.Add("$($row.test) names no known reference kind"); continue }
@@ -187,27 +193,51 @@ function Get-MeasuredPoint([string] $Point, [object[]] $Evidence) {
 # The family base classes train, save, load and copy every model they can (ModelLifecycleGate.cs). Those rows prove the
 # builder point of a model without a test of its own. Only a group with a Train step went through AiModelBuilder.
 function Get-LifecyclePoint([object[]] $Evidence) {
-    $rows = @($Evidence | Where-Object { $_.check -ceq 'Lifecycle' -and $_.outcome -cne 'NotMeasured' })
-    $groups = @($rows | Where-Object { $_.property.EndsWith('.Train', [StringComparison]::Ordinal) } |
-        ForEach-Object { $_.property.Substring(0, $_.property.Length - 'Train'.Length) } | Sort-Object -Unique)
+    $rows = @($Evidence | Where-Object { $_.check -ceq 'Lifecycle' })
+    $steps = 'Train', 'Reload', 'Copy', 'ResultClone', 'TrainAfterLoad'
+    $groups = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $missing = [Collections.Generic.List[string]]::new()
-    $covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($row in $rows) {
-        if ($row.outcome -cne 'Matches') { $missing.Add("$($row.property): $(Get-Field $row 'failure')"); continue }
         $test = [string] (Get-Field $row 'test')
+        $start = $row.property.LastIndexOf('.') + 1
+        $prefix = $row.property.Substring(0, $start)
+        $step = $row.property.Substring($start)
+        $key = "$test|$prefix"
+        if (-not $groups.ContainsKey($key)) {
+            $groups[$key] = @{
+                test = $test
+                prefix = $prefix
+                covered = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            }
+        }
+        if ($row.outcome -ceq 'NotMeasured') {
+            if ($row.property -ceq 'Builder' -or $step -cin $steps) { $missing.Add((Get-Unmeasured "not measured: $($row.property) ($test)")) }
+            continue
+        }
+        if ($row.outcome -cne 'Matches') { $missing.Add("$($row.property): $(Get-Field $row 'failure')"); continue }
         if (-not (Test-Passed $test)) {
             $reason = "$($row.property): $(Get-TestGap $test)"
             if (-not $testResults.ContainsKey($test)) { $reason = Get-Unmeasured $reason }
             $missing.Add($reason)
             continue
         }
-        foreach ($group in $groups) {
-            if ($row.property.StartsWith($group, [StringComparison]::Ordinal)) { [void] $covered.Add($row.property.Substring($group.Length)) }
+        [void] $groups[$key].covered.Add($step)
+    }
+    $trained = $false
+    foreach ($group in $groups.Values) {
+        $covered = $group.covered
+        # CheckNetwork emits Predict, Reload and Copy without a builder. A lone Reload or Copy
+        # has no such provenance and cannot be treated as a complete lifecycle.
+        if ($covered.Contains('Train')) { $trained = $true }
+        elseif ($covered.Contains('Predict') -and -not $covered.Contains('ResultClone') -and -not $covered.Contains('TrainAfterLoad')) { continue }
+        elseif (-not $covered.Overlaps([string[]] $steps)) { continue }
+        foreach ($step in $steps) {
+            if (-not $covered.Contains($step)) {
+                $missing.Add((Get-Unmeasured "not compared: $($group.prefix)$step ($($group.test))"))
+            }
         }
     }
-    foreach ($step in 'Train', 'Reload', 'Copy', 'TrainAfterLoad') {
-        if (-not $covered.Contains($step)) { $missing.Add((Get-Unmeasured "not compared: $step")) }
-    }
+    if (-not $trained) { $missing.Add((Get-Unmeasured 'not compared: Train')) }
     return New-Point $missing.ToArray() @($rows | ForEach-Object { Get-Field $_ 'test' } | Where-Object { $_ })
 }
 
@@ -244,6 +274,49 @@ function Get-OptionPoint($Inventory, [object[]] $Evidence) {
     $defaults = @($rows | ForEach-Object { $_.outcome } | Sort-Object -Unique)
     if ($defaults.Count -eq 0) { $missing.Add((Get-Unmeasured 'defaults: not shown to match the paper')) }
     elseif ($defaults.Count -ne 1 -or $defaults[0] -cne 'Matches') { $missing.Add('defaults: not shown to match the paper') }
+    # The compiled-settings gate measures the model, separately from per-option sensitivity.
+    # A passing fixture may have reported an unmeasured step or a known defect.
+    $requiredSettings = Get-Field $Inventory 'requiresChangedSettings'
+    $settings = @($Evidence | Where-Object { $_.check -ceq 'ChangedSettings' })
+    if ($requiredSettings -isnot [bool]) {
+        $missing.Add((Get-Unmeasured 'changed settings: inventory does not identify applicable networks'))
+    }
+    elseif ($requiredSettings -and $settings.Count -eq 0) {
+        $missing.Add((Get-Unmeasured 'changed settings: no evidence for this network'))
+    }
+    $groups = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $measured = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $settings) {
+        $name = "changed settings $($row.property)"
+        $test = [string] (Get-Field $row 'test')
+        $reason = "$name ($($row.outcome)): $(Get-Field $row 'failure')"
+        $unsupported = $row.outcome -ceq 'NotApplicable' -and $row.property -cmatch '^[^.]+\.SupportsTraining$' -and
+            (Get-Field $row 'failure') -ceq 'SupportsTraining=false'
+        if ($row.outcome -ceq 'NotMeasured') { $missing.Add((Get-Unmeasured $reason)) }
+        elseif ($row.outcome -cne 'Matches' -and -not $unsupported) { $missing.Add($reason) }
+        elseif (-not (Test-Passed $test)) {
+            $gap = "${name}: $(Get-TestGap $test)"
+            if (-not $testResults.ContainsKey($test)) { $gap = Get-Unmeasured $gap }
+            $missing.Add($gap)
+        }
+        elseif ($requiredSettings -and -not $unsupported) {
+            # CheckNetwork always emits the control and the learning-rate comparison.
+            if ($row.property -cnotmatch '^([^.]+)\.(.+)$') {
+                $missing.Add((Get-Unmeasured "$name lacks a precision or setting"))
+                continue
+            }
+            $group = "$test|$($Matches[1])"
+            [void] $groups.Add($group)
+            [void] $measured.Add("$group|$($Matches[2])")
+        }
+    }
+    foreach ($group in $groups) {
+        foreach ($setting in 'Unchanged', 'LearningRate') {
+            if (-not $measured.Contains("$group|$setting")) {
+                $missing.Add((Get-Unmeasured "changed settings: $group missing $setting"))
+            }
+        }
+    }
     $point = New-Point $missing.ToArray()
     $exempt = @($Inventory.options | Where-Object { $_.exempt } | ForEach-Object { $_.name } | Sort-Object)
     if ($exempt.Count -gt 0) { $point['exempt'] = $exempt }

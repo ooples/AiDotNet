@@ -162,6 +162,7 @@ internal static class ModelLifecycleGate
             return run.Difference<T>(answers, Values<T, TOutput>(loaded.Predict(probe)), 0);
         }));
         run.Attempt("SavingLeavesTheModelAlone", () => run.Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0));
+        run.Attempt("ResultClone", () => CheckResultClone(trained, probe, answers));
         run.Attempt("Copy", () =>
         {
             if (trained.Model is not { } model) return "the result holds no model";
@@ -291,6 +292,27 @@ internal static class ModelLifecycleGate
         }
 
         run.Enforce();
+    }
+
+    /// <summary>Checks the complete result, including fitted preprocessing, and the original after releasing the clone.</summary>
+    internal static string? CheckResultClone<T, TInput, TOutput>(AiModelResult<T, TInput, TOutput> trained,
+        TInput probe, double[] answers)
+    {
+        var copy = trained.Clone();
+        if (ReferenceEquals(copy, trained) || ReferenceEquals(copy, trained.Model))
+            return "cloning returned the original result or its model";
+
+        bool survival = trained.Model is SurvivalModelBase<T>;
+        using (copy)
+        {
+            if (copy is not AiModelResult<T, TInput, TOutput> clone) return "cloning did not return a full result";
+            if (clone.Model is null || ReferenceEquals(clone.Model, trained.Model)) return "the clone has no independent model";
+            if (Difference<T>(answers, Values<T, TOutput>(clone.Predict(probe)), 0, survival) is { } difference)
+                return "the cloned result differs: " + difference;
+        }
+
+        return Difference<T>(answers, Values<T, TOutput>(trained.Predict(probe)), 0, survival) is { } changed
+            ? "cloning or disposing the clone changed the original: " + changed : null;
     }
 
     /// <summary>The weights, or null for a model that has none or none yet.</summary>

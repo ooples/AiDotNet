@@ -1,4 +1,10 @@
+using System;
+using System.Threading.Tasks;
+using AiDotNet.Data.Loaders;
 using AiDotNet.Models.Options;
+using AiDotNet.Preprocessing.Scalers;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.Base;
@@ -6,6 +12,30 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// <summary>What the model gates accept and how they describe a value.</summary>
 public sealed class ModelGateChecksTests
 {
+    [Fact]
+    public async Task ResultCloneChecksTheFittedTransformsAndRejectsEvenOneBitOfDrift()
+    {
+        var x = new Matrix<double>(new double[,] { { 1 }, { 2 }, { 3 }, { 4 }, { 5 }, { 6 }, { 7 }, { 8 }, { 9 }, { 10 } });
+        var y = new Vector<double>(new double[] { 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000, 14000, 15000 });
+        using var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new MultipleRegression<double>())
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .ConfigurePreprocessing(new StandardScaler<double>())
+            .ConfigureTargetScaling()
+            .BuildAsync();
+
+        var probe = new Matrix<double>(new double[,] { { 3.25 }, { 8.75 } });
+        var expected = result.Predict(probe).ToArray();
+        Assert.True(expected[0] > 5000 && expected[1] > expected[0]);
+        Assert.Null(ModelLifecycleGate.CheckResultClone(result, probe, expected));
+        Assert.Equal(expected, result.Predict(probe).ToArray());
+
+        var changed = (double[])expected.Clone();
+        changed[0] = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(changed[0]) + 1);
+        Assert.Contains("the cloned result differs", ModelLifecycleGate.CheckResultClone(result, probe, changed));
+        Assert.Equal(expected, result.Predict(probe).ToArray());
+    }
+
     [Theory]
     [InlineData(double.NaN, false)]
     [InlineData(double.NaN, true)]

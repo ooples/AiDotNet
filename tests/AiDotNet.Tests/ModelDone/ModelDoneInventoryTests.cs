@@ -32,6 +32,23 @@ public class ModelDoneInventoryTests
         Assert.Equal(classes, GeneratedModelInventory.Models);
     }
 
+    [Theory]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.NeuralNetwork<>), true)]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.NeuralNetwork<double>), true)]
+    [InlineData(typeof(AiDotNet.Regression.SimpleRegression<>), false)]
+    [InlineData(typeof(AiDotNet.ComputerVision.Detection.Backbones.VGG16Backbone<>), false)]
+    [InlineData(typeof(AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<>), false)]
+    public void Inventory_RecordsChangedSettingsApplicability(Type model, bool required)
+    {
+        var inventory = new ModelDoneInventory(model, Array.Empty<Type>());
+        foreach (var check in new[] { RecordedCheck, EnrolledCheck })
+        {
+            var row = inventory.ToJson(nameof(Inventory_RecordsChangedSettingsApplicability), check);
+            var flag = Assert.IsType<JValue>(row["requiresChangedSettings"]);
+            Assert.Equal(required, Assert.IsType<bool>(flag.Value));
+        }
+    }
+
     [Fact]
     public void Inventory_IsRecorded()
     {
@@ -101,6 +118,7 @@ internal sealed class ModelDoneInventory
         {
             ["check"] = check,
             ["model"] = OptionSensitivityHarness.ModelKey(_model),
+            ["requiresChangedSettings"] = RequiresChangedSettings(),
             ["test"] = test,
             ["optionsType"] = options is null ? null : OptionSensitivityHarness.ModelKey(options),
             ["optionBases"] = new JArray(BaseOptions(options).Select(OptionSensitivityHarness.ModelKey)),
@@ -130,6 +148,13 @@ internal sealed class ModelDoneInventory
         Attribute.GetCustomAttributes(property, typeof(OptionBehaviourExemptAttribute), true)
             .OfType<OptionBehaviourExemptAttribute>()
             .Any(a => !string.IsNullOrWhiteSpace(a.Reason) && (a.ModelType is null || IsOrDerivesFrom(a.ModelType)));
+
+    // Match the type checks in NeuralNetworkModelTestBase.TrainingInvariantsNotApplicable.
+    // SupportsTraining is instance-specific and comes from the runtime evidence.
+    private bool RequiresChangedSettings() =>
+        IsOrDerivesFrom(typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<>))
+        && !_model.GetInterfaces().Select(Definition).Any(i =>
+            i == typeof(IDetectionBackbone<>) || i == typeof(ISyntheticTabularGenerator<>));
 
     private bool IsOrDerivesFrom(Type scope)
     {

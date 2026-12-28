@@ -3154,7 +3154,14 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         Tensor<T> input, target;
         using (var created = CreateNetwork())
         {
-            if (created is not NeuralNetworkBase<T> || TrainingInvariantsNotApplicable(created)) return;
+            if (created is not NeuralNetworkBase<T> candidate) return;
+            if (!candidate.SupportsTraining)
+            {
+                PaperFidelityResultLog.Record(PaperFidelityCheck.ChangedSettings, GetType(), PaperFidelityResultLog.ModelKey(candidate.GetType()),
+                    typeof(T).Name + ".SupportsTraining", "NotApplicable", "SupportsTraining=false", nameof(ChangedSetting_ReachesTheCompiledStep));
+                return;
+            }
+            if (TrainingInvariantsNotApplicable(created)) return;
             input = CreateRandomTensor(EffectiveInputShape, rng);
             target = ResolveTrainingObjectiveTarget(created, input, CreateLossCompatibleTarget(created, ShapeCheckedOutputShape, rng));
         }

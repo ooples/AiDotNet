@@ -31,7 +31,7 @@ function New-Evidence {
         ($reference + @{ point = 'output'; test = 'N.T.Output'; quantities = @('output') }),
         ($reference + @{ point = 'trainingStep'; test = 'N.T.Step'; quantities = @('loss', 'gradients', 'weights') }),
         @{ check = 'ModelDone'; model = $model; outcome = 'Passed'; point = 'builder'; test = 'N.T.Builder'; quantities = @('train', 'predict', 'saveLoad', 'clone', 'trainAfterLoad') },
-        @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
+        @{ check = 'ModelDoneInventory'; model = $model; test = 'N.T.Inventory'; requiresChangedSettings = $false; optionsType = 'N.A.FooOptions'; optionBases = @('N.A.BaseOptions`1')
             options = @(@{ name = 'Rate'; exempt = $false }, @{ name = 'Seed'; exempt = $true }); members = @(@{ name = 'Predict'; tests = @('N.T.Feature') }) },
         @{ check = 'OptionSensitivity'; model = $model; property = 'Rate'; outcome = 'Sensitive'; test = 'N.T.Options(option: "Rate")' },
         @{ check = 'PaperDefaults'; model = $null; property = 'N.A.FooOptions'; outcome = 'Matches'; test = 'N.T.Defaults' },
@@ -235,13 +235,56 @@ exit $LASTEXITCODE
     }
     $other = 'N.A.Other`1'
     function Add-Other([object[]] $More = @()) {
-        $enrolled = @{ check = 'ModelInventory'; model = $other; test = 'N.T.Inventory'; optionsType = 'N.A.OtherOptions'; optionBases = @()
+        $enrolled = @{ check = 'ModelInventory'; model = $other; test = 'N.T.Inventory'; requiresChangedSettings = $false; optionsType = 'N.A.OtherOptions'; optionBases = @()
             options = @(@{ name = 'Rate'; exempt = $false }); members = @(@{ name = 'Predict'; tests = @() }) }
         Write-Run (@(New-Evidence) + $enrolled + $More)
     }
     function New-Lifecycle([string] $Step, [string] $Outcome = 'Matches') { return @{ check = 'Lifecycle'; model = $other; property = "Double.$Step"; outcome = $Outcome; failure = $null; test = 'N.T.Builder' } }
-    $steps = 'Train', 'Reload', 'Copy', 'TrainAfterLoad'
+    $steps = 'Train', 'Reload', 'Copy', 'ResultClone', 'TrainAfterLoad'
     Assert-Board 'a model that lacks only speed is correct' "A $model proven proven proven proven proven - proven proven Correct" { }
+    function Add-NetworkSettings([string[]] $Names) {
+        $e = New-Evidence
+        $e[3].requiresChangedSettings = $true
+        foreach ($name in $Names) {
+            $e += @{ check = 'ChangedSettings'; model = $model; property = $name; outcome = 'Matches'
+                failure = $null; test = 'N.T.Options(option: "Rate")' }
+        }
+        Write-Run $e
+    }
+    Assert-Board 'missing applicability metadata is not a negative declaration' "A $model proven proven - proven proven - proven proven Open" {
+        Edit-Evidence { param($e) $e[3].Remove('requiresChangedSettings') }
+    }
+    Assert-Board 'a network with no changed settings row stays open' "A $model proven proven - proven proven - proven proven Open" {
+        Add-NetworkSettings @()
+    }
+    Assert-Board 'different precisions cannot supply missing changed settings' "A $model proven proven - proven proven - proven proven Open" {
+        Add-NetworkSettings @('Single.Unchanged', 'Double.LearningRate')
+    }
+    Assert-Board 'a network with both control and changed rate can prove options' "A $model proven proven proven proven proven - proven proven Correct" {
+        Add-NetworkSettings @('Double.Unchanged', 'Double.LearningRate')
+    }
+    Assert-Board 'a nontraining network needs a passed explicit capability check' "A $model proven proven proven proven proven - proven proven Correct" {
+        $e = New-Evidence
+        $e[3].requiresChangedSettings = $true
+        Write-Run ($e + @{ check = 'ChangedSettings'; model = $model; property = 'Double.SupportsTraining'
+            outcome = 'NotApplicable'; failure = 'SupportsTraining=false'; test = 'N.T.Options(option: "Rate")' })
+    }
+    function Add-SettingsResult([string] $Outcome, [string] $Reason, [string] $Test = 'N.T.Options(option: "Rate")') {
+        Write-Run (@(New-Evidence) + @{ check = 'ChangedSettings'; model = $model; property = 'All'
+            outcome = $Outcome; failure = $Reason; test = $Test })
+    }
+    Assert-Board 'a model above the compiled settings limit has no evidence for that check' "A $model proven proven - proven proven - proven proven Open" {
+        Add-SettingsResult 'NotMeasured' '20000001 parameters, more than 20000000'
+    }
+    Assert-Board 'a known changed setting failure is failing even with a passing fixture' "A $model proven proven failing proven proven - proven proven Open" {
+        Add-SettingsResult 'Failed' 'ignored change'
+    }
+    Assert-Board 'matching changed settings need a test result' "A $model proven proven - proven proven - proven proven Open" {
+        Add-SettingsResult 'Matches' '' 'N.T.Absent'
+    }
+    Assert-Board 'matching changed settings keep a measured options point' "A $model proven proven proven proven proven - proven proven Correct" {
+        Add-SettingsResult 'Matches' ''
+    }
     Assert-Board 'a feature test that did not run is no evidence' "A $model proven proven proven - proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = '' } }
     Assert-Board 'a feature test that failed is failing' "A $model proven proven proven failing proven - proven proven Open" { Write-Run (New-Evidence) @{ Feature = 'Failed' } }
     Assert-Board 'a reference test without a result is no evidence' "A $model - proven proven proven proven - proven proven Open" { Write-Run (New-Evidence) @{ Output = '' } }
@@ -256,7 +299,62 @@ exit $LASTEXITCODE
     Assert-Board 'an option the harness could not measure is no evidence' "A $other - - - - - - proven - Open" { Add-Other @{ check = 'OptionSensitivity'; model = $other; property = 'Rate'; outcome = 'NonDeterministic'; test = 'N.T.Options(option: "Rate")' } }
     Assert-Board 'the family check proves the builder point' "A $other - - - - proven - proven - Open" { Add-Other @($steps | ForEach-Object { New-Lifecycle $_ }) }
     Assert-Board 'a family check whose test has no result is no evidence' "A $other - - - - - - proven - Open" { Add-Other @($steps | ForEach-Object { (New-Lifecycle $_) + @{ } } | ForEach-Object { $_.test = 'N.T.Absent'; $_ }) }
-    Assert-Board 'a family check without a second training is incomplete' "A $other - - - - - - proven - Open" { Add-Other @($steps[0..2] | ForEach-Object { New-Lifecycle $_ }) }
+    Assert-Board 'a family check without a second training is incomplete' "A $other - - - - - - proven - Open" { Add-Other @($steps[0..3] | ForEach-Object { New-Lifecycle $_ }) }
+    Assert-Board 'copying the underlying model alone does not prove result cloning' "A $other - - - - - - proven - Open" {
+        Add-Other @('Train', 'Reload', 'Copy', 'TrainAfterLoad' | ForEach-Object { New-Lifecycle $_ })
+    }
+    Assert-Board 'a result clone mismatch remains a failure' "A $other - - - - failing - proven - Open" {
+        Add-Other (@('Train', 'Reload', 'Copy', 'TrainAfterLoad' | ForEach-Object { New-Lifecycle $_ }) + (New-Lifecycle 'ResultClone' 'Failed'))
+    }
+    Assert-Board 'partial lifecycles from different precisions cannot complete each other' "A $other - - - - - - proven - Open" {
+        $single = @('Train', 'Reload' | ForEach-Object { $row = New-Lifecycle $_; $row.property = "Single.$_"; $row })
+        Add-Other ($single + @('Train', 'Copy', 'ResultClone', 'TrainAfterLoad' | ForEach-Object { New-Lifecycle $_ }))
+    }
+    Assert-Board 'partial lifecycles from different tests cannot complete each other' "A $other - - - - - - proven - Open" {
+        $rows = @($steps | ForEach-Object { New-Lifecycle $_ })
+        $rows[1].test = 'N.T.Feature'
+        Add-Other $rows
+    }
+    Assert-Board 'a complete run cannot hide an incomplete configuration' "A $other - - - - - - proven - Open" {
+        $partial = New-Lifecycle 'Train'
+        $partial.property = 'Builder.Double.Train'
+        Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + $partial)
+    }
+    Assert-Board 'a complete run cannot hide an unmeasured train' "A $other - - - - - - proven - Open" {
+        $partial = New-Lifecycle 'Train' 'NotMeasured'
+        $partial.property = 'Single.Train'
+        Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + $partial)
+    }
+    Assert-Board 'a measured network cannot hide a fixture that skipped the whole builder lane' "A $other - - - - - - proven - Open" {
+        # NeuralNetworkModelTestBase records the entire lane as Builder when targets do not align.
+        $skipped = New-Lifecycle 'Train' 'NotMeasured'
+        $skipped.property = 'Builder'
+        $skipped.failure = 'its answers are not one per input row'
+        Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + $skipped)
+    }
+    Assert-Board 'two complete precisions prove the builder point' "A $other - - - - proven - proven - Open" {
+        $single = @($steps | ForEach-Object { $row = New-Lifecycle $_; $row.property = "Single.$_"; $row })
+        Add-Other ($single + @($steps | ForEach-Object { New-Lifecycle $_ }))
+    }
+    Assert-Board 'two partial builder measurements cannot supply one complete lifecycle' "A $other - - - - - - proven - Open" {
+        $first = (New-Evidence)[2]
+        $first.model = $other
+        $first.quantities = @('train', 'predict')
+        $second = (New-Evidence)[2]
+        $second.model = $other
+        $second.test = 'N.T.Feature'
+        $second.quantities = @('saveLoad', 'clone', 'trainAfterLoad')
+        Add-Other @($first, $second)
+    }
+    Assert-Board 'a complete run cannot hide a reload without training' "A $other - - - - - - proven - Open" {
+        $partial = New-Lifecycle 'Reload'
+        $partial.property = 'Single.Reload'
+        Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + $partial)
+    }
+    Assert-Board 'a separate network prediction check does not require a builder train' "A $other - - - - proven - proven - Open" {
+        $raw = @('Predict', 'Reload', 'Copy' | ForEach-Object { $row = New-Lifecycle $_; $row.property = "Single.$_"; $row })
+        Add-Other (@($steps | ForEach-Object { New-Lifecycle $_ }) + $raw)
+    }
     Assert-Board 'different answers after loading are failing' "A $other - - - - failing - proven - Open" { Add-Other @((New-Lifecycle 'Train'), (New-Lifecycle 'Reload' 'Failed')) }
     Assert-Board 'a list entry is failing' "A $other - - - - - - failing - Open" { Add-Other; Write-File 'repo/src/DefectBaselines.cs' "`"global::N.A.Other<T>`",`n" }
     Assert-Board 'a feature point without features does not apply' "A $model proven proven proven n/a proven - proven proven Correct" { Edit-Evidence { param($e) $e[3].members = @() } }
