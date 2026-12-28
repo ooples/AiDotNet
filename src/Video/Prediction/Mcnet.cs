@@ -88,9 +88,11 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
 {
     #region Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly McnetOptions _options;
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;
     private bool _disposed;
 
@@ -129,12 +131,14 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
         _decomposition = new McnetDecomposition<T>(_options.NumScales);
 
         // Adam at the paper's 1e-4.
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
+        var trainingOptimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(trainingOptimizer);
+        else SetBaseTrainOptimizer(trainingOptimizer);
 
         InitializeLayers();
     }

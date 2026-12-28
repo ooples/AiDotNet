@@ -113,13 +113,13 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         BuildCancellation.ThrowIfRequested();
-        IsTrained = false;
-        NumFeatures = x.Columns;
-
         if (n < 2)
         {
             throw new ArgumentException("Need at least 2 samples.");
         }
+
+        IsTrained = false;
+        NumFeatures = x.Columns;
 
         RetainLabelledTrainingRows(x);
 
@@ -311,6 +311,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         // Training rows keep their labels; any other row joins its most similar exemplar
         return RuleForNewRows is { } rule ? PredictKeepingTrainingLabels(x, rule) : new Vector<T>(x.Rows);

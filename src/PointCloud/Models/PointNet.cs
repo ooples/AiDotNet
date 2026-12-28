@@ -298,6 +298,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
         // Process through all layers
         for (int i = 0; i < Layers.Count; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             x = Layers[i].Forward(x);
 
             // Capture global features after max pooling

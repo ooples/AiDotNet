@@ -379,6 +379,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;
@@ -481,6 +482,7 @@ public partial class RiffusionModel<T> : LatentDiffusionModelBase<T>
         // Denoising loop with interpolated embedding
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 Tensor<T> noisePrediction;

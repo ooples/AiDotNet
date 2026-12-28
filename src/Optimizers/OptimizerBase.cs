@@ -2627,6 +2627,12 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return DataParallel?.Any(stop) ?? stop;
     }
 
+    /// <summary>
+    /// The first iteration that early stopping counts. A network's validation score means little until its running
+    /// statistics have settled, so a training loop sets this past that point.
+    /// </summary>
+    internal int PatienceStartsAt { get; set; }
+
     private bool RecordIterationAndDecideToStop(
         int iteration,
         OptimizationStepData<T, TInput, TOutput> stepData,
@@ -2690,6 +2696,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             return true; // stop before NaNs corrupt the model
         }
+
+        // Epochs before this one do not use up the patience.
+        if (iteration < PatienceStartsAt) _earlyStopHistoryFloor = IterationHistoryList.Count;
 
         // Check for early stopping — coordinated with ReduceLROnPlateau when enabled.
         if (Options.UseEarlyStopping

@@ -254,6 +254,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);
@@ -290,6 +292,8 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
 
         _optimizer = optimizer
     ?? CreateRecipeOptimizer();
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? DefaultTaskLoss(options.Task);
 
         CopyOptionsToFields(options);

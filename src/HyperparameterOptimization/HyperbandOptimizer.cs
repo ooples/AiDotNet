@@ -103,18 +103,17 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
             // Run Hyperband outer loop (over brackets)
             while (trialsRemaining > 0)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 // Iterate over brackets from most aggressive to least
                 for (int bracket = NumBrackets - 1; bracket >= 0 && trialsRemaining > 0; bracket--)
                 {
-                    var bracketResult = RunBracket(
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                    RunBracket(
                         bracket,
                         objectiveFunction,
                         searchSpace,
                         ref trialId,
                         ref trialsRemaining);
-
-                    // Track trials from this bracket
-                    Trials.AddRange(bracketResult);
                 }
             }
         }
@@ -127,15 +126,13 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
     /// Runs a single Hyperband bracket with successive halving.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Ranks trial results by objective: one scalar per trial or population member, not buffer arithmetic.")]
-    private List<HyperparameterTrial<T>> RunBracket(
+    private void RunBracket(
         int bracket,
         Func<Dictionary<string, object>, T> objectiveFunction,
         HyperparameterSearchSpace searchSpace,
         ref int trialId,
         ref int trialsRemaining)
     {
-        var bracketTrials = new List<HyperparameterTrial<T>>();
-
         // Calculate bracket parameters
         // n: initial number of configurations
         // r: initial resource per configuration
@@ -165,6 +162,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
         int numRounds = bracket + 1;
         for (int round = 0; round < numRounds && configurations.Count > 0; round++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int currentResource = (int)(r * Math.Pow(eta, round));
             currentResource = Math.Min(currentResource, _maxResource);
 
@@ -173,6 +171,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
 
             foreach (var (config, _, trialIndex) in configurations)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var trial = new HyperparameterTrial<T>(trialIndex);
 
                 // Add resource budget to configuration
@@ -183,7 +182,7 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
 
                 // Evaluate
                 EvaluateTrialSafely(trial, objectiveFunction, configWithResource);
-                bracketTrials.Add(trial);
+                Trials.Add(trial);
 
                 if (trial.Status == TrialStatus.Complete && trial.ObjectiveValue != null)
                 {
@@ -212,8 +211,6 @@ public class HyperbandOptimizer<T, TInput, TOutput> : HyperparameterOptimizerBas
                 break;
             }
         }
-
-        return bracketTrials;
     }
 
     /// <summary>

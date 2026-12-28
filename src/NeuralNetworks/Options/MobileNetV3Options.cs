@@ -36,6 +36,7 @@ public class MobileNetV3Options : ModelHyperparameterOptions
         InputChannels = other.InputChannels;
         Pretrained = other.Pretrained;
         FreezeBackbone = other.FreezeBackbone;
+        DropoutRate = other.DropoutRate;
     }
 
     /// <summary>
@@ -79,6 +80,12 @@ public class MobileNetV3Options : ModelHyperparameterOptions
     public bool FreezeBackbone { get; set; }
 
     /// <summary>
+    /// Gets or sets the share of the features dropped before the classification head during training. Default: 0.2.
+    /// </summary>
+    /// <remarks>Howard et al. 2019, Sec. 6, state it as "dropout of 0.8", the share that is kept.</remarks>
+    public double DropoutRate { get; set; } = 0.2;
+
+    /// <summary>
     /// Gets the computed input shape as [channels, height, width].
     /// </summary>
     public int[] InputShape => [InputChannels, InputHeight, InputWidth];
@@ -106,6 +113,8 @@ public class MobileNetV3Options : ModelHyperparameterOptions
             throw new ArgumentOutOfRangeException(nameof(InputWidth), "Input width must be greater than 0.");
         if (InputChannels <= 0)
             throw new ArgumentOutOfRangeException(nameof(InputChannels), "Input channels must be greater than 0.");
+        if (!(DropoutRate >= 0.0 && DropoutRate < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(DropoutRate), "Dropout rate must be between 0.0 (inclusive) and 1.0 (exclusive).");
     }
 
     /// <summary>
