@@ -83,34 +83,34 @@ public abstract partial class NeuralNetworkBase<T>
 
         var mpCtx = _mixedPrecisionContext;
         IDisposable? autocast = null;
-        double lossScale = 1.0;
-        string planFamily = "full";
-        if (mpCtx is not null)
-        {
-            autocast = MixedPrecision.MixedPrecisionAutocast.TryEnter(mpCtx);
-            if (autocast is null)
-            {
-                LastCompiledAccumulationMiss = "mixed precision compiles only under an engine's matmul autocast: "
-                    + MixedPrecision.MixedPrecisionAutocast.Unavailable(mpCtx.Config);
-                return false;
-            }
-            planFamily = MixedPrecision.MixedPrecisionAutocast.MatMulPrecision(mpCtx.Config) + "/" + mpCtx.Config.MatMulAutocastMode;
-            lossScale = mpCtx.LossScaler.Scale;
-        }
-        T lossScaleT = NumOps.FromDouble(lossScale);
-
         var state = default(AccumulationStepState);
         Tensor<T>? lastAlignedTarget = null;
-        // A refused trace sends the whole group to the eager path, so what its micro-batches advance is kept up to the
-        // last one that traces.
-        int lastTrace = -1;
-        var planned = new HashSet<string>(_accumulationPlans.Keys, StringComparer.Ordinal);
-        for (int k = 0; k < microBatches.Count; k++)
-            if (planned.Add(AccumulationPlanKey(planFamily, microBatches[k].Input, microBatches[k].Target))) lastTrace = k;
-        var undo = lastTrace >= 0 ? new Training.RefusedGroupUndo<T>(CollectRegisteredBuffers, parameters) : null;
-        int microBatch = 0;
+        Training.RefusedGroupUndo<T>? undo = null;
         try
         {
+            double lossScale = 1.0;
+            string planFamily = "full";
+            if (mpCtx is not null)
+            {
+                autocast = MixedPrecision.MixedPrecisionAutocast.TryEnter(mpCtx);
+                if (autocast is null)
+                {
+                    LastCompiledAccumulationMiss = "mixed precision compiles only under an engine's matmul autocast: "
+                        + MixedPrecision.MixedPrecisionAutocast.Unavailable(mpCtx.Config);
+                    return false;
+                }
+                planFamily = MixedPrecision.MixedPrecisionAutocast.MatMulPrecision(mpCtx.Config) + "/" + mpCtx.Config.MatMulAutocastMode;
+                lossScale = mpCtx.LossScaler.Scale;
+            }
+            T lossScaleT = NumOps.FromDouble(lossScale);
+
+            // Snapshot setup can itself fail, so keep it inside the autocast lifetime.
+            int lastTrace = -1;
+            var planned = new HashSet<string>(_accumulationPlans.Keys, StringComparer.Ordinal);
+            for (int k = 0; k < microBatches.Count; k++)
+                if (planned.Add(AccumulationPlanKey(planFamily, microBatches[k].Input, microBatches[k].Target))) lastTrace = k;
+            if (lastTrace >= 0) undo = new Training.RefusedGroupUndo<T>(CollectRegisteredBuffers, parameters);
+            int microBatch = 0;
             foreach (var (input, target) in microBatches)
             {
                 using var draws = microBatch++ <= lastTrace ? undo?.MicroBatch() : null;

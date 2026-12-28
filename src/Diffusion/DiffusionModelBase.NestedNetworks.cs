@@ -13,6 +13,5 @@ public abstract partial class DiffusionModelBase<T> : INestedWeightOwner
 
     /// <summary>Runs after a load gave a network that is no component of this model, such as a second text encoder, other weights.</summary>
     private protected virtual void OnNestedWeightsLoaded()
-    {
-    }
+        => OnParametersRestored();
 }

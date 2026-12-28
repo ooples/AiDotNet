@@ -705,6 +705,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// <summary>Drops results kept from the weights this model had before they were replaced, such as encoded prompts.</summary>
     private protected virtual void ForgetWhatOldWeightsComputed()
     {
+        InvalidateTrainableParametersCache();
     }
 
     /// <inheritdoc />

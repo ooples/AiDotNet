@@ -839,6 +839,11 @@ internal sealed class FusedTrainingSession<T>
         if (!ran)
         {
             if (closureState is { Length: > 0 }) RestoreTrainedTensors(closureState);
+            // SwitchPersistentShape retires a full cache before tracing the incoming shape.
+            // A refused trace does not bring those plans back. The old shapes must take
+            // the new-shape snapshot and draw path again before the next trace.
+            if (newShape && _compiledShapes.Count >= CompiledTapeTrainingStep<T>.MaxCompiledBatchShapes)
+                _compiledShapes.Clear();
             if (isDistributed && CompiledTapeTrainingStep<T>.TryConsumeDistributedReplayDisagreement(out string? disagreeReason))
             {
                 Warn(disagreeReason);

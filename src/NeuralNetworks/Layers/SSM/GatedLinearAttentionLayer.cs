@@ -104,6 +104,11 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     private readonly Tensor<T> _headGateSelector;
     private const double ResidualNormEpsilon = 1e-5;
 
+    // Persistent non-trainable marker buffer identifying checkpoints saved with 1 / sqrt(headDim) query scaling.
+    // Legacy checkpoints saved before query scaling lack this buffer in their ParameterLayoutNode and are rejected
+    // with InvalidDataException on Deserialize rather than silently producing altered predictions.
+    private readonly Tensor<T> _queryScaleMarker;
+
     // Cached values
     private int[]? _originalInputShape;
 
@@ -249,6 +254,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             selectorData[(h * _headDimension * numHeads) + h] = NumOps.One;
         }
         _headGateSelector = new Tensor<T>(selectorData, [totalDim, numHeads]);
+        _queryScaleMarker = new Tensor<T>([1]);
 
         InitializeParameters();
     }
@@ -267,6 +273,8 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         _outputBias.Fill(NumOps.Zero);
         _residualNormGamma.Fill(NumOps.One);
         _residualNormBeta.Fill(NumOps.Zero);
+        _queryScaleMarker[0] = NumOps.One;
+        RegisterBuffer(_queryScaleMarker, nameof(_queryScaleMarker));
 
         RegisterTrainableParameters();
     }
@@ -461,12 +469,35 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
 
     #endregion
 
+    internal override ParameterLayoutNode TranslateParameterLayout(ParameterLayoutNode layout)
+    {
+        bool hasQueryScaleMarker = false;
+        foreach (var buffer in layout.Buffers)
+        {
+            if (string.Equals(buffer.Name, nameof(_queryScaleMarker), StringComparison.Ordinal))
+            {
+                hasQueryScaleMarker = true;
+                break;
+            }
+        }
+
+        if (!hasQueryScaleMarker)
+        {
+            throw new InvalidDataException(
+                "Legacy GatedLinearAttentionLayer checkpoints saved before 1 / sqrt(headDim) query scaling " +
+                "are incompatible with this version because query scaling changes layer outputs; retrain and re-save the model.");
+        }
+
+        return base.TranslateParameterLayout(layout);
+    }
+
     internal override Dictionary<string, string> GetMetadata()
     {
         var metadata = base.GetMetadata();
         metadata["ModelDimension"] = _modelDimension.ToString();
         metadata["NumHeads"] = _numHeads.ToString();
         metadata["HeadDimension"] = _headDimension.ToString();
+        metadata["QueryScaling"] = "ScaledByInvSqrtHeadDim";
         return metadata;
     }
 

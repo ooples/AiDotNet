@@ -166,7 +166,7 @@ public class SavedAnswersTests
         double[] Answers(NeuralNetworkBase<T> model, bool compiled)
         {
             model.SetTrainingMode(false);
-            var predictor = compiled ? new CompiledNeuralPredictor<T>(model, JitCompilationConfig.Default) : null;
+            using var predictor = compiled ? new CompiledNeuralPredictor<T>(model, JitCompilationConfig.Default) : null;
             return probes.SelectMany(probe => (predictor is null ? model.Predict(probe) : predictor.Predict(new[] { probe })[0])
                 .ToArray().Select(value => numbers.ToDouble(value))).ToArray();
         }

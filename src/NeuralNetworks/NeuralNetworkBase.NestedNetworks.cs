@@ -1,4 +1,5 @@
 using System.Collections;
+using System.IO;
 using AiDotNet.Models;
 using AiDotNet.NeuralNetworks.Layers;
 
@@ -8,14 +9,32 @@ namespace AiDotNet.NeuralNetworks;
 public abstract partial class NeuralNetworkBase<T> : INestedWeightOwner
 {
     bool INestedWeightOwner.HasWeights
-        => Layers.Count > 0 || GetExtraTrainableLayers().Any(layer => layer is not null) || GetExtraTrainableTensors().Any();
+        => Layers.Count > 0 || GetExtraTrainableLayers().Any(layer => layer is not null)
+            || GetExtraTrainableTensors().Any() || NestedStateNames().Any();
+
+    // Construction is checked separately. The fit seed describes provenance, not learned values.
+    private IEnumerable<string> NestedStateNames() => DeclaredState.LiveStates()
+        .Select(state => state.Name)
+        .Where(name => name != ModelStateEnvelope.ConstructionEntry && name != nameof(UsedSeed));
+
+    internal bool HasSameNestedState(Stream first, Stream second)
+    {
+        foreach (var name in NestedStateNames())
+        {
+            var left = ModelStateEnvelope.FindEntry(first, name);
+            var right = ModelStateEnvelope.FindEntry(second, name);
+            if (left is null ? right is not null : right is null || !left.SequenceEqual(right)) return false;
+        }
+        return true;
+    }
 
     bool INestedWeightOwner.SavesWeightsOf(object nested)
     {
         if (DeclaredState.LiveStates().Any(state => Holds(state.Object, nested))) return true;
         if (nested is not NeuralNetworkBase<T> network) return false;
 
-        // A network whose layers are among this one's is saved with them.
+        // Layer aliases alone do not save learned non-layer state, such as scene prototypes.
+        if (network.NestedStateNames().Any()) return false;
         var saved = new HashSet<object>(TensorReferenceComparer<object>.Instance);
         foreach (var layer in Layers) AddWithSubLayers(layer, saved);
         foreach (var layer in GetExtraTrainableLayers()) if (layer is not null) AddWithSubLayers(layer, saved);
@@ -42,5 +61,6 @@ public abstract partial class NeuralNetworkBase<T> : INestedWeightOwner
     /// </summary>
     private protected virtual void OnNestedWeightsLoaded()
     {
+        InvalidateLayerWeightCaches();
     }
 }

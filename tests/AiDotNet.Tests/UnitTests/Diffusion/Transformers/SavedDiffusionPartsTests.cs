@@ -189,6 +189,26 @@ public class SavedDiffusionPartsTests
         return loaded;
     }
 
+    [Fact]
+    public void NestedWeightsLoaded_InvokesOnParametersRestoredAndInvalidatesTrainableParametersCache()
+    {
+        using var model = StableDiffusion(Encoder("clip", 1));
+        using var other = StableDiffusion(Encoder("clip", 2));
+
+        // Populate _cachedTrainableParameters on the target model.
+        var cachedField = typeof(DiffusionModelBase<float>).GetField(
+            "_cachedTrainableParameters",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            ?? throw new MissingFieldException(typeof(DiffusionModelBase<float>).FullName, "_cachedTrainableParameters");
+        cachedField.SetValue(other, Array.Empty<Tensor<float>>());
+        Assert.NotNull(cachedField.GetValue(other));
+
+        // Loading a serialized model with different nested text-encoder weights triggers OnNestedWeightsLoaded -> OnParametersRestored -> ForgetWhatOldWeightsComputed -> InvalidateTrainableParametersCache.
+        other.Deserialize(model.Serialize());
+
+        Assert.Null(cachedField.GetValue(other));
+    }
+
     private static UNetNoisePredictor<float> UNet(int contextDim, int heads = 2, int addEmbedding = 0) => new(
         baseChannels: 32, channelMultipliers: new[] { 1, 2 }, numResBlocks: 1, attentionResolutions: new[] { 1 },
         contextDim: contextDim, numHeads: heads, inputHeight: 8, addEmbeddingInputDim: addEmbedding, seed: 1);

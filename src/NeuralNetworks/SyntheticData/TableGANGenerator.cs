@@ -819,8 +819,11 @@ public partial class TableGANGenerator<T> : NeuralSyntheticTabularGeneratorBase<
     /// </para>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        // One noise vector is a batch of one row; a supplied chain gets the input as it is.
-        => GeneratorForwardBatched(input.Rank == 1 && !_usingCustomLayers ? Engine.Reshape(input, new[] { 1, input.Length }) : input);
+    {
+        bool promoted = input.Rank == 1 && !_usingCustomLayers;
+        var output = GeneratorForwardBatched(promoted ? Engine.Reshape(input, new[] { 1, input.Length }) : input);
+        return promoted ? Engine.Reshape(output, new[] { output.Length }) : output;
+    }
 
     // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
     // exactly the same enumeration, so this said nothing the base does not already say.

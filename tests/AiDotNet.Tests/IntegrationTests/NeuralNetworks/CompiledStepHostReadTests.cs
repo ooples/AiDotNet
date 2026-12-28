@@ -213,6 +213,44 @@ public class CompiledStepHostReadTests
     /// draws and statistics stayed.
     /// </summary>
     [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ARefusedFusedShapeThatRetiresTheCache_RestoresStatisticsOnRetrace()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            int limit = CompiledTapeTrainingStep<double>.MaxCompiledBatchShapes;
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+                reader.Reads = false;
+                network.Predict(Batch(0, 6));
+                for (int step = 0; step < limit + 2; step++)
+                {
+                    // Refuse both the shape that evicts the plans and the first shape on its return.
+                    reader.Reads = step >= limit;
+                    int rows = step == limit + 1 ? 4 : 4 + step;
+                    network.Train(Batch(0, 6, rows), Batch(0, 2, rows));
+                }
+                Assert.Equal(compile ? limit : 0, CompiledTapeTrainingStep<double>.GetFusedStepCount());
+                return Statistics(network);
+            }).ToArray();
+            Assert.NotEmpty(results[0]);
+            Assert.Equal(results[0].Length, results[1].Length);
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ATraceRefusedAfterThePlansWereDropped_IsUndoneToo()
     {
         await System.Threading.Tasks.Task.Yield();

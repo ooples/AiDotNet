@@ -743,16 +743,35 @@ public static partial class CloneEngine
         if (!rebuild) return AwaitWeights(built, masked);
         (built as IDisposable)?.Dispose();
         // The first instance owns the objects it was given, so the second is given its own.
-        foreach (var part in saved.OfType<SavedReference>()) part.Restored = null;
+        foreach (var value in saved) ClearRestored(value);
+
         for (int i = 0; i < count; i++)
         {
             if (!ReferenceEquals(arguments[i], Type.Missing)
-                && saved[i] is List<object?> or SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer
+                && saved[i] is List<object?> or List<KeyValuePair<string, object?>> or SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer
                     or SavedValueKind.Model or SavedValueKind.ModelWithWeights or SavedValueKind.PartWithWeights })
                 arguments[i] = Restore(saved[i], parameters[i].ParameterType, names[i]);
         }
 
         return AwaitWeights(Invoke(constructor, arguments), masked);
+    }
+
+    private static void ClearRestored(object? value)
+    {
+        switch (value)
+        {
+            case SavedReference reference:
+                reference.Restored = null;
+                foreach (var pair in reference.Properties) ClearRestored(pair.Value);
+                foreach (var pair in reference.Hidden) ClearRestored(pair.Value);
+                break;
+            case List<object?> values:
+                foreach (var item in values) ClearRestored(item);
+                break;
+            case List<KeyValuePair<string, object?>> pairs:
+                foreach (var pair in pairs) ClearRestored(pair.Value);
+                break;
+        }
     }
 
     /// <summary>A saved optimizer whose masks have an entry for every weight, so only the network's own can be the same.</summary>

@@ -124,6 +124,38 @@ public class TableGANGeneratorTests : ISavedAnswersFixture
     }
 
     /// <summary>
+    /// Rank-1 Predict contract: unbatched noise <c>[EmbeddingDimension]</c>
+    /// must preserve rank-1 output shape <c>[outputWidth]</c> rather than
+    /// leaking the internal <c>[1, outputWidth]</c> batch axis, while
+    /// producing identical values to the batched <c>[1, EmbeddingDimension]</c> call.
+    /// </summary>
+    [Fact]
+    public void Predict_Rank1NoiseInput_PreservesRank1OutputShape()
+    {
+        using var gen = CreateGenerator();
+        var options = new TableGANOptions<double>();
+        var rank1Noise = new Tensor<double>([options.EmbeddingDimension]);
+        var rank2Noise = new Tensor<double>([1, options.EmbeddingDimension]);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
+        for (int i = 0; i < options.EmbeddingDimension; i++)
+        {
+            double v = rng.NextDouble();
+            rank1Noise[i] = v;
+            rank2Noise[i] = v;
+        }
+
+        var rank1Output = gen.Predict(rank1Noise);
+        var rank2Output = gen.Predict(rank2Noise);
+
+        Assert.Equal(1, rank1Output.Rank);
+        Assert.Equal([options.EmbeddingDimension], rank1Output.Shape.ToArray());
+        Assert.Equal(2, rank2Output.Rank);
+        Assert.Equal([1, options.EmbeddingDimension], rank2Output.Shape.ToArray());
+        for (int i = 0; i < rank1Output.Length; i++)
+            Assert.Equal(rank2Output[i], rank1Output[i], precision: 12);
+    }
+
+    /// <summary>
     /// Train contract: <see cref="TableGANGenerator{T}.Train(Tensor{double}, Tensor{double})"/>
     /// is intentionally a no-op (TableGAN trains via <c>Fit</c>). Verify it
     /// doesn't throw on arbitrary tensor input — important because the

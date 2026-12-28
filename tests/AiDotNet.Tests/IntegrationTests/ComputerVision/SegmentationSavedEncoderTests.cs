@@ -146,8 +146,11 @@ public class SegmentationSavedEncoderTests
     public async Task CopyInMemory_SharesTheEncoderInsteadOfItsBytes()
     {
         await Task.Yield();
-        using var model = Create("CATSeg", TrainedClip());
+        var encoder = TrainedClip();
+        using var model = Create("CATSeg", encoder);
         using var copy = (NeuralNetworkBase<double>)model.DeepCopy();
+        Assert.Same(encoder, Encoder(model, "_textEncoder"));
+        Assert.Same(encoder, Encoder(copy, "_textEncoder"));
         AssertSameAnswers(model, copy);
     }
 

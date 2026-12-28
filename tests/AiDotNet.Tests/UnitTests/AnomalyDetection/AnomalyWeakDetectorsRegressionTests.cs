@@ -108,6 +108,26 @@ public class AnomalyWeakDetectorsRegressionTests
         full.Fit(train);
 
         Assert.NotEqual(split.ScoreAnomalies(test).ToArray(), full.ScoreAnomalies(test).ToArray());
+
+        // Three rows split into one then two after shuffling. Swap one feature for
+        // every pair, preserving its mean and variance exactly. One swap therefore
+        // changes only the second update, regardless of which row was shuffled first.
+        double[] Scores(int left, int right)
+        {
+            var rows = new Matrix<double>(3, 6);
+            for (int row = 0; row < 3; row++)
+                for (int column = 0; column < 6; column++)
+                    rows[row, column] = (row + column) % 3 - 1;
+            (rows[left, 0], rows[right, 0]) = (rows[right, 0], rows[left, 0]);
+            var detector = new AutoencoderDetector<double>(epochs: 1, batchSize: 2, randomSeed: 42);
+            detector.Fit(rows);
+            return detector.ScoreAnomalies(test).ToArray();
+        }
+
+        var baseline = Scores(0, 0);
+        Assert.NotEqual(baseline, Scores(0, 1));
+        Assert.NotEqual(baseline, Scores(0, 2));
+        Assert.NotEqual(baseline, Scores(1, 2));
     }
 
     [Fact(Timeout = 120000)]

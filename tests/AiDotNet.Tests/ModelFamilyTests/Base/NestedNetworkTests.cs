@@ -121,27 +121,13 @@ public class NestedNetworkTests
     [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
     [MemberData(nameof(Models))]
     public Task LoadedFromTheFile_AnswersTheSameOrNamesTheNetwork(string model, string parameter)
-        => CheckAsync(model, parameter, (fixture, trained, file) =>
-        {
-            using var payload = new MemoryStream(file, writable: false);
-            object loaded = Generic(nameof(CreateFromFile), fixture.NumericType, trained.GetType(), payload)!;
-            using (SerializedArchitectureAdoption.Begin()) ((IModelSerializer)loaded).Deserialize(file);
-            return loaded;
-        });
+        => CheckAsync(model, parameter, fromFile: true);
 
     /// <summary>What a program does that builds the model in code: its network has other weights until the file is loaded.</summary>
     [ScaledSkippableTheory(BaseTimeoutMilliseconds = 300000)]
     [MemberData(nameof(Models))]
     public Task LoadedIntoAModelWithAnotherNetwork_AnswersTheSameOrNamesTheNetwork(string model, string parameter)
-        => CheckAsync(model, parameter, (fixture, trained, file) =>
-        {
-            var (other, network) = BuildWith(fixture.CreateFixtureModel(), parameter, wanted => Network(wanted, fixture.NumericType, 2, trained.GetType()));
-            // Fills whatever the model computes once from its network, and whatever the network itself keeps.
-            fixture.Answer(other);
-            Probe(network, fixture.NumericType);
-            ((IModelSerializer)other).Deserialize(file);
-            return other;
-        });
+        => CheckAsync(model, parameter, fromFile: false);
 
     public static IEnumerable<object[]> TextEncoderModels() => Models().Where(row => (string)row[1] == "textEncoder");
 
@@ -212,7 +198,7 @@ public class NestedNetworkTests
         }
     }
 
-    private static async Task CheckAsync(string model, string parameter, Func<INestedNetworkFixture, object, byte[], object> load)
+    private static async Task CheckAsync(string model, string parameter, bool fromFile)
     {
         await Task.Yield();
         var type = typeof(NeuralNetworkBase<>).Assembly.GetType(model, throwOnError: true)!;
@@ -225,9 +211,27 @@ public class NestedNetworkTests
             double[] answers = fixture.Answer(trained);
             double[] nested = Probe(network, fixture.NumericType);
             byte[] file = ((IModelSerializer)trained).Serialize();
+            if (!fromFile)
+            {
+                // Setup and warm-up failures are not refusals to read the saved network.
+                (loaded, object otherNetwork) = BuildWith(fixture.CreateFixtureModel(), parameter,
+                    wanted => Network(wanted, fixture.NumericType, 2, trained.GetType()));
+                fixture.Answer(loaded);
+                Probe(otherNetwork, fixture.NumericType);
+            }
             try
             {
-                loaded = load(fixture, trained, file);
+                if (fromFile)
+                {
+                    using var payload = new MemoryStream(file, writable: false);
+                    loaded = Generic(nameof(CreateFromFile), fixture.NumericType, trained.GetType(), payload) ?? throw new InvalidOperationException($"No saved instance of {type.Name} was constructed.");
+                    using (SerializedArchitectureAdoption.Begin()) ((IModelSerializer)loaded).Deserialize(file);
+                }
+                else
+                {
+                    if (loaded is not IModelSerializer receiver) throw new InvalidOperationException($"Missing receiver for {type.Name}.");
+                    receiver.Deserialize(file);
+                }
             }
             catch (Exception refusal) when (Names(refusal, parameter, network))
             {
@@ -462,5 +466,117 @@ public class NestedNetworkTests
             _ => Array.Empty<T>(),
         };
         return answers.Select(value => numbers.ToDouble(value)).ToArray();
+    }
+
+    [Fact]
+    public void InvalidSegmentTableRestoresTheCallersDiffusionContext()
+    {
+        var flag = typeof(CloneEngine).GetField("t_diffusionFile", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingFieldException("t_diffusionFile");
+        var previous = flag.GetValue(null);
+        try
+        {
+            flag.SetValue(null, false);
+            using var data = new MemoryStream();
+            NestedNetworkSegments.Write(data, new Action<Stream>[] { stream => stream.WriteByte(1) });
+            var bytes = data.ToArray();
+            bytes[1] = 200; // The first segment now claims more bytes than precede the table.
+            var registry = new ModelStateRegistry<float>();
+            registry.DeclareString("label", () => "one", _ => { });
+            using var damaged = new MemoryStream(ModelStateEnvelope.AppendOwned(registry, bytes));
+            Assert.Throws<InvalidDataException>(() =>
+                CloneEngine.BuildFromFile(Array.Empty<byte>(), typeof(IDiffusionModel<float>), damaged));
+            Assert.False(Assert.IsType<bool>(flag.GetValue(null)));
+        }
+        finally
+        {
+            flag.SetValue(null, previous);
+        }
+    }
+
+    [Fact]
+    public void SharedLayersDoNotCoverTheChildsLearnedLabels()
+    {
+        using var owner = new LabelNetwork(includeLayer: true);
+        using var child = new LabelNetwork();
+        Assert.True(((INestedWeightOwner)child).HasWeights);
+        child.Layers.Add(owner.Layers[0]);
+        try
+        {
+            Assert.False(((INestedWeightOwner)owner).SavesWeightsOf(child));
+        }
+        finally
+        {
+            child.Layers.Clear();
+        }
+    }
+
+    [Fact]
+    public void SharedChildRequiresMatchingLabelsButAllowsDifferentFitSeeds()
+    {
+        static MemoryStream Saved(string label, int seed)
+        {
+            var registry = new ModelStateRegistry<float>();
+            registry.DeclareString("label", () => label, _ => { });
+            registry.DeclareSeed("UsedSeed", () => seed, _ => { });
+            return new MemoryStream(ModelStateEnvelope.AppendOwned(registry, Array.Empty<byte>()));
+        }
+
+        using var child = new LabelNetwork();
+        using var first = Saved("car", 1);
+        using var equivalent = Saved("car", 2);
+        using var different = Saved("bus", 1);
+        Assert.True(child.HasSameNestedState(first, equivalent));
+        Assert.False(child.HasSameNestedState(first, different));
+    }
+
+    [Fact]
+    public void RebuildDropsCachedChildrenInsideOptionsListsAndMaps()
+    {
+        // Exercise the private serialized graph without requiring a particular model's optimizer to trigger a rebuild.
+        var type = typeof(CloneEngine).GetNestedType("SavedReference", BindingFlags.NonPublic)
+            ?? throw new TypeLoadException("SavedReference");
+        PropertyInfo Property(string name) => type.GetProperty(name) ?? throw new MissingMemberException(type.FullName, name);
+        var kind = Property("Kind").PropertyType;
+        object Reference(string name) => Activator.CreateInstance(type, Enum.Parse(kind, name), "child")
+            ?? throw new InvalidOperationException("Could not create a construction reference.");
+        var options = Reference("Options");
+        var part = Reference("PartWithWeights");
+        var model = Reference("ModelWithWeights");
+        var cache = Property("Restored");
+        cache.SetValue(part, new object());
+        cache.SetValue(model, new object());
+        var properties = Assert.IsType<List<KeyValuePair<string, object?>>>(Property("Properties").GetValue(options));
+        var hidden = Assert.IsType<List<KeyValuePair<string, object?>>>(Property("Hidden").GetValue(options));
+        properties.Add(new("parts", new List<object?> { part }));
+        hidden.Add(new("models", new List<KeyValuePair<string, object?>> { new("model", model) }));
+
+        var clear = typeof(CloneEngine).GetMethod("ClearRestored", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new MissingMethodException("ClearRestored");
+        clear.Invoke(null, new[] { options });
+        Assert.Null(cache.GetValue(part));
+        Assert.Null(cache.GetValue(model));
+    }
+
+    [AiDotNet.Attributes.TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = AiDotNet.Attributes.TensorLayoutDirection.Input, BatchOptional = true)]
+    [AiDotNet.Attributes.TensorLayout(TensorAxis.Batch, TensorAxis.Features, Direction = AiDotNet.Attributes.TensorLayoutDirection.Output, BatchOptional = true)]
+    private sealed class LabelNetwork : NeuralNetworkBase<float>
+    {
+        private string? _label = "car";
+
+        public LabelNetwork(bool includeLayer = false) : base(new AiDotNet.LossFunctions.MeanSquaredErrorLoss<float>())
+        {
+            if (includeLayer) InitializeLayers();
+        }
+
+        protected override void InitializeLayers() => Layers.Add(new AiDotNet.NeuralNetworks.Layers.DenseLayer<float>(1));
+
+        public override ModelMetadata<float> GetModelMetadata() => new();
+
+        protected override void RegisterState(ModelStateRegistry<float> state)
+        {
+            base.RegisterState(state);
+            state.DeclareString("label", () => _label, value => _label = value);
+        }
     }
 }

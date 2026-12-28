@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Data.Loaders;
@@ -235,8 +236,90 @@ public class LanguageModelDecayInitTests
         var predAfter = reloaded.Predict(x);
         Assert.Equal(predBefore.Shape.ToArray(), predAfter.Shape.ToArray());
         for (int i = 0; i < predBefore.Length; i++)
-            Assert.Equal(predBefore[i], predAfter[i], 6);
+            Assert.Equal(BitConverter.GetBytes(predBefore[i]), BitConverter.GetBytes(predAfter[i]));
 
         Assert.NotNull(result);
+    }
+
+    [Fact]
+    public void GatedLinearAttentionLayer_CheckpointCompatibility_RoundTripsScaledAndRejectsLegacyUnscaled()
+    {
+        const int seqLen = 6;
+        const int modelDim = 16;
+        const int numHeads = 4; // headDim = 4 -> 1 / sqrt(headDim) = 0.5
+
+        var layer = new GatedLinearAttentionLayer<double>(seqLen, modelDim, numHeads);
+        var input = new Tensor<double>(new[] { 1, seqLen, modelDim });
+        for (int t = 0; t < seqLen; t++)
+        {
+            for (int d = 0; d < modelDim; d++)
+            {
+                input[0, t, d] = 0.1 * ((t + 1) * (d % 5 + 1));
+            }
+        }
+
+        // 1. Current scaled-query checkpoint round-trips identically.
+        var scaledOut = layer.Forward(input);
+        byte[] v2Bytes;
+        using (var ms = new MemoryStream())
+        using (var writer = new BinaryWriter(ms))
+        {
+            layer.Serialize(writer);
+            writer.Flush();
+            v2Bytes = ms.ToArray();
+        }
+
+        var reloadedV2 = new GatedLinearAttentionLayer<double>(seqLen, modelDim, numHeads);
+        using (var ms = new MemoryStream(v2Bytes))
+        using (var reader = new BinaryReader(ms))
+        {
+            reloadedV2.Deserialize(reader);
+        }
+
+        var reloadedV2Out = reloadedV2.Forward(input);
+        Assert.Equal(scaledOut.Shape.ToArray(), reloadedV2Out.Shape.ToArray());
+        for (int i = 0; i < scaledOut.Length; i++)
+            Assert.Equal(scaledOut[i], reloadedV2Out[i], 12);
+
+        // 2. Legacy checkpoint (ParameterLayoutNode.Buffers has count = 0, no _queryScaleMarker) is rejected with a clear InvalidDataException.
+        byte[] layoutBufferEntry;
+        using (var entryMs = new MemoryStream())
+        using (var entryWriter = new BinaryWriter(entryMs))
+        {
+            entryWriter.Write(1); // layout.Buffers.Length = 1
+            entryWriter.Write("_queryScaleMarker");
+            entryWriter.Write(1); // rank = 1
+            entryWriter.Write(1); // shape[0] = 1
+            entryWriter.Flush();
+            layoutBufferEntry = entryMs.ToArray();
+        }
+
+        int layoutEntryOffset = -1;
+        for (int i = 0; i <= v2Bytes.Length - layoutBufferEntry.Length; i++)
+        {
+            bool match = true;
+            for (int j = 0; j < layoutBufferEntry.Length; j++)
+            {
+                if (v2Bytes[i + j] != layoutBufferEntry[j]) { match = false; break; }
+            }
+            if (match) { layoutEntryOffset = i; break; }
+        }
+        Assert.True(layoutEntryOffset >= 0, "Expected _queryScaleMarker in serialized ParameterLayoutNode.Buffers.");
+
+        byte[] legacyBytes;
+        using (var legacyMs = new MemoryStream())
+        {
+            legacyMs.Write(v2Bytes, 0, layoutEntryOffset);
+            legacyMs.Write(BitConverter.GetBytes(0), 0, sizeof(int)); // layout.Buffers.Length = 0
+            int tailOffset = layoutEntryOffset + layoutBufferEntry.Length;
+            legacyMs.Write(v2Bytes, tailOffset, v2Bytes.Length - tailOffset);
+            legacyBytes = legacyMs.ToArray();
+        }
+
+        var reloadedLegacy = new GatedLinearAttentionLayer<double>(seqLen, modelDim, numHeads);
+        using var rms = new MemoryStream(legacyBytes);
+        using var rbr = new BinaryReader(rms);
+        var ex = Assert.Throws<InvalidDataException>(() => reloadedLegacy.Deserialize(rbr));
+        Assert.Contains("query scaling", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

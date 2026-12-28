@@ -321,10 +321,10 @@ public static partial class CloneEngine
         object? built;
         bool outer = t_diffusionFile;
         var outerSegments = t_segments;
-        t_diffusionFile = Implements(type, typeof(IDiffusionModel<>));
-        t_segments = NestedNetworkSegments.Of(payload);
         try
         {
+            t_diffusionFile = Implements(type, typeof(IDiffusionModel<>));
+            t_segments = NestedNetworkSegments.Of(payload);
             using var buffer = new MemoryStream(record, writable: false);
             using var reader = new BinaryReader(buffer);
             built = ReadConstruction(reader, type);
@@ -472,17 +472,19 @@ public static partial class CloneEngine
         if (!(ModelStateEnvelope.FindEntry(left, ModelStateEnvelope.ConstructionEntry) ?? Array.Empty<byte>())
             .SequenceEqual(ModelStateEnvelope.FindEntry(right, ModelStateEnvelope.ConstructionEntry) ?? Array.Empty<byte>())) return false;
 
-        var compare = (Func<object, Action, bool>)Delegate.CreateDelegate(typeof(Func<object, Action, bool>), typeof(CloneEngine)
+        var compare = (Func<object, Stream, Stream, bool>)Delegate.CreateDelegate(typeof(Func<object, Stream, Stream, bool>), typeof(CloneEngine)
             .GetMethod(nameof(SameValuesAfter), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!
             .MakeGenericMethod(network.GetGenericArguments()));
-        return compare(live, () => LoadNested(live, right));
+        return compare(live, left, right);
     }
 
-    private static bool SameValuesAfter<T>(object live, Action load)
+    private static bool SameValuesAfter<T>(object live, Stream first, Stream second)
     {
         var network = (NeuralNetworkBase<T>)live;
+        // Compare saved learned state before loading the second child into the shared instance.
+        if (!network.HasSameNestedState(first, second)) return false;
         var before = Values(network);
-        load();
+        LoadNested(live, second);
         var after = Values(network);
         return before.Count == after.Count && before.Zip(after, (left, right) => left.SequenceEqual(right)).All(same => same);
 
