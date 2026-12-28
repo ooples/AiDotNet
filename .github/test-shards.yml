@@ -2060,6 +2060,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LangSeqLearningTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LanguageModelDecayInitTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkCancellationTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelOptimizerWiringTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
