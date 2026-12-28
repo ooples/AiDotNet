@@ -95,6 +95,8 @@ public partial class VRT<T> : VideoSuperResolutionBase<T>
 
     #region Native Mode Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
 
     /// <summary>
     /// The loss function for training.

@@ -98,6 +98,9 @@ public partial class XMem<T> : NeuralNetworkBase<T>, AiDotNet.Interfaces.IVideoM
 
     #region Native Mode Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _inputHeight;
     private readonly int _inputWidth;

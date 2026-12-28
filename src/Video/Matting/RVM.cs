@@ -75,6 +75,10 @@ public partial class RVM<T> : NeuralNetworkBase<T>
     private readonly bool _useNativeMode;
     private readonly InferenceSession? _onnxSession;
     private readonly string? _onnxModelPath;
+
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _numFeatures;
     private readonly int _imageHeight;

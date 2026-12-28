@@ -359,6 +359,9 @@ public partial class VideoCLIP<T> : NeuralNetworkBase<T>
 
     #endregion
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     #region Public Methods
 
     /// <summary>

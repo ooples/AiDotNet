@@ -67,6 +67,10 @@ public partial class FlowFormer<T> : OpticalFlowBase<T>
     private readonly bool _useNativeMode;
     private readonly InferenceSession? _onnxSession;
     private readonly string? _onnxModelPath;
+
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _embedDim;
     private readonly int _numLayers;

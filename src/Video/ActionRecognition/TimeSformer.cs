@@ -111,6 +111,9 @@ public partial class TimeSformer<T> : NeuralNetworkBase<T>
 
     #region Native Mode Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly ILossFunction<T> _lossFunction;
     private readonly int _embedDim;
     private readonly int _numHeads;

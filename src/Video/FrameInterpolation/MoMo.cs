@@ -65,6 +65,9 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
 {
     #region Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly MoMoOptions _options;
     private bool _useNativeMode;
     private bool _disposed;

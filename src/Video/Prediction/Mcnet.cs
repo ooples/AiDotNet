@@ -88,6 +88,9 @@ public partial class Mcnet<T> : VideoNeuralNetworkBase<T>
 {
     #region Fields
 
+    /// <inheritdoc />
+    protected internal override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => base.TrainingOptimizer;
+
     private readonly McnetOptions _options;
 
     private bool _useNativeMode;
