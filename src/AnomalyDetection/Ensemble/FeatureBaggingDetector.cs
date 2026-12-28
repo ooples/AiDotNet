@@ -66,6 +66,11 @@ public partial class FeatureBaggingDetector<T> : AnomalyDetectorBase<T>
     /// <inheritdoc/>
     private protected override void AdoptOldFile(int savedVersion) => AllowForRounding();
 
+    private protected override Action<AiDotNet.Models.ModelStateRegistry<T>>? EarlierState => state =>
+    {
+        state.ResetWhenAbsent("FeatureBaggingDetector._inputFeatureCount", () => _inputFeatureCount = 0);
+    };
+
     private readonly int _nEstimators;
     private readonly double _maxFeatures;
     private readonly CombinationMethod _combination;

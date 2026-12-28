@@ -84,6 +84,7 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     private readonly ConvolutionalLayer<T> _maskHidden;
     private readonly ConvolutionalLayer<T> _maskOut;
     private bool _shapesProbed;
+    private bool _shapesProbing;
 
     /// <summary>
     /// Initializes a new instance with default architecture settings.
@@ -169,15 +170,20 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
     /// <inheritdoc/>
     protected override void ResolveLazyLayerShapes()
     {
-        if (_shapesProbed) return;
-        _shapesProbed = true;
+        if (_shapesProbed || _shapesProbing) return;
+        _shapesProbing = true;
         int saved = NumIterations;
         NumIterations = 1;
         try
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
+            _shapesProbed = true;
         }
-        finally { NumIterations = saved; }
+        finally
+        {
+            NumIterations = saved;
+            _shapesProbing = false;
+        }
     }
 
     /// <inheritdoc/>

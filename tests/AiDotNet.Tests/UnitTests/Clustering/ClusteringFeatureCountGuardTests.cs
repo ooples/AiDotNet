@@ -62,6 +62,26 @@ public class ClusteringFeatureCountGuardTests
     }
 
     [Fact]
+    public void MeanShift_FailedRetrain_PreservesPreviousNumFeatures()
+    {
+        var (x, _) = CreateClusteringData();
+        var model = new MeanShift<double>(new MeanShiftOptions<double>());
+        model.Train(x);
+        Assert.Equal(3, model.NumFeatures);
+
+        var identicalTwoCols = new Matrix<double>(6, 2);
+        for (int i = 0; i < 6; i++)
+        {
+            identicalTwoCols[i, 0] = 1.0;
+            identicalTwoCols[i, 1] = 2.0;
+        }
+
+        Assert.Throws<InvalidOperationException>(() => model.Train(identicalTwoCols));
+        Assert.Equal(3, model.NumFeatures);
+        Assert.Equal(x.Rows, model.Predict(x).Length);
+    }
+
+    [Fact]
     public void BIRCH_Predict_WrongFeatureCount_ThrowsArgumentException()
     {
         var (x, wrongCols) = CreateClusteringData();

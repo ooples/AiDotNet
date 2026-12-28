@@ -82,6 +82,7 @@ public class ClassificationRegressionSerializationParityAuditTests
                 var (trainX, trainY, testX) = CreateClassificationData(type!.Name);
                 model.Train(trainX, trainY);
                 var origPred = model.Predict(testX);
+                Assert.Equal(testX.Rows, origPred.Length);
 
                 // 1. Serialize -> Deserialize
                 var bytes = model.Serialize();
@@ -106,6 +107,8 @@ public class ClassificationRegressionSerializationParityAuditTests
                     var cloneProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(cloned);
                     var copyProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(copied);
                     var origProbs = origProb.PredictProbabilities(testX);
+                    Assert.Equal(testX.Rows, origProbs.Rows);
+                    Assert.Equal(2, origProbs.Columns);
                     AssertMatricesEqual(origProbs, deserProb.PredictProbabilities(testX), $"{type.Name} [Serialize/Deserialize Probs]");
                     AssertMatricesEqual(origProbs, cloneProb.PredictProbabilities(testX), $"{type.Name} [Clone Probs]");
                     AssertMatricesEqual(origProbs, copyProb.PredictProbabilities(testX), $"{type.Name} [DeepCopy Probs]");
@@ -177,6 +180,7 @@ public class ClassificationRegressionSerializationParityAuditTests
                 var (trainX, trainY, testX) = CreateRegressionData(type!.Name);
                 model.Train(trainX, trainY);
                 var origPred = model.Predict(testX);
+                Assert.Equal(testX.Rows, origPred.Length);
 
                 // 1. Serialize -> Deserialize
                 var bytes = model.Serialize();
@@ -201,6 +205,8 @@ public class ClassificationRegressionSerializationParityAuditTests
                     var cloneProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(cloned);
                     var copyProb = Assert.IsAssignableFrom<IProbabilisticClassifier<double>>(copied);
                     var origProbs = origProb.PredictProbabilities(testX);
+                    Assert.Equal(testX.Rows, origProbs.Rows);
+                    Assert.Equal(2, origProbs.Columns);
                     AssertMatricesEqual(origProbs, deserProb.PredictProbabilities(testX), $"{type.Name} [Serialize/Deserialize Probs]");
                     AssertMatricesEqual(origProbs, cloneProb.PredictProbabilities(testX), $"{type.Name} [Clone Probs]");
                     AssertMatricesEqual(origProbs, copyProb.PredictProbabilities(testX), $"{type.Name} [DeepCopy Probs]");
@@ -279,6 +285,8 @@ public class ClassificationRegressionSerializationParityAuditTests
         var model = new MultiOutputRegressor<double>(() => new RidgeRegression<double>());
         model.Train(trainX, trainY);
         var origPred = model.Predict(testX);
+        Assert.Equal(testX.Rows, origPred.Rows);
+        Assert.Equal(2, origPred.Columns);
 
         var bytes = model.Serialize();
         var fresh = new MultiOutputRegressor<double>(() => new RidgeRegression<double>());
@@ -382,6 +390,7 @@ public class ClassificationRegressionSerializationParityAuditTests
 
     private static void AssertVectorsEqual(Vector<double> expected, Vector<double> actual, string context)
     {
+        Assert.True(expected.Length > 0, $"{context}: empty baseline predictions");
         if (expected.Length != actual.Length)
             throw new Exception($"{context}: length mismatch {expected.Length} != {actual.Length}");
 
@@ -389,8 +398,10 @@ public class ClassificationRegressionSerializationParityAuditTests
         {
             double e = expected[i];
             double a = actual[i];
+            Assert.True(IsFinite(e), $"{context}: non-finite expected value at index {i}: {e}");
+            Assert.True(IsFinite(a), $"{context}: non-finite actual value at index {i}: {a}");
             if (e.Equals(a)) continue;
-            if (!IsFinite(e) || !IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+            if (Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
             {
                 throw new Exception($"{context}: index {i} mismatch: expected {e:G10}, actual {a:G10}");
             }
@@ -399,6 +410,7 @@ public class ClassificationRegressionSerializationParityAuditTests
 
     private static void AssertMatricesEqual(Matrix<double> expected, Matrix<double> actual, string context)
     {
+        Assert.True(expected.Rows > 0 && expected.Columns > 0, $"{context}: empty baseline predictions");
         if (expected.Rows != actual.Rows || expected.Columns != actual.Columns)
             throw new Exception($"{context}: shape mismatch ({expected.Rows}x{expected.Columns}) != ({actual.Rows}x{actual.Columns})");
 
@@ -408,8 +420,10 @@ public class ClassificationRegressionSerializationParityAuditTests
             {
                 double e = expected[r, c];
                 double a = actual[r, c];
+                Assert.True(IsFinite(e), $"{context}: non-finite expected value at [{r},{c}]: {e}");
+                Assert.True(IsFinite(a), $"{context}: non-finite actual value at [{r},{c}]: {a}");
                 if (e.Equals(a)) continue;
-                if (!IsFinite(e) || !IsFinite(a) || Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
+                if (Math.Abs(e - a) > 1e-6 * Math.Max(1.0, Math.Abs(e)))
                 {
                     throw new Exception($"{context}: [{r},{c}] mismatch: expected {e:G10}, actual {a:G10}");
                 }

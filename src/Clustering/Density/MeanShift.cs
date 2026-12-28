@@ -100,7 +100,6 @@ public partial class MeanShift<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
         // Estimate bandwidth if not provided
@@ -205,6 +204,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
             Labels = ClusteringTensorOps.FromIntArray<T>(nearest);
         }
 
+        NumFeatures = d;
         IsTrained = true;
     }
 

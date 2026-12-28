@@ -186,6 +186,11 @@ public partial class SKFlow<T> : OpticalFlowBase<T>
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally { NumIterations = saved; }
 
         // GMA initializes the aggregation gate to zero, so training starts from the local motion features.

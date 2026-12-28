@@ -206,4 +206,29 @@ public class VideoPointCloudVisionLanguageCancellationTests
             InitializeLayers();
         }
     }
+
+    [Fact]
+    public void VideoFlow_CancelledShapeProbe_CanBeRetriedSuccessfully()
+    {
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            inputHeight: 64,
+            inputWidth: 64,
+            inputDepth: 6,
+            outputSize: 2);
+        var model = new VideoFlow<float>(
+            architecture,
+            options: new VideoFlowOptions { NumFeatures = 16, NumIterations = 1 });
+
+        using (var cts = new CancellationTokenSource())
+        {
+            cts.Cancel();
+            using var scope = BuildCancellation.Enter(cts.Token);
+            Assert.Throws<OperationCanceledException>(() => _ = model.ParameterCount);
+        }
+
+        long resolvedCount = model.ParameterCount;
+        Assert.True(resolvedCount > 0);
+    }
 }

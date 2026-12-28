@@ -4,7 +4,9 @@ using AiDotNet.Helpers;
 using AiDotNet.HyperparameterOptimization;
 using AiDotNet.Interfaces;
 using AiDotNet.Models;
+using AiDotNet.Models.Inputs;
 using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.Optimizers;
 using AiDotNet.Regression;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -67,15 +69,20 @@ public class CrossValidationAndHpoCancellationTests
     {
         var (x, y) = CreateLinearData(40, 1);
         using var cts = new CancellationTokenSource();
-        int trainCalls = 0;
-        var model = new CancellingRegressionModel(cts, () => trainCalls++);
+        int innerCalls = 0;
+        int selectorCalls = 0;
+        var model = new SimpleRegression<double>();
         var optimizer = new NormalOptimizer<double, Matrix<double>, Vector<double>>(model);
-        var outer = new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
-            new CrossValidationOptions { NumberOfFolds = 5, Seed = 42 });
-        var inner = new KFoldCrossValidator<double, Matrix<double>, Vector<double>>(
-            new CrossValidationOptions { NumberOfFolds = 3, Seed = 42 });
+        var outer = new CancellingOuterValidator(cts);
+        var inner = new CountingInnerValidator(() => innerCalls++);
         var nested = new NestedCrossValidator<double, Matrix<double>, Vector<double>>(
-            outer, inner, res => res.FoldResults[0].Model ?? model);
+            outer,
+            inner,
+            res =>
+            {
+                selectorCalls++;
+                return res.FoldResults[0].Model ?? model;
+            });
 
         var sw = Stopwatch.StartNew();
         using (BuildCancellation.Enter(cts.Token))
@@ -84,7 +91,8 @@ public class CrossValidationAndHpoCancellationTests
         }
         sw.Stop();
 
-        Assert.Equal(1, trainCalls);
+        Assert.Equal(0, innerCalls);
+        Assert.Equal(0, selectorCalls);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected cancellation in <2s, took {sw.Elapsed}");
     }
 
@@ -213,5 +221,70 @@ public class CrossValidationAndHpoCancellationTests
 
         public override IFullModel<double, Matrix<double>, Vector<double>> DeepCopy()
             => new CancellingRegressionModel(_cts, _onTrain);
+    }
+
+    private sealed class CancellingOuterValidator : ICrossValidator<double, Matrix<double>, Vector<double>>
+    {
+        private readonly CancellationTokenSource _cts;
+
+        public CancellingOuterValidator(CancellationTokenSource cts)
+        {
+            _cts = cts;
+        }
+
+        public CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
+            IFullModel<double, Matrix<double>, Vector<double>> model,
+            Matrix<double> X,
+            Vector<double> y,
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
+        {
+            int split = Math.Max(1, X.Rows / 2);
+            var trainIndices = Enumerable.Range(0, split).ToArray();
+            var valIndices = Enumerable.Range(split, X.Rows - split).ToArray();
+            var trainY = new Vector<double>(split);
+            var valY = new Vector<double>(X.Rows - split);
+            for (int i = 0; i < split; i++) trainY[i] = y[i];
+            for (int i = 0; i < X.Rows - split; i++) valY[i] = y[split + i];
+
+            var fold = new FoldResult<double, Matrix<double>, Vector<double>>(
+                foldIndex: 0,
+                trainingActual: trainY,
+                trainingPredicted: trainY,
+                validationActual: valY,
+                validationPredicted: valY,
+                featureCount: X.Columns,
+                model: model,
+                trainingIndices: trainIndices,
+                validationIndices: valIndices);
+
+            _cts.Cancel();
+            return new CrossValidationResult<double, Matrix<double>, Vector<double>>(
+                new List<FoldResult<double, Matrix<double>, Vector<double>>> { fold },
+                TimeSpan.Zero);
+        }
+    }
+
+    private sealed class CountingInnerValidator : ICrossValidator<double, Matrix<double>, Vector<double>>
+    {
+        private readonly Action _onValidate;
+
+        public CountingInnerValidator(Action onValidate)
+        {
+            _onValidate = onValidate;
+        }
+
+        public CrossValidationResult<double, Matrix<double>, Vector<double>> Validate(
+            IFullModel<double, Matrix<double>, Vector<double>> model,
+            Matrix<double> X,
+            Vector<double> y,
+            IOptimizer<double, Matrix<double>, Vector<double>> optimizer,
+            TrainingRowData<double, Matrix<double>, Vector<double>>? rowData = null)
+        {
+            _onValidate();
+            return new CrossValidationResult<double, Matrix<double>, Vector<double>>(
+                new List<FoldResult<double, Matrix<double>, Vector<double>>>(),
+                TimeSpan.Zero);
+        }
     }
 }

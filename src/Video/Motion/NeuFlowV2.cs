@@ -197,6 +197,11 @@ public partial class NeuFlowV2<T> : OpticalFlowBase<T>
         {
             _ = EstimateFlow(new Tensor<T>([1, _frameChannels, 64, 64]), new Tensor<T>([1, _frameChannels, 64, 64]));
         }
+        catch
+        {
+            _shapesProbed = false;
+            throw;
+        }
         finally
         {
             NumIterations = saved;
