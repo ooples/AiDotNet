@@ -232,6 +232,9 @@ internal sealed class ZipformerNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
     public void UseVocabularyOf(ZipformerConfiguration options) => _vocabSize = options.VocabSize;
+
+    /// <summary>The number of outputs the layers were built with.</summary>
+    public int VocabSize => _vocabSize;
     public int OutputDim => _outputDim;
 
     // ---------------------------------------------------------------- activations and norms

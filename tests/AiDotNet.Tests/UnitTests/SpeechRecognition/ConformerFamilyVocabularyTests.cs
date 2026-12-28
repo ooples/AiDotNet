@@ -110,6 +110,33 @@ public class ConformerFamilyVocabularyTests
         Assert.Equal((3, 3), (network.DecoderStartToken, network.DecoderEndToken));
     }
 
+    [Theory]
+    [InlineData(4)]
+    [InlineData(-1)]
+    public void ASentenceTokenWithoutAnOutput_IsRefused(int token)
+    {
+        var error = Assert.Throws<ArgumentException>(() => new EBranchformer<double>(Architecture(), new EBranchformerOptions
+        {
+            EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, CgmlpDim = 32, AttentionDecoderLayers = 1,
+            AttentionDecoderFeedForward = 32, NumMels = 16, Vocabulary = Vocabulary, EndToken = token,
+        }));
+        Assert.Contains("end token", error.Message);
+    }
+
+    /// <summary>A model has the outputs it was built with, also when its list of tokens is replaced later.</summary>
+    [Fact]
+    public void AVocabularyReplacedLater_DoesNotChangeTheOutputs()
+    {
+        var options = new AiDotNet.SpeechRecognition.Streaming.StreamingConformerOptions
+        {
+            EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, PredictionDim = 16, JointDim = 16, NumMels = 16, Seed = 3,
+        };
+        using var model = new AiDotNet.SpeechRecognition.Streaming.StreamingConformer<double>(Architecture(), options);
+        var before = model.Predict(Audio());
+        options.Vocabulary = options.Vocabulary.Concat(new[] { "1", "2" }).ToArray();
+        Assert.Equal(before.ToArray(), model.Predict(Audio()).ToArray());
+    }
+
     private static object New(Type type) => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} was not created.");
 
     private static PropertyInfo Property(Type type, string name)

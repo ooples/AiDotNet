@@ -49,10 +49,13 @@ public partial class ConvTransformer<T> : AudioNeuralNetworkBase<T>, ISpeechReco
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
 
     /// <inheritdoc />
     private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override bool NeedsFramePerLabel => false;
 
     private readonly ConvTransformerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -174,7 +177,7 @@ public partial class ConvTransformer<T> : AudioNeuralNetworkBase<T>, ISpeechReco
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>

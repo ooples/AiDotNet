@@ -50,7 +50,7 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
     private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly ParakeetTDTOptions _options;
@@ -162,7 +162,7 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     {
         var network = _network ?? throw new InvalidOperationException("No native network.");
         var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-        return Engine.Reshape(Engine.TensorSlice(joint, new[] { 0, 0, 0 }, new[] { encoded.Shape[0], 1, _options.VocabSize }), new[] { encoded.Shape[0], _options.VocabSize });
+        return Engine.Reshape(Engine.TensorSlice(joint, new[] { 0, 0, 0 }, new[] { encoded.Shape[0], 1, OutputFeatureWidth }), new[] { encoded.Shape[0], OutputFeatureWidth });
     }
 
     /// <inheritdoc/>
@@ -173,7 +173,7 @@ public partial class ParakeetTDT<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The transducer loss (Graves 2012) of the target labels over SpecAugmented features (Gulati et al. 2020, section 3.1).</remarks>

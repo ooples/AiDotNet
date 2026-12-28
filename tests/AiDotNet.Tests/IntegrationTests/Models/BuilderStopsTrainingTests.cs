@@ -67,7 +67,7 @@ public class BuilderStopsTrainingTests
         // The model is the one of the fourth iteration, not an earlier or unfinished one.
         var four = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(SlowModel(new CancellingSolver(null, 4))).ConfigureStoppingCriterion(new StopAfter(4)).Build(x, y);
-        Assert.Equal(four.Predict(x).ToArray(), result.Predict(x).ToArray());
+        Assert.Equal(four.GetParameters().ToArray(), result.GetParameters().ToArray());
     }
 
     [Theory]
@@ -79,10 +79,11 @@ public class BuilderStopsTrainingTests
     {
         var (x, y) = Data();
         using var source = new CancellationTokenSource();
-        var model = new LogisticRegression<double>(new LogisticRegressionOptions<double>
+        LogisticRegression<double> Model() => new(new LogisticRegressionOptions<double>
         {
             SolverType = solver, Tolerance = 1e-14, MaxIterations = 200, Alpha = 0.01, Seed = 1,
         });
+        var model = Model();
         // The model's own callback runs before the builder looks at the token, so the build stops at this iteration.
         model.TrainingEpochCallback = progress =>
         {
@@ -91,6 +92,9 @@ public class BuilderStopsTrainingTests
         };
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(model).BuildAsync(x, y, source.Token);
         StoppedAfter(2, result, "cancellation requested");
+        var two = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Model()).ConfigureStoppingCriterion(new StopAfter(2)).Build(x, y);
+        Assert.Equal(two.GetParameters().ToArray(), result.GetParameters().ToArray());
     }
 
     [Theory]

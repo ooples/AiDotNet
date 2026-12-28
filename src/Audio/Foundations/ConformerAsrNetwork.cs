@@ -245,12 +245,29 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     private readonly int _subsampledBins;
 
     /// <summary>Takes over the output size and sentence tokens of the options a saved model restored with its layers.</summary>
+    /// <exception cref="ArgumentException">A sentence token has no output.</exception>
     public void UseVocabularyOf(ConformerAsrConfiguration options)
     {
+        if (options.AttentionDecoderLayers > 0)
+        {
+            RequireOutput(options.DecoderStartToken, "start");
+            RequireOutput(options.DecoderEndToken, "end");
+        }
+
         _vocabSize = options.VocabSize;
         _decoderStart = options.DecoderStartToken;
         _decoderEnd = options.DecoderEndToken;
+
+        void RequireOutput(int? token, string name)
+        {
+            if (token < 0 || token >= options.VocabSize)
+                throw new ArgumentException(
+                    $"The {name} token {token} is outside the {options.VocabSize} outputs. Set it to a token of the vocabulary.", nameof(options));
+        }
     }
+
+    /// <summary>The number of outputs the layers were built with.</summary>
+    public int VocabSize => _vocabSize;
 
     public ConformerAsrNetwork(IEngine engine, List<LayerBase<T>> layers, ConformerAsrConfiguration options)
     {

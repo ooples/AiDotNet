@@ -282,6 +282,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (batchObjective is null || batchSize == 1)
                 {
                     var sample = samples[indices[i++]];
+                    if (cancellationToken.IsCancellationRequested) return null; // Reading a sample can take a while.
                     sum += numOps.ToDouble(update ? trainable.Train(sample) : trainable.EvaluateTrainingObjective(sample));
                 }
                 else
@@ -291,6 +292,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     int count = remaining - batchSize < minimum ? remaining : batchSize;
                     var batch = new TSample[count];
                     for (int j = 0; j < count; j++) batch[j] = samples[indices[i++]];
+                    if (cancellationToken.IsCancellationRequested) return null;
                     sum += count * numOps.ToDouble(update ? batchObjective.TrainBatch(batch) : batchObjective.EvaluateBatch(batch));
                 }
                 if (update) steps++;

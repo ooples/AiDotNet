@@ -137,6 +137,9 @@ internal sealed class EmformerRnntNetwork<T> : ILayerAliasOwner<T>
     /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
     public void UseVocabularyOf(EmformerRnntConfiguration options) => _vocabSize = options.VocabSize;
 
+    /// <summary>The number of outputs the layers were built with.</summary>
+    public int VocabSize => _vocabSize;
+
     /// <summary>Log-mel features from a waveform tensor, each bin normalized over the utterance.</summary>
     public Tensor<T> FeatureTensor(Tensor<T> waveform)
     {

@@ -68,10 +68,13 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// <c>vocabSize: _options.VocabSize</c>. Note it is the joint output, not <c>JointDim</c> - that
     /// is the hidden layer one step earlier.
     /// </remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
 
     /// <inheritdoc />
     private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override bool NeedsFramePerLabel => false;
 
     #region Fields
 
@@ -381,7 +384,7 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         {
             var encoded = Encoded(network, Row(input, r, rows), training);
             var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-            outputs[r] = Engine.Reshape(joint, new[] { encoded.Shape[0], _options.VocabSize });
+            outputs[r] = Engine.Reshape(joint, new[] { encoded.Shape[0], OutputFeatureWidth });
         }
         return rows == 1 && input.Rank == 1 ? outputs[0] : Engine.TensorStack(outputs, 0);
     }
@@ -415,9 +418,9 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     // Target labels: label ids [length], or one distribution per frame [frames, VocabSize] read as a CTC alignment.
     private int[] Labels(Tensor<T> target)
     {
-        if (target.Rank >= 2 && target.Shape[^1] == _options.VocabSize)
+        if (target.Rank >= 2 && target.Shape[^1] == OutputFeatureWidth)
         {
-            var frames = Engine.Reshape(target, new[] { target.Length / _options.VocabSize, _options.VocabSize });
+            var frames = Engine.Reshape(target, new[] { target.Length / OutputFeatureWidth, OutputFeatureWidth });
             return SpeechRecognitionEngineOps.CollapseCtcFrames(SpeechRecognitionEngineOps.FrameArgMax(frames), 0).ToArray();
         }
 
@@ -425,7 +428,7 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         var labels = Engine.TensorRound(target).Cast<int>().ToArray();
         foreach (int value in labels)
         {
-            if (value <= 0 || value >= _options.VocabSize) throw new ArgumentException($"Label {value} is the blank or outside the vocabulary.", nameof(target));
+            if (value <= 0 || value >= OutputFeatureWidth) throw new ArgumentException($"Label {value} is the blank or outside the vocabulary.", nameof(target));
         }
         return labels;
     }
@@ -436,7 +439,7 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
         int rows = waveform.Rank == 1 ? 1 : waveform.Shape[0];
         var encoded = Encoded(network, Row(waveform, 0, rows), training: false);
-        int frames = encoded.Shape[0], width = encoded.Shape[1], vocabulary = _options.VocabSize;
+        int frames = encoded.Shape[0], width = encoded.Shape[1], vocabulary = OutputFeatureWidth;
 
         // log Pr(k | t, u) after the prediction network has read the labels.
         Tensor<T> LogProbs(IReadOnlyList<int> history, int t)

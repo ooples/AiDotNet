@@ -263,6 +263,35 @@ public sealed class AudioFileDatasetTests : IDisposable
     }
 
     [Fact]
+    public void ATextOfExactlyTheLongestLength_IsRead()
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|cats");
+        using var model = Voice(maxTextLength: 4);
+        Assert.Equal(4, new SpeechFolder<double>(model, _folder)[0].Tokens.Length);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void OnlyCtcNeedsAFrameForEveryLabel(bool ctc)
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        WriteTexts("one|" + new string('a', 60));
+        using NeuralNetworkBase<double> model = ctc
+            ? new AiDotNet.SpeechRecognition.CTCVariants.InterCTC<double>(SpeechArchitecture(), new AiDotNet.SpeechRecognition.CTCVariants.InterCTCOptions
+            { EncoderDim = 16, NumEncoderLayers = 2, NumAttentionHeads = 2, NumMels = 16, IntermediateCtcLayers = new[] { 1 } })
+            : new AiDotNet.SpeechRecognition.Streaming.EmformerRNNT<double>(SpeechArchitecture(), new AiDotNet.SpeechRecognition.Streaming.EmformerRNNTOptions
+            {
+                TimeReductionInputDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, FeedForwardDim = 32, EncodingDim = 16,
+                SymbolEmbeddingDim = 16, NumLstmLayers = 1, NumMels = 16,
+            });
+        var samples = new SpeechFolder<double>(model, _folder);
+        if (ctc) Assert.Contains("too short", Assert.Throws<InvalidDataException>(() => samples[0]).Message);
+        else Assert.Equal(60, samples[0].Tokens.Length);
+    }
+
+    [Fact]
     public void AVocoderNeedsNoSymbols_AndAModelThatNeedsDurationsSaysSo()
     {
         WriteWav("one.wav", Rate, 1, 16);

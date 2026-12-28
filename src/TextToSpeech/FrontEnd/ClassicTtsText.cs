@@ -42,8 +42,15 @@ internal static class ClassicTtsText
             throw new ArgumentException("The text symbol inventory must contain unique symbols.", nameof(symbols));
         var ids = symbols.Select((s, i) => (s, i)).ToDictionary(x => x.s, x => x.i, StringComparer.Ordinal);
         var result = new List<int>();
+        ModelText.LastWasCut = false;
         foreach (string token in tokens)
         {
+            if (maximum > 0 && result.Count == maximum)
+            {
+                ModelText.LastWasCut = true;
+                break;
+            }
+
             if (!ids.TryGetValue(token, out int id))
             {
                 // g2p_en retains punctuation; inventories without that punctuation use a word boundary.
@@ -52,7 +59,6 @@ internal static class ClassicTtsText
             }
             if (id >= vocabulary) throw new ArgumentException($"Text symbol '{token}' has id {id}, outside vocabulary size {vocabulary}. Supply the matching TextSymbols inventory.");
             result.Add(id);
-            if (result.Count == maximum) break;
         }
         return result.ToArray();
     }

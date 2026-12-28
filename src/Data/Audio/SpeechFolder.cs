@@ -3,6 +3,7 @@ using AiDotNet.Audio;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.TextToSpeech;
+using AiDotNet.TextToSpeech.FrontEnd;
 
 namespace AiDotNet.Data.Audio;
 
@@ -200,10 +201,12 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
         {
             if (_recognizer is not null) return _recognizer.TranscriptLabels(text);
             var voice = _voice ?? throw new InvalidOperationException("The model reads no text.");
+            ModelText.LastWasCut = null;
             var tokens = voice.TextToTokens(text);
-            // The front ends cut a long text off without a word. A text that reads the same with more behind it was cut.
+            // The front ends cut a long text off. Where one does not say so, a text that reads the same with more behind it was cut.
             if (voice is AiDotNet.TextToSpeech.Interfaces.ITtsModel<T> { MaxTextLength: > 0 } reader
-                && tokens.Length >= reader.MaxTextLength && voice.TextToTokens(text + " and a").Length == tokens.Length)
+                && (ModelText.LastWasCut
+                    ?? (tokens.Length >= reader.MaxTextLength && voice.TextToTokens(text + " and a").Length == tokens.Length)))
                 throw new ArgumentException(
                     $"it is longer than the {reader.MaxTextLength} symbols the model reads. Split the recording, or raise MaxTextLength.");
             return tokens;
@@ -245,15 +248,17 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
         long room = samples / Math.Max(1, _voice?.HopSize ?? 1), needed = tokens.Length;
         if (_recognizer is not null)
         {
-            // The convolutions lose two joined frames at the edges, and CTC puts a blank between equal neighbours.
+            // The convolutions lose two joined frames at the edges, and CTC puts a blank between equal neighbors.
             room = (long)samples * LabelsPerSecond / _sampleRate - 2;
             double[] labels = tokens.Cast<double>().ToArray();
-            needed += Enumerable.Range(1, labels.Length - 1).Count(i => labels[i].Equals(labels[i - 1]));
+            needed = _recognizer.NeedsFramePerLabel
+                ? needed + Enumerable.Range(1, labels.Length - 1).Count(i => labels[i].Equals(labels[i - 1]))
+                : 1;
         }
 
         if (room < needed)
             throw new InvalidDataException(
                 $"'{name}' is too short for its text: {(double)samples / _sampleRate:0.##} seconds give the model {Math.Max(0, room)} "
-                + $"steps for {needed} symbols. Check that the recording and the text belong together.");
+                + $"steps, and it needs {needed}. Check that the recording and the text belong together.");
     }
 }

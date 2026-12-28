@@ -16,6 +16,12 @@ public abstract partial class AudioNeuralNetworkBase<T>
     internal bool TrainsOnTranscripts =>
         SupportsTraining && TranscriptVocabulary is not null && this is ITrainingObjectiveProvider<T>;
 
+    /// <summary>
+    /// Whether the objective gives every label a frame of its own, with a blank between equal neighbors, as CTC does. A
+    /// transducer writes several labels in a frame, and an attention decoder has no alignment.
+    /// </summary>
+    internal virtual bool NeedsFramePerLabel => true;
+
     /// <summary>The longest recording the model reads whole, or null without a limit.</summary>
     internal int? LongestTranscribedSeconds => NativeWaveformMaxAudioLengthSeconds;
 
