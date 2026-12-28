@@ -16861,7 +16861,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // every process: CLAP's first contrastive loss measured 1.15, 0.75 and 0.62 in three identical runs.
         EnsureLayerRandomSeedsWired();
         RequireArchitectureAgreesWithInput();
-        BuildCancellation.ThrowIfRequested();
         // Hold ownership across both fitting and restoration. A tape step acquires
         // its own sentinel later, so taking that sentinel here would block our own step.
         using var batchRateGuard = FitsPaperRateToBatch ? new BatchRateGuard(this) : default;
@@ -16897,6 +16896,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// epochs) returns that count.
     /// </summary>
     protected virtual int OptimizerStepsPerTrainCall => 1;
+
+    internal int UpdatesPerTrainingCall => Math.Max(1, OptimizerStepsPerTrainCall);
 
     /// <summary>
     /// One training step with every preparation <see cref="Train(Tensor{T}, Tensor{T})"/> applies: batch-dim

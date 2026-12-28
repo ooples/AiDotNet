@@ -3712,11 +3712,17 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (!ReferenceEquals(_learningRateScheduler, _fittedSchedule) && !ScheduleIsRecipes) return null;
         double full = GetCurrentLearningRate(), own = full * _rateForBatch(batchSize);
         if (own == full) return null;
-        SetLearningRate(own);
+        bool priorOverride = _rateSetOverSchedule;
+        var schedule = _learningRateScheduler;
+        SetScheduledLearningRate(own);
         return () =>
         {
-            // A schedule that stepped with the batch has set the next rate already.
-            if (GetCurrentLearningRate() == own) SetLearningRate(full);
+            // A schedule step clears the override even when it advances to the same rate.
+            if (!ReferenceEquals(_learningRateScheduler, schedule)
+                || (schedule is not null && !_rateSetOverSchedule)
+                || GetCurrentLearningRate() != own) return;
+            SetLearningRate(full);
+            _rateSetOverSchedule = priorOverride;
         };
     }
 

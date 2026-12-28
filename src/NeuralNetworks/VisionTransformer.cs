@@ -62,7 +62,8 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
 
-    private readonly Random _dropoutRandom;
+    // Dropout after adding the positions. A layer, so that every rank draws its own masks and a checkpoint continues them.
+    private readonly DropoutLayer<T> _positionDropout;
 
     /// <summary>
     /// The size of each square patch.
@@ -231,7 +232,7 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 
         _optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? throw new InvalidOperationException("VisionTransformer declares its paper recipe.");
-        _dropoutRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(ReferenceSeed + 1);
+        _positionDropout = new DropoutLayer<T>(_options.DropoutRate);
 
         _imageHeight = _options.ImageHeight;
         _imageWidth = _options.ImageWidth;
@@ -359,7 +360,10 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
             do { sample = std * Gaussian(); } while (Math.Abs(sample) > 2.0);
             patch[i] = sample;
         }
-        SetParameters((LayerBase<T>)Layers[0], patch);
+        // Resolve the lazy patch weights before assigning them so the full projection is visible before first inference.
+        var projection = (LayerBase<T>)Layers[0];
+        projection.ResolveFromShape([1, _channels, _imageHeight, _imageWidth]);
+        SetParameters(projection, patch);
         foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
         {
             Mlp(block.FfnUpLayer, _hiddenDim, _mlpDim);
@@ -592,7 +596,7 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
 
         // Dropout directly after adding the positions (Appendix B.1).
         if (IsTrainingMode && !_options.FreezeBackbone && _options.DropoutRate > 0 && Architecture.Layers is not { Count: > 0 })
-            withPos = TextToSpeech.CodecBased.T5Seq2Seq<T>.Dropout(Engine, withPos, _options.DropoutRate, _dropoutRandom);
+            withPos = _positionDropout.Forward(withPos);
 
         // 5. Transformer encoder stack (Layers[1..count-2]) — each block is
         //    tape-aware via its own Forward.

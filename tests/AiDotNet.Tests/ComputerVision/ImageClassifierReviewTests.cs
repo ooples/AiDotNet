@@ -87,14 +87,81 @@ public class ImageClassifierReviewTests
                 ImageHeight = 4, ImageWidth = 4, InputChannels = 1, PatchSize = 1, HiddenDim = 128,
                 NumLayers = 1, NumHeads = 4, MlpDim = 64, NumClasses = 5, Seed = optionSeed
             });
-            // The patch layer learns its channels from the first image, and shows its weights from then on.
-            network.Predict(new Tensor<double>(new[] { 1, 1, 4, 4 }));
             return network.Layers[0].GetParameters().ToArray();
         }
         var first = Projection(1);
         Assert.Equal(first, Projection(2));
-        Assert.Contains(first, x => x != 0);
+        Assert.Equal(256, first.Length); // 128 one-input weights and 128 biases
+        Assert.Contains(first.Take(128), x => x != 0);
+        Assert.All(first.Skip(128), x => Assert.Equal(0.0, x));
         Assert.All(first, x => Assert.InRange(x, -2.0, 2.0));
+    }
+
+    private static VisionTransformer<double> SmallTransformer() => new(options: new VisionTransformerOptions
+    {
+        ImageHeight = 4, ImageWidth = 4, InputChannels = 1, PatchSize = 2, HiddenDim = 16,
+        NumLayers = 1, NumHeads = 2, MlpDim = 16, NumClasses = 3, DropoutRate = 0.5, Seed = 7
+    });
+
+    [Fact]
+    public void PositionalDropout_IsOneOfTheCheckpointedStreams()
+    {
+        var input = new Tensor<double>(new[] { 2, 1, 4, 4 });
+        for (int i = 0; i < input.Length; i++) input[i] = 0.1 * (i + 1);
+        var target = new Tensor<double>(new[] { 2, 3 });
+        target[0, 0] = target[1, 2] = 1;
+        var model = SmallTransformer();
+        model.Train(input, target);
+
+        var insideLayers = model.CollectStochasticLayers(includeExtraRoots: false);
+        var dropout = Assert.IsType<DropoutLayer<double>>(
+            Assert.Single(model.CollectStochasticLayers().Except(insideLayers)));
+        long? drawn = dropout.StochasticDrawCounter;
+        Assert.True(drawn > 0);
+
+        var ones = new Tensor<double>(new[] { 1, 64 });
+        for (int i = 0; i < ones.Length; i++) ones[i] = 1;
+        dropout.SetTrainingMode(true);
+        var next = dropout.Forward(ones).ToArray();
+        Assert.NotEqual(next, dropout.Forward(ones).ToArray());
+        dropout.StochasticDrawCounter = drawn; // what resuming from a checkpoint does
+        Assert.Equal(next, dropout.Forward(ones).ToArray());
+    }
+
+    private sealed class RepeatingNetwork : MobileNetV2Network<double>
+    {
+        public RepeatingNetwork() : base(SmallNetwork()) { }
+        protected override int OptimizerStepsPerTrainCall => 10;
+    }
+
+    [Fact]
+    public void Settling_CountsTheRepeatsOnlyWhenTheRunCallsTrain()
+    {
+        var model = new RepeatingNetwork();
+        AiDotNet.Interfaces.IOwnTrainingSetup<double> setup = model;
+        long steps = setup.StatisticsSettlingSteps;
+        Assert.True(steps > 10);
+        Assert.Equal((steps + 9) / 10, AiModelBuilder<double, Tensor<double>, Tensor<double>>.SettlingEpochs(setup, 1, callsTrain: true));
+        Assert.Equal(steps, AiModelBuilder<double, Tensor<double>, Tensor<double>>.SettlingEpochs(setup, 1, callsTrain: false));
+    }
+
+    [Fact]
+    public void CanceledTraining_PutsTheRateOfTheFullBatchBack()
+    {
+        var model = new MobileNetV2Network<double>(SmallNetwork());
+        var optimizer = Optimizer(model);
+        optimizer.FitRecipeRateToBatch(32);
+        double full = optimizer.GetCurrentLearningRate();
+        var restore = optimizer.UseRateForBatch(3);
+        Assert.NotEqual(full, optimizer.GetCurrentLearningRate());
+        restore!();
+
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        using (AiDotNet.Helpers.BuildCancellation.Enter(canceled.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+                model.Train(new Tensor<double>(new[] { 3, 3, 32, 32 }), new Tensor<double>(new[] { 3, 5 })));
+        Assert.Equal(full, optimizer.GetCurrentLearningRate());
     }
 
     private sealed class HeldNetwork : MobileNetV2Network<double>

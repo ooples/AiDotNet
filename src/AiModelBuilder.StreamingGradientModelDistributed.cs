@@ -435,19 +435,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Keeps early stopping waiting until the model's running statistics have settled, as <c>DirectTrainingRun.Begin</c> does.
-    /// </summary>
-    /// <param name="updatesPerEpoch">The updates of one epoch, or 0 to give the optimizer its usual patience back.</param>
-    private void WaitForStreamedStatistics(long updatesPerEpoch)
-    {
-        var optimizer = _optimizer;
-        while (optimizer is DistributedTraining.IShardedOptimizer<T, TInput, TOutput> sharded) optimizer = sharded.WrappedOptimizer;
-        if (optimizer is not Optimizers.OptimizerBase<T, TInput, TOutput> stopping) return;
-        long steps = updatesPerEpoch > 0 && _model is IOwnTrainingSetup<T> trainee ? trainee.StatisticsSettlingSteps : 0;
-        stopping.PatienceStartsAt = steps == 0 ? 0 : (int)Math.Min(int.MaxValue, (steps + updatesPerEpoch - 1) / updatesPerEpoch);
-    }
-
-    /// <summary>
     /// Keeps the rate from falling further in a streamed run whose number of updates turned out not to be known. Call it
     /// before each update until it returns true.
     /// </summary>

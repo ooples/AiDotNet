@@ -163,13 +163,14 @@ public class EarlyStoppingTrainingPathTests
 
     // The whole set is one batch, so every epoch is one full-gradient step and its loss falls smoothly.
     private static async Task<int> StreamingEpochs(
-        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1, double? normMomentum = null, int planned = Planned)
+        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1, double? normMomentum = null, int planned = Planned,
+        int microBatches = 1)
     {
         var (x, y) = LinearRows();
         StreamingDataLoader<float, Tensor<float>, Tensor<float>> Loader() => new(
             sampleCount: Rows,
             sampleReader: (i, _) => Task.FromResult((x[i], y[i])),
-            batchSize: Rows,
+            batchSize: Rows / microBatches,
             prefetchCount: 1,
             numWorkers: 1);
         var optimizer = Optimizer(earlyStopping, planned, minDelta, batchSize: Rows);
@@ -183,6 +184,7 @@ public class EarlyStoppingTrainingPathTests
                 Seed = 7,
                 ValidationLoader = validation ? Loader() : null,
                 ValidateEveryNSteps = validation ? validateEvery : 0,
+                GradientAccumulationSteps = microBatches,
             })
             .ConfigureTrainingCallback(_ => { epochs++; return true; })
             .BuildAsync();
@@ -208,6 +210,16 @@ public class EarlyStoppingTrainingPathTests
         await Task.Yield();
         // One step an epoch, and a keep of 0.5 settles in 7 steps.
         Assert.Equal(7 + StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation: false, normMomentum: 0.5, planned: 40));
+    }
+
+    /// <summary>Accumulated micro-batches make one update, but each of them moves the statistics.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Streaming_WithBatchNormAndAccumulation_CountsEveryMicroBatch()
+    {
+        await Task.Yield();
+        // Six forwards an epoch, so the 7 steps are over in the second one.
+        Assert.Equal(2 + StoppedAt, await StreamingEpochs(
+            earlyStopping: true, minDelta: 1e6, validation: false, normMomentum: 0.5, planned: 40, microBatches: 6));
     }
 
     /// <summary>Every epoch is validated and judged, however rarely validation also runs between steps.</summary>
