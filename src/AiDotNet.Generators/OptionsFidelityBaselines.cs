@@ -440,6 +440,7 @@ internal static class OptionsFidelityBaselines
             "AiDotNet.Video.Options.RealisVSROptions.ModelPath",
             "AiDotNet.Video.Options.STMFNetOptions.DropoutRate",
             "AiDotNet.Video.Options.STMFNetOptions.ModelPath",
+            "AiDotNet.Video.Options.STTNOptions.DropoutRate",
             "AiDotNet.Video.Options.STTNOptions.ModelPath",
             "AiDotNet.Video.Options.SeedVROptions.ModelPath",
             "AiDotNet.Video.Options.ShiftNetOptions.ModelPath",

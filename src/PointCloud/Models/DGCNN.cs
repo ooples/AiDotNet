@@ -313,6 +313,7 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
         int startIdx = _edgeConvLayers.Count;
         for (int i = startIdx; i < Layers.Count; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             x = Layers[i].Forward(x);
 
             // Capture global features after max pooling

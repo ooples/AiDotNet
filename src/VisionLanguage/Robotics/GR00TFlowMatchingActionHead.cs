@@ -79,6 +79,8 @@ public sealed class GR00TFlowMatchingActionHead<T>
         if (system2Latent is null)
             throw new ArgumentNullException(nameof(system2Latent));
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+
         var engine = AiDotNetEngine.Current;
         var x = SampleGaussian(actionDimension);
         double dt = 1.0 / _numIntegrationSteps;

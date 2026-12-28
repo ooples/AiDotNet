@@ -263,6 +263,7 @@ namespace AiDotNet.Tokenization.Algorithms
 
             // Step 2: Pre-tokenize and get word frequencies
             var wordFreqs = new Dictionary<string, int>();
+            BuildCancellation.ThrowIfRequested();
             foreach (var text in corpus)
             {
                 BuildCancellation.ThrowIfRequested();
@@ -272,6 +273,7 @@ namespace AiDotNet.Tokenization.Algorithms
                     wordFreqs[word] = wordFreqs.GetValueOrDefault(word, 0) + 1;
                 }
             }
+            BuildCancellation.ThrowIfRequested();
 
             // Step 3: Initialize with character vocabulary
             foreach (var word in wordFreqs.Keys)

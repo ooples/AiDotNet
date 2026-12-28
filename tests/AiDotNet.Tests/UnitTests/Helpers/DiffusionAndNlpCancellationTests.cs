@@ -17,10 +17,31 @@ namespace AiDotNet.Tests.UnitTests.Helpers;
 /// </summary>
 public class DiffusionAndNlpCancellationTests
 {
+    private sealed class CountingDDPMModel : DDPMModel<float>
+    {
+        public int PredictNoiseCalls { get; private set; }
+
+        public CountingDDPMModel(int? seed = null) : base(seed: seed)
+        {
+        }
+
+        public override Tensor<float> PredictNoise(Tensor<float> noisySample, int timestep)
+        {
+            PredictNoiseCalls++;
+            return base.PredictNoise(noisySample, timestep);
+        }
+    }
+
+    private static IEnumerable<string> ThrowingCorpus()
+    {
+        throw new InvalidOperationException("Corpus enumeration should not start when already cancelled.");
+        yield break;
+    }
+
     [Fact]
     public void DiffusionGenerate_StopsWhenBuildIsCancelled()
     {
-        var model = new DDPMModel<float>(seed: 1);
+        var model = new CountingDDPMModel(seed: 1);
         var shape = new[] { 1, 3, 4, 4 };
 
         using var cts = new CancellationTokenSource();
@@ -29,12 +50,13 @@ public class DiffusionAndNlpCancellationTests
 
         Assert.ThrowsAny<OperationCanceledException>(() =>
             model.Generate(shape, numInferenceSteps: 5, seed: 1));
+        Assert.Equal(0, model.PredictNoiseCalls);
     }
 
     [Fact]
     public async Task DiffusionGenerateAsync_StopsWhenBuildIsCancelled()
     {
-        var model = new DDPMModel<float>(seed: 1);
+        var model = new CountingDDPMModel(seed: 1);
         var shape = new[] { 1, 3, 4, 4 };
 
         using var cts = new CancellationTokenSource();
@@ -43,6 +65,21 @@ public class DiffusionAndNlpCancellationTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
             await model.GenerateAsync(shape, numInferenceSteps: 5, seed: 1, cancellationToken: CancellationToken.None));
+        Assert.Equal(0, model.PredictNoiseCalls);
+    }
+
+    [Fact]
+    public async Task DiffusionGenerateAsync_StopsWhenTokenPreCancelled_WithZeroModelCalls()
+    {
+        var model = new CountingDDPMModel(seed: 1);
+        var shape = new[] { 1, 3, 4, 4 };
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await model.GenerateAsync(shape, numInferenceSteps: 5, seed: 1, cancellationToken: cts.Token));
+        Assert.Equal(0, model.PredictNoiseCalls);
     }
 
     [Fact]
@@ -69,6 +106,28 @@ public class DiffusionAndNlpCancellationTests
 
         Assert.ThrowsAny<OperationCanceledException>(() =>
             WordPieceTokenizer.Train(corpus, vocabSize: 100));
+    }
+
+    [Fact]
+    public void WordPieceTokenizerTrain_PreCancelledEmptyCorpus_ThrowsOperationCanceled()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            WordPieceTokenizer.Train(Array.Empty<string>(), vocabSize: 100));
+    }
+
+    [Fact]
+    public void WordPieceTokenizerTrain_PreCancelledThrowingCorpus_ThrowsOperationCanceledBeforeEnumeration()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var scope = BuildCancellation.Enter(cts.Token);
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            WordPieceTokenizer.Train(ThrowingCorpus(), vocabSize: 100));
     }
 
     [Fact]
