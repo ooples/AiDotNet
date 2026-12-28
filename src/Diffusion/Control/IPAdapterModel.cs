@@ -534,7 +534,7 @@ public partial class IPAdapterModel<T> : LatentDiffusionModelBase<T>
 /// </para>
 /// </remarks>
 /// <typeparam name="T">The numeric type.</typeparam>
-public class ImageEncoder<T> : IParameterSource<T>
+public class ImageEncoder<T> : IParameterSource<T>, IStreamingParameterSource<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
 
@@ -779,17 +779,29 @@ public class ImageEncoder<T> : IParameterSource<T>
         return AiDotNetEngine.Current.TensorAdd(a, b);
     }
 
+    // Keep the same order as legacy flat checkpoints. The latent diffusion
+    // reader accepts both a single component vector and the per-layer stream.
+    private sealed class EncoderLayers(ImageEncoder<T> encoder) : ControlLayerSet<T>
+    {
+        protected override IEnumerable<ILayer<T>> Layers()
+        {
+            yield return encoder._patchEmbed;
+            yield return encoder._classToken;
+            foreach (var layer in encoder._transformerLayers) yield return layer;
+            yield return encoder._finalNorm;
+        }
+    }
+
+    IEnumerable<Tensor<T>> IStreamingParameterSource<T>.GetParameterChunks()
+        => new EncoderLayers(this).GetParameterChunks();
+
+    void IStreamingParameterSource<T>.SetParameterChunks(IEnumerable<Tensor<T>> chunks)
+        => new EncoderLayers(this).SetParameterChunks(chunks);
+
     /// <summary>
     /// Gets all parameters.
     /// </summary>
-    public Vector<T> GetParameters()
-    {
-        var parts = new List<Vector<T>> { _patchEmbed.GetParameters(), _classToken.GetParameters() };
-        foreach (var layer in _transformerLayers)
-            parts.Add(layer.GetParameters());
-        parts.Add(_finalNorm.GetParameters());
-        return Vector<T>.Concatenate(parts);
-    }
+    public Vector<T> GetParameters() => new EncoderLayers(this).GetParameters();
 
     /// <summary>
     /// Sets all parameters.

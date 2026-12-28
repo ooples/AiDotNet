@@ -1,4 +1,7 @@
 using AiDotNet.Models;
+using AiDotNet.Diffusion.Control;
+using AiDotNet.Interfaces;
+using System.Linq;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Models;
@@ -6,6 +9,22 @@ namespace AiDotNet.Tests.UnitTests.Models;
 /// <summary>The part of a model file that has the networks the model was given, each of any size.</summary>
 public class NestedNetworkSegmentsTests
 {
+    [Fact]
+    public void ImageEncoder_LayerChunksPreserveFlatCheckpointOrder()
+    {
+        var original = new ImageEncoder<float>(16, 4, 32, 2, 4, seed: 27);
+        var restored = new ImageEncoder<float>(16, 4, 32, 2, 4, seed: 31);
+        var flat = original.GetParameters();
+        var chunks = ((IStreamingParameterSource<float>)original).GetParameterChunks().ToArray();
+        Assert.True(chunks.Length > 1);
+        Assert.Equal(flat.ToArray(), chunks.SelectMany(c => c.ToArray()).ToArray());
+        ((IStreamingParameterSource<float>)restored).SetParameterChunks(chunks);
+        Assert.Equal(flat.ToArray(), restored.GetParameters().ToArray());
+        restored.SetParameters(flat);
+        Assert.Equal(flat.ToArray(), ((IStreamingParameterSource<float>)restored)
+            .GetParameterChunks().SelectMany(c => c.ToArray()).ToArray());
+    }
+
     [Fact]
     public void SegmentsBeyondTwoGigabytes_AreFoundAgain()
     {

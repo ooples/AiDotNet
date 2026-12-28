@@ -384,7 +384,8 @@ public class NestedNetworkTests
                         ImageSize = 32, TextEmbeddingDim = 16, ProjectionDim = 16, VocabSize = 200,
                         NumTextLayers = 2, NumTextHeads = 2, MaxSequenceLength = 32, DropoutRate = 0,
                     }),
-                () => SslFixtureParts.Encoder(),
+                // The MAE fixture encodes a flattened 2x2 patch and reconstructs four values.
+                () => ownerName == "MAE" ? SslFixtureParts.Encoder(4, 4) : SslFixtureParts.Encoder(),
                 () => new AiDotNet.ProgramSynthesis.Engines.CodeBERT<T>(new AiDotNet.ProgramSynthesis.Models.CodeSynthesisArchitecture<T>(
                     AiDotNet.ProgramSynthesis.Enums.SynthesisType.Neural, AiDotNet.ProgramSynthesis.Enums.ProgramLanguage.Python,
                     AiDotNet.ProgramSynthesis.Enums.CodeTask.Completion, numEncoderLayers: 1, numDecoderLayers: 0, numHeads: 2, modelDimension: 16,
