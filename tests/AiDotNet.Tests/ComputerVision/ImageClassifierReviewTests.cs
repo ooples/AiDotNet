@@ -180,6 +180,33 @@ public class ImageClassifierReviewTests
         Assert.Equal(published, Optimizer(model).GetCurrentLearningRate());
     }
 
+    // Splits its batch, and lets another thread start accumulating at the moment its own step is handed over.
+    private sealed class SplittingNetwork : VGGNetwork<float>
+    {
+        public SplittingNetwork() : base(new VGGOptions { Variant = VGGVariant.VGG11, NumClasses = 5, InputHeight = 32, InputWidth = 32 })
+            => typeof(NeuralNetworkBase<float>).GetField("_memoryLeversForced",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.SetValue(this, true);
+
+        internal Exception? OtherThread { get; private set; }
+
+        public override void TrainWithGradientAccumulation(Tensor<float> input, Tensor<float> target, int batchSize)
+        {
+            var other = new Thread(() => OtherThread = Record.Exception(() => base.TrainWithGradientAccumulation(input, target, batchSize)));
+            other.Start();
+            other.Join();
+            throw new OperationCanceledException();
+        }
+    }
+
+    [Fact]
+    public void AnotherThread_CannotTakeOverTheStepOfASplitBatch()
+    {
+        var model = new SplittingNetwork();
+        Assert.Throws<OperationCanceledException>(() =>
+            model.Train(new Tensor<float>(new[] { 9, 3, 32, 32 }), new Tensor<float>(new[] { 9, 5 })));
+        Assert.IsType<InvalidOperationException>(model.OtherThread);
+    }
+
     private sealed class HeldNetwork : MobileNetV2Network<double>
     {
         public HeldNetwork() : base(SmallNetwork()) { }

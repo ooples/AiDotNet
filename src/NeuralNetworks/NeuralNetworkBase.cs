@@ -10700,8 +10700,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> input, Tensor<T> target, int batchSize)
     {
         // TrainCore delegates through this virtual entry point with its optimizer-step scope already open.
-        bool reuseHooks = _reuseHooksForMicroBatch;
-        _reuseHooksForMicroBatch = false;
+        bool reuseHooks = Interlocked.CompareExchange(ref _reuseHooksThread, 0, Environment.CurrentManagedThreadId)
+            == Environment.CurrentManagedThreadId;
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (batchSize < 1) batchSize = 1;
@@ -17007,14 +17007,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // The accumulation path resolves its optimizer itself, so an override never reaches it.
         if (optimizerOverride is null && ShouldMicroBatch(input))
         {
-            _reuseHooksForMicroBatch = true;
+            Volatile.Write(ref _reuseHooksThread, Environment.CurrentManagedThreadId);
             try
             {
                 TrainWithGradientAccumulation(input, expectedOutput, MicroBatchChunkSize);
             }
             finally
             {
-                _reuseHooksForMicroBatch = false;
+                Volatile.Write(ref _reuseHooksThread, 0);
             }
             return;
         }
@@ -23678,7 +23678,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private bool _memoryLeversForced;
 
-    private bool _reuseHooksForMicroBatch;
+    // The thread whose Train call hands its open step to the accumulation it splits the batch into; 0 for none.
+    [AiDotNet.Attributes.Scratch]
+    private int _reuseHooksThread;
 
     /// <summary>
     /// True once the current <see cref="Train(Tensor{T}, Tensor{T})"/> step has begun an in-place parameter
