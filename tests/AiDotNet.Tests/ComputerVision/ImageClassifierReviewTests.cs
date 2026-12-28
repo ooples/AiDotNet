@@ -91,7 +91,9 @@ public class ImageClassifierReviewTests
         }
         var first = Projection(1);
         Assert.Equal(first, Projection(2));
-        Assert.Contains(first, x => x != 0);
+        Assert.Equal(256, first.Length); // 128 one-input weights and 128 biases
+        Assert.Contains(first.Take(128), x => x != 0);
+        Assert.All(first.Skip(128), x => Assert.Equal(0.0, x));
         Assert.All(first, x => Assert.InRange(x, -2.0, 2.0));
     }
 

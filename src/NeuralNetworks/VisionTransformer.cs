@@ -359,7 +359,10 @@ public partial class VisionTransformer<T> : ImageClassifierModelLayoutBase<T>
             do { sample = std * Gaussian(); } while (Math.Abs(sample) > 2.0);
             patch[i] = sample;
         }
-        SetParameters((LayerBase<T>)Layers[0], patch);
+        // Resolve the lazy patch weights before assigning them so the full projection is visible before first inference.
+        var projection = (LayerBase<T>)Layers[0];
+        projection.ResolveFromShape([1, _channels, _imageHeight, _imageWidth]);
+        SetParameters(projection, patch);
         foreach (var block in Layers.OfType<TransformerEncoderBlock<T>>())
         {
             Mlp(block.FfnUpLayer, _hiddenDim, _mlpDim);

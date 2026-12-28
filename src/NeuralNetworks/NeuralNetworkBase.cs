@@ -16887,6 +16887,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     protected virtual int OptimizerStepsPerTrainCall => 1;
 
+    internal int UpdatesPerTrainingCall => Math.Max(1, OptimizerStepsPerTrainCall);
+
     /// <summary>
     /// One training step with every preparation <see cref="Train(Tensor{T}, Tensor{T})"/> applies: batch-dim
     /// promotion, LSUV init, the micro-batch gate, and the GPU-transient and OOM retries. Shared by Train and the

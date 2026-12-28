@@ -4025,6 +4025,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             Action? restoreGradNormFlag = null;
             bool callbacksBegun = false;
             long monitorSamplesSeen = 0L;
+            Optimizers.OptimizerBase<T, TInput, TOutput>? streamingPatience = null;
 
             // #1790: guarantee OnTrainEnd fires once OnTrainBegin has succeeded (and the monitor/distillation sessions
             // close even when setup throws before the loop) — symmetric with the non-streaming path.
@@ -4235,6 +4236,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         UpdatesFor(samples), end - fromEpoch, streamingOptions?.MaxSteps - globalStep,
                         UpdatesFor(Math.Max(0, samples - samplesDone)));
                     BeginStreamingRun(updatesAreCounted ? length.Updates : 0, length.Epochs);
+                    // A new distillation generation can replace the optimizer.
+                    if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
+                    streamingPatience = UnwrapOptimizer(_optimizer);
+                    if (streamingPatience is not null && _model is IOwnTrainingSetup<T> setup)
+                        streamingPatience.PatienceStartsAt = SettlingEpochs(setup, UpdatesFor(samples));
                 }
 
                 // A batch whose samples differ in shape takes one update per sample. How many such batches follow is not
@@ -5167,6 +5173,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
             finally
             {
+                if (streamingPatience is not null) streamingPatience.PatienceStartsAt = 0;
                 // Micro-batches buffered past the last step (a step budget reached mid-accumulation) are dropped.
                 distillationAccumulator?.Discard();
                 endStreamingDistillationSession?.Invoke();

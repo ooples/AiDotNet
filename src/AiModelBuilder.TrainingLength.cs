@@ -151,6 +151,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         return optimizer as OptimizerBase<T, TInput, TOutput>;
     }
 
+    // The running-statistics horizon is measured in updates. Some networks make
+    // several updates per Train call. Divide before adding one to avoid overflow.
+    internal static int SettlingEpochs(long settlingUpdates, long callsPerEpoch, int updatesPerCall)
+        => settlingUpdates <= 0 ? 0 : (int)Math.Min(int.MaxValue,
+            1 + (settlingUpdates - 1) / Math.Max(1, callsPerEpoch) / Math.Max(1, updatesPerCall));
+
+    private static int SettlingEpochs(IOwnTrainingSetup<T> model, long callsPerEpoch)
+        => SettlingEpochs(model.StatisticsSettlingSteps, callsPerEpoch,
+            model is NeuralNetworks.NeuralNetworkBase<T> network ? network.UpdatesPerTrainingCall : 1);
+
     /// <summary>Says that a configured fitness calculator does not decide the best epoch, and what does.</summary>
     private void ReportUnusedFitnessCalculator(string rule, OptimizationAlgorithmOptions<T, TInput, TOutput>? options = null)
     {
@@ -243,8 +253,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             _trainee.BeginTrainingRun(updates, epochs);
             if (_optimizer is null) return;
-            long perEpoch = Math.Max(1, stepsPerEpoch);
-            _optimizer.PatienceStartsAt = (int)Math.Min(int.MaxValue, (_trainee.StatisticsSettlingSteps + perEpoch - 1) / perEpoch);
+            _optimizer.PatienceStartsAt = SettlingEpochs(_trainee, stepsPerEpoch);
         }
 
         /// <summary>Ends an epoch.</summary>
