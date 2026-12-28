@@ -10732,6 +10732,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // The parts make one step on the whole batch, so the paper's rate goes by its rows and not by a part's.
             using var batchRateGuard = FitsPaperRateToBatch && Volatile.Read(ref _batchRateThread) != Environment.CurrentManagedThreadId
                 ? new BatchRateGuard(this) : default;
+            BuildCancellation.ThrowIfRequested();
             var restoreRate = FitPaperRateToBatch(input);
             try
             {
@@ -16864,6 +16865,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // Hold ownership across both fitting and restoration. A tape step acquires
         // its own sentinel later, so taking that sentinel here would block our own step.
         using var batchRateGuard = FitsPaperRateToBatch ? new BatchRateGuard(this) : default;
+        // The first batch settles the recipe's rate for good, so a canceled call must not get that far.
+        BuildCancellation.ThrowIfRequested();
         var restoreRate = FitPaperRateToBatch(input);
         try
         {

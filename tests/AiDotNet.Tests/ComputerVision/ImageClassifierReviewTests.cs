@@ -167,6 +167,19 @@ public class ImageClassifierReviewTests
         model.SetLossFunction(new MeanSquaredErrorLoss<double>());
     }
 
+    [Fact]
+    public void CanceledFirstTraining_LeavesThePublishedRate()
+    {
+        var model = new MobileNetV2Network<double>(SmallNetwork());
+        double published = Optimizer(model).GetCurrentLearningRate();
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        using (AiDotNet.Helpers.BuildCancellation.Enter(canceled.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() =>
+                model.Train(new Tensor<double>(new[] { 3, 3, 32, 32 }), new Tensor<double>(new[] { 3, 5 })));
+        Assert.Equal(published, Optimizer(model).GetCurrentLearningRate());
+    }
+
     private sealed class HeldNetwork : MobileNetV2Network<double>
     {
         public HeldNetwork() : base(SmallNetwork()) { }
