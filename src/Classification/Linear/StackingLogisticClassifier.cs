@@ -16,12 +16,17 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
     [FittedParameter]
     private Matrix<T> _coefficients = new Matrix<T>(0, 0);
 
-    /// <summary>Creates an untrained model.</summary>
-    /// <param name="options">The common classifier settings, or null for the defaults.</param>
-    public StackingLogisticClassifier(ClassifierOptions<T>? options = null)
-        : base(options ?? new ClassifierOptions<T>(), null, new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
+    private readonly StackingLogisticOptions _options;
+
+    /// <summary>Creates an untrained model. The training labels determine the task.</summary>
+    public StackingLogisticClassifier(StackingLogisticOptions? options = null)
+        : base(null, null, new AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>())
     {
+        _options = options ?? new StackingLogisticOptions();
     }
+
+    /// <inheritdoc/>
+    public override ModelOptions GetOptions() => _options;
 
     /// <inheritdoc/>
     [AiDotNet.Attributes.ScalarKernel("Copies the training data to double once for the solver.")]
@@ -77,7 +82,15 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
 
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
-        => input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(PredictProbabilities(input)));
+    {
+        if (input.Rows == 0) return new Vector<T>(0);
+        var probabilities = PredictProbabilities(input);
+        if (NumClasses != 2 || _options.DecisionThreshold == 0.5)
+            return ClassIndicesToLabels(ArgMaxRows(probabilities));
+
+        var positive = probabilities.GetColumn(1).AsTensor();
+        return ClassIndicesToLabels(Engine.TensorGreaterThan(positive, NumOps.FromDouble(_options.DecisionThreshold)).Cast<int>());
+    }
 
     /// <inheritdoc/>
     [AiDotNet.Attributes.ScalarKernel("A softmax over a handful of classes per row, in double as in training.")]
@@ -169,5 +182,20 @@ internal partial class StackingLogisticClassifier<T> : ProbabilisticClassifierBa
             Enumerable.Repeat(double.NegativeInfinity, size).ToArray(), Enumerable.Repeat(double.PositiveInfinity, size).ToArray(),
             Enumerable.Repeat(1.0, size).ToArray());
         return weights;
+    }
+}
+
+/// <summary>Decision settings for the stacking final estimator. The class count is fitted state.</summary>
+internal sealed class StackingLogisticOptions : ModelOptions
+{
+    private double _decisionThreshold = 0.5;
+
+    /// <summary>For two classes, predict the second label when its probability exceeds this threshold.</summary>
+    public double DecisionThreshold
+    {
+        get => _decisionThreshold;
+        set => _decisionThreshold = value >= 0 && value <= 1
+            ? value
+            : throw new ArgumentOutOfRangeException(nameof(value), value, "The decision threshold must be between 0 and 1.");
     }
 }
