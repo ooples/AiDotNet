@@ -19,6 +19,18 @@ public enum PaperFidelityCheck
 
     /// <summary>A generated paper-defaults test: one options type's constructor defaults.</summary>
     PaperDefaults,
+
+    /// <summary>One default a model trains with, compared with its recorded source (<see cref="TrainingDefaultsGate"/>).</summary>
+    TrainingDefaults,
+
+    /// <summary>One step of the train, save, load and copy check (<see cref="ModelLifecycleGate"/>).</summary>
+    Lifecycle,
+
+    /// <summary>A model whose predictions run uncompiled although it does not declare that (<see cref="ModelLifecycleGate"/>).</summary>
+    Uncompiled,
+
+    /// <summary>One training value changed between two steps (<see cref="ChangedSettingsGate"/>).</summary>
+    ChangedSettings,
 }
 
 /// <summary>
