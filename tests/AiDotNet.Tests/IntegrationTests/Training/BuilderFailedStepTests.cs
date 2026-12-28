@@ -230,13 +230,29 @@ public partial class BuilderFailedStepTests
     [Fact(Timeout = 120000)]
     public async Task FailedInnerSplit_FailsTheBuild_InsteadOfValidatingOnTheTestRows()
     {
-        var failure = new InvalidOperationException(Reason);
+        var failure = new System.IO.IOException(Reason);
 
-        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Builder()
+        var thrown = await Assert.ThrowsAsync<System.IO.IOException>(() => Builder()
             .ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40))
             .BuildAsync());
 
         Assert.Same(failure, thrown);
+    }
+
+    /// <summary>
+    /// A splitter whose rule does not fit its own training partition (groups given for all rows, too few rows for its folds)
+    /// says so with one of these two. That is no fault: the build goes on, and says what it validates on.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(typeof(InvalidOperationException))]
+    [InlineData(typeof(ArgumentException))]
+    public async Task RuleThatCannotSplitAgain_IsReported(Type refusal)
+    {
+        var failure = (Exception?)Activator.CreateInstance(refusal, Reason);
+
+        var result = await Builder().ConfigureDataSplitter(new OuterOnlySplitter(failure, trainRows: 40)).BuildAsync();
+
+        Assert.Contains(result.TrainingNotices, n => n.StartsWith("Validation uses the test partition", StringComparison.Ordinal));
     }
 
     [Fact(Timeout = 120000)]

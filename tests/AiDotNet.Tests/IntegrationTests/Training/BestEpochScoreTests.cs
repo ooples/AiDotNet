@@ -41,6 +41,10 @@ public sealed class BestEpochScoreTests
     private const int Classes = 3;
     private const int Rows = 30;
 
+    private static readonly AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata[] Columns = Enumerable.Range(0, 6)
+        .Select(i => new AiDotNet.NeuralNetworks.SyntheticData.ColumnMetadata(
+            $"c{i}", AiDotNet.NeuralNetworks.SyntheticData.ColumnDataType.Continuous, columnIndex: i)).ToArray();
+
     [Fact]
     public void HeldOutRmse_PoolsSquaredErrorsAcrossUnevenChunks()
     {
@@ -69,7 +73,11 @@ public sealed class BestEpochScoreTests
         await Task.Yield();
         AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator<float> Create() => new(
             new NeuralNetworkArchitecture<float>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 6, outputSize: 6),
-            new TVAEOptions<float> { LatentDimension = 8, EncoderDimensions = new[] { 12 }, DecoderDimensions = new[] { 12 } });
+            new TVAEOptions<float>
+            {
+                LatentDimension = 8, EncoderDimensions = new[] { 12 }, DecoderDimensions = new[] { 12 },
+                Columns = Columns,
+            });
         var x = new Tensor<float>(new[] { 20, 6 }, new Vector<float>(Enumerable.Range(0, 120).Select(i => (float)Math.Sin(i)).ToArray()));
 
         using var network = Create();
@@ -81,12 +89,16 @@ public sealed class BestEpochScoreTests
         Assert.Equal(prediction.ToArray().Zip(x.ToArray(), (p, t) => (p - t) * (p - t)).Average(), score, 4);
 
         using var trained = Create();
-        trained.Predict(x);
-        int size = trained.GetParameters().Length;
         var optimizer = new Adam(trained, new AdamOptions { MaxIterations = 3 });
         await new Builder().ConfigureModel(trained).ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(DataLoaders.FromTensors(x, x)).BuildAsync();
-        Assert.Equal(size, trained.GetParameters().Length);
+        // A fit gives the layers the width of the encoded columns, and scoring the epochs must leave them at it.
+        using var direct = Create();
+        var table = new Matrix<float>(20, 6);
+        for (int i = 0; i < 20; i++)
+            for (int j = 0; j < 6; j++) table[i, j] = x[i, j];
+        direct.Fit(table, Columns, 1);
+        Assert.Equal(direct.GetParameters().Length, trained.GetParameters().Length);
     }
 
     [Fact]
