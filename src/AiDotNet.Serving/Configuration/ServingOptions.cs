@@ -116,4 +116,11 @@ public class ServingOptions
     /// Gets or sets the list of models to load at startup.
     /// </summary>
     public List<StartupModel> StartupModels { get; set; } = new();
+
+    /// <summary>
+    /// Gets or sets optional managed reverse-tunnel settings for exposing the local serving
+    /// instance behind an external tunnel daemon (such as <c>cloudflared</c> or a custom binary).
+    /// Disabled by default.
+    /// </summary>
+    public ServingReverseTunnelOptions ReverseTunnel { get; set; } = new();
 }

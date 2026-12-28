@@ -23905,6 +23905,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // (RelationalGCNOptions defaults). Pairs with input "100, 12, 16".
             "RelationalGCN" => "100, 12",
 
+            // Two series, because TS2Vec's instance-wise loss contrasts the series of a batch.
+            "TS2Vec" => "2, 96",
+
             // All others: [B, forecastHorizon]. Common paper defaults 96.
             _ => "96",
         };
@@ -24023,6 +24026,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // RelationalGCN: [numNodes, seqLen, numFeatures] = [100, 12, 16] (RelationalGCNOptions defaults),
             // one history row per node for the per-node encoder ahead of the R-GCN layers.
             "RelationalGCN" => "100, 12, 16",
+
+            // Two windows of 200 steps; the instance-wise loss is zero for one series alone.
+            "TS2Vec" => "2, 200, 1",
 
             _ => ctx,
         };

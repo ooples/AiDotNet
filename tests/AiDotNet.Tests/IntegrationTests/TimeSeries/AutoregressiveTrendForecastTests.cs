@@ -80,7 +80,7 @@ public class AutoregressiveTrendForecastTests
             }
         }
 
-        // Trained again it is an ordinary model (with the options deserialized from the saved file)
+        // Trained again it is an ordinary model with the settings of its file
         var x = new Matrix<double>(TrainLength, 1);
         for (int i = 0; i < TrainLength; i++) x[i, 0] = i;
         var y = new Vector<double>(Airline.Take(TrainLength).ToArray());

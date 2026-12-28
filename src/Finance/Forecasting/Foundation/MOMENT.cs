@@ -155,8 +155,7 @@ public partial class MOMENT<T> : TimeSeriesFoundationModelBase<T>
     private int _numFeatures;
     private double _maskRatio;
 
-    /// <summary>How many random masks were drawn.</summary>
-    [Scratch]
+    /// <summary>How many random masks were drawn. Part of the state, so a model that starts over draws the same ones.</summary>
     private int _maskDraws;
 
     /// <inheritdoc />
