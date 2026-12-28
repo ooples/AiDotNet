@@ -188,6 +188,20 @@ public class UMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
+        var previous = (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding);
+        try
+        {
+            FitEmbedding(data);
+        }
+        catch (OperationCanceledException)
+        {
+            (_nSamples, _nFeatures, _trainingData, _knnIndices, _knnDistances, _embedding) = previous;
+            throw;
+        }
+    }
+
+    private void FitEmbedding(Matrix<T> data)
+    {
         _nSamples = data.Rows;
         _nFeatures = data.Columns;
 

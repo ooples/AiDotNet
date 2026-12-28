@@ -106,6 +106,39 @@ public class TimeSeriesCancellationTests
     }
 
     [Fact]
+    public void BoundedLbfgsMinimizer_SkipsTheObjectiveWhenCancelledBeforeTheFirstIteration()
+    {
+        using var cts = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(cts.Token);
+        cts.Cancel();
+
+        var minimizer = new BoundedLbfgsMinimizer(1);
+        Assert.ThrowsAny<OperationCanceledException>(() => minimizer.Minimize(
+            (_, _) => throw new InvalidOperationException("Objective should not run."),
+            [1.0], [-2.0], [2.0], [1.0], maxIterations: 0));
+    }
+
+    [Fact]
+    public void BoundedLbfgsMinimizer_ObservesCancellationFromTheInitialEvaluation()
+    {
+        using var cts = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(cts.Token);
+        int evaluations = 0;
+        var minimizer = new BoundedLbfgsMinimizer(1);
+        var error = Assert.ThrowsAny<OperationCanceledException>(() => minimizer.Minimize(
+            (x, g) =>
+            {
+                evaluations++;
+                g[0] = 2.0 * x[0];
+                cts.Cancel();
+                return x[0] * x[0];
+            },
+            [1.0], [-2.0], [2.0], [1.0]));
+        Assert.Equal(cts.Token, error.CancellationToken);
+        Assert.Equal(1, evaluations);
+    }
+
+    [Fact]
     public void BoundedLbfgsMinimizer_CancelsPromptly()
     {
         using var cts = new CancellationTokenSource();

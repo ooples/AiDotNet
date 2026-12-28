@@ -137,7 +137,6 @@ public class PaCMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -167,6 +166,7 @@ public class PaCMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         // Step 4: Optimize using PaCMAP loss
         _embedding = OptimizeEmbedding(y, nearbyPairs, midNearPairs, furtherPairs).ToMatrix();
+        _nSamples = data.Rows;
     }
 
     /// <summary>

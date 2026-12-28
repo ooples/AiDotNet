@@ -105,6 +105,18 @@ public class SemiSupervisedAndDomainAdaptationCancellationTests
     }
 
     [Fact]
+    public void SolveKernelWeights_ObservesCancellationInsideTheSolver()
+    {
+        using var cts = new CancellationTokenSource();
+        using var scope = BuildCancellation.Enter(cts.Token);
+        cts.Cancel();
+
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            DeepAdaptationNetwork<double>.SolveKernelWeights([1.0, 1.0], [3.0, 2.0, 2.0, 3.0], 2, 1e-5));
+        Assert.Equal(cts.Token, error.CancellationToken);
+    }
+
+    [Fact]
     public void DeepAdaptationNetwork_StopsPromptlyWhenCancelled()
     {
         var (x, y, target) = BuildData();

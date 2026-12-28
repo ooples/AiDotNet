@@ -106,6 +106,7 @@ internal sealed class BoundedLbfgsMinimizer
         scale = _scale;
         _valueScale = valueScale > 0.0 && !double.IsInfinity(valueScale) && !double.IsNaN(valueScale) ? valueScale : 1.0;
 
+        BuildCancellation.ThrowIfRequested();
         double f = Evaluate(objective, _z, _g, scale, lower, upper);
         if (!IsFinite(f))
         {

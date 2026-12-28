@@ -121,7 +121,6 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <param name="data">The training data matrix.</param>
     protected override void FitCore(Matrix<T> data)
     {
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -143,7 +142,6 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Whiten the data
         Tensor<T> x1;
@@ -162,6 +160,8 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             ? FastICADeflation(x1, k)
             : FastICAParallel(x1, k);
 
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = unmixing.ToMatrix();
         _whitening = whitening?.ToMatrix();
 

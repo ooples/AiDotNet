@@ -125,7 +125,6 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nSamples = data.Rows;
         int n = data.Rows;
 
         var random = _randomState.HasValue
@@ -193,6 +192,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             y = DimensionalityReductionOps.SubtractRow(y, DimensionalityReductionOps.ColumnMeans(y));
         }
 
+        _nSamples = data.Rows;
         _embedding = y.ToMatrix();
     }
 

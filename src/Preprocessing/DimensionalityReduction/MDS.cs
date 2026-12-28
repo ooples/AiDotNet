@@ -113,7 +113,21 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
+        var previous = _stress;
+        try
+        {
+            FitEmbedding(data);
+            _nSamples = data.Rows;
+        }
+        catch (OperationCanceledException)
+        {
+            _stress = previous;
+            throw;
+        }
+    }
+
+    private void FitEmbedding(Matrix<T> data)
+    {
         int n = data.Rows;
         int p = data.Columns;
 

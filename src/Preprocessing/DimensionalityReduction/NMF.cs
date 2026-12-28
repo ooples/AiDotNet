@@ -126,7 +126,6 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <param name="data">The training data matrix (must be non-negative).</param>
     protected override void FitCore(Matrix<T> data)
     {
-        _nFeaturesIn = data.Columns;
         int k = _nComponents;
 
         // Validate non-negativity
@@ -147,6 +146,7 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         // Store components (H)
+        _nFeaturesIn = data.Columns;
         _components = h.ToMatrix();
 
         // Compute reconstruction error

@@ -126,7 +126,6 @@ public class SparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
         int k = Math.Min(_nComponents, Math.Min(n, p));
@@ -135,7 +134,6 @@ public class SparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Initialize components randomly (uniform in [-0.5, 0.5), unit rows)
         var random = _randomState.HasValue
@@ -167,6 +165,8 @@ public class SparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = components.ToMatrix();
         _error = new Vector<T>(errorHistory);
     }

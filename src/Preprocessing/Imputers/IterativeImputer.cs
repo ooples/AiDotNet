@@ -136,6 +136,20 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
+        var previous = (_nFeatures, _initialValues, _imputationSequence);
+        try
+        {
+            FitImputation(data);
+        }
+        catch (OperationCanceledException)
+        {
+            (_nFeatures, _initialValues, _imputationSequence) = previous;
+            throw;
+        }
+    }
+
+    private void FitImputation(Matrix<T> data)
+    {
         _nFeatures = data.Columns;
         int nSamples = data.Rows;
         _imputationSequence = new List<ImputationStep>();

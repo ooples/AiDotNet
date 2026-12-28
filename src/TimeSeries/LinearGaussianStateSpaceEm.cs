@@ -49,6 +49,7 @@ internal static class LinearGaussianStateSpaceEm
         // matrices returned always belong together.
         for (int iteration = 0; iteration <= passes; iteration++)
         {
+            if (fit is not null && AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) break;
             AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var pass = Smooth(y, mean0, currentA, currentH, currentQ, currentR);
             if (pass is null) break;

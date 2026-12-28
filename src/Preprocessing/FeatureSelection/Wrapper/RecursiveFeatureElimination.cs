@@ -76,7 +76,6 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -84,7 +83,7 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
 
         // Track remaining features
         var remaining = Enumerable.Range(0, p).ToList();
-        _ranking = new double[p];
+        var ranking = new double[p];
 
         int currentRank = p;
         int numToSelect = Math.Min(_nFeaturesToSelect, p);
@@ -112,15 +111,18 @@ public class RecursiveFeatureElimination<T> : TransformerBase<T, Matrix<T>, Matr
             foreach (int localIdx in ranked)
             {
                 int globalIdx = remaining[localIdx];
-                _ranking[globalIdx] = currentRank--;
+                ranking[globalIdx] = currentRank--;
                 remaining.RemoveAt(localIdx);
             }
         }
 
         // Assign top ranks to remaining features
         foreach (int idx in remaining)
-            _ranking[idx] = currentRank--;
+            ranking[idx] = currentRank--;
 
+        BuildCancellation.ThrowIfRequested();
+        _ranking = ranking;
+        _nInputFeatures = p;
         _selectedIndices = remaining.OrderBy(x => x).ToArray();
 
         IsFitted = true;

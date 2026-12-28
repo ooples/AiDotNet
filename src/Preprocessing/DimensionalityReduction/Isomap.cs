@@ -105,8 +105,6 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
-        _nFeaturesIn = data.Columns;
 
         var x = Tensor<T>.FromMatrix(data);
 
@@ -128,6 +126,8 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 "The neighborhood graph is disconnected. Try increasing n_neighbors.");
         }
 
+        _nSamples = data.Rows;
+        _nFeaturesIn = data.Columns;
         _geodesicDistances = geodesic.ToMatrix();
 
         // Step 4: Apply classical MDS to geodesic distance matrix

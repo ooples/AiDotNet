@@ -113,7 +113,6 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -128,7 +127,6 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Compute sample covariance matrix
         var s = engine.TensorDivideScalar(DimensionalityReductionOps.TransposeMatMul(centered, centered), NumOps.FromDouble(n - 1));
@@ -183,6 +181,8 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = loadings.ToMatrix();
         _noiseVariance = noiseVariance.ToVector();
 
