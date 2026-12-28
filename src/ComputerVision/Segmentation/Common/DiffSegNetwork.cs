@@ -541,6 +541,7 @@ internal static class DiffSegAttentionMerging
 
         for (int iteration = 1; iteration < thresholds.Length; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var mapLogs = maps.Select(m => m.Select(v => Math.Log(Math.Max(v, 1e-300))).ToArray()).ToList();
             var matched = new HashSet<int>();
             var nextWeights = new List<double[]>();
@@ -581,6 +582,7 @@ internal static class DiffSegAttentionMerging
         var labels = new int[n];
         for (int iteration = 0; iteration < 300; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             bool changed = iteration == 0;
             for (int p = 0; p < n; p++)
             {

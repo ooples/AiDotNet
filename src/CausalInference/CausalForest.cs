@@ -586,14 +586,18 @@ public partial class CausalForest<T> : CausalModelBase<T>
 
     private void CenterPartition(TreeData data, Matrix<T> x, Vector<T> outcome, int[] rows)
     {
-        var features = new Matrix<T>(rows.Length, x.Columns);
+        int cols = x.Columns;
+        var features = new Matrix<T>(rows.Length, cols);
         var targets = new Vector<T>(rows.Length);
+        var xSpan = x.AsSpan();
+        var featSpan = features.AsWritableSpan();
+        var outcomeSpan = outcome.AsSpan();
+        var targetSpan = targets.AsWritableSpan();
         for (int i = 0; i < rows.Length; i++)
         {
             int row = rows[i];
-            targets[i] = outcome[row];
-            for (int col = 0; col < x.Columns; col++)
-                features[i, col] = x[row, col];
+            targetSpan[i] = outcomeSpan[row];
+            xSpan.Slice(row * cols, cols).CopyTo(featSpan.Slice(i * cols, cols));
         }
 
         var (weights, bias) = FitRidgeRegression(features, targets, lambda: OutcomeRidgePenalty);
