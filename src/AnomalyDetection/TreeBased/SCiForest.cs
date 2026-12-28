@@ -57,6 +57,10 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 [ResearchPaper("On Detecting Clustered Anomalies Using SCiForest", "https://doi.org/10.1007/978-3-642-15883-4_18", Year = 2010, Authors = "Fei Tony Liu, Kai Ming Ting, Zhi-Hua Zhou")]
 public partial class SCiForest<T> : AnomalyDetectorBase<T>
 {
+    private const int FullSampleRowLimit = 16;
+    private const double TreeSampleFraction = 0.8;
+    private const int TreeDepthMultiplier = 2;
+
     private readonly int _numTrees;
     private readonly int _maxSamples;
     private readonly int _attributesPerHyperplane;
@@ -136,18 +140,22 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         _nFeatures = X.Columns;
-        int maxTreeRows = X.Rows > 16 ? Math.Max(2, (int)(X.Rows * 0.8)) : X.Rows;
+        int maxTreeRows = X.Rows > FullSampleRowLimit
+            ? Math.Max(2, (int)(X.Rows * TreeSampleFraction))
+            : X.Rows;
         int nSamples = Math.Min(_maxSamples, maxTreeRows);
         _trainingSampleSize = nSamples;
         // SdGain splits on skewed features are often unbalanced (peeling off extreme points first);
         // doubling the depth ceiling avoids trapping the remaining normal and moderate-outlier rows
         // in one large unsplit leaf while keeping exact behaviour on small trees (size <= 2).
-        int maxDepth = nSamples > 1 ? 2 * (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0)) : 0;
+        int maxDepth = nSamples > 1
+            ? TreeDepthMultiplier * (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0))
+            : 0;
         int q = Math.Min(_attributesPerHyperplane, _nFeatures);
         var data = AnomalyTensorOps.ToTensor(X);
 
         _trees = new List<SCiTree>();
-        bool useOobThreshold = X.Rows > 16 && nSamples < X.Rows;
+        bool useOobThreshold = X.Rows > FullSampleRowLimit && nSamples < X.Rows;
         var oobPathSum = useOobThreshold ? new double[X.Rows] : null;
         var oobTreeCount = useOobThreshold ? new int[X.Rows] : null;
 

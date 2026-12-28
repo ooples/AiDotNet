@@ -62,6 +62,11 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
     Authors = "Bo Zong, Qi Song, Martin Renqiang Min, Wei Cheng, Cristian Lumezanu, Daeki Cho, Haifeng Chen")]
 public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 {
+    private const int RowsPerMixtureDimension = 4;
+    private const double MinimumCumulativeStepBudget = 1.0;
+    private const double MaximumBoostedLearningRate = 0.005;
+    private const double GradientClipLimit = 10.0;
+
     // Version 1 trains the paper's objective. Version 0 trained the autoencoder alone, by plain gradient descent, and its files
     // keep the representation and the energy they were fitted with.
     private protected override int ScoringVersion => 1;
@@ -307,14 +312,14 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
     private void Train(Matrix<T> data)
     {
         int n = data.Rows;
-        int minBatch = Math.Max(BatchSize, 4 * _zDim * _numMixtures);
+        int minBatch = Math.Max(BatchSize, RowsPerMixtureDimension * _zDim * _numMixtures);
         int numBatches = Math.Max(1, n / minBatch);
         long totalSteps = (long)_epochs * numBatches;
         // When a caller requests far fewer epochs than the paper's 10,000-epoch schedule at lr=1e-4,
         // ensure Adam still has enough cumulative step budget (~1.0) to move out of initialization.
         // At default (10,000 epochs, lr=1e-4), totalSteps * _learningRate >= 1.0 so effectiveLr == _learningRate.
-        double effectiveLr = totalSteps > 0 && totalSteps * _learningRate < 1.0
-            ? Math.Min(0.005, Math.Max(_learningRate, 1.0 / totalSteps))
+        double effectiveLr = totalSteps > 0 && totalSteps * _learningRate < MinimumCumulativeStepBudget
+            ? Math.Max(_learningRate, Math.Min(MaximumBoostedLearningRate, MinimumCumulativeStepBudget / totalSteps))
             : _learningRate;
         var values = AnomalyTensorOps.ToTensor(data);
         var adam = new AdamUpdate<T>(12);
@@ -388,8 +393,8 @@ public partial class DAGMMDetector<T> : AnomalyDetectorBase<T>
 
         adam.NextStep();
         int weight = 0;
-        T gradClip = NumOps.FromDouble(10.0);
-        T negGradClip = NumOps.FromDouble(-10.0);
+        T gradClip = NumOps.FromDouble(GradientClipLimit);
+        T negGradClip = NumOps.FromDouble(-GradientClipLimit);
         Tensor<T> Clip(Tensor<T> grad) => engine.TensorMax(engine.TensorMin(grad, gradClip), negGradClip);
         void Update(ref Matrix<T>? weights, ref Vector<T>? bias, Tensor<T> input, Tensor<T> dOutput)
         {

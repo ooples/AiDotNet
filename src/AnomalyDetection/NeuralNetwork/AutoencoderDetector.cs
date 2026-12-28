@@ -50,6 +50,11 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("Reducing the Dimensionality of Data with Neural Networks", "https://doi.org/10.1126/science.1127647")]
 public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 {
+    private const double TrainingWeightDecay = 5e-3;
+    private const double LearningRateMultiplier = 0.3;
+    private const double DenoisingStandardDeviation = 0.1;
+    private const double ReconstructionHuberDelta = 1.5;
+
     /// <inheritdoc/>
     /// <remarks>Version 1: the network trains on and scores rows standardized with the training mean and std.</remarks>
     private protected override int ScoringVersion => 1;
@@ -313,8 +318,8 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         }
 
         var data = AnomalyTensorOps.ToTensor(X);
-        var adam = new AdamUpdate<T>(4, weightDecay: 5e-3);
-        double effectiveLr = _learningRate * 0.3;
+        var adam = new AdamUpdate<T>(4, weightDecay: TrainingWeightDecay);
+        double effectiveLr = _learningRate * LearningRateMultiplier;
         int numBatches = Math.Max(1, n / _batchSize);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
@@ -339,7 +344,7 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
                 Array.Copy(indices, batchStart, batchRows, 0, currentBatchSize);
                 var cleanInput = AnomalyTensorOps.SelectRows(data, batchRows);
                 var noise = new Tensor<T>(cleanInput.Shape.ToArray());
-                SeededNoiseTensors.WriteStandardNormal(noise.Data.Span, _random, 0.1);
+                SeededNoiseTensors.WriteStandardNormal(noise.Data.Span, _random, DenoisingStandardDeviation);
                 var noisyInput = Engine.TensorAdd(cleanInput, noise);
                 var (encoded, activated, reconstruction) = ForwardPass(noisyInput);
                 var (encoderWeightsGrad, encoderBiasGrad, decoderWeightsGrad, decoderBiasGrad) =
@@ -383,8 +388,8 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
     {
         var decoderWeights = _decoderWeights ?? throw new InvalidOperationException("Weights not initialized.");
         var engine = Engine;
-        T delta = NumOps.FromDouble(1.5);
-        T negDelta = NumOps.FromDouble(-1.5);
+        T delta = NumOps.FromDouble(ReconstructionHuberDelta);
+        T negDelta = NumOps.FromDouble(-ReconstructionHuberDelta);
         T scale = NumOps.FromDouble(2.0 / ((double)target.Shape[0] * _inputDim));
         var rawError = engine.TensorSubtract(reconstruction, target);
         var clippedError = engine.TensorMax(engine.TensorMin(rawError, delta), negDelta);

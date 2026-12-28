@@ -59,6 +59,9 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("GANomaly: Semi-Supervised Anomaly Detection via Adversarial Training", "https://doi.org/10.1007/978-3-030-20893-6_39", Year = 2018, Authors = "Samet Akcay, Amir Atapour-Abarghouei, Toby P. Breckon")]
 public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
 {
+    private const int TargetBatchSize = 32;
+    private const double TrainingWeightDecay = 1e-2;
+
     // Version 1 combines latent consistency with standardized reconstruction error so tabular datasets
     // where latentDim >= inputDim do not lose anomaly signal. Version 0 files keep latent-only scoring.
     private protected override int ScoringVersion => 1;
@@ -317,7 +320,7 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
     private void Train(Matrix<T> data)
     {
         int n = data.Rows;
-        int numBatches = Math.Max(1, n / 32);
+        int numBatches = Math.Max(1, n / TargetBatchSize);
         var values = AnomalyTensorOps.ToTensor(data);
 
         for (int epoch = 0; epoch < _epochs; epoch++)
@@ -648,7 +651,7 @@ public partial class GANomalyDetector<T> : AnomalyDetectorBase<T>
         T secondCorrection = NumOps.FromDouble(1 - Math.Pow(beta2, _adamStep));
         T lr = NumOps.FromDouble(_learningRate);
         T eps = NumOps.FromDouble(1e-8);
-        T weightDecay = NumOps.FromDouble(1e-2);
+        T weightDecay = NumOps.FromDouble(TrainingWeightDecay);
         var updated = new Tensor<T>[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {

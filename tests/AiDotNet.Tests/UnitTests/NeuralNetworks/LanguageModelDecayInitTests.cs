@@ -59,7 +59,6 @@ public class LanguageModelDecayInitTests
     {
         int samples = inputs.Shape[0];
         int seqLen = inputs.Shape[1];
-        int classBase = vocabSize - 2;
         int correct = 0;
 
         var logits = model.Predict(inputs);
@@ -67,9 +66,12 @@ public class LanguageModelDecayInitTests
         {
             int targetToken = (int)targets[(s * seqLen) + seqLen - 1];
             int offset = ((s * seqLen) + seqLen - 1) * vocabSize;
-            float logit0 = logits[offset + classBase];
-            float logit1 = logits[offset + classBase + 1];
-            int predicted = logit1 > logit0 ? classBase + 1 : classBase;
+            int predicted = 0;
+            for (int token = 1; token < vocabSize; token++)
+            {
+                if (logits[offset + token] > logits[offset + predicted])
+                    predicted = token;
+            }
             if (predicted == targetToken) correct++;
         }
 
