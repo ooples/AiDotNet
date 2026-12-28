@@ -232,7 +232,9 @@ public class NemotronSpeechPaperTests
     public async Task Training_LowersTheTransducerLoss()
     {
         await Task.Yield();
-        using var model = new NemotronSpeech<double>(Architecture(), Tiny());
+        var options = Tiny();
+        options.Vocabulary = "0123456789".Select(c => c.ToString()).ToArray();
+        using var model = new NemotronSpeech<double>(Architecture(), options);
         var audio = Waveform(Voice(16000, 180));
         var target = Transcript(3, 5, 7);
         var objective = (ITrainingObjectiveProvider<double>)model;
@@ -244,6 +246,6 @@ public class NemotronSpeechPaperTests
         double after = objective.EvaluateTrainingObjective(audio, target);
         Assert.True(after < 0.5 * before, $"loss {before} -> {after}: {string.Join(", ", trace.Select(t => t.ToString("F3")))}");
         string text = model.Transcribe(audio).Text;
-        Assert.True(text == "\u0003\u0005\u0007", $"transcript [{string.Join(",", text.Select(c => (int)c))}] at loss {after}");
+        Assert.True(text == "357", $"transcript '{text}' at loss {after}");
     }
 }

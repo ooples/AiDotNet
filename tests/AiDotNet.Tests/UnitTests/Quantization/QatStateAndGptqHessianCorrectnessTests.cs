@@ -399,10 +399,10 @@ public class QatStateAndGptqHessianCorrectnessTests
             inputSize: 2,
             layers: layers);
         var network = new FeedForwardNeuralNetwork<double>(arch);
-        _ = network.Predict(new Tensor<double>(new[] { 1, 2 }));
+        _ = network.GetParameters(); // builds the weights without using them
         _ = network.GetAllLayerInfo(); // cached at the 2-wide shapes
 
-        // A wider input resizes the Dense layer's weights (as a calibration forward over wider inputs does).
+        // The first input sizes weights that nothing has used yet. Later on, another width is refused.
         int before = (int)network.Layers[0].ParameterCount;
         _ = network.Layers[0].Forward(new Tensor<double>(new[] { 1, 3 }));
         Assert.True(network.Layers[0].ParameterCount > before);

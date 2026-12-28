@@ -125,8 +125,10 @@ public sealed class FinancialA2CActionProvenanceTests
         var labelledState = State(4, 9);
         var before = fixture.Agent.GetParameters().ToArray();
         fixture.Agent.Train(labelledState, OneHot(3, 2));
-        Assert.Equal(labelledState.ToArray(), Assert.Single(fixture.Actor.TrainingInputs));
-        Assert.Equal(labelledState.ToArray(), Assert.Single(fixture.Critic.TrainingInputs));
+        // A compiled step may run the forward again, so the count is not fixed. No run may see the pending state.
+        Assert.NotEmpty(fixture.Actor.TrainingInputs);
+        Assert.NotEmpty(fixture.Critic.TrainingInputs);
+        Assert.All(fixture.Actor.TrainingInputs.Concat(fixture.Critic.TrainingInputs), input => Assert.Equal(labelledState.ToArray(), input));
         Assert.False(before.SequenceEqual(fixture.Agent.GetParameters().ToArray()));
         Assert.Throws<InvalidOperationException>(() => fixture.Agent.StoreExperience(pendingState, unconsumed, 2.0, pendingState, true));
         Assert.Equal(0.0, fixture.Agent.Train());

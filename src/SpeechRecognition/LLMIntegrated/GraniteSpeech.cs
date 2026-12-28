@@ -213,7 +213,7 @@ public partial class GraniteSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         return AverageWaveformBatchLoss(input, (r, wave) =>
         {
             var samples = Samples(wave);
-            var labelsOf = SliceBatchTargetRow(target, r, rows);
+            var labelsOf = SliceBatchTargetRow(target, r, rows, input.Rank > 1);
             return _options.TrainingStage == GraniteSpeechTrainingStage.EncoderCtc
                 ? network.CtcLoss(network.Features(samples), Labels(labelsOf, _options.CtcVocabSize, GraniteSpeechNetwork<T>.Blank), training)
                 : network.Loss(network.Prompt(network.Speech(samples, training), _options.SystemPrompt, _options.Instruction),
@@ -236,7 +236,7 @@ public partial class GraniteSpeech<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         for (int r = 0; r < rows; r++)
         {
             rowFeatures[r] = network.Features(Samples(SliceBatchAudioRow(input, r, rows)));
-            var labelsOf = SliceBatchTargetRow(target, r, rows);
+            var labelsOf = SliceBatchTargetRow(target, r, rows, input.Rank > 1);
             rowLabels[r] = isCtc
                 ? Labels(labelsOf, _options.CtcVocabSize, GraniteSpeechNetwork<T>.Blank)
                 : Labels(labelsOf, _options.VocabSize, network.EndToken);
