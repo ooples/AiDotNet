@@ -33,8 +33,12 @@ using AiDotNet.TestImpact.TypeImpact;
 const string UnreadableConst = "<unreadable const>";
 var options = Options.Parse(args);
 var clock = Stopwatch.StartNew();
-var index = AssemblyIndex.Load(options.Bins, options.Repo, inventoryOnly: options.Inventory);
+var index = AssemblyIndex.Load(options.Bins, options.Repo, inventoryOnly: options.Inventory || options.AssignUnassigned);
 Console.WriteLine($"indexed {index.Nodes.Count} types in {index.AssemblyNames.Count} assemblies in {clock.Elapsed.TotalSeconds:F1}s");
+if (options.AssignUnassigned)
+{
+    return ShardAssignmentGenerator.Run(index, options);
+}
 if (options.Inventory)
 {
     return ShardInventory.Run(index, options);
@@ -438,6 +442,10 @@ internal sealed class Options
     public int CatalogMaxEntryPoints { get; private set; } = 10;
     public List<string> Unmappable { get; } = [];
     public bool Inventory { get; private set; }
+    public bool FailOnDuplicates { get; private set; }
+    public bool AssignUnassigned { get; private set; }
+    public int AutoShardCount { get; private set; } = 2;
+    public string AutoShardPrefix { get; private set; } = "AutoAssigned - ";
     public List<string> BaseBins { get; } = [];
     public string BaseRepo { get; private set; } = string.Empty;
     public string GeneratorRoot { get; private set; } = string.Empty;
@@ -469,6 +477,10 @@ internal sealed class Options
                 case "--catalog-max-entry-points": options.CatalogMaxEntryPoints = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--dispatch-threshold": options.DispatchThreshold = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
                 case "--inventory": options.Inventory = true; break;
+                case "--fail-on-duplicates": options.FailOnDuplicates = true; break;
+                case "--assign-unassigned": options.AssignUnassigned = true; break;
+                case "--auto-shard-count": options.AutoShardCount = int.Parse(Next(), System.Globalization.CultureInfo.InvariantCulture); break;
+                case "--auto-shard-prefix": options.AutoShardPrefix = Next(); break;
                 case "--base-bin": options.BaseBins.Add(Path.GetFullPath(Next())); break;
                 case "--base-repo": options.BaseRepo = Path.GetFullPath(Next()); break;
                 case "--generator-root": options.GeneratorRoot = Next().Replace('\\', '/'); break;
@@ -479,9 +491,13 @@ internal sealed class Options
             }
         }
 
-        if (options.Bins.Count == 0 || options.Shards.Length == 0 || (!options.Inventory && options.Changes.Length == 0))
+        if (options.Bins.Count == 0 || options.Shards.Length == 0 || (!options.Inventory && !options.AssignUnassigned && options.Changes.Length == 0))
         {
-            throw new ArgumentException("--bin and --shards are required, and --changes unless --inventory");
+            throw new ArgumentException("--bin and --shards are required, and --changes unless --inventory or --assign-unassigned");
+        }
+        if (options.AutoShardCount < 1)
+        {
+            throw new ArgumentException("--auto-shard-count must be >= 1");
         }
 
         if (options.BaseRepo.Length == 0)
