@@ -339,6 +339,7 @@ public partial class RVM<T> : NeuralNetworkBase<T>
             var outputs = new Tensor<T>[frames];
             for (int t = 0; t < frames; t++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var frame = Engine.Reshape(Engine.TensorNarrow(input, 1, t, 1),
                     [batch, input.Shape[2], input.Shape[3], input.Shape[4]]);
                 var (matte, next) = network.Forward(frame, current);

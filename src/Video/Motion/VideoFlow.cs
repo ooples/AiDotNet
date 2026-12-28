@@ -231,6 +231,7 @@ public partial class VideoFlow<T> : OpticalFlowBase<T>
         Tensor<T>? upsampled = null;
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var corrNext = FlowMatching<T>.CorrelationLookup(pyramidNext, flowNext, CorrelationRadius);
             var corrPrev = FlowMatching<T>.CorrelationLookup(pyramidPrev, flowPrev, CorrelationRadius);
             var flow = Engine.TensorConcatenate([flowNext, flowPrev], axis: 1);

@@ -405,6 +405,7 @@ public partial class RAFT<T> : OpticalFlowBase<T>
 
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var correlation = LookupCorrelation(correlationPyramid, flow);
             var corrFeatures = correlationConv.Forward(correlation);
 

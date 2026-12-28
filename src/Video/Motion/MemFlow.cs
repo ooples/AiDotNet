@@ -240,6 +240,7 @@ public partial class MemFlow<T> : OpticalFlowBase<T>
         Tensor<T>? upsampled = null;
         for (int iter = 0; iter < NumIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var corr = FlowMatching<T>.CorrelationLookup(pyramid, flow, CorrelationRadius);
 
             // SKMotionEncoder6_Deep_nopool_res_Mem_skflow
