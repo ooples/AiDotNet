@@ -262,6 +262,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Null when the build was cancelled before the pass was complete.
         double? MeanObjective(int[] indices, bool update)
         {
+            try
+            {
+                return MeanOfSteps(indices, update);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // The token was canceled after the check below, and the model refused to begin its next step.
+                return null;
+            }
+        }
+
+        double? MeanOfSteps(int[] indices, bool update)
+        {
             double sum = 0;
             for (int i = 0; i < indices.Length;)
             {
