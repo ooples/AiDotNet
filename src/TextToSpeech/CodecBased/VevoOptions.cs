@@ -29,6 +29,9 @@ public enum VevoStage
 /// <para><b>For Beginners:</b> These settings size Vevo's networks and control how it imitates a voice; the defaults
 /// reproduce the released model.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(LearningRate), 2e-4, Source = "Amphion egs/vc/AutoregressiveTransformer/ar_synthesis.json: train.adam.lr 2e-4.")]
+[AiDotNet.Attributes.PaperDefault(nameof(WeightDecay), 0.01, Source = "Amphion models/base/base_trainer.py: torch.optim.AdamW given only the rate, so PyTorch's weight decay of 0.01.")]
+[AiDotNet.Attributes.PaperDefault(nameof(DropoutRate), 0.0, Source = "Amphion models/vc/autoregressive_transformer/ar_model.py and flow_matching_transformer/llama_nar.py: LlamaConfig without a dropout, which is transformers' attention_dropout of 0.")]
 [Newtonsoft.Json.JsonConverter(typeof(VevoOptionsConverter))]
 public class VevoOptions : TtsModelOptions
 {
@@ -230,17 +233,21 @@ public class VevoOptions : TtsModelOptions
     public VevoStage CurrentStage { get; set; } = VevoStage.TextToContentStyle;
 
     /// <summary>The flow's learning rate (7.5e-5); the autoregressive models use <see cref="TtsModelOptions.LearningRate"/>.</summary>
+    [AiDotNet.Attributes.PaperDefault(7.5e-5, Source = "Amphion egs/vc/FlowMatchingTransformer/fm_contentstyle.json: train.adam.lr 7.5e-5.")]
     public double FlowLearningRate { get; set; } = 7.5e-5;
 
     /// <summary>Warm-up steps of the inverse-square-root schedule (32,000).</summary>
     /// <remarks>As in the official code, the rate rises from zero: the first update moves nothing. Set 0 to start at the
     /// full rate.</remarks>
+    [AiDotNet.Attributes.PaperDefault(32000, Source = "Amphion egs/vc/AutoregressiveTransformer/ar_synthesis.json and FlowMatchingTransformer/fm_contentstyle.json: train.lr_warmup_steps 32000.")]
     public int WarmupSteps { get; set; } = 32000;
 
     /// <summary>AdamW's β1 (0.9).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.9, Source = "Amphion models/base/base_trainer.py: torch.optim.AdamW given only the rate, so PyTorch's beta1 of 0.9.")]
     public double Beta1 { get; set; } = 0.9;
 
     /// <summary>AdamW's β2 (0.999).</summary>
+    [AiDotNet.Attributes.PaperDefault(0.999, Source = "Amphion models/base/base_trainer.py: torch.optim.AdamW given only the rate, so PyTorch's beta2 of 0.999.")]
     public double Beta2 { get; set; } = 0.999;
 
     /// <summary>AdamW's ε (1e-8).</summary>

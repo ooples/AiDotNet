@@ -32,7 +32,6 @@ public class ColBERTOptions : TransformerEmbeddingOptions
         NumLayers = 12;
         NumHeads = 12;
         FeedForwardDim = 3072;
-        MaxGradNorm = 1.0;
     }
 
 
