@@ -128,6 +128,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             : RandomHelper.CreateSeededRandom(42);
 
         Estimators.Clear();
+        _estimatorWeights = null;
         _countsVotes = false;
         int n = x.Rows, classes = NumClasses;
         bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;

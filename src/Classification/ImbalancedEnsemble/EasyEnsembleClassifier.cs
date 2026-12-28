@@ -405,6 +405,7 @@ public partial class EasyEnsembleClassifier<T> : ClassifierBase<T>
 
         for (int t = 0; t < _nEstimatorsPerSubset; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             var learner = TrainWeakLearner(features, isOne, isZero, weights);
 
             // A sample is misclassified unless (prediction 1 and class 1) or (prediction 0 and class 0)

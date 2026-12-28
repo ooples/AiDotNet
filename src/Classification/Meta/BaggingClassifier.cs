@@ -127,8 +127,8 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
         int n = x.Rows;
         int numEstimators = Options.NumEstimators;
 
-        _estimators = new IClassifier<T>[numEstimators];
-        _featureIndicesPerEstimator = new int[numEstimators][];
+        var estimators = new IClassifier<T>[numEstimators];
+        var featureIndicesPerEstimator = new int[numEstimators][];
 
         // Train each estimator on a bootstrap sample
         for (int e = 0; e < numEstimators; e++)
@@ -145,18 +145,21 @@ public partial class BaggingClassifier<T> : MetaClassifierBase<T>
                 int numFeaturesToSample = (int)(NumFeatures * Options.MaxFeatures);
                 var (sampledData, featureIndices) = SampleFeaturesRandomly(xSample, numFeaturesToSample);
                 xFinal = sampledData;
-                _featureIndicesPerEstimator[e] = featureIndices;
+                featureIndicesPerEstimator[e] = featureIndices;
             }
             else
             {
                 xFinal = xSample;
-                _featureIndicesPerEstimator[e] = Enumerable.Range(0, NumFeatures).ToArray();
+                featureIndicesPerEstimator[e] = Enumerable.Range(0, NumFeatures).ToArray();
             }
 
             // Train classifier
-            _estimators[e] = CreateBaseEstimator();
-            _estimators[e].Train(xFinal, ySample);
+            estimators[e] = CreateBaseEstimator();
+            estimators[e].Train(xFinal, ySample);
         }
+
+        _estimators = estimators;
+        _featureIndicesPerEstimator = featureIndicesPerEstimator;
     }
 
     /// <summary>

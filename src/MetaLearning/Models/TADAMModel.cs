@@ -133,6 +133,59 @@ public partial class TADAMModel<T, TInput, TOutput> : IModel<TInput, TOutput, Mo
         return ClassifierOutputs<T>.ToOutput<TOutput>(probabilities);
     }
 
+    /// <summary>
+    /// Scores query predictions against original class labels by mapping each label to its episode slot column.
+    /// </summary>
+    internal (T Loss, T Accuracy) Score(TInput input, TOutput expected, ILossFunction<T> loss)
+    {
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var rows = PrototypeMetric<T>.Normalized(
+            ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input)), _options.NormalizeEmbeddings);
+        int count = rows.Shape[0], width = rows.Shape[1];
+        var slots = _prototypes.Keys.OrderBy(k => k).ToArray();
+        var labels = ClassifierOutputs<T>.ClassIds(expected, count, nameof(expected));
+        if (labels.Length == 0 || slots.Length == 0) return (NumOps.Zero, NumOps.Zero);
+
+        var prototypes = Engine.TensorConcatenate(
+            slots.Select(k => _prototypes[k].Reshape(new[] { 1, width })).ToArray(), 0);
+        if (_metricScale.Length == width)
+        {
+            var scale = Tensor<T>.FromVector(_metricScale, new[] { 1, width });
+            rows = Engine.TensorMultiply(rows, scale);
+            prototypes = Engine.TensorMultiply(prototypes, scale);
+        }
+
+        double temperature = NumOps.ToDouble(_temperature);
+        var logits = PrototypeMetric<T>.Logits(
+            rows, prototypes, ProtoNetsDistanceFunction.Euclidean, 1.0, null, null, slots,
+            temperature < 1e-10 ? 1.0 : temperature);
+        var probabilities = Engine.TensorSoftmax(logits, 1);
+
+        var column = new Dictionary<int, int>();
+        for (int c = 0; c < slots.Length; c++) column[slots[c]] = c;
+        var best = Engine.TensorArgMax(probabilities, 1).ToArray();
+        int correct = 0;
+        var columns = new int[labels.Length];
+        var known = new double[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            bool has = column.TryGetValue(labels[i], out int c);
+            columns[i] = has ? c : 0;
+            known[i] = has ? 1.0 : 0.0;
+            if (has && best[i] == c) correct++;
+        }
+
+        var oneHot = Engine.TensorMultiply(
+            Engine.TensorOneHot<T>(PrototypeEpisode<T>.IndexTensor(columns), probabilities.Shape[1]),
+            Engine.TensorBroadcastTo(new Tensor<double>(known, new[] { labels.Length, 1 }).Cast<T>(), probabilities._shape));
+        T lossValue = FewShotEpisodeObjective<T>.IsCrossEntropy(loss)
+            ? NumOps.Negate(Engine.TensorMean(Engine.TensorLog(Engine.TensorClampMin(
+                Engine.ReduceSum(Engine.TensorMultiply(probabilities, oneHot), new[] { 1 }, keepDims: false),
+                NumOps.FromDouble(1e-12)))))
+            : loss.ComputeTapeLoss(probabilities, oneHot)[0];
+        return (lossValue, NumOps.FromDouble((double)correct / labels.Length));
+    }
+
     /// <inheritdoc/>
     public void Train(TInput inputs, TOutput targets)
     {

@@ -137,6 +137,40 @@ public class RelationNetworkModel<T, TInput, TOutput> : IModel<TInput, TOutput, 
         return ClassifierOutputs<T>.ToOutput<TOutput>(scores);
     }
 
+    /// <summary>
+    /// Scores query predictions against original class labels by mapping each label to its episode slot column.
+    /// </summary>
+    internal (T Loss, T Accuracy) Score(TInput input, TOutput expected, ILossFunction<T> loss)
+    {
+        using var noGrad = new NoGradScope<T>();
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var query = ClassifierOutputs<T>.AsRows(_featureEncoder.Predict(input));
+        var scores = _scorer.Scores(_support, query, _membership, _shotSlots);
+        var labels = ClassifierOutputs<T>.ClassIds(expected, scores.Shape[0], nameof(expected));
+        if (labels.Length == 0 || _classSlots.Length == 0) return (ops.Zero, ops.Zero);
+
+        var column = new Dictionary<int, int>();
+        for (int c = 0; c < _classSlots.Length; c++) column[_classSlots[c]] = c;
+        var best = engine.TensorArgMax(scores, 1).ToArray();
+        int correct = 0;
+        var columns = new int[labels.Length];
+        var known = new double[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+        {
+            bool has = column.TryGetValue(labels[i], out int c);
+            columns[i] = has ? c : 0;
+            known[i] = has ? 1.0 : 0.0;
+            if (has && best[i] == c) correct++;
+        }
+
+        var oneHot = engine.TensorMultiply(
+            engine.TensorOneHot<T>(PrototypeEpisode<T>.IndexTensor(columns), scores.Shape[1]),
+            engine.TensorBroadcastTo(new Tensor<double>(known, new[] { labels.Length, 1 }).Cast<T>(), scores._shape));
+        T lossValue = loss.ComputeTapeLoss(scores, oneHot)[0];
+        return (lossValue, ops.FromDouble((double)correct / labels.Length));
+    }
+
     /// <inheritdoc/>
     public void Train(TInput inputs, TOutput targets)
     {

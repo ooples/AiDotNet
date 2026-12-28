@@ -140,8 +140,8 @@ public class LangSeqLearningTests
         for (int i = 0; i < initialParams.Length; i++)
             paramDiff += Math.Abs(finalParams[i] - initialParams[i]);
 
-        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, 2);
-        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, 2);
+        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, vocabSize);
+        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, vocabSize);
         _output.WriteLine($"GatedDeltaNet: firstLoss={firstLoss:F4}, lastLoss={lastLoss:F4}, paramDiff={paramDiff:F4}, trainAcc={trainAcc:P1}, testAcc={testAcc:P1}");
 
         Assert.True(paramDiff > 0, "Parameters did not change");
@@ -190,8 +190,8 @@ public class LangSeqLearningTests
         for (int i = 0; i < initialParams.Length; i++)
             paramDiff += Math.Abs(finalParams[i] - initialParams[i]);
 
-        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, 2);
-        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, 2);
+        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, vocabSize);
+        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, vocabSize);
         _output.WriteLine($"Mamba: firstLoss={firstLoss:F4}, lastLoss={lastLoss:F4}, paramDiff={paramDiff:F4}, trainAcc={trainAcc:P1}, testAcc={testAcc:P1}");
 
         Assert.True(paramDiff > 0, "Parameters did not change");
@@ -245,8 +245,8 @@ public class LangSeqLearningTests
         for (int i = 0; i < initialParams.Length; i++)
             paramDiff += Math.Abs(finalParams[i] - initialParams[i]);
 
-        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, 2);
-        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, 2);
+        double trainAcc = EvaluateTokenModelLastPosAccuracy(model, trainX, trainLabels, seqLen, vocabSize);
+        double testAcc = EvaluateTokenModelLastPosAccuracy(model, testX, testLabels, seqLen, vocabSize);
         _output.WriteLine($"xLSTM: firstLoss={firstLoss:F4}, lastLoss={lastLoss:F4}, paramDiff={paramDiff:F4}, trainAcc={trainAcc:P1}, testAcc={testAcc:P1}");
 
         Assert.True(paramDiff > 0, "Parameters did not change");
@@ -293,7 +293,10 @@ public class LangSeqLearningTests
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.MultiClassClassification,
-            inputSize: features, outputSize: numClasses);
+            inputSize: features, outputSize: numClasses)
+        {
+            RandomSeed = 42
+        };
         var opts = new NeuralTuringMachineOptions { LearningRate = 1e-2 };
         var model = new NeuralTuringMachine<float>(
             arch, memorySize: 8, memoryVectorSize: 8, controllerSize: 16,

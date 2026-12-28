@@ -458,49 +458,54 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
 
         var lr = NumOps.FromDouble(learningRate);
 
-        for (int epoch = 0; epoch < epochs; epoch++)
+        try
         {
-            BuildCancellation.ThrowIfRequested();
-            // Set all layers to training mode
-            foreach (var layer in Layers)
+            for (int epoch = 0; epoch < epochs; epoch++)
             {
-                layer.SetTrainingMode(true);
-            }
+                BuildCancellation.ThrowIfRequested();
+                // Set all layers to training mode
+                foreach (var layer in Layers)
+                {
+                    layer.SetTrainingMode(true);
+                }
 
-            // Encode nodes
-            Forward(task.Graph.NodeFeatures);
+                // Encode nodes
+                Forward(task.Graph.NodeFeatures);
 
-            // Score training edges
-            var posScores = PredictEdges(task.TrainPosEdges);
-            var negScores = PredictEdges(task.TrainNegEdges);
+                // Score training edges
+                var posScores = PredictEdges(task.TrainPosEdges);
+                var negScores = PredictEdges(task.TrainNegEdges);
 
-            // Compute binary cross-entropy loss
-            double loss = ComputeBCELoss(posScores, negScores);
-            history["train_loss"].Add(loss);
+                // Compute binary cross-entropy loss
+                double loss = ComputeBCELoss(posScores, negScores);
+                history["train_loss"].Add(loss);
 
-            // Validation AUC
-            if (task.ValPosEdges.Shape[0] > 0)
-            {
-                var valPosScores = PredictEdges(task.ValPosEdges);
-                var valNegScores = PredictEdges(task.ValNegEdges);
-                double auc = ComputeAUC(valPosScores, valNegScores);
-                history["val_auc"].Add(auc);
-            }
+                // Validation AUC
+                if (task.ValPosEdges.Shape[0] > 0)
+                {
+                    var valPosScores = PredictEdges(task.ValPosEdges);
+                    var valNegScores = PredictEdges(task.ValNegEdges);
+                    double auc = ComputeAUC(valPosScores, valNegScores);
+                    history["val_auc"].Add(auc);
+                }
 
-            // Compute gradients and backpropagate
-            var gradient = ComputeBCEGradients(posScores, negScores, task.TrainPosEdges, task.TrainNegEdges);
+                // Compute gradients and backpropagate
+                var gradient = ComputeBCEGradients(posScores, negScores, task.TrainPosEdges, task.TrainNegEdges);
 
-            // Update parameters
-            foreach (var layer in Layers)
-            {
-                layer.UpdateParameters(lr);
+                // Update parameters
+                foreach (var layer in Layers)
+                {
+                    layer.UpdateParameters(lr);
+                }
             }
         }
-
-        // Set layers back to inference mode
-        foreach (var layer in Layers)
+        finally
         {
-            layer.SetTrainingMode(false);
+            // Set layers back to inference mode
+            foreach (var layer in Layers)
+            {
+                layer.SetTrainingMode(false);
+            }
         }
 
         return history;

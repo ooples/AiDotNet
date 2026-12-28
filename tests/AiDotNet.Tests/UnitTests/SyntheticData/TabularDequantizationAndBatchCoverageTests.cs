@@ -71,6 +71,11 @@ public class TabularDequantizationAndBatchCoverageTests
         gen2.Fit(data, columns, epochs: 2);
         var synth2 = gen2.Generate(60);
 
+        Assert.Equal(60, synth1.Rows);
+        Assert.Equal(2, synth1.Columns);
+        Assert.Equal(60, synth2.Rows);
+        Assert.Equal(2, synth2.Columns);
+
         // Seeded runs must remain bit-for-bit deterministic.
         for (int r = 0; r < synth1.Rows; r++)
         {
@@ -135,6 +140,11 @@ public class TabularDequantizationAndBatchCoverageTests
         var gen2 = CreateGenerator();
         gen2.Fit(data, columns, epochs: 2);
         var synth2 = gen2.Generate(60);
+
+        Assert.Equal(60, synth1.Rows);
+        Assert.Equal(2, synth1.Columns);
+        Assert.Equal(60, synth2.Rows);
+        Assert.Equal(2, synth2.Columns);
 
         // Seeded runs must remain bit-for-bit deterministic.
         for (int r = 0; r < synth1.Rows; r++)

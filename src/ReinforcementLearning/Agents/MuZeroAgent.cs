@@ -555,6 +555,7 @@ public partial class MuZeroAgent<T> : DeepReinforcementLearningAgentBase<T>
     /// </remarks>
     public override void Train(Vector<T> state, Vector<T> target)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (state is null) throw new ArgumentNullException(nameof(state));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (target.Length == 0)

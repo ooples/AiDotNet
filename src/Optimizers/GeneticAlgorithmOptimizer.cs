@@ -290,6 +290,7 @@ public partial class GeneticAlgorithmOptimizer<T, TInput, TOutput> : OptimizerBa
 
         for (int p = 0; p < populationSize; p++)
         {
+            BuildCancellation.ThrowIfRequested();
             population[p] = new Vector<T>(dimension);
 
             for (int i = 0; i < dimension; i++)
