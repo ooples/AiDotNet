@@ -134,22 +134,24 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
 
     private IEnumerable<ILayer<T>> CreateSTTNLayers(int inputChannels)
     {
-        int baseFeatures = Math.Max(4, _options.NumFeatures);
+        if (_options.NumFeatures < 1)
+            throw new ArgumentOutOfRangeException(nameof(_options.NumFeatures));
+        int baseFeatures = _options.NumFeatures;
         int nf = _options.Variant switch
         {
-            VideoModelVariant.Tiny => Math.Max(4, (int)Math.Round(baseFeatures * 0.5)),
-            VideoModelVariant.Small => Math.Max(4, (int)Math.Round(baseFeatures * 0.75)),
+            VideoModelVariant.Tiny => Math.Max(1, (int)Math.Round(baseFeatures * 0.5)),
+            VideoModelVariant.Small => Math.Max(1, (int)Math.Round(baseFeatures * 0.75)),
             VideoModelVariant.Base => baseFeatures,
-            VideoModelVariant.Pro => Math.Max(4, (int)Math.Round(baseFeatures * 1.25)),
-            VideoModelVariant.Large => Math.Max(4, (int)Math.Round(baseFeatures * 1.5)),
-            VideoModelVariant.XLarge => Math.Max(4, baseFeatures * 2),
+            VideoModelVariant.Pro => Math.Max(1, (int)Math.Round(baseFeatures * 1.25)),
+            VideoModelVariant.Large => Math.Max(1, (int)Math.Round(baseFeatures * 1.5)),
+            VideoModelVariant.XLarge => checked(baseFeatures * 2),
             _ => baseFeatures
         };
 
         int numHeads = Math.Max(1, _options.NumHeads);
         int numTransformerLayers = Math.Max(1, _options.NumTransformerLayers);
         int numScales = Math.Max(1, _options.NumScales);
-        int attnChannels = Math.Max(4, numHeads * nf);
+        int attnChannels = checked(numHeads * nf);
 
         // Encoder (two stride-2 convolutions => 1/4 spatial resolution)
         yield return new ConvolutionalLayer<T>(nf, 5, 1, 2, new ReLUActivation<T>() as IActivationFunction<T>);
@@ -168,7 +170,7 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
         // Spatial-temporal transformer layers
         for (int l = 0; l < numTransformerLayers; l++)
         {
-            yield return new ConvolutionalLayer<T>(attnChannels, 3, 1, 1, new ReLUActivation<T>() as IActivationFunction<T>);
+            yield return new TemporalPatchAttentionLayer<T>(numHeads, nf, _options.DropoutRate);
         }
 
         // Bottleneck projection back to decoder width
