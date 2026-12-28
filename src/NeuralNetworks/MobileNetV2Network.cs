@@ -74,13 +74,18 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("MobileNetV2: Inverted Residuals and Linear Bottlenecks", "https://arxiv.org/abs/1801.04381", Year = 2018, Authors = "Mark Sandler, Andrew Howard, Menglong Zhu, Andrey Zhmoginov, Liang-Chieh Chen")]
-[PaperOptimizer(OptimizerKind.RmsProp, Momentum = 0.9, Rho = 0.9,
+[PaperOptimizer(OptimizerKind.RmsProp, Momentum = 0.9, Rho = 0.9, Epsilon = 1.0,
+                VelocityIncludesLearningRate = true, MaxGradientNorm = 0,
                 LearningRate = 0.045, WeightDecay = 0.00004, ReferenceBatchSize = 96,
+                ExcludeBiasAndNormFromWeightDecay = true,
                 Schedule = LearningRateSchedulerType.Exponential, DecayRate = 0.98,
                 ScheduleStepMode = SchedulerStepMode.StepPerEpoch,
-                Source = "Sandler et al. 2018, Training setup: RMSProp with both decay and momentum set to 0.9, weight decay 0.00004, initial learning rate 0.045 decayed by 0.98 per epoch, batch size 96. Built by the model rather than by the factory because it constructs explicit options; the declaration verifies those values instead of replacing them.")]
+                Source = "Sandler et al. 2018, Training setup: TensorFlow's RMSPropOptimizer with both decay and momentum set to 0.9, weight decay 0.00004, initial learning rate 0.045 decayed by 0.98 per epoch, batch size 96 per worker. The paper does not state the epsilon; 1.0 is the one of the authors' training script (tensorflow/models, slim/train_image_classifier.py), whose accumulator starts at 1 which adds no weight decay to batch norms and biases, and which does not clip gradients.")]
 public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
 {
+    /// <inheritdoc/>
+    private protected override bool FitsPaperRateToBatch => true;
+
     /// <inheritdoc/>
     private protected override bool RowsPredictIndependently(int sampleRank)
         => InferenceForwardDeclaredBy(typeof(MobileNetV2Network<T>)) && LayersKeepRowsApart(sampleRank);
@@ -147,7 +152,7 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
             InputType.ThreeDimensional,
             nameof(MobileNetV2Network<T>));
 
-        _optimizer = optimizer ?? CreateDefaultOptimizer();
+        _optimizer = optimizer ?? TensorFlowRmsProp.CreateFor(this);
         _lossFunction = LossFunction;
 
         EnsureDeterministicBlas();
@@ -160,17 +165,17 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
         }
     }
 
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    // Layout 1 has torchvision's layers. Earlier files have a bias on every convolution and other widths below 1.0.
+    private const string LayoutEntry = "MobileNetV2Network.$layers";
+
+    /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        return PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                this,
-                new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                {
-                    InitialLearningRate = 1e-4,
-                    Epsilon = 1e-6,
-                    UseAMSGrad = true
-                }));
+        base.RegisterState(state);
+        if (Architecture.Layers is { Count: > 0 }) return;
+        state.DeclareLayoutVersion(LayoutEntry, 1, _ => { });
+        state.RefuseLayoutsBelow(LayoutEntry, 1, _ => SavedModelFormat.EarlierVersion(GetType(),
+            "Its convolutions had biases that the published network does not have.").Message);
     }
 
     private static bool _determinismSet;
@@ -259,6 +264,8 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
         {
             // Use MobileNetV2-specific layer configuration
             Layers.AddRange(LayerHelper<T>.CreateDefaultMobileNetV2Layers(_options));
+            MobileNetInitialization.Initialize(Layers, _options.InputChannels, _options.InputHeight, _options.InputWidth, _options.NumClasses,
+                Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.Seed ?? 42));
             RecordGeneratedLayerTypes();
         }
 
@@ -346,7 +353,9 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
     /// Loads a torchvision MobileNetV2 state dict (<c>features.0..18</c>, and <c>classifier.1</c> when
     /// <see cref="MobileNetV2Options.NumClasses"/> matches the checkpoint's classifier width) into this network.
     /// </summary>
-    internal void LoadTorchWeights(TorchTensorSource source)
+    /// <param name="source">The state dict.</param>
+    /// <param name="classesMatch">Whether the head fits, for a source that cannot tell its shapes; null assumes 1000 classes.</param>
+    internal void LoadTorchWeights(TorchTensorSource source, bool? classesMatch = null)
     {
         Guard.NotNull(source);
 
@@ -408,7 +417,7 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
             var shape = source.ShapeOf("classifier.1.weight");
             bool matchesClasses = shape is not null
                 ? shape.Length == 2 && shape[0] == _options.NumClasses && shape[1] == headFeatures
-                : _options.NumClasses == 1000;
+                : classesMatch ?? _options.NumClasses == 1000;
             if (matchesClasses)
             {
                 TextToSpeech.CodecBased.TorchParameters.Linear(

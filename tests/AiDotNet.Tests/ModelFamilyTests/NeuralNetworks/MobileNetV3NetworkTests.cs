@@ -3,6 +3,9 @@ using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Options;
+using AiDotNet.Models.Options;
+using AiDotNet.Optimizers;
+using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Tests.ModelFamilyTests.Base;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -33,7 +36,12 @@ public class MobileNetV3NetworkTests : NeuralNetworkModelTestBase<float>
         };
         // MSE loss matches test evaluation (CategoricalCrossEntropy derivative
         // assumes softmax-normalized probabilities, wrong for raw logits)
-        return new MobileNetV3Network<float>(options,
-            lossFunction: new MeanSquaredErrorLoss<float>());
+        // One picture gets 1/4096 of the published rate, too little for these invariants, so the fixture steps with Adam;
+        // ImageClassifierReferenceTests holds the default recipe to the reference.
+        return new MobileNetV3Network<float>(
+            new NeuralNetworkArchitecture<float>(InputType.ThreeDimensional, NeuralNetworkTaskType.MultiClassClassification,
+                inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 1000),
+            optimizer: new AdamOptimizer<float, Tensor<float>, Tensor<float>>(null, new AdamOptimizerOptions<float, Tensor<float>, Tensor<float>>()),
+            lossFunction: new MeanSquaredErrorLoss<float>(), options: options);
     }
 }

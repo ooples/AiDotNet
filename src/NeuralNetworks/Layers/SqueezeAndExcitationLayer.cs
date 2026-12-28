@@ -460,6 +460,46 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
     private readonly int _reductionRatio;
 
     /// <summary>
+    /// MobileNetV3's layer (Howard et al. 2019): a bottleneck of <paramref name="reducedChannels"/>, which no whole ratio
+    /// need give, and the gate relu6(x + 3) / 6.
+    /// </summary>
+    internal static SqueezeAndExcitationLayer<T> ForMobileNetV3(int channels, int reducedChannels)
+        => new(channels, Math.Max(1, channels / reducedChannels), null, new HardSigmoidActivation<T>(),
+            null, reducedChannels, gateInputScale: 1.0 / 3.0);
+
+    // HardSigmoidActivation is (x + 1) / 2 between 0 and 1; at x / 3 that is MobileNetV3's (x + 3) / 6.
+    private readonly double _gateInputScale = 1.0;
+
+    /// <summary>Loads torchvision's <c>SqueezeExcitation</c>: <c>fc1</c> and <c>fc2</c>, convolutions of one pixel.</summary>
+    internal void LoadTorchWeights(AiDotNet.ModelLoading.TorchTensorSource source, string prefix)
+    {
+        Load(source.Read($"{prefix}.fc1.weight", new[] { _reducedChannels, _channels, 1, 1 }), _weights1, _channels, _reducedChannels);
+        Load(source.Read($"{prefix}.fc1.bias", new[] { _reducedChannels }), _bias1, 1, _reducedChannels);
+        Load(source.Read($"{prefix}.fc2.weight", new[] { _channels, _reducedChannels, 1, 1 }), _weights2, _reducedChannels, _channels);
+        Load(source.Read($"{prefix}.fc2.bias", new[] { _channels }), _bias2, 1, _channels);
+
+        // The file has [outputs, inputs], this layer [inputs, outputs].
+        void Load(double[] values, Tensor<T> target, int inputs, int outputs)
+        {
+            var transposed = new double[values.Length];
+            for (int o = 0; o < outputs; o++)
+                for (int i = 0; i < inputs; i++) transposed[i * outputs + o] = values[o * inputs + i];
+            ConversionsHelper.FromDoubles<T>(transposed, target.AsWritableSpan());
+            target.IncrementVersion();
+            Engine.InvalidatePersistentTensor(target);
+        }
+    }
+
+    /// <summary>torchvision's initialization: both layers N(0, 2 / outputs), biases zero.</summary>
+    internal void InitializeLikeReference(Random random)
+    {
+        MobileNetInitialization.Normal(_weights1, random, Math.Sqrt(2.0 / _reducedChannels));
+        MobileNetInitialization.Normal(_weights2, random, Math.Sqrt(2.0 / _channels));
+        MobileNetInitialization.Zero(_bias1);
+        MobileNetInitialization.Zero(_bias2);
+    }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="SqueezeAndExcitationLayer{T}"/> class with scalar activation functions.
     /// </summary>
     /// <param name="channels">The number of input and output channels.</param>
@@ -489,15 +529,25 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
         IActivationFunction<T>? firstActivation = null,
         IActivationFunction<T>? secondActivation = null,
         IInitializationStrategy<T>? initializationStrategy = null)
+        : this(channels, reductionRatio, firstActivation, secondActivation, initializationStrategy, channels / reductionRatio)
+    {
+    }
+
+    // The generated layer factory rebuilds the layer through this constructor. A file from before it has no reducedChannels
+    // and gives 0, which stands for the whole ratio.
+    internal SqueezeAndExcitationLayer(int channels, int reductionRatio, IActivationFunction<T>? firstActivation,
+        IActivationFunction<T>? secondActivation, IInitializationStrategy<T>? initializationStrategy, int reducedChannels, double gateInputScale = 1.0)
         : base([[channels]], [channels])
     {
         _reductionRatio = reductionRatio;
+        // Older construction records have no gateInputScale and may supply zero.
+        _gateInputScale = gateInputScale > 0 ? gateInputScale : 1.0;
         InitializationStrategy = initializationStrategy ?? InitializationStrategies<T>.Eager;
         AuxiliaryLossWeight = NumOps.FromDouble(0.01);
         _lastChannelAttentionLoss = NumOps.Zero;
 
         _channels = channels;
-        _reducedChannels = channels / reductionRatio;
+        _reducedChannels = reducedChannels > 0 ? reducedChannels : channels / reductionRatio;
         _firstActivation = firstActivation ?? new ReLUActivation<T>();
         _secondActivation = secondActivation ?? new SigmoidActivation<T>();
 
@@ -803,7 +853,10 @@ public partial class SqueezeAndExcitationLayer<T> : LayerBase<T>, IAuxiliaryLoss
         else
         {
             if (_secondVectorActivation != null) return _secondVectorActivation.Activate(input);
-            if (_secondActivation != null) return _secondActivation.Activate(input);
+            if (_secondActivation != null)
+                return _secondActivation.Activate(_gateInputScale == 1.0
+                    ? input
+                    : Engine.TensorMultiplyScalar(input, NumOps.FromDouble(_gateInputScale)));
         }
 
         // If no activation function is set, return the input as is
