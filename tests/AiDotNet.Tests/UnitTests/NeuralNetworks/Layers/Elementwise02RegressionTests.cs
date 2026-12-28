@@ -149,7 +149,7 @@ public class Elementwise02RegressionTests
     }
 
     // RWKV-v7 reference init: w0 = -6 + 6 n/(C-1) + 0.5 + 2.5 zigzag, k_k = 0.71 - 0.1 linear,
-    // v0 = 0.73 - 0.4 linear, x_g = 1 - (n/C)^0.2, each evaluated in double and rounded to T once.
+    // v0 = 0.73 - 0.4 linear, 1 - x_g = (n/C)^0.2, each evaluated in double and rounded to T once.
     [Fact]
     public void Rwkv7_FloatInitRamps_AreRoundedOnceFromDouble()
     {
@@ -160,6 +160,37 @@ public class Elementwise02RegressionTests
             var expected = ReadField<Tensor<double>>(wide, name).Cast<float>().ToArray();
             Assert.Equal(expected, ReadField<Tensor<float>>(narrow, name).ToArray());
         }
+    }
+
+    // RWKV-LM's model.py: x_g = 1 - (n/C)^0.2 and xg = x + (shift(x) - x) * x_g, so x_g is the previous token's share.
+    // The block keeps the current token's share.
+    [Fact]
+    public void Rwkv7_GateMix_StartsWithTheReferencesShareOfThePreviousToken()
+    {
+        var current = ReadField<Tensor<double>>(new RWKV7Block<double>(4, 16, 4), "_timeMixG").ToArray();
+        for (int n = 0; n < current.Length; n++)
+            Assert.Equal(1.0 - Math.Pow(n / 16.0, 0.2), 1.0 - current[n], 12);
+    }
+
+    // The values of RWKV-LM's RWKV-v7/train_temp/src/model.py for layer_id = 2 of n_layer = 4, 32 channels and 4 heads, at
+    // channels 0, 5, 17 and 31. A mix is the previous token's share there and the current token's here.
+    [Theory]
+    [InlineData("_timeMixR", true, 1.0, 0.169418980032, 0.061293350446, 0.003169835262)]
+    [InlineData("_timeMixA", true, 1.0, 0.566270449938, 0.247711324301, 0.014185340582)]
+    [InlineData("_timeMixK", true, 1.0, 0.477799829716, 0.198590234705, 0.011050533692)]
+    [InlineData("_timeMixV", true, 1.0, 0.477799829716, 0.198590234705, 0.011050533692)]
+    [InlineData("_timeMixB", true, 1.0, 0.566270449938, 0.247711324301, 0.014185340582)]
+    [InlineData("_timeMixG", true, 1.0, 0.169418980032, 0.061293350446, 0.003169835262)]
+    [InlineData("_channelMixK", true, 1.0, 0.109541361113, 0.038761440498, 0.001982326236)]
+    [InlineData("_aBias", false, -8.0, -4.848452911779, -4.842613260502, 3.0)]
+    [InlineData("_bBias", false, -0.69, -0.270381830151, -0.32370638578, 0.31)]
+    public void Rwkv7_ThirdOfFourBlocks_StartsOnTheReferencesRamps(string name, bool share, params double[] expected)
+    {
+        var block = new Rwkv7Stack<double>(4, 4, 32, 4).Blocks[2];
+        var values = ReadField<Tensor<double>>(block, name).ToArray();
+        int[] channels = { 0, 5, 17, 31 };
+        for (int i = 0; i < channels.Length; i++)
+            Assert.Equal(expected[i], share ? 1.0 - values[channels[i]] : values[channels[i]], 10);
     }
 
     // S4D-Lin: Im(A_n) = pi (n + 1). Rounding pi to float before the product is off by an ulp at n = 4.

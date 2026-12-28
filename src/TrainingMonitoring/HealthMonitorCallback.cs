@@ -121,7 +121,21 @@ public sealed class HealthMonitorCallback<T> : ITrainingCallback<T>
     public bool OnEpochEnd(TrainingProgress<T> progress)
     {
         // A model without a loss is not failing; only the monitor's own issues count for it.
-        return (progress.NoLossReason is not null || CheckLoss(progress)) && CheckMonitor(progress);
+        return (progress.NoLossReason is not null || CheckLoss(progress)) && CheckScore(progress) && CheckMonitor(progress);
+    }
+
+    // The loss is that of the training batches. Predictions that are not finite on held-out data show here.
+    private bool CheckScore(TrainingProgress<T> progress)
+    {
+        foreach (string name in new[] { "validation_loss", "score" })
+        {
+            if (!progress.Metrics.TryGetValue(name, out T? value) || value is null) continue;
+            double score = ToDoubleSafe(value);
+            if (double.IsNaN(score) || double.IsInfinity(score))
+                return Abort($"{name} became {(double.IsNaN(score) ? "NaN" : "infinite")} at epoch {progress.Epoch}", progress);
+        }
+
+        return true;
     }
 
     private bool CheckLoss(TrainingProgress<T> progress)
