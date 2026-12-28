@@ -70,6 +70,9 @@ public partial class RNNTransducer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     /// </remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
 
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+
     #region Fields
 
     private readonly RNNTransducerOptions _options;

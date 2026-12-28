@@ -51,6 +51,9 @@ public partial class SelfConditionedCTC<T> : AudioNeuralNetworkBase<T>, ISpeechR
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
 
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+
     private readonly SelfConditionedCTCOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;

@@ -53,6 +53,9 @@ public partial class CTCSegmentation<T> : AudioNeuralNetworkBase<T>, ISpeechReco
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
     protected override int OutputFeatureWidth => _options.VocabSize;
 
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+
     private readonly CTCSegmentationOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
     private bool _useNativeMode;

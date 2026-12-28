@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using AiDotNet.Audio.MusicGen;
+using AiDotNet.Data.Audio;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -289,5 +291,127 @@ public class SampleObjectiveFacadeTrainingTests
             builder.ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 0 }));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             builder.ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { ValidationFraction = 1.0 }));
+    }
+
+    private static GlowTTS<double> SmallGlow() => new(
+        new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 },
+        new GlowTTSOptions
+        {
+            EncoderDim = 16, HiddenDim = 16, NumHeads = 2, NumEncoderLayers = 1, FilterChannels = 32, PrenetDropout = 0.0,
+            DropoutRate = 0.0, DurationPredictorFilterChannels = 16, NumFlowBlocks = 2, DecoderHiddenChannels = 16,
+            CouplingLayers = 2, DecoderDropout = 0.0, MelChannels = 8, UsePronunciationDictionary = false,
+        },
+        Adam());
+
+    // Tones of different lengths, each with a short text.
+    private static void WithSpeechFolder(Action<string> use)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "speech-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            string[] texts = { "a cat", "the dog", "a red hat" };
+            for (int i = 0; i < texts.Length; i++)
+            {
+                var tone = Recording(110.0 + 40 * i).ToArray();
+                var longer = Enumerable.Range(0, i + 2).SelectMany(_ => tone).ToArray();
+                AiDotNet.Helpers.AudioHelper<double>.SaveWav(new Tensor<double>(longer, new[] { 1, 1, longer.Length }),
+                    Path.Combine(folder, $"{i}.wav"), 22050);
+            }
+
+            File.WriteAllLines(Path.Combine(folder, "metadata.csv"), texts.Select((text, i) => $"{i}|{text}"));
+            use(folder);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    private static AiDotNet.Models.Results.AiModelResult<double, Tensor<double>, Tensor<double>> TrainOn(
+        GlowTTS<double> model, IReadOnlyList<TtsTrainingSample<double>> samples, int epochs, CancellationToken stop = default) =>
+        new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = epochs, Seed = 3 })
+            .BuildAsync(samples, stop).GetAwaiter().GetResult();
+
+    [Fact(Timeout = 300000)]
+    public async Task Build_OnAFolderOfRecordings_LearnsRepeatsAndReopens()
+    {
+        await Task.Yield();
+        WithSpeechFolder(folder =>
+        {
+            using var model = SmallGlow();
+            var result = TrainOn(model, new SpeechFolder<double>(model, folder), epochs: 15);
+            var losses = result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>();
+            Assert.Equal(15, losses.Count);
+            Assert.All(losses, loss => Assert.True(AiDotNet.Helpers.NumericalStabilityHelper.IsFinite(loss)));
+            Assert.True(losses[14] < losses[0], $"The likelihood loss did not fall: {losses[0]} -> {losses[14]}.");
+
+            using var again = SmallGlow();
+            TrainOn(again, new SpeechFolder<double>(again, folder), epochs: 15);
+            Assert.Equal(model.GetParameters().ToArray(), again.GetParameters().ToArray());
+
+            using var reopened = SmallGlow();
+            reopened.Deserialize(model.Serialize());
+            var tokens = model.TextToTokens("the cat");
+            Assert.Equal(model.Predict(tokens).ToArray(), reopened.Predict(tokens).ToArray());
+        });
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task Build_OnAFolderOfRecordings_StopsBetweenTwoRecordings()
+    {
+        await Task.Yield();
+        WithSpeechFolder(folder =>
+        {
+            using var model = SmallGlow();
+            using var stop = new CancellationTokenSource();
+            // Every recording is read once to check it and once per epoch: the stop comes during the second epoch.
+            var samples = new StoppingSamples(new SpeechFolder<double>(model, folder), stop, reads: 7);
+            var result = TrainOn(model, samples, epochs: 50, stop.Token);
+            Assert.Equal(7, samples.Reads);
+            Assert.Single(result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>());
+            Assert.Contains("cancelled", result.StopReason);
+        });
+    }
+
+    private sealed class StoppingSamples(IReadOnlyList<TtsTrainingSample<double>> samples, CancellationTokenSource stop, int reads)
+        : IReadOnlyList<TtsTrainingSample<double>>
+    {
+        public int Reads { get; private set; }
+
+        public int Count => samples.Count;
+
+        public TtsTrainingSample<double> this[int index]
+        {
+            get
+            {
+                if (++Reads == reads) stop.Cancel();
+                return samples[index];
+            }
+        }
+
+        public IEnumerator<TtsTrainingSample<double>> GetEnumerator() => samples.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [Fact(Timeout = 180000)]
+    public async Task AlignTts_MeasuresHeldOutRecordings()
+    {
+        await Task.Yield();
+        using var model = new AlignTTS<double>(Architecture(), new AlignTTSOptions
+        {
+            EncoderDim = 16, HiddenDim = 16, MelChannels = 8, NumEncoderLayers = 1, NumDecoderLayers = 1, NumHeads = 2,
+            FftFilterSize = 32, DurationPredictorDim = 8, DurationPredictorLayers = 1, MixDensityHiddenSize = 16, DropoutRate = 0.0,
+        }, Adam());
+        WithSpeechFolder(folder =>
+        {
+            var sample = new SpeechFolder<double>(model, folder)[0];
+            double before = model.EvaluateTrainingObjective(sample);
+            for (int step = 0; step < 10; step++) model.Train(sample);
+            Assert.True(model.EvaluateTrainingObjective(sample) < before);
+        });
     }
 }

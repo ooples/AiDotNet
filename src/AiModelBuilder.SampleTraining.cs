@@ -61,7 +61,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <remarks>
     /// <para>
     /// Some models are trained on more than an input and a target: a text-to-speech model on forced-alignment
-    /// durations, codec tokens, a speaker id or a reference recording; a music model on a clip and its description.
+    /// durations, codec tokens, a speaker id or a reference recording; a music model on a clip and its description; an
+    /// object detector on a picture and any number of boxes with their classes.
     /// <see cref="Build(TInput, TOutput)"/> has nowhere to put that supervision, so such a model
     /// (an <see cref="Interfaces.ISampleObjectiveModel{T, TSample}"/>) is trained through this overload instead.
     /// </para>
@@ -113,7 +114,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <typeparam name="TSample">The model's training sample, such as <see cref="TextToSpeech.TtsTrainingSample{T}"/>.</typeparam>
     /// <param name="samples">The training samples.</param>
-    /// <param name="cancellationToken">Stops training at the next epoch boundary; the model trained so far is returned.</param>
+    /// <param name="cancellationToken">Stops training before the next step; the model trained so far is returned, or the
+    /// best epoch's when samples are held out. A token that cancels after a delay is a time limit.</param>
     /// <returns>A task whose result is the trained result.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="samples"/> is null.</exception>
     /// <exception cref="ArgumentException"><paramref name="samples"/> is empty or contains null.</exception>
@@ -149,10 +151,18 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     "before building.");
             }
 
+            // A speech recognizer trains on a recording and the labels of its text.
+            if (_model is AiDotNet.Audio.AudioNeuralNetworkBase<T> { TrainsOnTranscripts: true } recognizer)
+            {
+                object transcripts = new AiDotNet.Audio.TranscriptObjective<T>(recognizer);
+                if (transcripts is Interfaces.ISampleObjectiveModel<T, TSample> objective) return objective;
+            }
+
             if (_model is not Interfaces.ISampleObjectiveModel<T, TSample> trainable)
             {
                 throw new InvalidOperationException(
                     $"The configured model, {_model.GetType().Name}, does not train on {typeof(TSample).Name}. " +
+                    SampleTypesOf(_model) +
                     "Build(samples) is for models whose paper trains them on typed samples (ISampleObjectiveModel); " +
                     "train other models with Build(features, labels).");
             }
@@ -173,6 +183,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         }
     }
 
+    private static string SampleTypesOf(object model)
+    {
+        var types = model.GetType().GetInterfaces()
+            .Where(contract => contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(Interfaces.ISampleObjectiveModel<,>))
+            .Select(contract => contract.GetGenericArguments()[1].ToString()).ToArray();
+        return types.Length == 0 ? string.Empty : $"It trains on {string.Join(" or ", types)}. ";
+    }
+
     [AiDotNet.Attributes.ScalarKernel("One scalar loss per training step and per held-out sample, read once each to average and report.")]
     private AiModelResult<T, TInput, TOutput> TrainOnSampleObjective<TSample>(
         Interfaces.ISampleObjectiveModel<T, TSample> trainable,
@@ -182,10 +200,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     {
         // The state snapshot, the restore and the result all act on the object that trains, not on whatever _model
         // holds by the time this deferred build runs.
-        if (trainable is not IFullModel<T, TInput, TOutput> model)
+        object trained = trainable;
+        if (trained is AiDotNet.Audio.TranscriptObjective<T> transcripts) trained = transcripts.Recognizer;
+        if (trained is not IFullModel<T, TInput, TOutput> model)
         {
             throw new InvalidOperationException(
-                $"{trainable.GetType().Name} trains on samples but is not a full model of this builder's types, so its " +
+                $"{trained.GetType().Name} trains on samples but is not a full model of this builder's types, so its " +
                 "state cannot be saved or restored.");
         }
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.SampleObjective);
@@ -239,12 +259,14 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         string? stopReason = null;
         int steps = 0;
 
-        double MeanObjective(int[] indices, bool update)
+        // Null when the build was cancelled before the pass was complete.
+        double? MeanObjective(int[] indices, bool update)
         {
             double sum = 0;
             for (int i = 0; i < indices.Length;)
             {
-                if (batchObjective is null || minimum == 1)
+                if (cancellationToken.IsCancellationRequested) return null;
+                if (batchObjective is null || batchSize == 1)
                 {
                     var sample = samples[indices[i++]];
                     sum += numOps.ToDouble(update ? trainable.Train(sample) : trainable.EvaluateTrainingObjective(sample));
@@ -291,14 +313,29 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
                 }
 
-                double trainLoss = MeanObjective(training, update: true);
+                if (MeanObjective(training, update: true) is not { } trainLoss)
+                {
+                    lastEpochIsBest = false;
+                    earlyStop = true;
+                    stopReason = $"Training was cancelled during epoch {epoch + 1}.";
+                    break;
+                }
+
                 trainLosses.Add(trainLoss);
 
                 if (validation.Length == 0 || !options.RestoreBestModel) _returnedEpoch = epoch + 1;
                 double monitored = trainLoss;
                 if (validation.Length > 0)
                 {
-                    monitored = MeanObjective(validation, update: false);
+                    if (MeanObjective(validation, update: false) is not { } validationLoss)
+                    {
+                        lastEpochIsBest = false;
+                        earlyStop = true;
+                        stopReason = $"Training was cancelled while epoch {epoch + 1} was evaluated.";
+                        break;
+                    }
+
+                    monitored = validationLoss;
                     validationLosses.Add(monitored);
 
                     if (!double.IsInfinity(monitored) && monitored < bestValidation)
