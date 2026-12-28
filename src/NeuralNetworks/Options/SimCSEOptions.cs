@@ -33,7 +33,6 @@ public class SimCSEOptions : TransformerEmbeddingOptions
         FeedForwardDim = 3072;
         DropoutRate = 0.1;
         EmbeddingPoolingStrategy = EmbeddingPoolingStrategy.ClsToken;
-        MaxGradNorm = 1.0;
     }
 
 

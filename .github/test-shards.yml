@@ -1574,6 +1574,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.GateTests.Phase4GateTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ActivationCacheGuardAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ElementWiseAnalyzerTests.|
+      FullyQualifiedName~AiDotNet.Tests.Generators.TestJustifiedDefaultAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.InternalRuleScopeTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.CloneAutomationAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.GeneratedHeavyFixtureRuntimeTests.|

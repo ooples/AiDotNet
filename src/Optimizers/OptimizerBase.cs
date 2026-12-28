@@ -1231,6 +1231,27 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         return chosen || _scoreIsNegated;
     }
 
+    /// <summary>The calculator's score of predictions made elsewhere, whichever of the data sets it reads.</summary>
+    internal T ScorePredictions(
+        IFitnessCalculator<T, TInput, TOutput> calculator, IFullModel<T, TInput, TOutput> model,
+        TInput inputs, TOutput targets, TOutput predictions)
+    {
+        targets = PredictionTargetOf(model, targets);
+        var stats = SurvivalStats.TryScore(model, inputs, targets, predictions)
+            ?? StatsOfPredictions(inputs, targets, predictions, PredictionTypeInference.InferFromTargets<T, TOutput>(targets),
+                // A calculator that reads the targets and predictions themselves still scores them.
+                withoutPairs: "The predictions do not match the targets value by value, for example class scores against " +
+                    "class indices, so these statistics cannot be calculated. Choose a fitness calculator that compares such " +
+                    "outputs, or give the targets the shape of the predictions.");
+        stats.HoldsClassLabels = PredictsClassLabels(model);
+        return calculator.CalculateFitnessScore(new ModelEvaluationData<T, TInput, TOutput>
+        {
+            TrainingSet = stats,
+            ValidationSet = stats,
+            TestSet = stats,
+        });
+    }
+
     /// <summary>Whether the predictions of the model are class labels, which are right or wrong but not near.</summary>
     internal static bool PredictsClassLabels(IFullModel<T, TInput, TOutput>? model)
     {
@@ -1649,8 +1670,9 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             ? StatsOfPredictions(stats.Features, stats.Actual, stats.Predicted, predictionType)
             : stats;
 
+    // withoutPairs: why there are no scores when predictions and targets do not pair up; null leaves empty statistics.
     private DataSetStats<T, TInput, TOutput> StatsOfPredictions(
-        TInput X, TOutput y, TOutput predictions, PredictionType predictionType)
+        TInput X, TOutput y, TOutput predictions, PredictionType predictionType, string? withoutPairs = null)
     {
         var inputSize = InputHelper<T, TInput>.GetInputSize(X);
 
@@ -1665,6 +1687,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
         {
             return new DataSetStats<T, TInput, TOutput>
             {
+                NoScoreReason = withoutPairs,
                 ErrorStats = ErrorStats<T>.Empty(),
                 ActualBasicStats = BasicStats<T>.Empty(),
                 PredictedBasicStats = BasicStats<T>.Empty(),
@@ -2603,8 +2626,7 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     /// <summary>
     /// True when |previous - current| is below <paramref name="tolerance"/>: the scalar per-iteration convergence
     /// test shared by the iterative optimizers (one comparison per iteration, not per element). A network's loss is
-    /// compared relative to its size, because its scale is that of the targets. A score that did not change at all is
-    /// left to the early-stopping patience.
+    /// compared relative to its size, because its scale is that of the targets.
     /// Always false when <c>UseEarlyStopping</c> is off: such a run takes all its iterations.
     /// </summary>
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
@@ -2617,13 +2639,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
             if (NumOps.Equals(scale, NumOps.Zero)) return tolerance > 0;
             threshold = NumOps.Multiply(threshold, scale);
         }
-        else if (NumOps.Equals(previous, current))
-        {
-            // Accuracy and other counted scores move in steps, so one flat epoch is not convergence. The early-stopping
-            // patience decides how many are.
-            return false;
-        }
-
         return NumOps.LessThan(NumOps.Abs(NumOps.Subtract(previous, current)), threshold);
     }
 

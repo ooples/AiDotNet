@@ -98,7 +98,6 @@ public partial class SoundStorm<T> : TtsModelBase<T>, ICodecTts<T>
     private readonly SoundStormOptions _options;
     private readonly bool _useNativeMode;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
-    private readonly Dictionary<SoundStormTrainingStage, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _stageOptimizers = new();
     private readonly Random _trainingRandom;
     private bool _disposed;
 
@@ -396,11 +395,16 @@ public partial class SoundStorm<T> : TtsModelBase<T>, ICodecTts<T>
         return (_, _) => objective();
     }
 
+    /// <inheritdoc />
+    /// <remarks>The current stage's optimizer.</remarks>
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => HasPaperLayers ? StageOptimizer() : null;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageOptimizer()
     {
         if (_suppliedOptimizer is not null)
             return _suppliedOptimizer;
-        if (!_stageOptimizers.TryGetValue(CurrentStage, out var optimizer))
+        return StageOptimizerFor(CurrentStage, (_options.LearningRate, _options.WarmupStartLearningRate, _options.WarmupSteps, _options.TrainingSteps,
+            _options.MaxGradientNorm, _options.WeightDecay), () =>
         {
             var o = _options;
             double peak = o.LearningRate, start = o.WarmupStartLearningRate;
@@ -438,11 +442,9 @@ public partial class SoundStorm<T> : TtsModelBase<T>, ICodecTts<T>
                     LearningRateScheduler = schedule,
                     SchedulerStepMode = SchedulerStepMode.StepPerBatch,
                 });
-            optimizer = PaperOptimizerFactory.VerifyHandBuilt(this, configured,
+            return PaperOptimizerFactory.VerifyHandBuilt(this, configured,
                 CurrentStage == SoundStormTrainingStage.TextToSemantic ? "text-to-semantic" : "semantic-to-acoustic");
-            _stageOptimizers[CurrentStage] = optimizer;
-        }
-        return optimizer;
+        });
     }
 
     /// <inheritdoc />

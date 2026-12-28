@@ -82,6 +82,9 @@
          diagnostics can also be exercised directly by the Roslyn contract tests below. -->
     <ProjectReference Include="..\..\src\AiDotNet.Generators\AiDotNet.Generators.csproj" OutputItemType="Analyzer" />
     <EmbeddedResource Include="..\..\src\AiDotNet.Generators\TestScaffoldGenerator.cs" LogicalName="Review.TestScaffoldGenerator.cs" />
+    <!-- What the model gates compare with (ModelFamilyTests/Base/ModelGateRecords.cs). -->
+    <EmbeddedResource Include="ModelDone\TrainingDefaults.tsv" LogicalName="ModelGates.TrainingDefaults.tsv" />
+    <EmbeddedResource Include="ModelDone\ModelGateBaseline.txt" LogicalName="ModelGates.ModelGateBaseline.txt" />
   </ItemGroup>
 
   <!-- Shared-compile the generator's Roslyn-free floatify helper so its (#1679) logic can be

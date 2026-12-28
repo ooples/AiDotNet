@@ -348,6 +348,31 @@ public sealed class BestEpochScoreTests
         Assert.Equal(40000.0, ops.ToDouble(Assert.Single(reported)));
     }
 
+    /// <summary>
+    /// Class indices against class scores have no residuals. The score was that of empty statistics, the same for every
+    /// prediction. A calculator that reads the arrays themselves still scores them.
+    /// </summary>
+    [Fact]
+    public void ScoreOfPredictionsThatDoNotPairWithTheirTargets_IsRefused()
+    {
+        var (x, y) = Labelled(indices: true);
+        using var network = Classifier();
+        var predictions = network.Predict(x);
+        Assert.Equal(new[] { Rows, Classes }, predictions.Shape.ToArray());
+
+        var refusal = Assert.Throws<InvalidOperationException>(() => Optimizer().ScorePredictions(
+            new MeanSquaredErrorFitnessCalculator<float, Tensor<float>, Tensor<float>>(), network, x, y, predictions));
+
+        Assert.Contains("do not match the targets", refusal.Message);
+        Assert.Equal(Rows, Optimizer().ScorePredictions(new RowCountingCalculator(), network, x, y, predictions));
+    }
+
+    private sealed class RowCountingCalculator()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true, DataSetType.Validation)
+    {
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet) => dataSet.Actual.Shape[0];
+    }
+
     /// <summary>The squared distance of class labels was reported as the loss, so that taking class 100 for 0 looked like divergence.</summary>
     [Theory]
     [InlineData(true)]
@@ -1047,6 +1072,28 @@ public sealed class BestEpochScoreTests
             Assert.Equal(progress.Metrics["score"], progress.Loss);
             Assert.False(progress.Metrics.ContainsKey("loss"));
         });
+    }
+
+    /// <summary>The builder's calculator wins over the one on the optimizer's options, and the result says so.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task TheBuildersFitnessCalculator_ReplacesTheOptimizersOwn_AndSaysSo()
+    {
+        var replaced = new CountingCalculator();
+        var optimizer = new Adam(null, new AdamOptions
+        {
+            InitialLearningRate = 0.05, MaxIterations = 2, BatchSize = 7, UseAdaptiveLearningRate = false,
+            UseEarlyStopping = false, FitnessCalculator = replaced,
+        });
+        var chosen = new CountingCalculator();
+        var (x, y) = Labelled(indices: true, noise: 0.1);
+
+        var result = await new Builder().ConfigureModel(Classifier()).ConfigureOptimizer(optimizer)
+            .ConfigureFitnessCalculator(chosen).ConfigureDataLoader(DataLoaders.FromTensors(x, y)).BuildAsync();
+
+        Assert.True(chosen.Calls >= 2, $"{chosen.Calls} calls");
+        Assert.Equal(0, replaced.Calls);
+        Assert.Contains(result.TrainingNotices, notice => notice.Contains("optimizer's options was not used"));
+        Assert.Same(replaced, optimizer.GetOptions().FitnessCalculator);
     }
 
     /// <summary>

@@ -58,6 +58,21 @@ public class TacotronPaperTests
     }
 
     [Fact(Timeout = 60000)]
+    public async Task WeightsReadBeforeTraining_AreTheOnesItTrains()
+    {
+        await Task.Yield();
+        using var model = CreateModel();
+        // Reading them sizes every layer; one sized on the wrong input was replaced during the first step.
+        var before = model.GetParameterChunks().ToArray();
+        var values = before.Select(weights => weights.ToArray()).ToArray();
+        model.Train(Sample());
+        var after = model.GetParameterChunks().ToArray();
+        Assert.Equal(before.Select(weights => weights.Length), after.Select(weights => weights.Length));
+        for (int i = 0; i < before.Length; i++) Assert.Same(before[i], after[i]);
+        Assert.Contains(Enumerable.Range(0, before.Length), i => !values[i].SequenceEqual(after[i].ToArray()));
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task GruCell_WithZeroWeights_HalvesTheState()
     {
         await Task.Yield();

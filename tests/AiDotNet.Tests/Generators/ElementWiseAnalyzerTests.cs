@@ -532,7 +532,7 @@ public static class ElementExtensions
         Assert.Empty(diagnostics);
     }
 
-    private sealed class InMemoryText : AdditionalText
+    internal sealed class InMemoryText : AdditionalText
     {
         private readonly SourceText _text;
 
@@ -547,7 +547,7 @@ public static class ElementExtensions
         public override SourceText GetText(CancellationToken cancellationToken = default) => _text;
     }
 
-    private sealed class GateOptionsProvider : AnalyzerConfigOptionsProvider
+    internal sealed class GateOptionsProvider : AnalyzerConfigOptionsProvider
     {
         private readonly GateOptions _global;
 
