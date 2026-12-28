@@ -87,6 +87,7 @@ public class CausalVAEAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < MaxEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             T hVal;
             (ALogits, Wenc, Wmu, Wdec, Wout, hVal) = CausalVaeStep(x, ALogits, Wenc, Wmu, Wdec, Wout, offDiagonal, duals, n, d);
 

@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -365,10 +366,12 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
 
         for (int sweep = 0; sweep < sweeps; sweep++)
         {
+            BuildCancellation.ThrowIfRequested();
             bool improvedThisSweep = false;
 
             for (int i = 0; i < _inducingPoints.Rows; i++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int d = 0; d < _inducingPoints.Columns; d++)
                 {
                     T original = _inducingPoints[i, d];
@@ -775,6 +778,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = 0; j < X2.Rows; j++)
             {
                 K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
@@ -792,6 +796,7 @@ public partial class SparseVariationalGaussianProcess<T> : GaussianProcessBase<T
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
         return k;

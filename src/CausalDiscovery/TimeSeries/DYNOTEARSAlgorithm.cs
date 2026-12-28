@@ -106,6 +106,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Inner optimization: minimize L(W, A) = loss + lambda1*sparsity + alpha*h(W) + rho/2 * h(W)^2
             (W, A) = OptimizeInner(Xt, Z, W, A, effectiveN, d, lagDim, rho, alpha);
 
@@ -195,6 +196,7 @@ public class DYNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
 
         for (int step = 0; step < _innerIterations; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Compute residual: R = Xt - Xt*W - Z*A  [n x d]
             var R = Engine.TensorSubtract(Engine.TensorSubtract(Xt, Engine.TensorMatMul(Xt, W)), Engine.TensorMatMul(Z, A));
 

@@ -114,6 +114,7 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         int n = X.Rows;
         int d = X.Columns;

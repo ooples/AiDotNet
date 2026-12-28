@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -121,6 +122,7 @@ public partial class XMeans<T> : ClusteringBase<T>
         int[] labels;
         while (true)
         {
+            BuildCancellation.ThrowIfRequested();
             (labels, centers) = RefineCenters(x, centers);
             int k = centers.Rows;
             if (k > maxClusters) break;
@@ -188,6 +190,7 @@ public partial class XMeans<T> : ClusteringBase<T>
         double tolerance = Options.Tolerance;
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var means = ClusteringTensorOps.ClusterMeans(Tensor<T>.FromMatrix(x), labels, k, out var counts);
             var updated = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
             double shift = NumOps.ToDouble(ClusteringTensorOps.MaxOrZero(

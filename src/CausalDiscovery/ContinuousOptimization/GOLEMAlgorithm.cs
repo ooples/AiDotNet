@@ -118,6 +118,7 @@ public class GOLEMAlgorithm<T> : ContinuousOptimizationBase<T>
 
         for (int iter = 1; iter <= MaxIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             _lastIterations = iter;
 
             // Objective and gradient, then one Adam step (diagonal re-zeroed)

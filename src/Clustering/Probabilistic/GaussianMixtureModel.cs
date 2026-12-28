@@ -4,6 +4,7 @@ using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
 using AiDotNet.Extensions;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Probabilistic;
@@ -127,6 +128,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         int d = x.Columns;
         int k = _options.NumComponents;
 
+        BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         if (n < k)
@@ -151,6 +154,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
             // EM iterations
             for (int iter = 0; iter < _options.MaxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
+
                 // E-step: Compute responsibilities
                 EStep(x, n, d, k);
 
@@ -186,6 +191,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
         }
 
         // Use best result
+        BuildCancellation.ThrowIfRequested();
         _weights = bestWeights;
         _means = bestMeans;
         _covariances = bestCovariances;

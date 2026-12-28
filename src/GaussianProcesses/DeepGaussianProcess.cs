@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -379,6 +380,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // --- Forward pass ---
             // Propagate through layers, collecting outputs at each layer
             var layerInputs = new List<Matrix<T>> { _X };
@@ -526,6 +528,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
     /// <inheritdoc/>
     public override void UpdateKernel(IKernelFunction<T> kernel)
     {
+        BuildCancellation.ThrowIfRequested();
         ResetSelectedKernels();
         // Update all layers with the new kernel
         foreach (var layer in _layers)
@@ -535,7 +538,7 @@ public partial class DeepGaussianProcess<T> : GaussianProcessBase<T>
 
         if (TrainingDataIsCurrent && !_X.IsEmpty && !_y.IsEmpty)
         {
-            FitCore(_X, _y);
+            RunFit(() => FitCore(_X, _y));
         }
     }
 
