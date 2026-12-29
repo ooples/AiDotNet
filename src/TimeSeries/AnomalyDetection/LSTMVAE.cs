@@ -364,6 +364,9 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     /// </summary>
     internal override Vector<T>? TryForecastFromLookback(Vector<T> lookback, int horizon)
     {
+        if (lookback.Length == 0)
+            throw new ArgumentException("Lookback window cannot be empty.", nameof(lookback));
+
         int observed = Math.Min(lookback.Length, _windowSize);
         var window = lookback.Length > _windowSize
             ? lookback.GetSubVector(lookback.Length - _windowSize, _windowSize)

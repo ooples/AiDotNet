@@ -135,6 +135,11 @@ public class TriStageScheduler : LearningRateSchedulerBase
     internal TriStageScheduler(double peak, int warmup, int hold, int total, double initialScale, double finalScale, bool exponentialDecay)
         : this(peak, warmup, hold, total)
     {
+        if (!(initialScale >= 0 && initialScale <= 1))
+            throw new ArgumentOutOfRangeException(nameof(initialScale));
+        if (!(finalScale >= 0 && finalScale <= 1) || (exponentialDecay && finalScale == 0))
+            throw new ArgumentOutOfRangeException(nameof(finalScale));
+
         _initialScale = initialScale;
         _finalScale = finalScale;
         _exponentialDecay = exponentialDecay;

@@ -71,9 +71,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
     }
 
+    private CheckpointRollback? _activeCheckpointRollback;
+
     private string? CaptureTrainingSchedulerState()
     {
-        var optimizer = (DeclaredTrainingOptimizer ?? _baseTrainOptimizer) as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        var optimizer = ActiveStepOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         var scheduler = optimizer?.LearningRateScheduler;
         if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
             return null;
@@ -110,10 +112,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return;
 
         restored.LoadState(stateDict);
-        var optimizer = (DeclaredTrainingOptimizer ?? _baseTrainOptimizer) ?? ResolveTrainingOptimizer();
+        var activeRollback = _activeCheckpointRollback;
+        var optimizer = ActiveStepOptimizer;
+        if (optimizer is null)
+        {
+            if (activeRollback is not null)
+                activeRollback.Add(CaptureOwnOptimizers());
+            optimizer = ResolveTrainingOptimizer();
+        }
+
         if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
         {
-            receiver.ReceiveSavedSchedule(restored, _ => { });
+            Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
+            receiver.ReceiveSavedSchedule(restored, onUndo);
         }
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
@@ -25481,6 +25492,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var rebuild = BeginCheckpointGraphRebuild();
         var maskedOptimizers = OptimizersWithNamedMasks();
         var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
+        var previousRollback = _activeCheckpointRollback;
+        _activeCheckpointRollback = rollback;
         try
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
@@ -25508,10 +25521,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         catch (Exception rejection)
         {
+            _activeCheckpointRollback = previousRollback;
+            AiDotNet.Models.CloneEngine.RejectStagedMaskedOptimizers(this);
             // The parts are put back into the graph they were read into, then the graph itself is put back.
             try { rollback.Undo(this, rejection); }
             finally { rebuild?.Finish(false); }
             throw;
+        }
+        finally
+        {
+            _activeCheckpointRollback = previousRollback;
         }
 
         rebuild?.Finish(true);

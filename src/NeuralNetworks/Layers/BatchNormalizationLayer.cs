@@ -1359,6 +1359,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             _runningMean = freshMean;
             _runningVariance = freshVar;
             RegisterRunningStatisticBuffers();
+            AiDotNet.Training.CompiledTapeTrainingStep<T>.Invalidate();
         }
     }
 

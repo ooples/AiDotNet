@@ -757,6 +757,9 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
 
     private Tensor<T> StepDeterministicWithEngine(Tensor<T> latents, Tensor<T> noisePrediction, int timestep)
     {
+        if (Scheduler is not DDIMScheduler<T> || Scheduler.Config.ClipSample)
+            return SchedulerStepVideo(latents, noisePrediction, timestep);
+
         var one = new Vector<T>(new[] { NumOps.One });
         var zero = new Vector<T>(new[] { NumOps.Zero });
         T latentCoeff = Scheduler.Step(zero, timestep, one, NumOps.Zero)[0];

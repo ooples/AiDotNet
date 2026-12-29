@@ -827,13 +827,22 @@ public static partial class CloneEngine
 
         var masked = new List<MaskedOptimizer>();
         string typeShort = model.GetType().Name.Split('`')[0];
-        for (int i = 0; i < count; i++)
+        var outer = t_readNetworks;
+        t_readNetworks = null;
+        try
         {
-            string name = reader.ReadString();
-            string member = reader.ReadString();
-            object? saved = ReadSavedValue(reader);
-            if (saved is SavedReference component && NamesWeights(component))
-                masked.Add(new MaskedOptimizer(member, component, typeof(object), $"{typeShort}'s {name}", scheduleOnly: true));
+            for (int i = 0; i < count; i++)
+            {
+                string name = reader.ReadString();
+                string member = reader.ReadString();
+                object? saved = ReadSavedValue(reader);
+                if (saved is SavedReference component && NamesWeights(component))
+                    masked.Add(new MaskedOptimizer(member, component, typeof(object), $"{typeShort}'s {name}", scheduleOnly: true));
+            }
+        }
+        finally
+        {
+            t_readNetworks = outer;
         }
 
         if (masked.Count == 0) return () => { };
@@ -899,6 +908,16 @@ public static partial class CloneEngine
 
     /// <summary>Ends the wait that <see cref="RestoreMaskedOptimizers"/> served, once the whole load has succeeded.</summary>
     internal static void AcceptMaskedOptimizers(object model) => s_awaitingWeights.Remove(model);
+
+    /// <summary>
+    /// Removes a schedule-only wait staged during a load that was subsequently rejected, while preserving
+    /// full construction waits recorded by <see cref="ReadConstruction"/> so a refused file stays refused.
+    /// </summary>
+    internal static void RejectStagedMaskedOptimizers(object model)
+    {
+        if (s_awaitingWeights.TryGetValue(model, out var waiting) && waiting.All(part => part.ScheduleOnly))
+            s_awaitingWeights.Remove(model);
+    }
 
     private const string ScheduleSetting = "LearningRateScheduler";
 
