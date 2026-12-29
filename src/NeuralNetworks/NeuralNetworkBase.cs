@@ -68,6 +68,98 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
+        state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
+    }
+
+    private CheckpointRollback? _activeCheckpointRollback;
+    private string? _pendingTrainingSchedulerState;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FindExistingStepOptimizer()
+    {
+        if (_externalStepOptimizer is not null)
+            return _externalStepOptimizer;
+
+        if (BaseTrainOptimizerTakesPrecedence)
+            return _baseTrainOptimizer;
+
+        foreach (var field in GetOwnedOptimizerPlan(GetType()).Optimizers)
+        {
+            if (field.DeclaringType != typeof(NeuralNetworkBase<T>)
+                && field.GetValue(this) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> existing)
+                return existing;
+        }
+
+        if (_ownStageOptimizers is { Count: > 0 } stageOptimizers)
+        {
+            foreach (var entry in stageOptimizers.Values)
+            {
+                if (entry.Optimizer is not null)
+                    return entry.Optimizer;
+            }
+        }
+
+        return _baseTrainOptimizer;
+    }
+
+    private string? CaptureTrainingSchedulerState()
+    {
+        var optimizer = FindExistingStepOptimizer() as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        var scheduler = optimizer?.LearningRateScheduler;
+        if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
+            return null;
+
+        var typeName = scheduler.GetType().FullName ?? scheduler.GetType().Name;
+        var payload = new Dictionary<string, object>
+        {
+            ["type"] = typeName,
+            ["state"] = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler),
+        };
+        return JsonConvert.SerializeObject(payload);
+    }
+
+    private void RestoreTrainingSchedulerState(string? serialized)
+    {
+        if (_activeCheckpointRollback is not null)
+        {
+            _pendingTrainingSchedulerState = serialized;
+            return;
+        }
+
+        ApplyTrainingSchedulerState(serialized);
+    }
+
+    private void ApplyTrainingSchedulerState(string? serialized, bool ignoreAwaitingMaskedOptimizers = false)
+    {
+        if (serialized is null || serialized.Length == 0
+            || (!ignoreAwaitingMaskedOptimizers && AiDotNet.Models.CloneEngine.HasAwaitingMaskedOptimizers(this)))
+            return;
+
+        var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
+        if (payload is null
+            || !payload.TryGetValue("type", out var typeObj)
+            || typeObj is not string typeName
+            || !payload.TryGetValue("state", out var stateObj)
+            || stateObj is null)
+            return;
+
+        var stateDict = stateObj as Dictionary<string, object>
+            ?? (stateObj as Newtonsoft.Json.Linq.JObject)?.ToObject<Dictionary<string, object>>();
+        if (stateDict is null)
+            return;
+
+        if (!LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCreateBuiltInScheduler(
+                typeName, stateDict, out var restored))
+            return;
+
+        restored.LoadState(stateDict);
+        var activeRollback = _activeCheckpointRollback;
+        var optimizer = ActiveStepOptimizer ?? ResolveTrainingOptimizer();
+
+        if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
+        {
+            Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
+            receiver.ReceiveSavedSchedule(restored, onUndo);
+        }
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -649,11 +741,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _pendingLossTensor = null;
             _lastLoss = value;
             _lastLossRecorded = true;
+            RecordedLosses++;
         }
     }
 
     private T? _lastLoss;
     private bool _lastLossRecorded;
+
+    /// <summary>How many losses this network has recorded, which tells whether the step that just ran recorded one.</summary>
+    [AiDotNet.Attributes.Scratch]
+    internal long RecordedLosses { get; private set; }
 
     // A compiled step's loss tensor, read into _lastLoss only when something asks for the loss. Reading it waits for
     // the device to finish that step; a training loop that never looks at the loss lets the host prepare the next
@@ -665,6 +762,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         _pendingLossTensor = lossTensor;
         _lastLossRecorded = true;
+        RecordedLosses++;
     }
 
     /// <summary>
@@ -867,7 +965,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     public virtual double MaxGradNormValue => ResolveClippingNorm(OwnMaxGradNorm);
 
     /// <summary>The model's own norm, before the optimizer or an override replaces it.</summary>
-    private protected virtual double OwnMaxGradNorm => NumOps.ToDouble(MaxGradNorm);
+    private protected virtual double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } hpOpts
+            ? hpOpts.MaxGradNorm
+            : NumOps.ToDouble(MaxGradNorm);
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)
@@ -3423,11 +3524,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <para><b>Safety:</b> only folds when the preceding layer's activation is the
     /// identity (no activation, or <see cref="IdentityActivation{T}"/>) — BatchNorm
     /// must sit directly on the linear output, before any nonlinearity, or the fold
-    /// is invalid. Channel counts must match. Anything else is left untouched.</para>
+    /// is invalid. Channel counts must match. Anything else is left untouched. A model with a forward of its own may
+    /// reach the BatchNorm through a field, so that removing it from the list leaves it in place and the affine is
+    /// applied twice; only a model that runs its layers as a chain is folded.</para>
     /// </summary>
     /// <returns>The number of BatchNorm layers folded (0 if none applicable).</returns>
     internal int FoldBatchNormForInference()
     {
+        // The two named types override PredictCore for a fused kernel only, and otherwise run the chain.
+        if (!InferenceForwardIsLayerChain
+            && !InferenceForwardDeclaredBy(typeof(ConvolutionalNeuralNetwork<T>))
+            && !InferenceForwardDeclaredBy(typeof(FeedForwardNeuralNetwork<T>)))
+            return 0;
         int folded = 0;
         // Walk back-to-front so removing a BN doesn't shift the indices of layers
         // we still have to examine.
@@ -7439,7 +7547,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool enclosedByObserver = Graph.LayerForwardObserver<T>.Current is not null;
         try
         {
-            trace = new Graph.LayerForwardObserver<T>();
+            trace = new Graph.LayerForwardObserver<T>(runsOnly: true);
         }
         catch
         {
@@ -8456,7 +8564,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private Tensor<T> PredictInInferenceMode(Tensor<T> input)
     {
-        BindInputContract(input.Shape.ToArray()).Validate(input);
+        // Route the network input through the same validation node as layer inputs. A
+        // custom domain (e.g. finite video pixels) must check every new set of values
+        // at replay time, without tracing its boolean masks as floating-point features.
+        input = BindInputContract(input.Shape.ToArray()).ValidateForGraph(input);
 
         // ONE-SHOT chain validation, on the first real forward rather than at construction.
         //
@@ -9013,12 +9124,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
             // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
             // would replay the first micro-batch's.
+            Training.CompiledStepRandom<T>.CaptureScope? refusedDraws = null;
             if (AccumulatingBatch is null
-                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer, out refusedDraws))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
+
+            using var sameDraws = refusedDraws is null ? null : Training.CompiledStepRandom<T>.ReplayDraws(refusedDraws);
 
             using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
 
@@ -9436,7 +9550,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
         }
 
-        return TrainingOptimizer ?? _baseTrainOptimizer ?? GetOrCreateBaseOptimizer();
+        return DeclaredTrainingOptimizer ?? _baseTrainOptimizer ?? GetOrCreateBaseOptimizer();
     }
 
     private List<(Tensor<T> Input, Tensor<T> Target)> PrepareAccumulatedMicroBatches(
@@ -10000,9 +10114,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizerOverride ?? TrainingOptimizer ?? _baseTrainOptimizer);
+                : optimizerOverride ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool useStreamingDefaults = (configuredOptimizer is null
+                || (StreamWithDefaultSettings && !BaseTrainOptimizerTakesPrecedence
+                    && ReferenceEquals(configuredOptimizer, TrainingOptimizer)))
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         bool creditRuleActive = _creditRule is { IsExactBackprop: false };
@@ -10700,8 +10816,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> input, Tensor<T> target, int batchSize)
     {
         // TrainCore delegates through this virtual entry point with its optimizer-step scope already open.
-        bool reuseHooks = _reuseHooksForMicroBatch;
-        _reuseHooksForMicroBatch = false;
+        bool reuseHooks = Interlocked.CompareExchange(ref _reuseHooksThread, 0, Environment.CurrentManagedThreadId)
+            == Environment.CurrentManagedThreadId;
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (target is null) throw new ArgumentNullException(nameof(target));
         if (batchSize < 1) batchSize = 1;
@@ -10729,8 +10845,20 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             TrainWithGradientAccumulationStep(input, target, batchSize);
         else
         {
-            OnSplitTrainingStepStarting(new[] { (input, target) });
-            RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+            // The parts make one step on the whole batch, so the paper's rate goes by its rows and not by a part's.
+            using var batchRateGuard = FitsPaperRateToBatch && Volatile.Read(ref _batchRateThread) != Environment.CurrentManagedThreadId
+                ? new BatchRateGuard(this) : default;
+            BuildCancellation.ThrowIfRequested();
+            var restoreRate = FitPaperRateToBatch(input);
+            try
+            {
+                OnSplitTrainingStepStarting(new[] { (input, target) });
+                RunWithOptimizerStepHooks(() => TrainWithGradientAccumulationStep(input, target, batchSize));
+            }
+            finally
+            {
+                restoreRate?.Invoke();
+            }
         }
     }
 
@@ -16256,6 +16384,48 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     protected internal virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TrainingOptimizer => null;
 
+    /// <summary>Whether the model's classic optimizer recipe leaves the streaming settings to the caller.</summary>
+    private protected virtual bool StreamWithDefaultSettings => false;
+
+    /// <summary>
+    /// The optimizer of the training stage the model is in, created on first use, for a model that trains its networks one
+    /// after the other or builds its optimizer lazily and passes it to its own objective. Without it a caller that asks
+    /// which optimizer steps (<see cref="ResolveTrainingOptimizer"/>) gets the network default, which the model never uses.
+    /// </summary>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => null;
+
+    // The optimizers of StageOptimizerFor by stage, each with the settings it was built from.
+    private Dictionary<object, (object Settings, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer)>? _ownStageOptimizers;
+
+    /// <summary>
+    /// The optimizer of one training stage, created on first use and again when the model has other settings than it was
+    /// built from: loading a model brings that model's options. With the same settings it stays, and so do its moments.
+    /// </summary>
+    /// <param name="stage">What the optimizer trains, for example the value of the model's stage enum.</param>
+    /// <param name="settings">Every option <paramref name="create"/> reads, as a tuple.</param>
+    /// <param name="create">Builds the optimizer.</param>
+    private protected IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> StageOptimizerFor(object stage, object settings, Func<IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> create)
+    {
+        _ownStageOptimizers ??= new();
+        bool replaces = _ownStageOptimizers.TryGetValue(stage, out var own);
+        if (replaces && own.Settings.Equals(settings)) return own.Optimizer;
+        // First: settings the optimizer refuses must not cost the present one its moments.
+        var optimizer = create();
+        if (replaces)
+        {
+            // Its compiled plan holds the old rate and the old moments.
+            _objectiveSessions?.Remove(own.Optimizer);
+            Training.CompiledTapeTrainingStep<T>.Invalidate(this, own.Optimizer);
+        }
+
+        _ownStageOptimizers[stage] = (settings, optimizer);
+        return optimizer;
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? DeclaredTrainingOptimizer
+        // The stage's first: it notices options that a load changed, where the generated TrainingOptimizer returns the field.
+        => StageTrainingOptimizer ?? TrainingOptimizer;
+
     /// <summary>
     /// Why this instance cannot train, or null when it can: for example, it wraps an ONNX inference session instead of
     /// native layers. Training then throws <see cref="NotSupportedException"/> with this reason.
@@ -16712,6 +16882,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         FusedSession.ContinueOnCurrentEngine(_baseTrainOptimizer);
     }
 
+    // A large recurrent forward can keep hundreds of MiB of otherwise idle activation
+    // buffers while a fitted result serves predictions or a second result resumes training.
+    internal virtual bool ReleaseCpuTrainingWorkspaceAfterFit => false;
+
+    internal void FinishCompiledFit()
+    {
+        if (!ReleaseCpuTrainingWorkspaceAfterFit || Engine.SupportsGpu || _objectiveSessions is { Count: > 0 }
+            || _fusedSession is not { IsCommitted: true, IsCommittedToAnotherEngine: false } session
+            || _baseTrainOptimizer is not AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer
+            || optimizer.GetType() != typeof(AdamWOptimizer<T, Tensor<T>, Tensor<T>>)) return;
+
+        // Stay committed. A resumed step must still run compiled, import the moments
+        // and recheck the fresh plan against the model's live parameters.
+        if (Training.CompiledTapeTrainingStep<T>.TryReleaseFinishedPlan(this, optimizer)) session.Rearm();
+    }
+
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.
     private void RestartFusedSessions(bool disabled)
     {
@@ -16794,6 +16980,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (running != 0 && running != thread) throw ConcurrentTrainingException();
         try
         {
+            if (AnotherThreadOwnsBatchRate()) throw ConcurrentTrainingException();
             OnOptimizerStepStarting();
             bool succeeded = false;
             try
@@ -16849,22 +17036,34 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // every process: CLAP's first contrastive loss measured 1.15, 0.75 and 0.62 in three identical runs.
         EnsureLayerRandomSeedsWired();
         RequireArchitectureAgreesWithInput();
-        // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
-        // matches the loss actually optimized.
+        // Hold ownership across both fitting and restoration. A tape step acquires
+        // its own sentinel later, so taking that sentinel here would block our own step.
+        using var batchRateGuard = FitsPaperRateToBatch ? new BatchRateGuard(this) : default;
+        // The first batch settles the recipe's rate for good, so a canceled call must not get that far.
         BuildCancellation.ThrowIfRequested();
-        _hasBeenTrained = true;
-        for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
+        var restoreRate = FitPaperRateToBatch(input);
+        try
         {
-            BuildCancellation.ThrowIfRequested();
-            RunWithTrainingStepHooks(input, expectedOutput, () =>
+            for (int step = 0; step < Math.Max(1, OptimizerStepsPerTrainCall); step++)
             {
-                if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
+                BuildCancellation.ThrowIfRequested();
+                // Once training has begun, the loss is locked (see SetLossFunction) so the loss reported in metrics
+                // matches the loss actually optimized.
+                _hasBeenTrained = true;
+                RunWithTrainingStepHooks(input, expectedOutput, () =>
                 {
-                    RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizerOverride: null));
-                    return;
-                }
-                TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: true);
-            });
+                    if (_distributedCoordinator is not null && (input.Length == 0 || expectedOutput.Length == 0))
+                    {
+                        RunWithOptimizerStepHooks(() => RunTrainStep(input, expectedOutput, optimizerOverride: null));
+                        return;
+                    }
+                    TryTrainDeclaredObjectives(input, expectedOutput, runStandardStep: true);
+                });
+            }
+        }
+        finally
+        {
+            restoreRate?.Invoke();
         }
     }
 
@@ -16874,6 +17073,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// epochs) returns that count.
     /// </summary>
     protected virtual int OptimizerStepsPerTrainCall => 1;
+
+    internal int UpdatesPerTrainingCall => Math.Max(1, OptimizerStepsPerTrainCall);
 
     /// <summary>
     /// One training step with every preparation <see cref="Train(Tensor{T}, Tensor{T})"/> applies: batch-dim
@@ -16980,14 +17181,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // The accumulation path resolves its optimizer itself, so an override never reaches it.
         if (optimizerOverride is null && ShouldMicroBatch(input))
         {
-            _reuseHooksForMicroBatch = true;
+            Volatile.Write(ref _reuseHooksThread, Environment.CurrentManagedThreadId);
             try
             {
                 TrainWithGradientAccumulation(input, expectedOutput, MicroBatchChunkSize);
             }
             finally
             {
-                _reuseHooksForMicroBatch = false;
+                Volatile.Write(ref _reuseHooksThread, 0);
             }
             return;
         }
@@ -17388,6 +17589,40 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </remarks>
     private int _trainInFlight;
 
+    [AiDotNet.Attributes.Scratch]
+    private int _batchRateThread;
+
+    private bool AnotherThreadOwnsBatchRate()
+    {
+        int owner = Volatile.Read(ref _batchRateThread);
+        return owner != 0 && owner != Environment.CurrentManagedThreadId;
+    }
+
+    private readonly struct BatchRateGuard : IDisposable
+    {
+        private readonly NeuralNetworkBase<T>? _owner;
+
+        public BatchRateGuard(NeuralNetworkBase<T> owner)
+        {
+            _owner = owner;
+            int thread = Environment.CurrentManagedThreadId;
+            if (Interlocked.CompareExchange(ref owner._batchRateThread, thread, 0) != 0)
+                throw ConcurrentTrainingException();
+
+            int step = Volatile.Read(ref owner._optimizerStepThread);
+            if ((step != 0 && step != thread) || Volatile.Read(ref owner._trainInFlight) != 0)
+            {
+                Dispose();
+                throw ConcurrentTrainingException();
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_owner is not null) Volatile.Write(ref _owner._batchRateThread, 0);
+        }
+    }
+
     /// <summary>
     /// Whether this network has been forwarded for training outside its own training step: as a fixed participant in
     /// another network's objective (SAC's critics inside its actor loss, a frozen discriminator). Such an objective
@@ -17408,6 +17643,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if ((stepThread != 0 && stepThread != Environment.CurrentManagedThreadId)
             || Interlocked.CompareExchange(ref _trainInFlight, 1, 0) != 0)
         {
+            throw ConcurrentTrainingException();
+        }
+        if (AnotherThreadOwnsBatchRate())
+        {
+            Volatile.Write(ref _trainInFlight, 0);
             throw ConcurrentTrainingException();
         }
         return new TrainSentinel(this);
@@ -18683,7 +18923,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         => NoteSteppingNetwork(TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer)
+                : optimizer ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer());
 
     /// <summary>
@@ -19084,9 +19324,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var configuredOptimizer = TakeExternalStepOptimizer()
             ?? (BaseTrainOptimizerTakesPrecedence
                 ? _baseTrainOptimizer
-                : optimizer ?? TrainingOptimizer ?? _baseTrainOptimizer);
+                : optimizer ?? DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
         var resolvedOptimizer = NoteSteppingNetwork(configuredOptimizer ?? GetOrCreateBaseOptimizer());
-        bool useStreamingDefaults = configuredOptimizer is null
+        bool useStreamingDefaults = (configuredOptimizer is null
+                || (StreamWithDefaultSettings && !BaseTrainOptimizerTakesPrecedence
+                    && ReferenceEquals(configuredOptimizer, TrainingOptimizer)))
             && resolvedOptimizer is not Optimizers.Adam8BitOptimizer<T, Tensor<T>, Tensor<T>>
             && ReferenceEquals(resolvedOptimizer, _baseTrainOptimizer);
         // Memory-bounded streaming training path (optimizer-in-backward). The
@@ -21678,6 +21920,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (FusedSession.LastDeclineWasUnmappedOptimizer && TryTrainWithCompiledGradients(request, input, expected))
                 return true;
 
+            // The eager step of the same batch takes the draws of the refused trace.
+            if (request.RetryDraws is not null) retry = request;
             if (_stagedTrainingStep is not null)
             {
                 retry = request;
@@ -21685,7 +21929,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _stagedTrainingStep.UseRealShape();
             }
 
-            return EmitFusedMissAndFallback(FusedSession.LastMissReason ?? "fused path declined the step");
+            // An optimizer without a fused kernel takes the compiled gradients; why they were refused is the reason then.
+            return EmitFusedMissAndFallback((FusedSession.LastDeclineWasUnmappedOptimizer ? _pendingFusedMissReason : null)
+                ?? FusedSession.LastMissReason ?? "fused path declined the step");
         }
 
         // Committed plan, failed step. The session's shared policy drops the plan after a device failure (which
@@ -23277,7 +23523,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         _externalStepOptimizer
         ?? (BaseTrainOptimizerTakesPrecedence
             ? _baseTrainOptimizer
-            : TrainingOptimizer ?? _baseTrainOptimizer);
+            : DeclaredTrainingOptimizer ?? _baseTrainOptimizer);
 
     /// <summary>
     /// The optimizer <see cref="Train(Tensor{T}, Tensor{T})"/> steps with, created now if the network creates it lazily:
@@ -23291,12 +23537,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // asked first, it hid the optimizer the model was given, so a build set the options of the wrong one, a batch run in
     // parts stepped with it, and a copy or a loaded model went on with it.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PreferredBaseOptimizer()
-        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : TrainingOptimizer ?? _baseTrainOptimizer)
+        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : DeclaredTrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer();
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
     {
-        if (BaseTrainOptimizerTakesPrecedence || TrainingOptimizer is not null) return null;
+        if (BaseTrainOptimizerTakesPrecedence || DeclaredTrainingOptimizer is not null) return null;
         var own = GetOwnedOptimizerPlan(GetType()).Optimizers
             .Where(field => field.DeclaringType != typeof(NeuralNetworkBase<T>))
             .Select(field => field.GetValue(this))
@@ -23334,6 +23580,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 optimizer.OnEpochEnd(metric);
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the learning rate of this network's paper recipe is fitted to the batch of each training step. The
+    /// papers tuned it at batches of hundreds or thousands of pictures; at 32 the same rate is 8 to 128 times as much per
+    /// picture, and a network can stay at guessing with it.
+    /// </summary>
+    private protected virtual bool FitsPaperRateToBatch => false;
+
+    // Whoever calls Train knows the batch; the optimizer was built before it was known. The first batch sets the rate, and a
+    // batch of another size gets its own for its step. Returns what puts the rate back.
+    private Action? FitPaperRateToBatch(Tensor<T> input)
+    {
+        // The ranks of a distributed run can have batches of different sizes, and must keep one rate.
+        if (!FitsPaperRateToBatch || _distributedCoordinator is not null || input.Length == 0) return null;
+        if (Unwrap(ActiveStepOptimizer ?? ResolveTrainingOptimizer()) is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer) return null;
+        int batchSize = input.Rank > 3 ? input.Shape[0] : 1;
+        optimizer.FitRecipeRateToBatch(batchSize);
+        return optimizer.UseRateForBatch(batchSize);
     }
 
     private static object? Unwrap(object? optimizer)
@@ -23374,6 +23639,33 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs) => BeginTrainingRun(steps, epochs);
 
     /// <summary>
+    /// The updates until every batch normalization's running statistics hold less than 1% of their starting values:
+    /// 44 with a keep of 0.9, 459 with the 0.99 of MobileNetV3 and EfficientNet.
+    /// </summary>
+    long IOwnTrainingSetup<T>.StatisticsSettlingSteps
+    {
+        get
+        {
+            double steps = 0;
+            var visited = new HashSet<ILayer<T>>();
+            foreach (var layer in Layers) Visit(layer);
+            return (long)Math.Ceiling(steps);
+
+            void Visit(ILayer<T> layer)
+            {
+                if (!visited.Add(layer)) return;
+                if (layer is BatchNormalizationLayer<T> { KeepsRunningStatistics: false } norm)
+                {
+                    double keep = NumOps.ToDouble(norm.GetMomentum());
+                    if (keep > 0 && keep < 1) steps = Math.Max(steps, Math.Log(0.01) / Math.Log(keep));
+                }
+                if (layer is not LayerBase<T> parent) return;
+                foreach (var child in parent.GetSubLayers()) Visit(child);
+            }
+        }
+    }
+
+    /// <summary>
     /// <see cref="GradientBasedOptimizerBase{T, TInput, TOutput}.HoldRateInsteadOfDecaying"/> for every optimizer of this
     /// network. True when none needs another call.
     /// </summary>
@@ -23395,7 +23687,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // An optimizer configured for the base training step (in the model's constructor, or by an owner such as a GAN)
     // is the model's choice as much as one its Train override passes.
     bool IOwnTrainingSetup<T>.DeclaresTrainingOptimizer
-        => TrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
+        => DeclaredTrainingOptimizer is not null || FirstOfSeveralOwnOptimizers() is not null || BaseTrainOptimizerTakesPrecedence;
 
     // A GAN's loss against the discriminator, or its samples against a target, does not rank its epochs.
     bool IOwnTrainingSetup<T>.HasValidationScore
@@ -23411,7 +23703,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateBaseOptimizer()
     {
         if (BaseTrainOptimizerTakesPrecedence && _baseTrainOptimizer is { } preferred) return preferred;
-        if (TrainingOptimizer is { } own) return own;
+        if (DeclaredTrainingOptimizer is { } own) return own;
         if (_baseTrainOptimizer is not null) return _baseTrainOptimizer;
 
         // G2 (#1624) — optimizer-state memory ladder. Standard fp32 Adam keeps two moment buffers (m, v),
@@ -23566,7 +23858,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private bool _memoryLeversForced;
 
-    private bool _reuseHooksForMicroBatch;
+    // The thread whose Train call hands its open step to the accumulation it splits the batch into; 0 for none.
+    [AiDotNet.Attributes.Scratch]
+    private int _reuseHooksThread;
 
     /// <summary>
     /// True once the current <see cref="Train(Tensor{T}, Tensor{T})"/> step has begun an in-place parameter
@@ -24113,6 +24407,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         foreach (var field in plan.OptimizerSequences)
             foreach (var item in EnumerateOwned(field.GetValue(this)))
                 VisitIfOptimizer(item);
+
+        // The fields above do not show these: each is kept beside its settings (StageOptimizerFor).
+        if (_ownStageOptimizers is { } stages)
+            foreach (var stage in stages.Values)
+                VisitIfOptimizer(stage.Optimizer);
 
         // Same gap one level down: a model that delegates training to sub-networks owns their
         // optimizer state transitively, and "every optimizer this instance already holds" has to mean
@@ -24905,6 +25204,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         WriteNetworkPayloadUnchecked(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -25248,10 +25548,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var rebuild = BeginCheckpointGraphRebuild();
         var maskedOptimizers = OptimizersWithNamedMasks();
         var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
+        var previousRollback = _activeCheckpointRollback;
+        var previousPendingScheduler = _pendingTrainingSchedulerState;
+        _activeCheckpointRollback = rollback;
+        _pendingTrainingSchedulerState = null;
         try
         {
+            rollback.Add(CaptureOwnOptimizers());
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, source, undo => rollback.Add(() =>
+                {
+                    undo();
+                    OnNestedWeightsLoaded();
+                })))
+                OnNestedWeightsLoaded();
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
@@ -25263,16 +25574,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // An optimizer with an entry per weight can be created only now that the network has its final tensors.
-            rollback.Add(CaptureOwnOptimizers());
             AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
+            if (_pendingTrainingSchedulerState is { } pendingScheduler)
+            {
+                ApplyTrainingSchedulerState(pendingScheduler, ignoreAwaitingMaskedOptimizers: true);
+            }
             OnDeserialized();
         }
         catch (Exception rejection)
         {
+            _activeCheckpointRollback = previousRollback;
+            _pendingTrainingSchedulerState = previousPendingScheduler;
+            AiDotNet.Models.CloneEngine.RejectStagedMaskedOptimizers(this);
             // The parts are put back into the graph they were read into, then the graph itself is put back.
             try { rollback.Undo(this, rejection); }
             finally { rebuild?.Finish(false); }
             throw;
+        }
+        finally
+        {
+            _activeCheckpointRollback = previousRollback;
+            _pendingTrainingSchedulerState = previousPendingScheduler;
         }
 
         rebuild?.Finish(true);
@@ -25353,6 +25675,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _declaredStateSaved = true;
             var state = model.DeclaredState;
             if (state.Count == 0) return;
+            var (seed, seedIsRestored) = (model._restoredUsedSeed, model._usedSeedIsRestored);
             var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
             using (ModelPersistenceGuard.InternalOperation())
             using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -25367,6 +25690,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 using var guard = ModelPersistenceGuard.InternalOperation();
                 using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
                 state.ReadAll(reader);
+
+                // Reading the state marks the seed as one that came from a file.
+                model._restoredUsedSeed = seed;
+                model._usedSeedIsRestored = seedIsRestored;
             });
         }
 
@@ -25758,6 +26085,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 (layer as IDisposable)?.Dispose();
                 throw new InvalidDataException($"Checkpoint layer {i} cannot be restored into the native {GetType().Name} graph.");
+            }
+            else if (i < previousLayers.Length && previousLayers[i].GetType() == layer.GetType())
+            {
+                // The rebuilt layer drew its seeds from whatever this thread built last; those this model gave the
+                // layer it replaces make the loaded model train like any other built with the same seed.
+                CopyLayerRandomSeedRecursive(previousLayers[i], layer, copyUse: false);
             }
 
             // Add the layer to the network
@@ -28338,21 +28671,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// instances of the same runtime type built the same way expose matching sub-layer order, so
     /// the walk pairs 1:1; the length guard tolerates any structural drift without throwing.
     /// </summary>
-    private static void CopyLayerRandomSeedRecursive(ILayer<T> src, ILayer<T> dst)
+    private static void CopyLayerRandomSeedRecursive(ILayer<T> src, ILayer<T> dst, bool copyUse = true)
     {
         if (src is not Layers.LayerBase<T> srcBase || dst is not Layers.LayerBase<T> dstBase)
             return;
 
         dstBase.RandomSeed = srcBase.RandomSeed;
         // A copy of a model that was never used may still size itself on its first input, as the model itself may.
-        dstBase.WeightsInUse = srcBase.WeightsInUse;
+        if (copyUse) dstBase.WeightsInUse = srcBase.WeightsInUse;
 
         var srcSubs = srcBase.GetSubLayers();
         var dstSubs = dstBase.GetSubLayers();
         int subCount = Math.Min(srcSubs.Count, dstSubs.Count);
         for (int i = 0; i < subCount; i++)
         {
-            CopyLayerRandomSeedRecursive(srcSubs[i], dstSubs[i]);
+            CopyLayerRandomSeedRecursive(srcSubs[i], dstSubs[i], copyUse);
         }
     }
 
@@ -29765,6 +30098,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return GuardedTrainingForward(trainingInput);
     }
 
+    // Opt in for a single deterministic, differentiable objective whose output differs
+    // from Predict (for example, a distribution fit with a point forecast). Stochastic
+    // objectives can have their own evaluation protocol and must not consume draws here.
+    private protected virtual bool DifferentiatesDeclaredObjective => false;
+
+    private Tensor<T> DeclaredDiagnosticLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var objective = DeclaredMicroBatchObjective(input, target)
+            ?? throw new InvalidOperationException("The model did not supply its declared training objective.");
+        return objective();
+    }
+
     /// <summary>
     /// Builds the exact scalar objective differentiated by every tape-based training path.
     /// </summary>
@@ -29783,6 +30128,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> target,
         ILossFunction<T>? lossFunction = null)
     {
+        if (lossFunction is null && DifferentiatesDeclaredObjective)
+        {
+            SetTrainingMode(true);
+            return DeclaredDiagnosticLoss(input, target);
+        }
+
         // This is the common entry point for every analytical-gradient and numerical
         // conformance path, including callers that do not enter through Train(). Establish the
         // training contract here so trainable layers, autodiff, and streaming storage all see a
@@ -29843,6 +30194,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         using var _ = new NoGradScope<T>();
         using var notAStep = BeginObjectiveEvaluation();
+        if (lossFunction is null && DifferentiatesDeclaredObjective && this is ITrainingObjectiveProvider<T> provider)
+            return provider.EvaluateTrainingObjective(input, provider.ResolveTrainingTarget(input, target));
+
         var pair = PrepareTrainingPair(input, target, _trainingPairDraws);
         var pairedTarget = pair.Target ?? target;
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
@@ -29931,7 +30285,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var resolved = lossFunction ?? LossFunction;
         bool usesCompositeObjective = this is ICompositeLoss<T> && _compositeTargetsAreReal;
-        if (resolved is LossFunctions.MeanSquaredErrorLoss<T> && !usesCompositeObjective)
+        if (resolved is LossFunctions.MeanSquaredErrorLoss<T> && !usesCompositeObjective
+            && (lossFunction is not null || !DifferentiatesDeclaredObjective))
         {
             // The same pair BuildTrainingObjective differentiates (the current draw, not a new one), so the finite
             // difference measures the objective the analytic gradient is taken of.
@@ -29958,7 +30313,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return (sum + compensation) / prediction.Length;
         }
 
-        var objective = BuildTrainingObjective(input, target, resolved);
+        var objective = BuildTrainingObjective(input, target, lossFunction);
         return objective.Length > 0 ? NumOps.ToDouble(objective[0]) : 0.0;
     }
 

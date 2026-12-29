@@ -1,11 +1,13 @@
 using AiDotNet.ActivationFunctions;
 using AiDotNet.Data.Loaders;
 using AiDotNet.Enums;
+using AiDotNet.FitnessCalculators;
 using AiDotNet.Interfaces;
 using AiDotNet.KnowledgeDistillation.Privileged;
 using AiDotNet.KnowledgeDistillation.Strategies;
 using AiDotNet.KnowledgeDistillation.Teachers;
 using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
@@ -53,17 +55,18 @@ public class EarlyStoppingTrainingPathTests
             Seed = 7,
         });
 
-    private static NeuralNetworkArchitecture<float> Architecture() => new(
+    private static NeuralNetworkArchitecture<float> Architecture(double? normMomentum = null) => new(
         inputType: InputType.OneDimensional,
         taskType: NeuralNetworkTaskType.Regression,
         inputSize: InDim,
         outputSize: 1,
-        layers: new List<ILayer<float>>
+        layers: new ILayer<float>?[]
         {
             new InputLayer<float>(InDim),
             new DenseLayer<float>(8, activationFunction: new ReLUActivation<float>()),
+            normMomentum is { } momentum ? new BatchNormalizationLayer<float>(1e-5, momentum) : null,
             new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()),
-        })
+        }.OfType<ILayer<float>>().ToList())
     {
         RandomSeed = 7,
     };
@@ -85,30 +88,106 @@ public class EarlyStoppingTrainingPathTests
         return (x, y);
     }
 
+    // ---- The builder's loop for a network that trains with its own optimizer ----
+
+    private static async Task<(int Epochs, int? Returned)> OwnOptimizerEpochs(
+        bool norm, bool earlyStopping, double minDelta, int planned, double momentum = 0.9,
+        AdamOptimizer<float, Tensor<float>, Tensor<float>>? optimizer = null, Func<bool>? onEpoch = null)
+    {
+        var (rows, targets) = LinearRows();
+        var x = new Tensor<float>(new[] { Rows, InDim });
+        var y = new Tensor<float>(new[] { Rows, 1 });
+        for (int i = 0; i < Rows; i++)
+        {
+            for (int d = 0; d < InDim; d++) x[i, d] = rows[i][d];
+            y[i, 0] = targets[i][0];
+        }
+
+        var layers = new List<ILayer<float>>
+        {
+            new InputLayer<float>(InDim),
+            new DenseLayer<float>(8, activationFunction: new IdentityActivation<float>()),
+        };
+        if (norm) layers.Add(new BatchNormalizationLayer<float>(1e-5, momentum));
+        layers.Add(new DenseLayer<float>(1, activationFunction: new IdentityActivation<float>()));
+        var architecture = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            inputSize: InDim, outputSize: 1, layers: layers) { RandomSeed = 7 };
+        int epochs = 0;
+        var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(new FeedForwardNeuralNetwork<float>(architecture,
+                optimizer: optimizer ?? Optimizer(earlyStopping, planned, minDelta), lossFunction: new MeanSquaredErrorLoss<float>()))
+            .ConfigureDataLoader(DataLoaders.FromTensors(x, y))
+            .ConfigureTrainingCallback(_ => { epochs++; return onEpoch?.Invoke() ?? true; })
+            .BuildAsync();
+        return (epochs, result.ReturnedEpoch);
+    }
+
+    /// <summary>A run that fails gives the optimizer its usual patience back for the next one.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_AfterAFailedRun_HasItsUsualPatience()
+    {
+        await Task.Yield();
+        var optimizer = Optimizer(true, 40, 1e6);
+        int during = 0;
+        await Assert.ThrowsAnyAsync<Exception>(() => OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40,
+            optimizer: optimizer, onEpoch: () => { during = optimizer.PatienceStartsAt; throw new InvalidOperationException("stop here"); }));
+        Assert.Equal(11, during);
+        Assert.Equal(0, optimizer.PatienceStartsAt);
+    }
+
+    /// <summary>Without batch normalization the patience counts from the first epoch.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_WithoutBatchNorm_StopsAtAPlateau_ButNotWhenOff()
+    {
+        await Task.Yield();
+        Assert.Equal(StoppedAt, (await OwnOptimizerEpochs(norm: false, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
+        Assert.Equal(40, (await OwnOptimizerEpochs(norm: false, earlyStopping: false, minDelta: 1e6, planned: 40)).Epochs);
+    }
+
+    /// <summary>
+    /// With batch normalization it counts from the epoch in which less than 1% of the running statistics' start is left. The
+    /// best epoch is still chosen among all, so a run shorter than that returns its best epoch as before.
+    /// </summary>
+    [Fact(Timeout = 120000)]
+    public async Task OwnOptimizer_WithBatchNorm_WaitsForItsStatistics()
+    {
+        await Task.Yield();
+        // 33 of the 48 rows train, in batches of 8. The last batch is a single row, which has no variance and leaves the
+        // statistics as they are, so four steps an epoch count. A keep of 0.9 settles in 44 steps, 0.5 in 7.
+        Assert.Equal(11 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40)).Epochs);
+        Assert.Equal(2 + StoppedAt, (await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 1e6, planned: 40, momentum: 0.5)).Epochs);
+        var brief = await OwnOptimizerEpochs(norm: true, earlyStopping: true, minDelta: 0.0, planned: 3);
+        Assert.Equal(3, brief.Epochs);
+        Assert.InRange(brief.Returned ?? 0, 1, 3);
+    }
+
     // ---- Streaming ----
 
     // The whole set is one batch, so every epoch is one full-gradient step and its loss falls smoothly.
     private static async Task<int> StreamingEpochs(
-        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1)
+        bool earlyStopping, double minDelta, bool validation, int validateEvery = 1, double? normMomentum = null, int planned = Planned,
+        int microBatches = 1)
     {
         var (x, y) = LinearRows();
         StreamingDataLoader<float, Tensor<float>, Tensor<float>> Loader() => new(
             sampleCount: Rows,
             sampleReader: (i, _) => Task.FromResult((x[i], y[i])),
-            batchSize: Rows,
+            batchSize: Rows / microBatches,
             prefetchCount: 1,
             numWorkers: 1);
-        var optimizer = Optimizer(earlyStopping, minDelta: minDelta, batchSize: Rows);
+        var optimizer = Optimizer(earlyStopping, planned, minDelta, batchSize: Rows);
         int epochs = 0;
         await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
             .ConfigureModel(new FeedForwardNeuralNetwork<float>(
-                Architecture(), optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>()))
+                Architecture(normMomentum), optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>()))
             .ConfigureOptimizer(optimizer)
             .ConfigureDataLoader(Loader(), new StreamingTrainingOptions<float, Tensor<float>, Tensor<float>>
             {
                 Seed = 7,
                 ValidationLoader = validation ? Loader() : null,
                 ValidateEveryNSteps = validation ? validateEvery : 0,
+                GradientAccumulationSteps = microBatches,
             })
             .ConfigureTrainingCallback(_ => { epochs++; return true; })
             .BuildAsync();
@@ -125,6 +204,25 @@ public class EarlyStoppingTrainingPathTests
         Assert.Equal(StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: true, minDelta: 0.0, validation));
         Assert.Equal(Planned, await StreamingEpochs(earlyStopping: false, minDelta: 1e6, validation));
+    }
+
+    /// <summary>With batch normalization the patience counts from the epoch in which its statistics have settled.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Streaming_WithBatchNorm_WaitsForItsStatistics()
+    {
+        await Task.Yield();
+        // One step an epoch, and a keep of 0.5 settles in 7 steps.
+        Assert.Equal(7 + StoppedAt, await StreamingEpochs(earlyStopping: true, minDelta: 1e6, validation: false, normMomentum: 0.5, planned: 40));
+    }
+
+    /// <summary>Accumulated micro-batches make one update, but each of them moves the statistics.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Streaming_WithBatchNormAndAccumulation_CountsEveryMicroBatch()
+    {
+        await Task.Yield();
+        // Six forwards an epoch, so the 7 steps are over in the second one.
+        Assert.Equal(2 + StoppedAt, await StreamingEpochs(
+            earlyStopping: true, minDelta: 1e6, validation: false, normMomentum: 0.5, planned: 40, microBatches: 6));
     }
 
     /// <summary>Every epoch is validated and judged, however rarely validation also runs between steps.</summary>
@@ -425,6 +523,39 @@ public class EarlyStoppingTrainingPathTests
         int unvalidated = 0;
         await DistillationBuilder(ValidatedDistillation(validate: false, () => unvalidated++)).BuildAsync(features, labels);
         Assert.Equal(Planned, unvalidated);
+    }
+
+    private sealed class ImprovingCalculator()
+        : FitnessCalculatorBase<float, Tensor<float>, Tensor<float>>(isHigherScoreBetter: true)
+    {
+        public int Calls { get; private set; }
+
+        protected override float GetFitnessScore(DataSetStats<float, Tensor<float>, Tensor<float>> dataSet)
+        {
+            Assert.Equal(new[] { 2, 2 }, dataSet.Actual.Shape.ToArray());
+            Assert.Equal(new[] { 2, 2 }, dataSet.Predicted.Shape.ToArray());
+            return ++Calls;
+        }
+    }
+
+    /// <summary>The validation loss of this run rises from the first epoch on, but the calculator says it gets better.</summary>
+    [Fact(Timeout = 120000)]
+    public async Task Distillation_ComparesItsEpochsByTheChosenCalculator()
+    {
+        await Task.Yield();
+        var calculator = new ImprovingCalculator();
+        int trained = 0;
+        var scores = new List<float>();
+        var result = await DistillationBuilder(ValidatedDistillation(validate: true, () => trained++))
+            .ConfigureFitnessCalculator(calculator)
+            .ConfigureTrainingCallback(progress => { scores.Add(progress.Metrics["score"]); return true; })
+            .BuildAsync(WithColumns(LinearRows().X, InDim), new Tensor<float>(new[] { Rows, 2 }));
+
+        Assert.Equal(Planned, trained);
+        Assert.Equal(Planned, calculator.Calls);
+        Assert.Equal(Planned, result.ReturnedEpoch);
+        Assert.Equal(Planned, scores.Count);
+        Assert.True(scores[^1] > scores[0]);
     }
 
     [Fact(Timeout = 120000)]

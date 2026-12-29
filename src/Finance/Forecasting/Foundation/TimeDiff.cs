@@ -150,6 +150,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);
@@ -169,6 +171,8 @@ public partial class TimeDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingOb
 
         _optimizer = optimizer
             ?? CreateRecipeOptimizer(options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
 
         CopyOptionsToFields(options);

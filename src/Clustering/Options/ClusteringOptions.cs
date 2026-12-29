@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Models.Options;
 
@@ -35,6 +36,7 @@ public class ClusteringOptions<T> : ModelOptions
     /// but take longer to run.
     /// </para>
     /// </remarks>
+    [PaperDefault(300, Source = "scikit-learn KMeans default (max_iter=300)")]
     public int MaxIterations { get; set; } = 300;
 
     /// <summary>
@@ -47,6 +49,7 @@ public class ClusteringOptions<T> : ModelOptions
     /// but potentially more iterations.
     /// </para>
     /// </remarks>
+    [PaperDefault(1e-4, Source = "scikit-learn KMeans default (tol=1e-4)")]
     public double Tolerance { get; set; } = 1e-4;
 
     /// <summary>
@@ -62,6 +65,7 @@ public class ClusteringOptions<T> : ModelOptions
     /// a better solution. Higher values improve quality but take longer.
     /// </para>
     /// </remarks>
+    [PaperDefault(1, Source = "scikit-learn KMeans default (n_init='auto', 1 for k-means++)")]
     public int NumInitializations
     {
         get => _numInitializations ?? DefaultNumInitializations;
@@ -77,6 +81,7 @@ public class ClusteringOptions<T> : ModelOptions
     /// Gets or sets the verbosity level for logging.
     /// </summary>
     /// <value>0 for silent, 1 for progress, 2 for detailed. Default is 0.</value>
+    [PaperDefault(0, Source = "scikit-learn clustering default (verbose=0, silent)")]
     public int Verbose { get; set; } = 0;
 
     /// <summary>
@@ -111,5 +116,6 @@ public class ClusteringOptions<T> : ModelOptions
     /// </para>
     /// <para><b>For Beginners:</b> Leave this off if anyone else gets the file and your data is private.</para>
     /// </remarks>
+    [PaperDefault(false, Source = "Library serialization default: omit training rows not required for prediction")]
     public bool SaveTrainingRows { get; set; }
 }

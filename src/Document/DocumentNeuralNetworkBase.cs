@@ -220,6 +220,16 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
         Options = new DocumentNeuralNetworkOptions();
     }
 
+    /// <summary>
+    /// Reads the configured <see cref="ModelHyperparameterOptions.MaxGradNorm"/> from <see cref="Options"/>
+    /// whenever a document model's options specify it, so gradient clipping honours the options object
+    /// even when a subclass passes the base constructor's default <c>maxGradNorm</c>.
+    /// </summary>
+    private protected override double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } opts
+            ? opts.MaxGradNorm
+            : base.OwnMaxGradNorm;
+
     #endregion
 
     #region Core Methods
@@ -468,12 +478,19 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
                 hasPassedConvLayer = true;
             }
 
-            // PatchEmbeddingLayer performs the spatial->sequence flatten itself, and does it
-            // tape-compatibly, so the training path (which replays the Layers through the autodiff
-            // tape and never calls this inference Forward) gets the SAME flatten. Mark the transition
-            // done so the auto-reshape below never fires before OR after it.
+            // Both layers consume the spatial map themselves. In particular, a classifier's
+            // explicit Flatten must see the same channel-first order as the training tape.
+            // Permuting first would reorder its dense features and cause the layer to report a
+            // token grid as its input when a fitted model is cloned.
             if (layer is PatchEmbeddingLayer<T>)
                 hasReshapedToSequence = true;
+            if (layer is FlattenLayer<T> flatten && !hasReshapedToSequence)
+            {
+                // Old fitted classifiers saved the already permuted map as the input of
+                // Flatten. Preserve that feature order only for the original token grid.
+                hasReshapedToSequence = !hasPassedConvLayer || output.Rank != 4 ||
+                    !LegacyFlattenInput(flatten, output.Shape[1], output.Shape[2], output.Shape[3]);
+            }
 
             // Auto-reshape once when a CNN stem hands off to the first non-spatial layer (transformer,
             // attention, dense, layer norm). A residual CNN backbone (PSENet's ResNet) stays spatial the
@@ -584,6 +601,25 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
         layer is ConvolutionalLayer<T> or BatchNormalizationLayer<T>
               or PoolingLayer<T> or MaxPoolingLayer<T> or AveragePoolingLayer<T>
               or BasicBlock<T> or BottleneckBlock<T>;
+
+    // Validate the same transition when Clone reconstructs a fitted architecture.
+    // A grid with as many elements but a different channel axis is incompatible.
+    private static bool LegacyFlattenInput(FlattenLayer<T> flatten, int channels, int height, int width) =>
+        channels > 0 && height > 0 && width > 0 &&
+        flatten.GetInputShape() is [var positions, var features] &&
+        positions == (long)height * width && features == channels;
+
+    /// <inheritdoc/>
+    protected override bool AreLayersCompatible(ILayer<T> prevLayer, ILayer<T> currentLayer)
+    {
+        if (currentLayer is FlattenLayer<T> flatten && IsSpatialLayer(prevLayer) &&
+            prevLayer.GetOutputShape() is [var channels, var height, var width] &&
+            channels > 0 && height > 0 && width > 0 &&
+            flatten.GetInputShape() is [> 0, > 0])
+            return LegacyFlattenInput(flatten, channels, height, width);
+
+        return base.AreLayersCompatible(prevLayer, currentLayer);
+    }
 
     /// <summary>
     /// True when <paramref name="layer"/> preserves the CNN spatial layout ([B,C,H,W] / [C,H,W]),

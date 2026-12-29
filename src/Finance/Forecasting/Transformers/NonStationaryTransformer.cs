@@ -141,6 +141,7 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
     /// The optimizer for training.
     /// </summary>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
+    private protected override bool StreamWithDefaultSettings => true;
 
     /// <summary>
     /// The loss function for training.
@@ -325,7 +326,9 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         LastLoss = NumOps.Zero;
     }
@@ -378,7 +381,9 @@ public partial class NonStationaryTransformer<T> : ForecastingModelBase<T>
         // would use its own default instead and LearningRate would be configuration that
         // nothing reads — the defect that diverged MusicFlamingo's training.
         _optimizer = optimizer
-    ?? CreateRecipeOptimizer(_options.LearningRate);
+            ?? CreateRecipeOptimizer(_options.LearningRate);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
         LastLoss = NumOps.Zero;
 

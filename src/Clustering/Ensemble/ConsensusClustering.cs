@@ -122,6 +122,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             var baseClusterings = new List<int[]>();
             for (int b = 0; b < _options.NumBaseClusterings; b++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 baseClusterings.Add(GenerateBaseClustering(x, n, k, rand));
             }
 
@@ -134,6 +135,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             var baseClusterings = new List<int[]>();
             for (int b = 0; b < _options.NumBaseClusterings; b++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 int k = rand.Next(2, Math.Max(3, (int)Math.Sqrt(n)));
                 baseClusterings.Add(GenerateBaseClustering(x, n, k, rand));
             }
@@ -175,6 +177,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         var together = Tensor<T>.CreateZeros(new[] { n, n });
         foreach (var clustering in clusterings)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (n == 0) break;
 
             var members = ClusteringTensorOps.OneHotMask(ClusteringTensorOps.FromIntArray<T>(clustering), clustering.Max() + 1);
@@ -183,6 +186,8 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
         return Engine.TensorDivideScalar(together, _numOps.FromDouble(clusterings.Count)).ToMatrix();
     }
+
+    private const int CancellationCheckInterval = 32;
 
     private int EstimateNumClusters(Matrix<T> coAssoc, int n)
     {
@@ -195,6 +200,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if (i % CancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[i]) continue;
 
             visited[i] = true;
@@ -220,6 +226,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     /// </summary>
     private int[] ApplyFinalClustering(Matrix<T> coAssoc, int n, int numClusters, Random rand)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.FinalAlgorithm == FinalClusteringAlgorithm.Spectral)
         {
             var spectral = new SpectralClustering<T>(new SpectralOptions<T>
@@ -247,6 +254,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         var votes = new double[n, k];
         for (int b = 0; b < clusterings.Count; b++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var labels = clusterings[b];
             var relabel = Enumerable.Range(0, k).ToArray();
             if (b > 0)
@@ -367,6 +375,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         // Merge until we have the desired number of clusters
         while (activeClusters.Count > numClusters)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Find closest pair
             if (!TryFindClosestPair(clusterDist, active, out int merge1, out int merge2)) break;
 

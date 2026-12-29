@@ -123,6 +123,8 @@ public partial class FullSubNetPlus<T> : AudioNeuralNetworkBase<T>, IAudioEnhanc
             ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate, weightDecayOverride: _options.WeightDecay)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             { InitialLearningRate = _options.LearningRate, WeightDecay = _options.WeightDecay });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, _options.FftSize);
         _enhancement = new SpectrumEnhancement<T>(_options.FftSize, _options.HopLength, int.MaxValue, 1, phase: false, plain: true);

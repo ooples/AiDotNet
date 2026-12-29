@@ -117,7 +117,8 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
         if (!_useNativeMode) { ClearLayers(); return; }
         if (Architecture.Layers is { Count: > 0 })
             throw new NotSupportedException("SAM 2.1 builds the paper's network; custom layers are not supported.");
-        _runtime = new Sam2Runtime<T>(Engine, _options, SizeIndex, sam21: true, Math.Max(_height, _width), new Sam2TrainingSettings(), _userOptimizer);
+        var training = new Sam2TrainingSettings { AutomaticMaskTraining = _options.AutomaticMaskTraining };
+        _runtime = new Sam2Runtime<T>(Engine, _options, SizeIndex, sam21: true, Math.Max(_height, _width), training, _userOptimizer);
         Layers.AddRange(_runtime.Layers);
         _encoderLayerEnd = _runtime.Layers.Count;
     }
@@ -392,8 +393,9 @@ public partial class SAM21<T> : Common.PromptableSegmentationBase<T>, ITrainingO
 
     /// <summary>
     /// One step of SAM 2's training (Ravi et al. 2024, Appendix D.2.2) on images <c>[C, H, W]</c> or <c>[B, C, H, W]</c> and
-    /// their masks: each image is a one-frame example (a click or box prompt and seven corrective clicks), and the step
-    /// minimizes the mean loss. Videos train through <see cref="TrainOnVideo"/>.
+    /// their masks. Each image is a one-frame example. Interactive training uses a click or box and corrective clicks.
+    /// <see cref="SAM21Options.AutomaticMaskTraining"/> supervises the unprompted foreground output instead.
+    /// The step minimizes the mean loss. Videos train through <see cref="TrainOnVideo"/>.
     /// </summary>
     protected override bool TryApplyLearningRule(Tensor<T> input, Tensor<T> expectedOutput)
     {

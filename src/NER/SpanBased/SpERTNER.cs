@@ -103,7 +103,7 @@ public class SpERTNER<T> : SpanBasedNERBase<T>
         foreach (var layer in CreateTokenEncoderLayers()) yield return layer;
         int maxWidth = NEROptions.MaxSpanLength > 0 ? NEROptions.MaxSpanLength : 10;
         yield return new SpanRepresentationScorerLayer<T>(SpanRepresentationKind.MaxPool, NEROptions.HiddenDimension,
-            widthDim: 25, maxWidth: maxWidth, hiddenDim: 1, numCategories: NEROptions.NumLabels);
+            widthDim: NEROptions.SpanEmbeddingDimension, maxWidth: maxWidth, hiddenDim: 1, numCategories: NEROptions.NumLabels);
     }
 
     /// <inheritdoc />

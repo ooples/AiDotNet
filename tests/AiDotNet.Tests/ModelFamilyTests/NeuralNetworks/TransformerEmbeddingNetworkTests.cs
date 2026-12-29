@@ -38,5 +38,9 @@ public class TransformerEmbeddingNetworkTests : EmbeddingModelTestBase<float>
     protected override int TrainingIterations => 5;
 
     protected override INeuralNetworkModel<float> CreateNetwork()
-        => new TransformerEmbeddingNetwork<float>();
+        // The published block and widths with two of the twelve blocks and a short vocabulary: every test that saves or
+        // copies the full 109 million weights writes and reads them again.
+        => new TransformerEmbeddingNetwork<float>(
+            new NeuralNetworkArchitecture<float>(Enums.InputType.OneDimensional, Enums.NeuralNetworkTaskType.Regression, inputSize: 768, outputSize: 768),
+            new AiDotNet.NeuralNetworks.Options.TransformerEmbeddingOptions { VocabSize = 1000, NumLayers = 2 });
 }

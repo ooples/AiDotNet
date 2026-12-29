@@ -1,5 +1,6 @@
 using System.Buffers;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -133,6 +134,7 @@ internal sealed class RowDistances
     /// <summary>The k nearest fitted rows of every query row ([m, k]), nearest first and by index on ties.</summary>
     public double[] Nearest(Query query, int k, bool excludeSelf, out int[] indices)
     {
+        BuildCancellation.ThrowIfRequested();
         var distances = NeighborSearch.Find(query.Rows, query.Count, _rows, Count, Columns, k, excludeSelf, out indices, _metric);
         // The search returns squared Euclidean distances and may add their terms in another order than Between and Fill
         for (int i = 0; i < distances.Length; i++)
@@ -149,8 +151,10 @@ internal sealed class RowDistances
     public double[] Score(Query query, Func<int, double[], double> score)
     {
         var result = new double[query.Count];
+        var cancellation = BuildCancellation.Token;
         CpuParallelSettings.ParallelForOrSerial(0, query.Count, (long)query.Count * Count * Columns, i =>
         {
+            cancellation.ThrowIfCancellationRequested();
             var distances = ArrayPool<double>.Shared.Rent(Count);
             try
             {

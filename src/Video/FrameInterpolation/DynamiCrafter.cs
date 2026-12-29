@@ -105,6 +105,8 @@ public partial class DynamiCrafter<T> : FrameInterpolationBase<T>
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         SupportsArbitraryTimestep = true;
         InitializeLayers();
     }
@@ -147,10 +149,24 @@ public partial class DynamiCrafter<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumHeads) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
+            return output;
+        var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
+        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
     }
 
     /// <inheritdoc />

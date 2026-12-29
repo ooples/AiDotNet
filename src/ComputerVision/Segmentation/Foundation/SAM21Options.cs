@@ -35,6 +35,8 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(SAM21Options).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        _correctionPoints = other._correctionPoints;
+        _maxGradientNorm = other._maxGradientNorm;
         CopyMaxGradNormOriginFrom(other);
     }
 
@@ -97,8 +99,18 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
     /// <summary>AdamW's decoupled weight decay (paper: 0.1).</summary>
     public double WeightDecay { get; set; } = 0.1;
 
-    /// <summary>The gradient-norm clip (paper: 0.1).</summary>
-    public double MaxGradientNorm { get; set; } = 0.1;
+    private double? _maxGradientNorm;
+
+    /// <summary>
+    /// The built-in AdamW recipe's gradient-norm limit. An explicit value here takes precedence
+    /// over <see cref="ModelHyperparameterOptions.MaxGradNorm"/>. With neither set, the paper's
+    /// limit is 0.1. Zero disables clipping. A supplied optimizer keeps its own settings.
+    /// </summary>
+    public double MaxGradientNorm
+    {
+        get => _maxGradientNorm ?? (MaxGradNormWasSet ? Math.Max(0.0, MaxGradNorm) : 0.1);
+        set => _maxGradientNorm = value;
+    }
 
     /// <summary>The training steps the cosine schedule spans (paper: about 150k).</summary>
     public int TrainingSteps { get; set; } = 150_000;
@@ -128,8 +140,20 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
     /// <summary>Focal loss's α (0.25, the RetinaNet value SAM uses).</summary>
     public double FocalAlpha { get; set; } = 0.25;
 
-    /// <summary>Corrective clicks per corrected training frame (paper: 7).</summary>
-    public int CorrectionPoints { get; set; } = 7;
+    /// <summary>
+    /// Train a binary foreground mask from the image alone. Training and ordinary predictions use
+    /// the same primary mask without prompts. The default retains SAM 2.1 interactive training.
+    /// </summary>
+    public bool AutomaticMaskTraining { get; set; }
+
+    private int? _correctionPoints;
+
+    /// <summary>Corrective clicks per frame. Defaults to seven for interactive training and zero for automatic masks.</summary>
+    public int CorrectionPoints
+    {
+        get => _correctionPoints ?? (AutomaticMaskTraining ? 0 : 7);
+        set => _correctionPoints = value;
+    }
 
     /// <summary>Throws if a setting is out of range. SAM 2.1 segments one object at a time, so <c>NumClasses</c> is 1; its
     /// regularizer is the stochastic depth <see cref="DropPath"/>, so <c>DropRate</c> stays 0.</summary>
@@ -138,6 +162,10 @@ public class SAM21Options : SegmentationModelOptions, ISam2Settings
         if (NumClasses != 1) throw new ArgumentException("SAM 2.1 segments one prompted object at a time: NumClasses must be 1.", nameof(NumClasses));
         if (DropRate != 0) throw new ArgumentException("SAM 2.1 regularizes with stochastic depth: set DropPath, not DropRate.", nameof(DropRate));
         Sam2SettingsValidation.Validate(this);
+        if (AutomaticMaskTraining && CorrectionPoints != 0)
+            throw new ArgumentException("Automatic masks train without corrective clicks. Set CorrectionPoints to zero.", nameof(CorrectionPoints));
+        if (AutomaticMaskTraining && !(MaskFocalWeight > 0 || MaskDiceWeight > 0))
+            throw new ArgumentException("Automatic masks require a positive focal or Dice loss weight.", nameof(MaskFocalWeight));
         ValidateIgnoreIndex();
     }
 }

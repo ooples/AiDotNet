@@ -14,6 +14,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// it ships with, so you can use the model without configuring anything.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Hamilton et al. 2017 (GraphSAGE): authors' recipe does not apply global gradient norm clipping")]
 public class GraphSAGEOptions : GraphEncoderOptions
 {
     /// <summary>Initializes a new instance carrying the model's published defaults.</summary>

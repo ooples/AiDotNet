@@ -261,7 +261,7 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
     #region INERModel Methods
 
     /// <inheritdoc />
-    Task INERModel<T>.TrainAsync(
+    async Task INERModel<T>.TrainAsync(
         Tensor<T> tokenEmbeddings,
         Tensor<T> labels,
         int epochs,
@@ -271,11 +271,12 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             for (int epoch = 1; epoch <= epochs; epoch++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                BuildCancellation.ThrowIfRequested();
 
                 // Shared CRF-aware step — see BiLSTMCRF.TrainAsync for the
                 // longer-form rationale (in short: routes through CRF NLL
@@ -293,7 +294,7 @@ public partial class CNNBiLSTMCRF<T> : SequenceLabelingNERBase<T>, INERModel<T>
                     Loss = loss
                 });
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

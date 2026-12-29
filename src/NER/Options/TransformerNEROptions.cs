@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -340,6 +341,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    [PaperDefault(5e-5, Source = "Devlin et al., NAACL 2019 (BERT), Sec. 4 / App. A.3: fine-tuning learning rate 5e-5")]
     public double LearningRate
     {
         get => _learningRate;
@@ -371,6 +373,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// a warmup of ten for the same reason.
     /// </para>
     /// </remarks>
+    [PaperDefault(10, Source = "TransformerNEROptions / PromptNER reference warmup schedule: 10 linear warmup steps")]
     public int WarmupSteps
     {
         get => _warmupSteps;
@@ -396,6 +399,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// value can be used when an execution backend requires the first optimizer update to be
     /// non-zero before it records training state.
     /// </remarks>
+    [PaperDefault(0.0, Source = "Devlin et al., NAACL 2019 (BERT): linear warmup from 0")]
     public double WarmupInitialLearningRate
     {
         get => _warmupInitialLearningRate;
@@ -416,6 +420,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// A value of zero keeps the learning rate constant after warmup. A positive value enables
     /// linear decay from <see cref="LearningRate"/> to <see cref="EndLearningRate"/>.
     /// </remarks>
+    [PaperDefault(0, Source = "TransformerNEROptions: 0 keeps constant LR after warmup unless caller supplies total steps")]
     public int TotalTrainingSteps
     {
         get => _totalTrainingSteps;
@@ -432,6 +437,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// <summary>
     /// Gets or sets the learning rate reached at the end of linear decay.
     /// </summary>
+    [PaperDefault(0.0, Source = "Devlin et al., NAACL 2019 (BERT): linear decay to 0")]
     public double EndLearningRate
     {
         get => _endLearningRate;
@@ -460,6 +466,7 @@ public class TransformerNEROptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is outside [0, 1].</exception>
+    [PaperDefault(0.1, Source = "Devlin et al., NAACL 2019 (BERT), App. A.3: dropout probability 0.1 on all layers")]
     public double DropoutRate
     {
         get => _dropoutRate;

@@ -163,6 +163,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the dropout rate.
     /// </summary>
+    [PaperDefault(0.1, Source = "Eberts and Ulges, ECAI 2020 (SpERT), Sec. 4: BERT-base dropout 0.1")]
     public double DropoutRate
     {
         get => _dropoutRate;
@@ -176,6 +177,7 @@ public class SpanBasedNEROptions : ModelOptions
     /// <summary>
     /// Gets or sets the learning rate for the optimizer.
     /// </summary>
+    [PaperDefault(5e-5, Source = "Eberts and Ulges, ECAI 2020 (SpERT), Sec. 4: peak learning rate 5e-5")]
     public double LearningRate
     {
         get => _learningRate;

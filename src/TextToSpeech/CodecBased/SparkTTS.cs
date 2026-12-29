@@ -58,7 +58,6 @@ public partial class SparkTTS<T> : TtsModelBase<T>, ICodecTts<T>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
     private readonly List<LayerBase<T>> _languageLayers = new();
     private bool _discriminatorTurn;
-    private bool _speakerEncoderInitialized;
     private int _codecTrainingSteps;
     private bool _useNativeMode;
     private bool _disposed;
@@ -261,7 +260,6 @@ public partial class SparkTTS<T> : TtsModelBase<T>, ICodecTts<T>
         if ((int)pitch < 0 || (int)pitch > 4 || (int)speed < 0 || (int)speed > 4)
             throw new ArgumentOutOfRangeException(nameof(pitch));
         Validation.Guard.NotNull(sample);
-        EnsureSpeakerEncoderInitialized(sample);
         var annotation = new ControlAnnotation(female, pitch, speed, MathPolyfill.Clamp(pitchMel, 0, 1000),
             MathPolyfill.Clamp(syllablesPerSecond, 0, 10));
         var encoded = FrozenTokens(sample);
@@ -281,7 +279,7 @@ public partial class SparkTTS<T> : TtsModelBase<T>, ICodecTts<T>
     {
         RequirePipeline();
         if (_optimizer is null) throw new NotSupportedException("Native optimizer is unavailable.");
-        EnsureSpeakerEncoderInitialized(sample);
+        if (sample.Audio is null) throw new ArgumentException("Spark-TTS training requires Audio.", nameof(sample));
         if (_options.TrainingComponent == SparkTTSTrainingComponent.BiCodec)
         {
             EnsureCodecTraining();
@@ -336,17 +334,10 @@ public partial class SparkTTS<T> : TtsModelBase<T>, ICodecTts<T>
         // Finalize the model's layer RNGs before parameters are inspected or original weights are imported.
         // Deferring this until the first training step can reinitialize a frozen DenseLayer after checkpoint loading.
         EnsureLayerRandomSeedsWired();
+        // The mel width is fixed by the frontend. Resolve all ECAPA frame convolutions before a
+        // snapshot or optimizer can inspect the model, without processing a recording twice.
+        _biCodec.Speaker.ResolveFrameParameters();
         if (_options.TrainingComponent == SparkTTSTrainingComponent.BiCodec) EnsureCodecTraining();
-    }
-
-    private void EnsureSpeakerEncoderInitialized(TtsTrainingSample<T> sample)
-    {
-        if (_speakerEncoderInitialized) return;
-        var audio = sample.Audio ?? throw new ArgumentException("Spark-TTS training requires Audio.", nameof(sample));
-        // ECAPA's first convolution learns its mel input width on its first forward.
-        // Resolve that width before the training step captures parameter references.
-        using (new NoGradScope<T>()) _biCodec!.EncodeGlobal(audio);
-        _speakerEncoderInitialized = true;
     }
 
     // Built after construction: draw layer seeds from this model's own construction sequence, not whatever the thread holds

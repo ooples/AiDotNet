@@ -47,6 +47,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/1703.06103
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(NumFeatures), 16, Source = "Schlichtkrull et al. (2018), R-GCN, Sec. 4: 16-dimensional node feature default")]
 public class RelationalGCNOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

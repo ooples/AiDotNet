@@ -388,6 +388,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
 
+    /// <inheritdoc/>
+    private protected override double? DefaultBaseOptimizerLearningRate =>
+        Options is AiDotNet.Optimizers.IModelTrainingDefaults defaults ? defaults.LearningRate : null;
+
     /// <summary>
     /// Gets whether this model is running in ONNX inference mode.
     /// </summary>
@@ -435,6 +439,33 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected abstract Tensor<T> PreprocessImage(Tensor<T> image);
 
     /// <summary>
+    /// Applies <see cref="PreprocessImage"/> during prediction.
+    /// </summary>
+    private protected Tensor<T> PreprocessPredictImage(Tensor<T> image) => PreprocessImage(image);
+
+    /// <summary>
+    /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
+    /// for 3D image inputs (<see cref="InputType.ThreeDimensional"/>) and <paramref name="input"/> matches
+    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Models configured for non-image
+    /// inputs (such as post-patch-embedding token sequences) and non-image tensors are forwarded unchanged.
+    /// </summary>
+    private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (Architecture.InputType != InputType.ThreeDimensional)
+            return input;
+
+        int channels = ImageChannels;
+        if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
+            && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
+        {
+            return NormalizeImage(input, mean, std);
+        }
+
+        return input;
+    }
+
+    /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>
     /// <param name="modelOutput">Raw output from the model.</param>
@@ -468,20 +499,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
                 throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
         }
 
-        int batches = image.Rank == 4 ? image.Shape[0] : 1;
-        int spatialSize = image.Length / batches / channels;
-        var values = ConversionsHelper.ToDoubles<T>(image.ToArray());
-        for (int batch = 0; batch < batches; batch++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                int offset = (batch * channels + c) * spatialSize;
-                for (int i = 0; i < spatialSize; i++)
-                    values[offset + i] = (values[offset + i] - mean[c]) / std[c];
-            }
-        }
-
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image._shape);
+        int[] channelShape = image.Rank == 4 ? [1, channels, 1, 1] : [channels, 1, 1];
+        var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(mean), channelShape), image._shape);
+        var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(std), channelShape), image._shape);
+        return Engine.TensorDivide(Engine.TensorSubtract(image, meanTensor), stdTensor);
     }
 
     /// <summary>

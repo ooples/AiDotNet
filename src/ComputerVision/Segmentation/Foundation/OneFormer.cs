@@ -149,6 +149,7 @@ public partial class OneFormer<T> : Common.PanopticSegmentationBase<T>, ITrainin
         // decay on norms and embeddings) that Mask2Former, on the same network, trains with.
         ValidateSolverOptions(_options);
         _optimizer = optimizer;
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
         (_channelDims, _depths, _decoderDim) = ResolveModelConfig(options.ModelSize, _options);
         (_attentionHeads, _windowSize, _patchSize, _mlpRatio) = ResolveEncoderConfig(_options, _channelDims);
         InitializeLayers();

@@ -45,6 +45,7 @@ public class VisionTransformerOptions : ModelHyperparameterOptions
         MlpDim = other.MlpDim;
         Pretrained = other.Pretrained;
         FreezeBackbone = other.FreezeBackbone;
+        DropoutRate = other.DropoutRate;
     }
 
     /// <summary>Gets or sets the height of input images in pixels. Default: 224.</summary>
@@ -80,6 +81,12 @@ public class VisionTransformerOptions : ModelHyperparameterOptions
     /// <summary>Gets or sets whether to freeze the transformer backbone during training so only the classification head updates.</summary>
     public bool FreezeBackbone { get; set; }
 
+    /// <summary>
+    /// Gets or sets the dropout rate after the position embedding and after every dense layer except the query, key and
+    /// value projections. Default: 0.1, the paper's rate for training on ImageNet from scratch (Table 3).
+    /// </summary>
+    public double DropoutRate { get; set; } = 0.1;
+
     /// <summary>Throws if a value this model requires has been left unset or is not positive.</summary>
     public void Validate()
     {
@@ -97,6 +104,8 @@ public class VisionTransformerOptions : ModelHyperparameterOptions
         Require(NumLayers, nameof(NumLayers));
         Require(NumHeads, nameof(NumHeads));
         Require(MlpDim, nameof(MlpDim));
+        if (!(DropoutRate >= 0.0 && DropoutRate < 1.0))
+            throw new ArgumentOutOfRangeException(nameof(DropoutRate), DropoutRate, "Dropout rate must be between 0.0 (inclusive) and 1.0 (exclusive).");
 
         if (ImageHeight % PatchSize != 0)
             throw new ArgumentException($"Image height ({ImageHeight}) must be divisible by patch size ({PatchSize}).", nameof(ImageHeight));

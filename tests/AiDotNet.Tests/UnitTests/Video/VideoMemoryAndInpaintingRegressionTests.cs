@@ -6,6 +6,8 @@ using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Video.Enhancement;
 using AiDotNet.Video.FrameInterpolation;
@@ -708,8 +710,49 @@ public class VideoMemoryAndInpaintingRegressionTests
             return result;
         }
 
+        // Keep the original single-layer comparison for models saved with the historical layout.
+        var archived = AiDotNet.Helpers.LayerHelper<float>.CreateBasicVSRPlusPlusLayers(
+            channels: 3, height: size, width: size, numFeatures: 8, scaleFactor: 2,
+            numResidualBlocks: 1, numPropagations: 1, numLevels: 5, deformGroups: 8,
+            growthChannels: 32);
+        using var legacy = new BasicVSRPlusPlus<float>(PixelArch(size, archived), options: new BasicVSRPlusPlusOptions
+            { ScaleFactor = 2, NumFeatures = 8, NumResidualBlocks = 1, NumPropagations = 1 });
+        var legacyFlow = legacy.GetNamedLayerActivations(clip)["Flow_Forward_0"].ToArray();
+        var original = ((SpyNetLayer<float>)legacy.Layers[0]).EstimateFlow(Standardized(0), Standardized(1)).ToArray();
+        Assert.Equal(original.Length, legacyFlow.Length);
+        for (int i = 0; i < legacyFlow.Length; i++) Assert.Equal(original[i], legacyFlow[i], 1e-3f);
+
+        // The released six-level SPyNet uses a multiple-of-32 input. Normalize by
+        // hand before interpolation and run the learned filters through the fixed
+        // pyramid independently of the estimator's preprocessing and frame pairing.
         var flow = model.GetNamedLayerActivations(clip)["Flow_Forward_0"].ToArray();
-        var expected = ((SpyNetLayer<float>)model.Layers[0]).EstimateFlow(Standardized(0), Standardized(1)).ToArray();
+        var engine = AiDotNetEngine.Current;
+        Tensor<float>[] Pyramid(int frame)
+        {
+            var levels = new Tensor<float>[6];
+            var normalized = Standardized(frame).Reshape(new[] { 1, 3, size, size });
+            levels[5] = engine.Interpolate(normalized, new[] { 32, 32 }, InterpolateMode.Bilinear, false);
+            for (int i = 4; i >= 0; i--) levels[i] = engine.AvgPool2D(levels[i + 1], 2, 2, 0, false);
+            return levels;
+        }
+        var reference = Pyramid(0);
+        var support = Pyramid(1);
+        var displacement = new Tensor<float>(new[] { 1, 2, 1, 1 });
+        for (int level = 0; level < 6; level++)
+        {
+            int side = 1 << level;
+            if (level != 0)
+                displacement = engine.TensorMultiplyScalar(engine.Interpolate(
+                    displacement, new[] { side, side }, InterpolateMode.Bilinear, true), 2f);
+            var aligned = BasicVsrBlocks.FlowWarp(engine, support[level], displacement, GridSamplePadding.Border);
+            var residual = engine.TensorConcatenate(new[] { reference[level], aligned, displacement }, 1);
+            for (int k = 0; k < 5; k++)
+                residual = Assert.IsType<ConvolutionalLayer<float>>(model.Layers[level * 5 + k]).Forward(residual);
+            displacement = engine.TensorAdd(displacement, residual);
+        }
+
+        var expected = engine.TensorMultiplyScalar(engine.Interpolate(
+            displacement, new[] { size, size }, InterpolateMode.Bilinear, false), size / 32f).ToArray();
 
         Assert.Equal(expected.Length, flow.Length);
         for (int i = 0; i < flow.Length; i++) Assert.Equal(expected[i], flow[i], 1e-3f);

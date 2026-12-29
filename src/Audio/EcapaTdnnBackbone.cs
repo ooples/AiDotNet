@@ -148,6 +148,20 @@ internal sealed class EcapaTdnnBackbone<T>
     // The frame count of the shape probes: eight, or more where a dilated convolution's reflection needs it.
     private int ProbeFrames => _sparkLayout ? 8 : Math.Max(8, MinimumFrames(_kernelSizes, _dilations));
 
+    /// <summary>Resolves Spark's frame convolutions from the known mel width, without a training forward.</summary>
+    internal void ResolveSparkFrameParameters(int melChannels)
+    {
+        if (!_sparkLayout) throw new InvalidOperationException("Spark frame parameters require the Spark ECAPA layout.");
+        _frameBlock.ResolveChannels(melChannels);
+        int aggregatedChannels = 0;
+        for (int i = 0; i < _blocks.Count; i++)
+        {
+            _blocks[i].ResolveChannels(_channels[i], _channels[i + 1], _res2NetScale);
+            aggregatedChannels += _channels[i + 1];
+        }
+        _mfaBlock.ResolveChannels(aggregatedChannels);
+    }
+
     /// <summary>Loads the frame encoder under Spark-TTS's original ECAPA names.</summary>
     internal void LoadSparkFrameWeights(Func<string, int[], double[]> read, int featureDimension) =>
         LoadSparkFrameWeights(AiDotNet.ModelLoading.TorchTensorSource.From(read), featureDimension);
@@ -526,6 +540,9 @@ internal sealed class EcapaTdnnBackbone<T>
             _reflectPadding = reflectPadding;
         }
 
+        // Conv1d weights depend only on channel count. Time stays dynamic.
+        internal void ResolveChannels(int inputChannels) => _conv.ResolveFromShape(new[] { 1, inputChannels, 1 });
+
         public Tensor<T> Forward(IEngine engine, Tensor<T> x)
         {
             var convolved = _conv.Forward(_reflectPadding > 0 ? ReflectPadTime(engine, x, _reflectPadding) : x);
@@ -558,6 +575,14 @@ internal sealed class EcapaTdnnBackbone<T>
             _squeeze = squeeze;
             _excite = excite;
             _shortcut = shortcut;
+        }
+
+        internal void ResolveChannels(int inputChannels, int width, int scale)
+        {
+            _shortcut?.ResolveFromShape(new[] { 1, inputChannels, 1 });
+            _reduce.ResolveChannels(inputChannels);
+            foreach (var branch in _branches) branch.ResolveChannels(width / scale);
+            _expand.ResolveChannels(width);
         }
 
         public Tensor<T> Forward(IEngine engine, Tensor<T> x, int scale, bool sparkLayout)

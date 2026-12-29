@@ -99,6 +99,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
         _options = options ?? new FlowLensOptions();
         Options = _options;
         _useNativeMode = true;
+        // TrainingOptimizer supplies the generator objective. A network-wide override would also step the discriminator.
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
             InpaintingAdversary<T>.ReleaseAdam(this, _options.LearningRate, ReleaseMilestones));
         SupportsTemporalPropagation = true;
@@ -134,9 +135,14 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumLevels) * 4, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
     }
 

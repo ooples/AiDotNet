@@ -232,11 +232,12 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
         TryAutoEnableWeightStreaming();
+        var normalized = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
         return Accelerate(
-            input,
+            normalized,
             () =>
             {
-                var c = input;
+                var c = normalized;
                 foreach (var l in Layers)
                     c = l.Forward(c);
                 return c;

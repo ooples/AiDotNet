@@ -168,18 +168,6 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             _options.CorrelationWindow,
             _options.DropoutRate));
         ResolveTokenStack();
-
-        // Initialize the final linear scoring head with a positive bias so untrained scores start in the
-        // active positive region (avoiding all-zero ReLU outputs on small universes), while Sharpe + L1
-        // training drives losing firms below zero for exact-zero sparse allocations.
-        if (Layers.Count > 0 && Layers[Layers.Count - 1] is AiDotNet.NeuralNetworks.Layers.DenseLayer<T> head)
-        {
-            var biases = head.GetBiases();
-            if (biases.Length > 0)
-            {
-                biases[0] = NumOps.FromDouble(1.0);
-            }
-        }
     }
 
     /// <summary>
@@ -561,13 +549,15 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
                 $"The layer stack must map {assets} asset tokens to one score per asset; got " +
                 $"[{string.Join(", ", current.Shape.ToArray())}].");
 
-        // Match Allocate: negative scores receive no weight, and an entirely
-        // inactive head falls back to equal weights. Keep normalization on tape.
-        var scores = Engine.TensorReLU(Engine.Reshape(current, new[] { assets, 1 }));
-        var shares = NumOps.GreaterThan(Engine.TensorSum(scores), NumOps.Zero)
-            ? scores
-            : Engine.TensorAddScalar(scores, NumOps.One);
-        var total = Engine.ReduceSum(shares, new[] { 0 }, true);
+        // Use a sharp softplus surrogate (beta = 0.05) during Sharpe + L1 training so an all-negative
+        // initialization or temporary dip never suffers dead-ReLU gradient collapse, while inference
+        // (ForecastNative) applies exact ReLU so losing firms driven negative receive exact-zero weights.
+        var raw = Engine.Reshape(current, new[] { assets, 1 });
+        var scores = Engine.TensorMultiplyScalar(
+            Engine.Softplus(Engine.TensorMultiplyScalar(raw, NumOps.FromDouble(20.0))),
+            NumOps.FromDouble(0.05));
+        var total = Engine.TensorAddScalar(Engine.ReduceSum(scores, new[] { 0 }, true), NumOps.FromDouble(LossEpsilon));
+        var shares = Engine.TensorAddScalar(scores, NumOps.FromDouble(LossEpsilon / assets));
         var weights = Engine.TensorDivide(shares, Engine.TensorBroadcastTo(total, new[] { assets, 1 }));
         int horizon = holdingReturns.Shape[0];
         var portfolio = Engine.TensorMatMul(holdingReturns, weights);                                    // [horizon, 1]

@@ -412,6 +412,12 @@ public class ModelOwnedParameterTrainingTests
             var image = model == "Blip2" ? new[] { 3, 16, 16 } : new[] { 1, 3, 16, 16 };
             // Sizes the lazy layers, so the parameter vector is complete.
             var output = network.Predict(Wave<T>(image, 0));
+            // The published Vision Transformer head starts at zero, which passes no gradient back on the first step.
+            if (model == "VisionTransformer")
+            {
+                var head = (DenseLayer<T>)network.Layers[network.Layers.Count - 1];
+                head.SetParameters(new Vector<T>(Wave<T>(new[] { (int)head.ParameterCount }, 0.7).ToArray()));
+            }
             network.SetBaseTrainOptimizer(Optimizer<T>(adam));
             var before = new Dictionary<string, double[]>[Steps];
             var after = new Dictionary<string, double[]>[Steps];

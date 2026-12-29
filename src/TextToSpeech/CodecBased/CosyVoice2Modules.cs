@@ -225,11 +225,16 @@ internal sealed class CosyVoice2Lm<T>
     }
 
     /// <summary>The head's logits <c>[L, SpeechVocabulary + 3]</c> of an input sequence <c>[L, Hidden]</c>.</summary>
-    internal Tensor<T> LogitsOf(Tensor<T> input)
+    internal Tensor<T> LogitsOf(Tensor<T> input) => ProjectLogits(input, lastOnly: false);
+
+    private Tensor<T> ProjectLogits(Tensor<T> input, bool lastOnly)
     {
         int length = input.Shape[0], d = Configuration.Qwen.Hidden;
         var (hidden, _) = Qwen.Forward(_engine.Reshape(input, new[] { 1, length, d }));
         var rows = _engine.Reshape(hidden, new[] { length, d });
+        // Qwen2LM.inference applies llm_decoder to y_pred[:, -1]. Training and
+        // teacher-forced scoring still require the logits at every position.
+        if (lastOnly) rows = _engine.TensorSlice(rows, new[] { length - 1, 0 }, new[] { 1, d });
         return _biasFreeHead?.Forward(rows) ?? Head.Forward(rows);
     }
 
@@ -349,12 +354,8 @@ internal sealed class CosyVoice2Lm<T>
         var generated = new List<int>();
         for (int i = 0; i < maxLength; i++)
         {
-            var logp = _engine.TensorLogSoftmax(LogitsOf(input), axis: -1);
-            int last = logp.Shape[0] - 1, vocabulary = logp.Shape[1];
-            // Only the last position's row is sampled; slice it before copying out, so each step copies one
-            // vocabulary-sized row rather than the whole (growing) sequence.
-            var row = ConversionsHelper.ToDoubles<T>(
-                _engine.TensorSlice(logp, new[] { last, 0 }, new[] { 1, vocabulary }).ToArray());
+            var logp = _engine.TensorLogSoftmax(ProjectLogits(input, lastOnly: true), axis: -1);
+            var row = ConversionsHelper.ToDoubles<T>(logp.ToArray());
             int next = CosyVoiceLm<T>.SampleForGeneration(row, generated, c.TopP, c.TopK,
                 c.RepetitionWindow, c.RepetitionRatio, random, EndToken, ignoreEnd: i < minLength);
             if (next >= c.SpeechVocabulary) break;

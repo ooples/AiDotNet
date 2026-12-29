@@ -115,6 +115,8 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         if (X.Rows < 2)
             throw new ArgumentException("At least 2 samples are required for isolation forest.", nameof(X));
 
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _nFeatures = X.Columns;
         int effectiveExtension = _extensionLevel == -1 ? _nFeatures - 1 : Math.Min(_extensionLevel, _nFeatures - 1);
 
@@ -128,6 +130,7 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         var dataTensor = AnomalyTensorOps.ToTensor(X);
         for (int t = 0; t < _numTrees; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             var random = RandomHelper.CreateSeededRandom(_randomSeed + t);
 
             // Sample data
@@ -192,6 +195,7 @@ public partial class ExtendedIsolationForest<T> : AnomalyDetectorBase<T>
         var totalPathLength = Tensor<T>.CreateZeros(new[] { X.Rows });
         foreach (var tree in trees)
         {
+            BuildCancellation.ThrowIfRequested();
             totalPathLength = Engine.TensorAdd(totalPathLength, tree.PathLengths(data, allRows));
         }
 

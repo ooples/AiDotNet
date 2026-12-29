@@ -104,6 +104,11 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
     private readonly Tensor<T> _headGateSelector;
     private const double ResidualNormEpsilon = 1e-5;
 
+    // Persistent non-trainable marker buffer identifying checkpoints saved with 1 / sqrt(headDim) query scaling.
+    // Legacy checkpoints saved before query scaling lack this buffer in their ParameterLayoutNode and are rejected
+    // with InvalidDataException on Deserialize rather than silently producing altered predictions.
+    private readonly Tensor<T> _queryScaleMarker;
+
     // Cached values
     private int[]? _originalInputShape;
 
@@ -249,6 +254,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             selectorData[(h * _headDimension * numHeads) + h] = NumOps.One;
         }
         _headGateSelector = new Tensor<T>(selectorData, [totalDim, numHeads]);
+        _queryScaleMarker = new Tensor<T>([1]);
 
         InitializeParameters();
     }
@@ -259,11 +265,29 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         InitializeTensor(_keyWeights);
         InitializeTensor(_valueWeights);
         InitializeTensor(_gateWeights);
-        _gateBias.Fill(NumOps.Zero);
+        // Positive gate bias (~2.0 so sigmoid(2) ~= 0.88) preserves initial state retention across
+        // sequences, matching Yang et al. (2024) GLA and GatedDeltaNetLayer. A zero bias gave
+        // sigmoid(0) = 0.5, decaying early-token memory by 0.5^32 ~= 2.3e-10 over 32 tokens.
+        _gateBias.Fill(NumOps.FromDouble(2.0));
         InitializeTensor(_outputWeights);
         _outputBias.Fill(NumOps.Zero);
         _residualNormGamma.Fill(NumOps.One);
         _residualNormBeta.Fill(NumOps.Zero);
+        _queryScaleMarker[0] = NumOps.One;
+        RegisterBuffer(_queryScaleMarker, nameof(_queryScaleMarker));
+
+        RegisterTrainableParameters();
+    }
+
+    private void RegisterTrainableParameters()
+    {
+        RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_gateWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_gateBias, PersistentTensorRole.Biases);
+        RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
+        RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
     }
 
     private void InitializeTensor(Tensor<T> tensor)
@@ -341,10 +365,13 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
             var effectiveGateBias = Engine.TensorMatMul(Engine.Reshape(_gateBias, new[] { 1, totalDim }), _headGateSelector);
             gByHeadFlat = Engine.TensorAdd(Engine.TensorMatMul(input2D, effectiveGateWeights), effectiveGateBias);
         }
+        // Scale queries by 1 / sqrt(headDim) per Yang et al. (2024) GLA (fla/layers/gla.py) so the
+        // inner product k^T q stays O(1) as headDim grows instead of exploding and drowning out the residual.
+        var qScaled = Engine.TensorMultiplyScalar(q, NumOps.FromDouble(1.0 / Math.Sqrt(_headDimension)));
         var gateByHead = Engine.Reshape(Engine.Sigmoid(gByHeadFlat), new[] { batchSize, seqLen, _numHeads });
         var output = _carriesState && !IsTrainingMode
-            ? StreamingScan(q, k, v, gateByHead, batchSize, seqLen)
-            : Engine.GlaScanForward(q, k, v, gateByHead, _numHeads);
+            ? StreamingScan(qScaled, k, v, gateByHead, batchSize, seqLen)
+            : Engine.GlaScanForward(qScaled, k, v, gateByHead, _numHeads);
 
         // Output projection in 2D so LinearFusionPattern + 2D MatMulBackward fuse into single-launch GEMMs
         var outFlat = Engine.Reshape(output, new[] { rows2D, totalDim });
@@ -408,15 +435,7 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorAddInPlace(_outputWeights, Engine.TensorMultiplyScalar(_outputWeightsGradient, negLR));
         Engine.TensorAddInPlace(_outputBias, Engine.TensorMultiplyScalar(_outputBiasGradient, negLR));
 
-        // Register trainable parameters for tape-based autodiff
-        RegisterTrainableParameter(_queryWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_keyWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_valueWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_gateWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_gateBias, PersistentTensorRole.Biases);
-        RegisterTrainableParameter(_outputWeights, PersistentTensorRole.Weights);
-        RegisterTrainableParameter(_outputBias, PersistentTensorRole.Biases);
-
+        RegisterTrainableParameters();
     }
 
     private Tensor<T>[] GetAllTensors() =>
@@ -450,12 +469,35 @@ public partial class GatedLinearAttentionLayer<T> : LayerBase<T>, IShapeContract
 
     #endregion
 
+    internal override ParameterLayoutNode TranslateParameterLayout(ParameterLayoutNode layout)
+    {
+        bool hasQueryScaleMarker = false;
+        foreach (var buffer in layout.Buffers)
+        {
+            if (string.Equals(buffer.Name, nameof(_queryScaleMarker), StringComparison.Ordinal))
+            {
+                hasQueryScaleMarker = true;
+                break;
+            }
+        }
+
+        if (!hasQueryScaleMarker)
+        {
+            throw new InvalidDataException(
+                "Legacy GatedLinearAttentionLayer checkpoints saved before 1 / sqrt(headDim) query scaling " +
+                "are incompatible with this version because query scaling changes layer outputs; retrain and re-save the model.");
+        }
+
+        return base.TranslateParameterLayout(layout);
+    }
+
     internal override Dictionary<string, string> GetMetadata()
     {
         var metadata = base.GetMetadata();
         metadata["ModelDimension"] = _modelDimension.ToString();
         metadata["NumHeads"] = _numHeads.ToString();
         metadata["HeadDimension"] = _headDimension.ToString();
+        metadata["QueryScaling"] = "ScaledByInvSqrtHeadDim";
         return metadata;
     }
 

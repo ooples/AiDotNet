@@ -305,6 +305,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput =>
             {
                 // Concatenate input latent with noise latent

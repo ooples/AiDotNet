@@ -9,11 +9,6 @@ using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Training;
 
-internal static class FirstCompiledStepAllocationGate
-{
-    internal static readonly object Instance = new();
-}
-
 /// <summary>
 /// Compiled training step — auto-compiles the forward + backward pass on the first step,
 /// then replays the compiled plan on subsequent steps for near-zero overhead training.
@@ -42,53 +37,12 @@ public static partial class CompiledTapeTrainingStep<T>
     /// buffers across later replays, so allowing an uninitialized pooled buffer into that first
     /// lifecycle can preserve unwritten values and poison every subsequent optimizer step.
     /// </summary>
-    private readonly struct FirstCompiledStepAllocationScope : IDisposable
-    {
-        private readonly bool _entered;
-        private readonly bool _previousForceFresh;
-
-        private FirstCompiledStepAllocationScope(bool entered, bool previousForceFresh)
-        {
-            _entered = entered;
-            _previousForceFresh = previousForceFresh;
-        }
-
-        /// <summary>
-        /// The same fresh, exact-size allocations for the calling thread only, without the process-wide gate. A
-        /// data-parallel step runs collectives inside the scope (the vote that engages the in-plan update, the plan's
-        /// gradient exchange), and ranks that are threads of one process (an in-memory backend) then deadlock on the
-        /// gate: the rank holding it waits in a collective for its peer, which waits for the gate, until the collective
-        /// times out. The thread-scoped policy needs no gate, as no other thread's pooling changes.
-        /// </summary>
-        public static IDisposable? EnterOnThisThread(bool required)
-            => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
-
-        public static FirstCompiledStepAllocationScope Enter(bool required)
-        {
-            if (!required)
-                return default;
-
-            System.Threading.Monitor.Enter(FirstCompiledStepAllocationGate.Instance);
-            bool previousForceFresh = TensorPool.ForceFreshAllocations;
-            TensorPool.ForceFreshAllocations = true;
-            return new FirstCompiledStepAllocationScope(true, previousForceFresh);
-        }
-
-        public void Dispose()
-        {
-            if (!_entered)
-                return;
-
-            try
-            {
-                TensorPool.ForceFreshAllocations = _previousForceFresh;
-            }
-            finally
-            {
-                System.Threading.Monitor.Exit(FirstCompiledStepAllocationGate.Instance);
-            }
-        }
-    }
+    /// <remarks>
+    /// The tensor pool propagates this scope to its intra-op workers. A process-wide override
+    /// also bypasses unrelated predictions' arenas and can strand a second rank in a collective.
+    /// </remarks>
+    internal static IDisposable? EnterFirstCompiledStepAllocation(bool required)
+        => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
 
     /// <summary>
     /// The compiled-training state of ONE model: its traced plan, the fused optimizer's configuration and
@@ -125,6 +79,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal string? mixedPrecisionSignature;
         internal object? lossScaledPlan;
         internal long fusedStepCount;
+        internal bool workspaceRetired;
         // The configured plan's optimizer step (1-based after its first Step), counted from configuration; -1 when it
         // is unknown (an imported checkpoint set it, or the last fused step ran a different plan).
         internal int planOptimizerStep = -1;
@@ -288,6 +243,53 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         return plans;
+    }
+
+    /// <summary>The fused audit across all slots, including those with retired workspaces.</summary>
+    internal static long FusedStepsOf(object owner) => SnapshotStates(owner).Sum(state => state.fusedStepCount);
+
+    /// <summary>
+    /// At the end of a fit, retire one CPU workspace while keeping the actual AdamW state. Other
+    /// runs, composite objectives and distributed or loss-scaled plans retain their normal lifetime.
+    /// </summary>
+    internal static bool TryReleaseFinishedPlan(object owner, Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (!States.TryGetValue(owner, out var slots)) return false;
+        TrainingState state;
+        lock (slots.Sync)
+        {
+            if (slots.BusyThread != 0 || slots.ByLayerSet.Count != 1) return false;
+            state = slots.ByLayerSet.Values.Single();
+            if (state.configuredPlan is not CompiledTrainingPlan<T>
+                || !ReferenceEquals(state.optimizerContract?.Optimizer, optimizer)
+                // lossScaledPlan also caches a plan whose scaling is disabled. Only an
+                // empty signature confirms the step used no mixed-precision configuration.
+                || state.distributedCompiledUpdate is not null || state.mixedPrecisionSignature != string.Empty
+                || state.closureState is not null || optimizer.PeekPendingFusedOptimizerState() is not null) return false;
+            slots.BusyThread = Environment.CurrentManagedThreadId;
+            slots.Depth++;
+        }
+
+        var previous = _currentState;
+        try
+        {
+            // Export before invalidating. A plan without an export must remain authoritative.
+            optimizer.CarryLiveFusedStateToNextPlan();
+            if (optimizer.PeekPendingFusedOptimizerState() is null) return false;
+            _currentState = state;
+            long steps = state.fusedStepCount;
+            Invalidate();
+            // A workspace release is not a new training history. The optimizer keeps its own
+            // step and schedule in the pending state, this count is the caller's fused audit.
+            state.fusedStepCount = steps;
+            state.workspaceRetired = true;
+            return true;
+        }
+        finally
+        {
+            _currentState = previous;
+            ExitState(slots);
+        }
     }
 
     /// <summary>Drops every compiled plan, optimizer moment and step counter of <paramref name="owner"/>.</summary>
@@ -845,7 +847,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var checkpoint = previous.CaptureFusedOptimizerCheckpoint()
                 ?? throw new NotSupportedException("The configured optimizer has no checkpoint for a layer-slot replacement.");
             var schedules = previous.LearningRateSchedules.ToArray();
-            using var fresh = FirstCompiledStepAllocationScope.Enter(true);
+            using var fresh = EnterFirstCompiledStepAllocation(true);
             using var noArena = TensorArena.Suspend();
             var persistentInput = new Tensor<T>(input._shape);
             var persistentTarget = new Tensor<T>(target._shape);
@@ -867,7 +869,7 @@ public static partial class CompiledTapeTrainingStep<T>
             replacementCache = new CompiledModelCache<T>();
             using var draws = CompiledStepRandom<T>.BeginRecording();
             var replacement = replacementCache.GetOrCompileTraining(key,
-                () => computeLoss(forward(persistentInput), persistentTarget), contract.Parameters);
+                () => TraceStepObjective(() => computeLoss(forward(persistentInput), persistentTarget)), contract.Parameters);
             if (replacement is not CompiledTrainingPlan<T> next)
                 throw new NotSupportedException("The replacement plan cannot restore a layer-slot optimizer checkpoint.");
             var expectedOwners = contract.LayerOwners!;
@@ -1001,7 +1003,10 @@ public static partial class CompiledTapeTrainingStep<T>
         return extSchedule;
     }
 
-    /// <summary>Runs only a caller-declared graph break through the already configured optimizer.</summary>
+    /// <summary>
+    /// Runs a step no plan can replay through the already configured optimizer: a caller-declared graph break, or a batch
+    /// shape whose trace was refused.
+    /// </summary>
     internal static bool TryDeclaredGraphBreak(object owner, object? stateKey, FusedTrainingStepRequest<T> request,
         AiDotNet.Optimizers.Fused.FusedOptimizerConfig config, double l2, bool l2AfterClip, double clip,
         FusedParameterGroupPolicy<T>? groupPolicy, out Tensor<T>? loss)
@@ -1041,16 +1046,16 @@ public static partial class CompiledTapeTrainingStep<T>
             }
             Dictionary<Tensor<T>, Tensor<T>> gradients;
             using var tape = new AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>(TrainingTapeOptions.Step);
-            var closureObjective = request.ClosureObjective
-                ?? throw new InvalidOperationException("A declared graph break requires a closure objective.");
-            loss = closureObjective();
+            loss = request.ClosureObjective is { } closureObjective
+                ? closureObjective()
+                : request.ComputeLoss(request.Forward(request.Input), request.Target);
             gradients = tape.ComputeGradients(loss, parameters);
             using var postBackwardNoGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             var trained = new Dictionary<Tensor<T>, Tensor<T>>(parameters.Length, Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
             foreach (var parameter in parameters)
                 if (gradients.TryGetValue(parameter, out var gradient) && gradient is not null)
                     trained[parameter] = gradient;
-            request.OnGradients?.Invoke(trained);
+            (request.OnEagerGradients ?? request.OnGradients)?.Invoke(trained);
             if (!TryPreflightOptimizer(contract, clip, updateClip: true, adoptCoefficients: adaptsItself)
                 || !TryApplyGradientsThroughConfiguredPlan(trained, contract.Groups, effectiveSchedule, config.LearningRate, request.Optimizer)) return false;
             CurrentState.closureState?.RecordOutsidePlanStep(request.GraphBreakReason);
@@ -1382,6 +1387,10 @@ public static partial class CompiledTapeTrainingStep<T>
                 distNet, distCoord, layers, input, target, learningRate, forward, computeLoss, numOps, engine);
         }
 
+        if (PlainStepWasRefused(layers, input, target))
+            return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
+
+        RefusedTraceUndo<T>? undo = null;
         try
         {
             // AiDotNet#1406: drop the cached compiled plan + parameter array
@@ -1398,8 +1407,12 @@ public static partial class CompiledTapeTrainingStep<T>
             // Force layer initialization before collecting parameters.
             // DenseLayer.EnsureInitialized() replaces _weights with a new tensor on
             // first Forward — collecting before that captures stale placeholder tensors.
+            // It is no training step: it draws nothing and leaves the running buffers alone.
             if (_cachedParameters is null)
-                forward(input);
+            {
+                using var noDraws = CompiledStepRandom<T>.SuppressDraws();
+                FusedTrainingSession<T>.WithoutAdvancingStepState(layers, Array.Empty<Tensor<T>>(), () => forward(input));
+            }
 
             // Use the dedup-aware collector here too so the cached array is
             // safe to reuse if a subsequent caller routes through
@@ -1431,6 +1444,9 @@ public static partial class CompiledTapeTrainingStep<T>
             var targetShape = target._shape;
             var compositeKey = GetOrBuildCompositeShapeKey(inputShape, targetShape, shapeChanged: false);
 
+            if (!s_tracedShapes.GetOrCreateValue(cache).Contains(string.Join(",", compositeKey)))
+                undo = new RefusedTraceUndo<T>(layers, null, parameters);
+
             bool compiledNow = false;
             ICompiledTrainingPlan<T> plan;
             using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
@@ -1444,8 +1460,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         // Func<Tensor<T>> — the trace lambda must return the
                         // scalar output (loss) so the compile-graph has a single
                         // terminal node to differentiate from.
-                        var predicted = forward(input);
-                        return computeLoss(predicted, target);
+                        return TraceStepObjective(() => computeLoss(forward(input), target));
                     },
                     parameters);
                 if (compiledNow)
@@ -1456,18 +1471,30 @@ public static partial class CompiledTapeTrainingStep<T>
 
             // Execute compiled forward + backward
             var lossOutput = plan.Step();
+            if (undo is not null) s_tracedShapes.GetOrCreateValue(cache).Add(string.Join(",", compositeKey));
 
             // In-place SGD: param -= lr * grad (zero allocation)
             UpdateParametersSGD(parameters, plan.Gradients, learningRate, numOps);
 
             return lossOutput.Length > 0 ? lossOutput[0] : numOps.Zero;
         }
-        catch
+        catch (Exception failure)
         {
-            // Fall back to eager for this step — next step will retry compilation
+            // Fall back to eager for this step. The next step compiles again, unless the trace was refused for a host read.
+            RememberPlainStepRefusal(failure, input, target);
+            var draws = undo?.Undo();
+            undo?.Dispose();
+            using var replay = draws is null ? null : CompiledStepRandom<T>.ReplayDraws(draws);
             return TapeTrainingStep<T>.Step(layers, input, target, learningRate, forward, computeLoss);
         }
+        finally
+        {
+            undo?.Dispose();
+        }
     }
+
+    // The shapes each cache has a plan for: a step of another shape traces, and a refused trace is undone.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledModelCache<T>, HashSet<string>> s_tracedShapes = new();
 
     /// <summary>
     /// Invalidates the compiled plan cache. Call when model structure changes.
@@ -1628,13 +1655,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 return;
             }
         }
-        int maxShapes = AiDotNet.Configuration.CompilationRuntimeSettings.MultiBucketShapeRoutingEnabled
-            ? System.Math.Max(
-                MaxBatchShapesPerLifecycle,
-                AiDotNet.Configuration.CompilationRuntimeSettings.Current.SequenceLengthBuckets.Length
-                + AiDotNet.Configuration.CompilationRuntimeSettings.Current.BatchSizeBuckets.Length)
-            : MaxBatchShapesPerLifecycle;
-        if (shapes.Count >= maxShapes)
+        if (shapes.Count >= MaxCompiledBatchShapes)
         {
             _retiringCache?.Invalidate();
             _retiringCache = _cache;
@@ -1645,6 +1666,15 @@ public static partial class CompiledTapeTrainingStep<T>
         _persistentTarget = new Tensor<T>(targetShape);
         shapes.Add((_persistentInput, _persistentTarget));
     }
+
+    /// <summary>How many batch shapes keep their plans; one more retires them all.</summary>
+    internal static int MaxCompiledBatchShapes
+        => AiDotNet.Configuration.CompilationRuntimeSettings.MultiBucketShapeRoutingEnabled
+            ? System.Math.Max(
+                MaxBatchShapesPerLifecycle,
+                AiDotNet.Configuration.CompilationRuntimeSettings.Current.SequenceLengthBuckets.Length
+                + AiDotNet.Configuration.CompilationRuntimeSettings.Current.BatchSizeBuckets.Length)
+            : MaxBatchShapesPerLifecycle;
 
     /// <summary>
     /// Makes the next fused step collect the layers' parameters afresh instead of reusing the cached list. The cached
@@ -1671,6 +1701,12 @@ public static partial class CompiledTapeTrainingStep<T>
             catch (ObjectDisposedException) { }
         }
 
+        // Without its plans the cache traces every shape again, and a refused trace must be undone again.
+        if (_cache is { } traced)
+        {
+            s_tracedShapes.Remove(traced);
+            s_refusedShapes.Remove(traced);
+        }
         _cache?.Invalidate();
         _cachedParameters = null;
         _cachedLayerSetIdentities = null;
@@ -1711,6 +1747,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // assertion about "fused ran at least N times" should reflect the
         // new lifecycle.
         _fusedStepCount = 0;
+        CurrentState.workspaceRetired = false;
         // AiDotNet#1469 review: a fresh lifecycle must be able to re-enable fused execution. The
         // unavailable-type latch records capability gaps seen during the PREVIOUS lifecycle; clear
         // it here so a re-traced plan (e.g. the same model with new layers) retries the fused path
@@ -2221,7 +2258,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out string? reason)
     {
         // A compiled plan keeps its traced buffers: they must be fresh and outside any per-step arena.
-        using var freshAllocations = FirstCompiledStepAllocationScope.Enter(true);
+        using var freshAllocations = EnterFirstCompiledStepAllocation(true);
         using var closureRecording = ClosureObjectiveGuard<T>.BeginRecording();
         using var stepRandom = CompiledStepRandom<T>.BeginRecording();
         CompiledTrainingPlan<T> plan;
@@ -2508,7 +2545,10 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
                 else
                 {
-                    Invalidate();
+                    // A completed fit may already have retired the cache and its input leaves.
+                    // Invalidating a second time here would clear that run's fused step audit.
+                    if (!CurrentState.workspaceRetired) Invalidate();
+                    CurrentState.workspaceRetired = false;
                     _persistentInput = new Tensor<T>(input._shape);
                     _persistentTarget = new Tensor<T>(target._shape);
                     _persistentByShape = new List<(Tensor<T>, Tensor<T>)> { (_persistentInput, _persistentTarget) };
@@ -2522,7 +2562,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // shape. Deciding this before the shape check let the switch path - the short last batch of every
             // epoch - trace its new plan on pooled, unwritten scratch, which the compiled actions then keep.
             using var firstCompiledStepAllocations =
-                FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || _shapeSwitchFrom is not null);
+                EnterFirstCompiledStepAllocation(_configuredPlan is null || _shapeSwitchFrom is not null);
 
             // Copy the caller's fresh per-call data into the persistent
             // tensors BEFORE compilation or replay. The compiled plan's
@@ -2574,8 +2614,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 // to training mode before the trace lambda fires. This avoids
                 // burning the deterministic random counter on Dropout masks
                 // that are immediately discarded.
-                for (int li = 0; li < layers.Count; li++)
-                    layers[li].SetTrainingMode(false);
+                var heldInEvaluation = EnterInferenceMode(layers);
                 try
                 {
                     // Per-step random draws (CompiledStepRandom) are suppressed for the same reason.
@@ -2606,8 +2645,7 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
                 finally
                 {
-                    for (int li = 0; li < layers.Count; li++)
-                        layers[li].SetTrainingMode(true);
+                    RestoreTrainingMode(layers, heldInEvaluation);
                 }
             }
 
@@ -2680,8 +2718,7 @@ public static partial class CompiledTapeTrainingStep<T>
                         compiledThisCall = true;
                         // Trace through the persistent tensors so plan.Step()
                         // reads from the same refs we update each call.
-                        var predicted = forward(_persistentInput);
-                        return computeLoss(predicted, _persistentTarget);
+                        return TraceStepObjective(() => computeLoss(forward(_persistentInput), _persistentTarget));
                     },
                     parameters);
                 if (compiledThisCall)
@@ -2911,6 +2948,7 @@ public static partial class CompiledTapeTrainingStep<T>
             System.Diagnostics.Trace.TraceWarning(
                 $"CompiledTapeTrainingStep.TryStepWithFusedOptimizer failed, falling back to eager: " +
                 $"{ex}");
+            if (KeepsConfiguredPlanAfterRefusal(ex)) return false;
             // Latch THIS optimizer type as fused-unsupported for this model's layer set (CurrentState) ONLY for capability-gap
             // exceptions — a missing kernel/method/type/native-entry won't change within this
             // process, so latching avoids reconfigure/throw/warn churn every step. Transient runtime
@@ -3406,7 +3444,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            using (FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || shapeChanged))
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
@@ -3625,8 +3663,8 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            // Thread-scoped: this block runs collectives (see EnterOnThisThread).
-            using (FirstCompiledStepAllocationScope.EnterOnThisThread(_configuredPlan is null || shapeChanged))
+            // This block runs collectives, so ranks must be able to enter independently.
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
@@ -3912,14 +3950,29 @@ public static partial class CompiledTapeTrainingStep<T>
         return (true, createdIn, createdTgt);
     }
 
+    /// <summary>Puts the layers of a training step in inference mode for a sizing forward.</summary>
+    /// <returns>The layers that already were: a frozen backbone, whose batch norms must keep their statistics.</returns>
+    internal static HashSet<ITrainableLayer<T>> EnterInferenceMode(IReadOnlyList<ITrainableLayer<T>> layers)
+    {
+        // Read before the first change, which a composite layer passes on to its children.
+        var held = new HashSet<ITrainableLayer<T>>(layers.Where(layer => layer is LayerBase<T> { InTrainingMode: false }));
+        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(false);
+        return held;
+    }
+
+    /// <summary>Puts the layers back in training mode, except the ones <see cref="EnterInferenceMode"/> named.</summary>
+    internal static void RestoreTrainingMode(IReadOnlyList<ITrainableLayer<T>> layers, HashSet<ITrainableLayer<T>> heldInEvaluation)
+    {
+        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(!heldInEvaluation.Contains(layers[i]));
+    }
+
     private static void WarmupLayersInInferenceMode(
         IReadOnlyList<ITrainableLayer<T>> layers,
         Tensor<T> persistentInput,
         Tensor<T> persistentTarget,
         Func<Tensor<T>, Tensor<T>> forward)
     {
-        for (int li = 0; li < layers.Count; li++)
-            layers[li].SetTrainingMode(false);
+        var heldInEvaluation = EnterInferenceMode(layers);
         try
         {
             using var noDraws = CompiledStepRandom<T>.SuppressDraws();
@@ -3927,8 +3980,7 @@ public static partial class CompiledTapeTrainingStep<T>
         }
         finally
         {
-            for (int li = 0; li < layers.Count; li++)
-                layers[li].SetTrainingMode(true);
+            RestoreTrainingMode(layers, heldInEvaluation);
         }
     }
 
@@ -4064,7 +4116,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     private Tensor<T>[]? _parameters;
     private ITrainableLayer<T>[]? _layers;
     private long _surfaceEpoch;
-    private bool _disabled;
+    // Why compiling failed; null while compiled gradients are in use.
+    private string? _failure;
     // The optimizer the plans were compiled for: an optimizer that needs layer statistics hooks the backward while the
     // plan compiles (the beforeCompile callback), so a plan compiled for another optimizer cannot serve it.
     private WeakReference<object>? _optimizer;
@@ -4099,8 +4152,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         gradients = new Dictionary<Tensor<T>, Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         loss = Tensor<T>.Empty();
         LastMissReason = null;
-        if (_disabled)
-            return Miss("compiled gradients disabled after a failed compile");
+        if (_failure is not null)
+            return Miss("compiled gradients disabled after a failed compile: " + _failure);
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return Miss("TensorCodecOptions.EnableCompilation = false");
         if (request.ClosureObjective is not null)
@@ -4126,8 +4179,10 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         string key = ShapeKey(request.Input._shape, request.Target._shape);
         if (!_persistent.ContainsKey(key) && _persistent.Count >= MaxShapes)
             Reset();   // retires the plans before the buffers they read
+        bool traces = _parameters is null;
         if (!_persistent.TryGetValue(key, out var persistent))
         {
+            traces = true;
             persistent = (new Tensor<T>(request.Input._shape), new Tensor<T>(request.Target._shape));
             _persistent[key] = persistent;
         }
@@ -4135,6 +4190,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         CompiledTapeTrainingStep<T>.CopyStepData(request.Target, persistent.Target);
 
         bool compiledThisCall = false;
+        RefusedTraceUndo<T>? undo = null;
         try
         {
             if (_parameters is null)
@@ -4153,6 +4209,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
 
             ICompiledTrainingPlan<T> plan;
             var trainedParameters = _parameters;
+            if (traces) undo = new RefusedTraceUndo<T>(layers, request.StepState, trainedParameters);
             using (var stepRandom = CompiledStepRandom<T>.BeginRecording())
             {
                 plan = cache.GetOrCompileTraining(
@@ -4161,7 +4218,8 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
                     {
                         compiledThisCall = true;
                         beforeCompile?.Invoke(trainedParameters);
-                        return request.ComputeLoss(request.Forward(persistent.Input), persistent.Target);
+                        return CompiledTapeTrainingStep<T>.TraceStepObjective(
+                            () => request.ComputeLoss(request.Forward(persistent.Input), persistent.Target));
                     },
                     trainedParameters);
                 if (compiledThisCall)
@@ -4182,9 +4240,14 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException or ArgumentException)
         {
             // The plan cannot represent this model; the eager tape keeps training it, with the optimizer's state intact.
-            _disabled = true;
+            _failure = $"compile or replay failed ({ex.GetType().Name}: {ex.Message})";
+            if (undo is not null) request.RetryDraws = undo.Undo();
             Reset();
-            return Miss($"compile or replay failed ({ex.GetType().Name}: {ex.Message})");
+            return Miss(_failure);
+        }
+        finally
+        {
+            undo?.Dispose();
         }
     }
 
@@ -4201,7 +4264,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
     {
         var layers = request.Layers;
         if (layers.Count == 0) return layers;
-        for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(false);
+        var heldInEvaluation = CompiledTapeTrainingStep<T>.EnterInferenceMode(layers);
         try
         {
             using var noDraws = CompiledStepRandom<T>.SuppressDraws();
@@ -4216,7 +4279,7 @@ internal sealed class CompiledGradientsStep<T> : IDisposable
         }
         finally
         {
-            for (int i = 0; i < layers.Count; i++) layers[i].SetTrainingMode(true);
+            CompiledTapeTrainingStep<T>.RestoreTrainingMode(layers, heldInEvaluation);
         }
         return layers;
     }

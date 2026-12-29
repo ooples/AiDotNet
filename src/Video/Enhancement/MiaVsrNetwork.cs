@@ -1,5 +1,6 @@
 using AiDotNet.Helpers;
 using AiDotNet.ActivationFunctions;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Tensors.Engines;
@@ -25,15 +26,15 @@ namespace AiDotNet.Video.Enhancement;
 /// </para>
 /// <para>
 /// <b>Inter-and-intra-frame attention (IIAB).</b> Within each window, queries come from the current
-/// frame only, while keys and values come from [X^{t-1}; X^{t-2}; X^t] through projections shared between
+/// frame only, while keys and values come from [X^{t-2}; X^{t-1}; X^t] through projections shared between
 /// inter and intra tokens, plus a learnable relative position bias. LayerNorm and an FFN follow,
 /// Swin-style.
 /// </para>
 /// <para>
 /// <b>Patch alignment</b> follows PSRT, which MIA-VSR builds on. SPyNet estimates flow between
-/// low-resolution frames, and each window of a neighbouring frame is moved by its mean motion vector,
-/// rounded to whole pixels, with no interpolation. The second-order neighbour composes two such moves:
-/// the second is measured where the first one landed. The moves are discrete, so no gradient reaches
+/// low-resolution frames. Two-hop motion is composed on the destination lattice before the
+/// motion is averaged over 8x8 patches and used to sample features with nearest interpolation.
+/// The moves are discrete, so no gradient reaches
 /// the flow estimator through them. A pretrained SPyNet stays frozen as in PSRT, its flow computed outside
 /// the gradient tape; when SPyNet trains (built from scratch, or a pretrained one opted into BasicVSR++-style
 /// fine-tuning), each flow is estimated on the tape and a photometric warp loss trains it.
@@ -83,6 +84,8 @@ internal sealed class MiaVsrNetwork<T>
     private readonly List<AttentionBlock[]> _branchBlocks = new();
     private readonly List<ConvolutionalLayer<T>> _branchConvs = new();
     private readonly List<(ConvolutionalLayer<T> Conv, PixelShuffleLayer<T> Shuffle)> _upsample = new();
+    // Missing only in older saved graphs and supplied layers built to that layout.
+    private ConvolutionalLayer<T>? _beforeUpsample;
     private ConvolutionalLayer<T> _hrConv;
     private ConvolutionalLayer<T> _lastConv;
 
@@ -170,19 +173,22 @@ internal sealed class MiaVsrNetwork<T>
         }
 
         if (same) return;
-        if (layers.Count != _layers.Count)
+        int publishedCount = _layers.Count + (_beforeUpsample is null ? 1 : 0);
+        bool legacy = layers.Count == publishedCount - 1;
+        if (!legacy && layers.Count != publishedCount)
             throw new InvalidOperationException(
-                $"The layer graph has {layers.Count} layers but the MIA-VSR layout has {_layers.Count}.");
+                $"MIA-VSR needs {publishedCount} layers or {publishedCount - 1} for its earlier layout. Found {layers.Count}.");
 
         // Rebinding replaces every role at once; a layer of the wrong type part-way through must leave the
         // network exactly as it was, not half-bound.
         var flowBefore = _flow;
         var previous = (Layers: _layers.ToList(), Blocks: _branchBlocks.ToList(), Convs: _branchConvs.ToList(),
-            Upsample: _upsample.ToList(), Shallow: _shallow, Hr: _hrConv, Last: _lastConv);
+            Upsample: _upsample.ToList(), Shallow: _shallow, Projection: _beforeUpsample, Hr: _hrConv, Last: _lastConv);
         _bindSource = layers;
         try
         {
-            Build();
+            // Add verifies the type at every position, including the pixel-shuffle pairs.
+            Build(includeProjection: !legacy);
         }
         catch
         {
@@ -191,6 +197,7 @@ internal sealed class MiaVsrNetwork<T>
             _branchConvs.Clear(); _branchConvs.AddRange(previous.Convs);
             _upsample.Clear(); _upsample.AddRange(previous.Upsample);
             _shallow = previous.Shallow;
+            _beforeUpsample = previous.Projection;
             _hrConv = previous.Hr;
             _lastConv = previous.Last;
             _flow = flowBefore;
@@ -241,7 +248,7 @@ internal sealed class MiaVsrNetwork<T>
         }
 
         var alignment = new PatchAlignment(engine, _flow, lowRes, geometry, MinimumFlowSize, _channels,
-            trackFlowLoss: training && TrainFlowEstimator);
+            trackFlowLoss: training && TrainFlowEstimator, published: _beforeUpsample is not null);
         NoiseSource? noise = null;
         if (training)
         {
@@ -259,7 +266,10 @@ internal sealed class MiaVsrNetwork<T>
         var hr = new Tensor<T>[frames];
         for (int t = 0; t < frames; t++)
         {
-            var frame = Reconstruct(engine, engine.TensorAdd(current[t], shallow[t]), lowRes[t], geometry);
+            // The released model consumes forward_2 directly. Earlier files added
+            // the spatial stream a second time and had no pre-upsampling projection.
+            var tokens = _beforeUpsample is null ? engine.TensorAdd(current[t], shallow[t]) : current[t];
+            var frame = Reconstruct(engine, tokens, lowRes[t], geometry);
             if (paddedH != height || paddedW != width)
             {
                 frame = engine.TensorNarrow(engine.TensorNarrow(frame, dim: 2, start: 0, length: height * _scale),
@@ -315,8 +325,16 @@ internal sealed class MiaVsrNetwork<T>
         for (int k = 0; k < frames; k++)
         {
             int t = backward ? frames - 1 - k : k;
-            var first = alignment.Neighbour(outputs, t, step, order: 1);
-            var second = alignment.Neighbour(outputs, t, step, order: 2);
+            // mia_vsr_arch.py starts each direction with [current, current, current].
+            // Later frames use [second-order, first-order, current]. Older files used
+            // two empty contexts first, then the opposite order for the two neighbours.
+            bool published = _beforeUpsample is not null;
+            // At the second frame only one neighbour exists. The authors fill both
+            // slots with that same aligned feature until a second hop is available.
+            var initial = published && k == 0 ? engine.TensorIndexSelect(inputs[t], geometry.Partition, 0) : null;
+            var first = initial ?? alignment.Neighbour(outputs, t, step, order: published && k > 1 ? 2 : 1);
+            var second = published && k == 1 ? first :
+                initial ?? alignment.Neighbour(outputs, t, step, order: published ? 1 : 2);
 
             var x = inputs[t];
             for (int n = 0; n < _blocksPerBranch; n++)
@@ -339,6 +357,7 @@ internal sealed class MiaVsrNetwork<T>
     {
         var leaky = MathHelper.GetNumericOperations<T>().FromDouble(0.1);
         var feature = ToImage(engine, tokens, geometry);
+        if (_beforeUpsample is not null) feature = _beforeUpsample.Forward(feature);
         foreach (var (conv, shuffle) in _upsample)
         {
             feature = engine.LeakyReLU(shuffle.Forward(conv.Forward(feature)), leaky);
@@ -389,15 +408,20 @@ internal sealed class MiaVsrNetwork<T>
 
     [System.Diagnostics.CodeAnalysis.MemberNotNull(
         nameof(_shallow), nameof(_hrConv), nameof(_lastConv), nameof(_flow))]
-    private void Build()
+    private void Build(bool includeProjection = true)
     {
         _layers.Clear();
         _branchBlocks.Clear();
         _branchConvs.Clear();
         _upsample.Clear();
 
-        IActivationFunction<T> identity = new IdentityActivation<T>();
-        _shallow = Add(new ConvolutionalLayer<T>(_channels, 3, 1, 1));
+        // mia_sliding_arch.py initializes Linear projections and relative position bias with
+        // timm.trunc_normal_(std=.02), zeroing the linear biases. Its absolute bounds ±2 are
+        // 100 standard deviations away, beyond the Gaussian samples representable by the RNG.
+        // The Conv2d layers in mia_vsr_arch.py keep PyTorch's uniform ±1/sqrt(fan_in) start.
+        DenseLayer<T> Projection(int width, IActivationFunction<T>? activation = null)
+            => new(width, activation ?? new IdentityActivation<T>(), new NormalInitializationStrategy<T>());
+        _shallow = Add(BasicVsrBlocks.Conv<T>(_channels, 3, null));
 
         int span = 2 * _window - 1;
         for (int m = 0; m < _branches; m++)
@@ -408,29 +432,31 @@ internal sealed class MiaVsrNetwork<T>
                 blocks[n] = new AttentionBlock(
                     _channels, _heads, _window,
                     norm: Add(new LayerNormalizationLayer<T>(_channels)),
-                    query: Add(new DenseLayer<T>(_channels, identity)),
-                    key: Add(new DenseLayer<T>(_channels, identity)),
-                    value: Add(new DenseLayer<T>(_channels, identity)),
-                    bias: Add(new EmbeddingLayer<T>(span * span, _heads)),
-                    projection: Add(new DenseLayer<T>(_channels, identity)),
+                    query: Add(Projection(_channels)),
+                    key: Add(Projection(_channels)),
+                    value: Add(Projection(_channels)),
+                    bias: Add(new EmbeddingLayer<T>(span * span, _heads) { TableStart = new NormalInitializationStrategy<T>() }),
+                    projection: Add(Projection(_channels)),
                     maskNorm: Add(new LayerNormalizationLayer<T>(_channels)),
-                    maskScore: Add(new DenseLayer<T>(1, identity)),
+                    maskScore: Add(Projection(1)),
                     ffnNorm: Add(new LayerNormalizationLayer<T>(_channels)),
-                    ffnUp: Add(new DenseLayer<T>(_channels * _ffnRatio, (IActivationFunction<T>)new GELUActivation<T>())),
-                    ffnDown: Add(new DenseLayer<T>(_channels, identity)));
+                    ffnUp: Add(Projection(_channels * _ffnRatio, new GELUActivation<T>())),
+                    ffnDown: Add(Projection(_channels)));
             }
 
             _branchBlocks.Add(blocks);
-            _branchConvs.Add(Add(new ConvolutionalLayer<T>(_channels, 3, 1, 1)));
+            _branchConvs.Add(Add(BasicVsrBlocks.Conv<T>(_channels, 3, null)));
         }
 
+        // conv_before_upsample maps embed_dim to mid_channels without an activation.
+        _beforeUpsample = includeProjection ? Add(BasicVsrBlocks.Conv<T>(_reconChannels, 3, null)) : null;
         for (int s = 1; s < _scale; s *= 2)
         {
-            _upsample.Add((Add(new ConvolutionalLayer<T>(_reconChannels * 4, 3, 1, 1)), Add(new PixelShuffleLayer<T>(2))));
+            _upsample.Add((Add(BasicVsrBlocks.Conv<T>(_reconChannels * 4, 3, null)), Add(new PixelShuffleLayer<T>(2))));
         }
 
-        _hrConv = Add(new ConvolutionalLayer<T>(_reconChannels, 3, 1, 1));
-        _lastConv = Add(new ConvolutionalLayer<T>(_inputChannels, 3, 1, 1));
+        _hrConv = Add(BasicVsrBlocks.Conv<T>(_reconChannels, 3, null));
+        _lastConv = Add(BasicVsrBlocks.Conv<T>(_inputChannels, 3, null));
         _flow = Add(_flowSource ?? new SpyNetLayer<T>());
     }
 
@@ -553,13 +579,15 @@ internal sealed class MiaVsrNetwork<T>
         private readonly Dictionary<(int From, int To), (double[] Dx, double[] Dy)> _fields = new();
         private readonly Dictionary<(int From, int To), Tensor<T>> _flows = new();
         private readonly bool _trackFlowLoss;
+        private readonly bool _published;
         private readonly List<Tensor<T>> _flowLosses = new();
         private Tensor<T>? _zeros;
 
         public PatchAlignment(IEngine engine, SpyNetLayer<T>? flow, Tensor<T>[] frames, WindowGeometry geometry,
-            int minimumFlowSize, int channels, bool trackFlowLoss)
+            int minimumFlowSize, int channels, bool trackFlowLoss, bool published)
         {
             _trackFlowLoss = trackFlowLoss;
+            _published = published;
             _constructionEngine = engine;
             _flow = flow;
             _frames = frames;
@@ -600,12 +628,29 @@ internal sealed class MiaVsrNetwork<T>
                 flows.Add(FlowTensor(t + (hop - 1) * step, t + hop * step));
             }
 
+            // mia_vsr_arch.py composes dense flow before pooling. Earlier files
+            // pooled and rounded each hop separately on the attention windows.
+            if (_published && flows.Count == 2)
+            {
+                Tensor<T> Crop(Tensor<T> flow) => _engine.TensorNarrow(
+                    _engine.TensorNarrow(flow, 2, 0, _geometry.Height), 3, 0, _geometry.Width);
+                var first = Crop(flows[0]);
+                flows[0] = _engine.TensorAdd(first, BasicVsrBlocks.FlowWarp(_engine, Crop(flows[1]),
+                    first, GridSamplePadding.Zeros));
+                flows.RemoveAt(1);
+            }
+
+            // Out-of-image nearest samples read an extra zero row. Concatenation
+            // also removes that row from the gradient on both execution paths.
+            var samples = _published ? _engine.TensorConcatenate(
+                new[] { neighbour, new Tensor<T>(new[] { 1, _channels }) }, 0) : neighbour;
+
             if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive)
             {
                 var fields = new List<(double[] Dx, double[] Dy)>(flows.Count);
                 for (int hop = 1; hop <= flows.Count; hop++)
                 {
-                    var key = (t + (hop - 1) * step, t + hop * step);
+                    var key = _published ? (t, source) : (t + (hop - 1) * step, t + hop * step);
                     if (!_fields.TryGetValue(key, out var field))
                     {
                         field = ToField(flows[hop - 1]);
@@ -615,7 +660,7 @@ internal sealed class MiaVsrNetwork<T>
                     fields.Add(field);
                 }
 
-                return _engine.TensorIndexSelect(neighbour, ShiftedPartition(fields), 0);
+                return _engine.TensorIndexSelect(samples, ShiftedPartition(fields), 0);
             }
 
             // Compiled training: the window shifts depend on this step's flow, so they are computed when the
@@ -625,7 +670,7 @@ internal sealed class MiaVsrNetwork<T>
                 ?? throw new InvalidOperationException("GraphMode reported active without a scope.");
             var state = new AlignmentReplayState();
             var inputs = new Tensor<T>[flows.Count + 1];
-            inputs[0] = neighbour;
+            inputs[0] = samples;
             for (int i = 0; i < flows.Count; i++) inputs[i + 1] = flows[i];
             return scope.RecordVariadic(
                 AiDotNet.Tensors.Engines.Compilation.LazyNodeType.Custom,
@@ -668,6 +713,7 @@ internal sealed class MiaVsrNetwork<T>
         /// <summary>Composes the hops' per-window whole-pixel moves into one shifted window partition.</summary>
         private Tensor<int> ShiftedPartition(IReadOnlyList<(double[] Dx, double[] Dy)> fields)
         {
+            if (_published && fields.Count == 1) return PatchPartition(fields[0]);
             int windows = _geometry.Windows;
             var offsetY = new int[windows];
             var offsetX = new int[windows];
@@ -683,6 +729,48 @@ internal sealed class MiaVsrNetwork<T>
             }
 
             return _geometry.ShiftedPartition(offsetY, offsetX);
+        }
+
+        // flow_warp_avg_patch uses reflect padding on the flow, then zero padding
+        // on the features. Its pooling size is independent of the attention window.
+        private Tensor<int> PatchPartition((double[] Dx, double[] Dy) flow)
+        {
+            const int patch = 8;
+            var g = _geometry;
+            var rows = new int[g.Tokens];
+            static int Reflect(int position, int size)
+            {
+                if (size <= 1) return 0;
+                int period = 2 * (size - 1);
+                int folded = position % period;
+                return folded < size ? folded : period - folded;
+            }
+
+            for (int b = 0; b < g.Batch; b++)
+                for (int top = 0; top < g.Height; top += patch)
+                    for (int left = 0; left < g.Width; left += patch)
+                    {
+                        double dx = 0, dy = 0;
+                        for (int y = top; y < top + patch; y++)
+                            for (int x = left; x < left + patch; x++)
+                            {
+                                int i = (b * g.Height + Reflect(y, g.Height)) * g.Width + Reflect(x, g.Width);
+                                dx += flow.Dx[i];
+                                dy += flow.Dy[i];
+                            }
+                        dx /= patch * patch;
+                        dy /= patch * patch;
+                        for (int y = top; y < Math.Min(g.Height, top + patch); y++)
+                            for (int x = left; x < Math.Min(g.Width, left + patch); x++)
+                            {
+                                int row = (b * g.Height + y) * g.Width + x;
+                                int windowRow = g.WindowOfRow[row] * g.Window * g.Window + g.PositionOfRow[row];
+                                int sx = (int)Math.Round(x + dx), sy = (int)Math.Round(y + dy);
+                                rows[windowRow] = (uint)sx < (uint)g.Width && (uint)sy < (uint)g.Height
+                                    ? (b * g.Height + sy) * g.Width + sx : g.Tokens;
+                            }
+                    }
+            return new Tensor<int>(rows, new[] { rows.Length });
         }
 
         private (double Dx, double Dy) WindowMean(double[] dx, double[] dy, int windowIndex, int shiftY, int shiftX)
@@ -899,8 +987,8 @@ internal sealed class MiaVsrNetwork<T>
         /// </summary>
         /// <param name="engine">The engine.</param>
         /// <param name="x">The block input, row-major tokens <c>[B·H·W, C]</c>.</param>
-        /// <param name="first">The aligned t-1 neighbour, window-ordered <c>[B·H·W, C]</c>.</param>
-        /// <param name="second">The aligned t-2 neighbour, window-ordered.</param>
+        /// <param name="first">First window-ordered context, the earlier of two available neighbours.</param>
+        /// <param name="second">Second window-ordered context, the immediately preceding neighbour.</param>
         /// <param name="relativeIndex">The relative-position index of every (query, key) pair in a window.</param>
         /// <param name="g">The window geometry.</param>
         /// <param name="state">This block's previous-frame tensors in the current branch.</param>
@@ -914,7 +1002,7 @@ internal sealed class MiaVsrNetwork<T>
             var normed = _norm.Forward(x);
             var normedWindows = engine.TensorIndexSelect(normed, g.Partition, 0);
 
-            // Keys and values over [t-1; t-2; t] per window, with projections shared by all three.
+            // Keys and values over both neighbours and the current window share projections.
             var keySource = engine.TensorConcatenate(new[]
             {
                 engine.Reshape(_norm.Forward(first), new[] { windows, w2, _channels }),
@@ -1073,40 +1161,51 @@ internal sealed class MiaVsrNetwork<T>
             if (kept.Length == 0) return (previousAttention, previousOutput);
 
             int count = kept.Length, w2 = _window * _window;
-            var keptRows = new Tensor<int>(kept, new[] { count });
-            var keptWindows = new int[count];
-            var keptPositions = new int[count];
+            // The mask selects queries, not key/value windows. Materializing a copy of all
+            // three frames' keys and values per kept token costs up to W² copies per window.
+            // Batch windows with the same number of kept positions so the sparse GEMMs
+            // below share each window exactly once, with no padding or discarded queries.
+            var groups = kept.GroupBy(row => g.WindowOfRow[row]).GroupBy(window => window.Count()).ToArray();
+            var orderedRows = groups.SelectMany(group => group).SelectMany(window => window).ToArray();
+            var keptRows = new Tensor<int>(orderedRows, new[] { count });
+            var positions = new int[count];
             var map = new int[g.Tokens];
             for (int row = 0; row < g.Tokens; row++) map[row] = row;
             for (int i = 0; i < count; i++)
             {
-                keptWindows[i] = g.WindowOfRow[kept[i]];
-                keptPositions[i] = g.PositionOfRow[kept[i]];
-                map[kept[i]] = g.Tokens + i;
+                positions[i] = g.PositionOfRow[orderedRows[i]];
+                map[orderedRows[i]] = g.Tokens + i;
             }
 
-            // Only kept positions run the query, attention, output projection and FFN.
-            var queries = SplitHeads(engine, _query.Forward(engine.TensorIndexSelect(normed, keptRows, 0)), count, 1);
-            var windowIndex = new Tensor<int>(keptWindows, new[] { count });
-            // A kept position attends to its own window's keys and values. Selecting windows along axis 0
-            // is a row gather on the [windows, heads·3W²·d] view, which is the rank the engine selects on.
-            var keptKeys = engine.Reshape(engine.TensorIndexSelect(
-                engine.Reshape(keys, new[] { g.Windows, _heads * 3 * w2 * _headDim }), windowIndex, 0),
-                new[] { count * _heads, 3 * w2, _headDim });
-            var keptValues = engine.Reshape(engine.TensorIndexSelect(
-                engine.Reshape(values, new[] { g.Windows, _heads * 3 * w2 * _headDim }), windowIndex, 0),
-                new[] { count * _heads, 3 * w2, _headDim });
-
-            var scores = engine.TensorMultiplyScalar(
-                engine.BatchMatMul(queries, engine.TensorPermute(keptKeys, new[] { 0, 2, 1 })),
-                numOps.FromDouble(1.0 / Math.Sqrt(_headDim)));
+            var queryRows = _query.Forward(engine.TensorIndexSelect(normed, keptRows, 0));
             var biasByPosition = engine.Reshape(engine.TensorPermute(bias, new[] { 1, 0, 2 }), new[] { w2, _heads * 3 * w2 });
-            var biasRows = engine.Reshape(
-                engine.TensorIndexSelect(biasByPosition, new Tensor<int>(keptPositions, new[] { count }), 0),
-                new[] { count, _heads, 3 * w2 });
-            scores = engine.TensorAdd(engine.Reshape(scores, new[] { count, _heads, 3 * w2 }), biasRows);
-            var probabilities = engine.Reshape(engine.TensorSoftmax(scores, axis: 2), new[] { count * _heads, 1, 3 * w2 });
-            var attended = engine.Reshape(engine.BatchMatMul(probabilities, keptValues), new[] { count, _channels });
+            var biasRows = engine.TensorIndexSelect(biasByPosition, new Tensor<int>(positions, new[] { count }), 0);
+            var byGroup = new List<Tensor<T>>(groups.Length);
+            int offset = 0;
+            foreach (var group in groups)
+            {
+                var indices = group.Select(window => window.Key).ToArray();
+                int windows = indices.Length, perWindow = group.Key, rows = windows * perWindow;
+                var windowIndex = new Tensor<int>(indices, new[] { windows });
+                Tensor<T> Gather(Tensor<T> source) => engine.Reshape(engine.TensorIndexSelect(
+                    engine.Reshape(source, new[] { g.Windows, _heads * 3 * w2 * _headDim }), windowIndex, 0),
+                    new[] { windows * _heads, 3 * w2, _headDim });
+                var queries = SplitHeads(engine, engine.TensorNarrow(queryRows, 0, offset, rows), windows, perWindow);
+                var scores = engine.TensorMultiplyScalar(
+                    engine.BatchMatMul(queries, engine.TensorPermute(Gather(keys), new[] { 0, 2, 1 })),
+                    numOps.FromDouble(1.0 / Math.Sqrt(_headDim)));
+                var biasSlice = engine.Reshape(engine.TensorNarrow(biasRows, 0, offset, rows),
+                    new[] { windows, perWindow, _heads, 3 * w2 });
+                var groupedBias = engine.Reshape(engine.TensorPermute(biasSlice, new[] { 0, 2, 1, 3 }),
+                    new[] { windows * _heads, perWindow, 3 * w2 });
+                var probabilities = engine.TensorSoftmax(engine.TensorAdd(scores, groupedBias), axis: 2);
+                var mixed = engine.Reshape(engine.BatchMatMul(probabilities, Gather(values)),
+                    new[] { windows, _heads, perWindow, _headDim });
+                byGroup.Add(engine.Reshape(engine.TensorPermute(mixed, new[] { 0, 2, 1, 3 }), new[] { rows, _channels }));
+                offset += rows;
+            }
+
+            var attended = byGroup.Count == 1 ? byGroup[0] : engine.TensorConcatenate(byGroup.ToArray(), axis: 0);
 
             var keptAttention = engine.TensorAdd(engine.TensorIndexSelect(x, keptRows, 0), _projection.Forward(attended));
             var keptOutput = engine.TensorAdd(keptAttention, FeedForward(keptAttention));

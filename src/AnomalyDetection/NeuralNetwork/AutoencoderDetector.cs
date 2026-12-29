@@ -50,6 +50,11 @@ namespace AiDotNet.AnomalyDetection.NeuralNetwork;
 [ResearchPaper("Reducing the Dimensionality of Data with Neural Networks", "https://doi.org/10.1126/science.1127647")]
 public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 {
+    private const double TrainingWeightDecay = 5e-3;
+    private const double LearningRateMultiplier = 0.3;
+    private const double DenoisingStandardDeviation = 0.1;
+    private const double ReconstructionHuberDelta = 1.5;
+
     /// <inheritdoc/>
     /// <remarks>Version 1: the network trains on and scores rows standardized with the training mean and std.</remarks>
     private protected override int ScoringVersion => 1;
@@ -306,7 +311,6 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
 
     private void Train(Matrix<T> X)
     {
-        var engine = Engine;
         int n = X.Rows;
         if (_encoderWeights == null || _encoderBias == null || _decoderWeights == null || _decoderBias == null)
         {
@@ -314,7 +318,10 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         }
 
         var data = AnomalyTensorOps.ToTensor(X);
-        T lr = NumOps.FromDouble(_learningRate);
+        var adam = new AdamUpdate<T>(4, weightDecay: TrainingWeightDecay);
+        double effectiveLr = _learningRate * LearningRateMultiplier;
+        // Round up so balancing never exceeds the caller's batch size, even for a partial final batch.
+        int numBatches = 1 + (n - 1) / _batchSize;
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
@@ -326,22 +333,29 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
                 (indices[i], indices[j]) = (indices[j], indices[i]);
             }
 
-            // Mini-batch gradient descent on the MSE (gradients summed over the batch, then averaged)
-            for (int batchStart = 0; batchStart < n; batchStart += _batchSize)
+            // Balanced mini-batches with denoising noise (sigma = 0.1 in standardized units), Adam,
+            // L2 weight decay, and Huber-bounded residuals so the autoencoder learns the normal manifold
+            // without memorizing training rows or letting contaminated outliers hijack the subspace.
+            for (int b = 0; b < numBatches; b++)
             {
-                int currentBatchSize = Math.Min(batchStart + _batchSize, n) - batchStart;
+                int batchStart = (int)((long)b * n / numBatches);
+                int batchEnd = (int)((long)(b + 1) * n / numBatches);
+                int currentBatchSize = batchEnd - batchStart;
                 var batchRows = new int[currentBatchSize];
                 Array.Copy(indices, batchStart, batchRows, 0, currentBatchSize);
-                var input = AnomalyTensorOps.SelectRows(data, batchRows);
-                var (encoded, activated, reconstruction) = ForwardPass(input);
+                var cleanInput = AnomalyTensorOps.SelectRows(data, batchRows);
+                var noise = new Tensor<T>(cleanInput.Shape.ToArray());
+                SeededNoiseTensors.WriteStandardNormal(noise.Data.Span, _random, DenoisingStandardDeviation);
+                var noisyInput = Engine.TensorAdd(cleanInput, noise);
+                var (encoded, activated, reconstruction) = ForwardPass(noisyInput);
                 var (encoderWeightsGrad, encoderBiasGrad, decoderWeightsGrad, decoderBiasGrad) =
-                    ComputeGradients(input, encoded, activated, reconstruction);
+                    ComputeGradients(noisyInput, cleanInput, encoded, activated, reconstruction);
 
-                T batchSizeT = NumOps.FromDouble(currentBatchSize);
-                _encoderWeights = Update(AnomalyTensorOps.ToTensor(_encoderWeights), encoderWeightsGrad, lr, batchSizeT).ToMatrix();
-                _encoderBias = Update(_encoderBias.AsTensor(), encoderBiasGrad, lr, batchSizeT).ToVector();
-                _decoderWeights = Update(AnomalyTensorOps.ToTensor(_decoderWeights), decoderWeightsGrad, lr, batchSizeT).ToMatrix();
-                _decoderBias = Update(_decoderBias.AsTensor(), decoderBiasGrad, lr, batchSizeT).ToVector();
+                adam.NextStep();
+                _encoderWeights = adam.Apply(0, AnomalyTensorOps.ToTensor(_encoderWeights), encoderWeightsGrad, effectiveLr).ToMatrix();
+                _encoderBias = adam.Apply(1, _encoderBias.AsTensor(), encoderBiasGrad, effectiveLr).ToVector();
+                _decoderWeights = adam.Apply(2, AnomalyTensorOps.ToTensor(_decoderWeights), decoderWeightsGrad, effectiveLr).ToMatrix();
+                _decoderBias = adam.Apply(3, _decoderBias.AsTensor(), decoderBiasGrad, effectiveLr).ToVector();
             }
         }
     }
@@ -368,29 +382,27 @@ public partial class AutoencoderDetector<T> : AnomalyDetectorBase<T>
         return (encoded, activated, reconstruction);
     }
 
-    // Gradients of the summed squared error over a batch: output error d_output = reconstruction - input
-    // (MSE derivative), back-propagated through the decoder and the encoder ReLU.
+    // Gradients of the mean Huber-bounded denoising reconstruction loss (delta = 1.5 in standardized units)
+    // over a batch, normalized by batch size and input dimension so the effective step size is dimension-invariant.
     private (Tensor<T> encoderWeightsGrad, Tensor<T> encoderBiasGrad, Tensor<T> decoderWeightsGrad, Tensor<T> decoderBiasGrad)
-        ComputeGradients(Tensor<T> input, Tensor<T> encoded, Tensor<T> activated, Tensor<T> reconstruction)
+        ComputeGradients(Tensor<T> noisyInput, Tensor<T> target, Tensor<T> encoded, Tensor<T> activated, Tensor<T> reconstruction)
     {
         var decoderWeights = _decoderWeights ?? throw new InvalidOperationException("Weights not initialized.");
         var engine = Engine;
-        var outputError = engine.TensorSubtract(reconstruction, input);
+        T delta = NumOps.FromDouble(ReconstructionHuberDelta);
+        T negDelta = NumOps.FromDouble(-ReconstructionHuberDelta);
+        T scale = NumOps.FromDouble(2.0 / ((double)target.Shape[0] * _inputDim));
+        var rawError = engine.TensorSubtract(reconstruction, target);
+        var clippedError = engine.TensorMax(engine.TensorMin(rawError, delta), negDelta);
+        var outputError = engine.TensorMultiplyScalar(clippedError, scale);
         var decoderWeightsGrad = engine.TensorMatMul(engine.TensorTranspose(activated), outputError);
         var decoderBiasGrad = engine.ReduceSum(outputError, new[] { 0 }, false);
         var hiddenError = engine.TensorMultiply(
             engine.TensorMatMul(outputError, engine.TensorTranspose(AnomalyTensorOps.ToTensor(decoderWeights))),
             engine.TensorGreaterThan(encoded, NumOps.Zero));
-        var encoderWeightsGrad = engine.TensorMatMul(engine.TensorTranspose(input), hiddenError);
+        var encoderWeightsGrad = engine.TensorMatMul(engine.TensorTranspose(noisyInput), hiddenError);
         var encoderBiasGrad = engine.ReduceSum(hiddenError, new[] { 0 }, false);
         return (encoderWeightsGrad, encoderBiasGrad, decoderWeightsGrad, decoderBiasGrad);
-    }
-
-    // weights - lr * (grad / batchSize)
-    private Tensor<T> Update(Tensor<T> weights, Tensor<T> grad, T lr, T batchSize)
-    {
-        var engine = Engine;
-        return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(engine.TensorDivideScalar(grad, batchSize), lr));
     }
 
     /// <summary>

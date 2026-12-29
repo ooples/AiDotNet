@@ -128,6 +128,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
                 _declaredStateRegistered = true;
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                _declaredState.DeclareConstruction(this);
             }
             return _declaredState;
         }
@@ -197,6 +198,16 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     /// Random number generator for noise sampling.
     /// </summary>
     protected Random RandomGenerator;
+
+    /// <summary>
+    /// Internal accessor for composite wrappers (e.g., StableVideoSR) that need to persist
+    /// and restore the diffusion core's advancing training RNG continuation state.
+    /// </summary>
+    internal Random TrainingRandomGenerator
+    {
+        get => RandomGenerator;
+        set => RandomGenerator = value;
+    }
 
     /// <summary>
     /// The step scheduler controlling the diffusion process.
@@ -699,8 +710,12 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         RegisterComponents();
     }
 
-    protected virtual void OnParametersRestored()
+    protected virtual void OnParametersRestored() => ForgetWhatOldWeightsComputed();
+
+    /// <summary>Drops results kept from the weights this model had before they were replaced, such as encoded prompts.</summary>
+    private protected virtual void ForgetWhatOldWeightsComputed()
     {
+        InvalidateTrainableParametersCache();
     }
 
     /// <inheritdoc />
@@ -933,6 +948,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         System.Threading.CancellationToken cancellationToken)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
+        cancellationToken.ThrowIfCancellationRequested();
+        BuildCancellation.ThrowIfRequested();
 
         using var _ = new NoGradScope<T>();
         // Also enter an InferenceMode scope so layers skip their backward-activation caches
@@ -955,6 +972,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         foreach (var timestep in _scheduler.Timesteps)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            BuildCancellation.ThrowIfRequested();
 
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
@@ -1259,6 +1277,7 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         Vector<T>? initialSample, Func<Tensor<T>, int, Tensor<T>>? conditionalPrediction)
     {
         ValidateGenerateInputs(shape, numInferenceSteps, out long totalElements);
+        BuildCancellation.ThrowIfRequested();
 
         // Suppress tape recording during inference (like PyTorch torch.no_grad())
         using var _ = new NoGradScope<T>();
@@ -1349,6 +1368,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
         // Iterative denoising loop
         foreach (var timestep in _scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update tensor data in-place from sample vector using Span copy (scaled to the model input)
             LoadModelInput(sample, sampleTensor, inputScaling, timestep);
 
@@ -2078,6 +2099,8 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     void IOwnTrainingSetup<T>.BeginTrainingRun(long steps, long epochs)
         => (GetOrCreateTrainingOptimizer() as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.BeginTrainingRun(steps, epochs);
 
+    long IOwnTrainingSetup<T>.StatisticsSettlingSteps => 0;
+
     void IOwnTrainingSetup<T>.EndTrainingEpoch(T epochLoss)
         => (_trainingOptimizer as GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>)?.OnEpochEnd(NumOps.ToDouble(epochLoss));
 
@@ -2088,14 +2111,20 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> GetOrCreateTrainingOptimizer()
     {
         return _trainingOptimizer ??= _options.OptimizerFactory?.Invoke()
-            ?? DefaultWeightDecay switch
-            {
-                > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
-                0 => CreateAdamOptimizer(),
-                _ => throw new InvalidOperationException(
-                    $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
-            };
+            ?? CreateDefaultTrainingOptimizer();
     }
+
+    /// <summary>The optimizer of a model whose options name none.</summary>
+    /// <remarks>A model whose paper trains with another optimizer overrides this rather than setting the factory in its
+    /// default options: a file cannot hold a factory, so such a model could not be loaded from its file alone.</remarks>
+    private protected virtual IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultTrainingOptimizer()
+        => DefaultWeightDecay switch
+        {
+            > 0 and < double.PositiveInfinity => CreateAdamWOptimizer(),
+            0 => CreateAdamOptimizer(),
+            _ => throw new InvalidOperationException(
+                $"The weight decay must be zero or a positive number, but it is {DefaultWeightDecay}."),
+        };
 
     /// <summary>The weight decay of the default optimizer; anything above 0 makes it AdamW.</summary>
     private protected virtual double DefaultWeightDecay => 0.0;
@@ -2318,17 +2347,34 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
 
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         SaveState(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
 
     private void ReadSerializedPayload(Stream payload)
     {
-        // Applies the declared-state trailer, then reads the state in front of it through a window that ends
-        // where the trailer begins -- what the array form did by copying the payload without its trailer.
-        long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
-        using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
-        LoadState(window);
+        var undo = new List<Action>();
+        int? ownSeed = UsedSeed;
+        try
+        {
+            // Check and stage nested weights before changing the owner. In particular, a shared encoder
+            // can refuse two different checkpoints. Its undo actions are enough while the owner is untouched.
+            bool nestedChanged = AiDotNet.Models.CloneEngine.LoadNestedWeights(this, payload, undo.Add);
+            // Applies the declared-state trailer, then reads the state in front of it through a window that ends
+            // where the trailer begins -- what the array form did by copying the payload without its trailer.
+            long innerLength = AiDotNet.Models.ModelStateEnvelope.ReadOwned(DeclaredState, payload, restoreAfterParameters: null);
+            using var window = new AiDotNet.Helpers.PayloadWindowStream(payload, 0, innerLength);
+            LoadState(window);
+            if (nestedChanged) OnNestedWeightsLoaded();
+        }
+        catch
+        {
+            // A refused file leaves the model its own seed.
+            UsedSeed = ownSeed;
+            for (int i = undo.Count - 1; i >= 0; i--) undo[i]();
+            throw;
+        }
     }
 
     // The file header uses an empty shape when the dimensions are unavailable. A

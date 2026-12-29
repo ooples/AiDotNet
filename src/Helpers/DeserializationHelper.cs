@@ -2935,6 +2935,7 @@ public static class DeserializationHelper
                 if (blockTeb.AttentionLayer is MultiHeadAttentionLayer<T> attentionTeb)
                     RestoreNestedMultiHeadAttentionConfiguration(attentionTeb, additionalParams,
                         NeuralNetworks.Layers.TransformerEncoderBlock<T>.AttentionMetadataPrefix);
+                blockTeb.DropsHiddenUnits = TryGetBool(additionalParams, "DropsHiddenUnits") ?? false;
                 instance = blockTeb;
             }
             else if (genericDef.Name == "TimeSformerBlockLayer`1")
@@ -4967,6 +4968,11 @@ public static class DeserializationHelper
         ShareTabNetStepNormalization(layer, additionalParams);
         RestoreAttentionSinkFreeGate(layer, additionalParams);
 
+        // Before its first forward, which builds the sublayers by it.
+        if (layer is InvertedResidualBlock<T> residual
+            && TryGetEnum<InvertedResidualReference>(additionalParams, "Reference") is { } reference)
+            residual.Reference = reference;
+
         if (layer is NeuralNetworks.Layers.SSM.HybridBlockScheduler<T> scheduler)
             RestoreSharedAttention(scheduler, additionalParams);
 
@@ -5013,6 +5019,10 @@ public static class DeserializationHelper
             }
             return;
         }
+
+        if (layer is NeuralNetworks.Layers.TransformerEncoderBlock<T> droppingBlock
+            && TryGetBool(additionalParams, "DropsHiddenUnits") == true)
+            droppingBlock.DropsHiddenUnits = true;
 
         if (layer is NeuralNetworks.Layers.TransformerEncoderBlock<T> encoderBlock
             && encoderBlock.AttentionLayer is MultiHeadAttentionLayer<T> encoderAttention)

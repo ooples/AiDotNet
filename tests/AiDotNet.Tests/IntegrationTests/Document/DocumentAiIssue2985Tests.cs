@@ -436,4 +436,124 @@ public class DocumentAiIssue2985Tests
         Assert.True(diff > 1e-6, $"DiT with zeroed encoder layers: logits differ by {diff} between two pages.");
         Assert.DoesNotContain(model.Layers, l => l is AiDotNet.NeuralNetworks.Layers.MultiHeadAttentionLayer<double>);
     }
+
+    // ---- TRIE: Multimodal context block couples visual and text nodes (Zhang et al. 2020, Sec. 3.2) ----
+
+    [Fact(Timeout = 120000)]
+    public async Task TRIE_PredictMultimodal_TextNodeScoresDependOnDocumentImage()
+    {
+        await Task.Yield();
+        using var model = new AiDotNet.Document.GraphBased.TRIE<double>(
+            Arch(32),
+            new AiDotNet.Document.Options.TRIEOptions
+            {
+                ImageSize = 32,
+                VisualDim = 16,
+                TextDim = 16,
+                GraphDim = 16,
+                NumEntityTypes = 4,
+                MaxEntities = 8
+            });
+        model.SetTrainingMode(false);
+        Assert.Contains(model.Layers, l => l is AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<double>);
+
+        int numTextNodes = 4;
+        using var textTokens = new Tensor<double>(new[] { numTextNodes, 16 });
+        for (int i = 0; i < textTokens.Length; i++)
+            textTokens.SetFlat(i, 0.25 * Math.Sin(0.37 * i + 0.2));
+
+        using var pageA = DocBankPage();
+        using var pageB = new Tensor<double>(new[] { 1, 3, 32, 32 });
+        for (int i = 0; i < pageB.Length; i++)
+            pageB.SetFlat(i, 0.5 + 0.5 * Math.Cos(0.23 * i + 1.1));
+
+        var outA = model.PredictMultimodal(textTokens, pageA);
+        var outB = model.PredictMultimodal(textTokens, pageB);
+
+        Assert.Equal(2, outA.Rank);
+        Assert.Equal(outA.Shape.ToArray(), outB.Shape.ToArray());
+        Assert.Equal(4, outA.Shape[1]);
+        int totalNodes = outA.Shape[0];
+        int visualNodes = totalNodes - numTextNodes;
+        Assert.True(visualNodes > 0, $"Expected visual nodes before text nodes, got totalNodes={totalNodes}.");
+
+        // Compare ONLY the trailing text node rows [visualNodes .. totalNodes - 1].
+        double maxTextDiff = 0;
+        for (int r = visualNodes; r < totalNodes; r++)
+        {
+            for (int c = 0; c < outA.Shape[1]; c++)
+                maxTextDiff = Math.Max(maxTextDiff, Math.Abs(outA[r, c] - outB[r, c]));
+        }
+
+        Assert.True(maxTextDiff > 1e-6,
+            $"TRIE text node scores must change when the document image changes (got max diff {maxTextDiff}).");
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TRIE_SerializeRoundTrip_ReproducesMultimodalPredictions()
+    {
+        await Task.Yield();
+        var options = new AiDotNet.Document.Options.TRIEOptions
+        {
+            ImageSize = 32,
+            VisualDim = 16,
+            TextDim = 16,
+            GraphDim = 16,
+            NumEntityTypes = 4,
+            MaxEntities = 8
+        };
+        using var model = new AiDotNet.Document.GraphBased.TRIE<double>(Arch(32), options);
+        model.SetTrainingMode(false);
+
+        using var textTokens = new Tensor<double>(new[] { 3, 16 });
+        for (int i = 0; i < textTokens.Length; i++)
+            textTokens.SetFlat(i, 0.3 * Math.Cos(0.19 * i + 0.5));
+        using var page = DocBankPage();
+
+        var expected = model.PredictMultimodal(textTokens, page);
+        byte[] bytes = model.Serialize();
+
+        using var copy = new AiDotNet.Document.GraphBased.TRIE<double>(Arch(32), options);
+        copy.Deserialize(bytes);
+        var actual = copy.PredictMultimodal(textTokens, page);
+
+        AssertSame(expected, actual);
+    }
+
+    [Fact(Timeout = 120000)]
+    public async Task TRIE_SingleModalityAndActivations_WorkForRank1TextAndImage()
+    {
+        await Task.Yield();
+        using var model = new AiDotNet.Document.GraphBased.TRIE<double>(
+            Arch(32),
+            new AiDotNet.Document.Options.TRIEOptions
+            {
+                ImageSize = 32,
+                VisualDim = 16,
+                TextDim = 16,
+                GraphDim = 16,
+                NumEntityTypes = 4,
+                MaxEntities = 8
+            });
+        model.SetTrainingMode(false);
+
+        using var singleText = new Tensor<double>(new[] { 16 });
+        for (int i = 0; i < singleText.Length; i++)
+            singleText.SetFlat(i, 0.2 * Math.Sin(0.41 * i));
+        using var page = DocBankPage();
+
+        var textOut = model.Predict(singleText);
+        Assert.Equal(new[] { 4 }, textOut.Shape.ToArray());
+
+        var imgOut = model.Predict(page);
+        Assert.Equal(3, imgOut.Rank);
+        Assert.Equal(4, imgOut.Shape[2]);
+
+        // A single text sequence has no batch axis to identify which document it belongs to.
+        using var twoPages = new Tensor<double>(new[] { 2, 3, 32, 32 });
+        Assert.Throws<ArgumentException>(() => model.PredictMultimodal(singleText, twoPages));
+
+        var acts = model.GetNamedLayerActivations(singleText);
+        Assert.NotEmpty(acts);
+    }
 }

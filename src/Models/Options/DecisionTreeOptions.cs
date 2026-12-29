@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Models.Options;
@@ -29,6 +30,7 @@ public class DecisionTreeOptions : ModelOptions
     /// instead of learning general patterns). By default the tree grows until every leaf is pure or too small to split, as
     /// scikit-learn's <c>max_depth=None</c> does for its decision tree and random forest. Set a limit such as 10 for a smaller, faster model.</para>
     /// </remarks>
+    [PaperDefault(int.MaxValue, Source = "scikit-learn DecisionTreeRegressor default (max_depth=None / unlimited)")]
     public int MaxDepth { get; set; } = int.MaxValue;
 
     /// <summary>
@@ -42,6 +44,7 @@ public class DecisionTreeOptions : ModelOptions
     /// Higher values prevent the tree from creating branches based on very few examples, which helps avoid overfitting.
     /// The default value of 2 means at least two data points are needed to create a split.</para>
     /// </remarks>
+    [PaperDefault(2, Source = "scikit-learn DecisionTreeRegressor default (min_samples_split=2)")]
     public int MinSamplesSplit { get; set; } = 2;
 
     /// <summary>
@@ -58,6 +61,7 @@ public class DecisionTreeOptions : ModelOptions
     /// inference trees (Hothorn 2006) recommend higher values (5-20) to ensure statistical validity
     /// of the permutation test in each node.</para>
     /// </remarks>
+    [PaperDefault(1, Source = "scikit-learn DecisionTreeRegressor default (min_samples_leaf=1)")]
     public int MinSamplesLeaf { get; set; } = 1;
 
     /// <summary>
@@ -72,6 +76,7 @@ public class DecisionTreeOptions : ModelOptions
     /// while 0.5 would mean randomly use only half of them for each split. Using fewer features can help create more diverse
     /// trees, which is especially useful when combining multiple trees together.</para>
     /// </remarks>
+    [PaperDefault(1.0, Source = "scikit-learn DecisionTreeRegressor default (max_features=1.0, all features)")]
     public double MaxFeatures { get; set; } = 1.0;
 
     /// <summary>
@@ -87,6 +92,7 @@ public class DecisionTreeOptions : ModelOptions
     /// <para><b>For Beginners:</b> This stops the tree from asking questions that barely help. Raising it gives a
     /// smaller tree that ignores tiny improvements, which are often just noise.</para>
     /// </remarks>
+    [PaperDefault(0.0, Source = "scikit-learn DecisionTreeRegressor default (min_impurity_decrease=0.0)")]
     public double MinImpurityDecrease { get; set; } = 0.0;
 
     /// <summary>
@@ -102,6 +108,7 @@ public class DecisionTreeOptions : ModelOptions
     /// <para>Different criteria can be better for different types of problems. VarianceReduction works well for most
     /// regression tasks, which is why it's the default.</para>
     /// </remarks>
+    [PaperDefault(SplitCriterion.VarianceReduction, Source = "Breiman et al. 1984 (CART): variance/MSE reduction for regression")]
     public SplitCriterion SplitCriterion { get; set; } = SplitCriterion.VarianceReduction;
 
     /// <summary>
@@ -132,6 +139,7 @@ public class DecisionTreeOptions : ModelOptions
     /// Lower temperature = closer to hard tree behavior.
     /// </para>
     /// </remarks>
+    [PaperDefault(false, Source = "Breiman et al. 1984 (CART): standard hard threshold splits")]
     public bool UseSoftTree { get; set; } = false;
 
     /// <summary>
@@ -167,6 +175,7 @@ public class DecisionTreeOptions : ModelOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is zero, negative, NaN or infinite.</exception>
+    [PaperDefault(1.0, Source = "Library soft-tree default: unit sigmoid temperature (inactive when UseSoftTree=false)")]
     public double SoftTreeTemperature
     {
         get => _softTreeTemperature;
@@ -192,6 +201,7 @@ public class DecisionTreeOptions : ModelOptions
     /// <para><b>For Beginners:</b> Turn this on when some columns hold large numbers (such as income) and others small
     /// ones (such as age), and you want the same amount of smoothing for all of them.</para>
     /// </remarks>
+    [PaperDefault(false, Source = "Library soft-tree default: unscaled feature-unit temperature")]
     public bool ScaleSoftTreeTemperature { get; set; }
 
     /// <summary>
@@ -205,6 +215,7 @@ public class DecisionTreeOptions : ModelOptions
     /// data or the interquartile range to reduce the influence of outliers.</para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">The value is not defined.</exception>
+    [PaperDefault(SoftTreeSpread.StandardDeviation, Source = "Library soft-tree default: standard deviation column spread")]
     public SoftTreeSpread SoftTreeSpread
     {
         get => _softTreeSpread;

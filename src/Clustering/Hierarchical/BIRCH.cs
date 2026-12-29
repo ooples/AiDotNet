@@ -103,25 +103,31 @@ public partial class BIRCH<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.BranchingFactor < 2)
         {
             throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
         }
 
+        IsTrained = false;
+        NumFeatures = d;
+
         // Build the CF tree point by point (Zhang et al. 1996, as scikit-learn's Birch builds it): a point joins the
         // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
         // farthest subclusters, and a split propagates up to the root
         var tree = new CfTree(_options.Threshold, _options.BranchingFactor, d);
+        const int cancellationCheckInterval = 32;
         var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
         {
+            if (i % cancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var point = new double[d];
             Array.Copy(rows, i * d, point, 0, d);
             tree.Insert(point);
         }
 
         // Leaf subclusters, leaf by leaf from the left
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var leaves = tree.LeafSubclusters();
         int count = leaves.Count;
         var linearSums = new Tensor<double>(leaves.SelectMany(s => s.LinearSum).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
@@ -133,6 +139,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
 
         // Global step: Ward agglomeration of the subcluster centroids into NumClusters (scikit-learn's default global
         // clusterer); with no NumClusters, or fewer subclusters than that, every subcluster is a cluster
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.NumClusters.HasValue && _options.NumClusters.Value <= count && count > 0)
         {
             var global = new AgglomerativeClustering<T>(new HierarchicalOptions<T>
@@ -158,6 +165,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
         ClusterCenters = ClusteringTensorOps.RowsWherePositive(
             counts, ClusteringTensorOps.DivideRows(sums, counts), new Matrix<T>(NumClusters, d));
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         IsTrained = true;
         Labels = _options.ComputeLabels ? Predict(x) : new Vector<T>(n);
     }
@@ -372,6 +380,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         var centers = _subclusterCenters;
         var labels = _subclusterLabels;

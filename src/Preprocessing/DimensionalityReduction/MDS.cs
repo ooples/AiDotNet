@@ -113,7 +113,21 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
+        var previous = _stress;
+        try
+        {
+            FitEmbedding(data);
+            _nSamples = data.Rows;
+        }
+        catch (OperationCanceledException)
+        {
+            _stress = previous;
+            throw;
+        }
+    }
+
+    private void FitEmbedding(Matrix<T> data)
+    {
         int n = data.Rows;
         int p = data.Columns;
 
@@ -257,6 +271,8 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Compute current distances in embedding
             var embeddingDist = ComputeEmbeddingDistances(embedding, n);
 
@@ -333,6 +349,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         bool changed = true;
         while (changed)
         {
+            BuildCancellation.ThrowIfRequested();
             changed = false;
             for (int i = 0; i < m - 1; i++)
             {
@@ -460,6 +477,7 @@ public class MDS<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int iter = 0; iter < 100; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var Av = new double[n];
                 for (int i = 0; i < n; i++)
                 {

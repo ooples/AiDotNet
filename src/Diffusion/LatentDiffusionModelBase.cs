@@ -184,6 +184,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             throw new ArgumentException(
                 "SetParameterChunks received more chunks than the model's registered components "
                 + "consume.", nameof(chunks));
+
+        OnParametersRestored();
 #endif
     }
 
@@ -530,6 +532,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Denoising loop
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
 
@@ -639,6 +642,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         // Denoising loop (starting from startStep)
         foreach (var timestep in timesteps.Skip(startIndex))
         {
+            BuildCancellation.ThrowIfRequested();
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
 
@@ -769,6 +773,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         var timesteps = Scheduler.Timesteps;
         for (int step = 0; step < timesteps.Length; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             int timestep = timesteps[step];
             Tensor<T> noisePrediction;
             var modelInput = ScaleModelInputForStep(latents, timestep);
@@ -847,6 +852,7 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
 
         foreach (var timestep in Scheduler.Timesteps)
         {
+            BuildCancellation.ThrowIfRequested();
             latents = DenoiseStep(latents, timestep, modelInput => negativeEmbedding != null
                 ? ApplyGuidance(
                     predictNoise(modelInput, timestep, negativeEmbedding),

@@ -153,6 +153,7 @@ public partial class DifferentialEvolutionOptimizer<T, TInput, TOutput> : Optimi
 
         for (int generation = 0; generation < Options.MaxIterations; generation++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < _deOptions.PopulationSize; i++)
             {
                 var trial = GenerateTrialModel(population, i, paramCount);

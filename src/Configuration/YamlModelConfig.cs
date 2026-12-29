@@ -26,6 +26,9 @@ namespace AiDotNet.Configuration;
 /// </remarks>
 public partial class YamlModelConfig
 {
+    /// <summary>Tensor forecasting model with type, inputHeight, inputWidth, outputSize and model-specific options.</summary>
+    public Dictionary<string, object>? Model { get; set; }
+
     /// <summary>
     /// Optimizer selection section. Specify the optimizer type by name.
     /// </summary>
@@ -133,6 +136,9 @@ public partial class YamlModelConfig
 /// </remarks>
 public class YamlOptimizerSection
 {
+    /// <summary>Explicit optimizer settings for an Adam-trained tensor forecasting model.</summary>
+    public Dictionary<string, object>? Options { get; set; }
+
     /// <summary>
     /// The optimizer type name. Must match an <see cref="Enums.OptimizerType"/> enum value (case-insensitive).
     /// </summary>

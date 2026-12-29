@@ -103,15 +103,10 @@ public sealed class ElementWiseAnalyzer : DiagnosticAnalyzer
         context.EnableConcurrentExecution();
         context.RegisterCompilationStartAction(start =>
         {
-            var firstTree = start.Compilation.SyntaxTrees.FirstOrDefault();
-            if (firstTree is null || !firstTree.Options.PreprocessorSymbolNames.Contains("NET10_0_OR_GREATER")) return;
-            // Only a project that sets ElementWiseGate is gated. The test project loads this analyzer too, and its loops
-            // over tensors build fixtures and check results; they are not hot paths and have no baseline.
-            if (!start.Options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("build_property.ElementWiseGate", out var gate)
-                || !string.Equals(gate, "true", StringComparison.OrdinalIgnoreCase)) return;
+            if (!IsGatedCompilation(start.Compilation, start.Options)) return;
 
             var numericOperations = start.Compilation.GetTypeByMetadataName("AiDotNet.Tensors.Interfaces.INumericOperations`1");
-            var baseline = LoadBaseline(start.Options, start.CancellationToken);
+            var baseline = LoadBaseline(start.Options, "ElementWiseBaseline.txt", start.CancellationToken);
             var counts = new ConcurrentDictionary<string, int>(StringComparer.Ordinal);
             var occurrences = new ConcurrentBag<(string Key, Diagnostic Diagnostic)>();
 
@@ -168,12 +163,23 @@ public sealed class ElementWiseAnalyzer : DiagnosticAnalyzer
         });
     }
 
-    /// <summary>Reads ElementWiseBaseline.txt: one "count TAB rule|member" line per member; '#' starts a comment.</summary>
-    private static Dictionary<string, int> LoadBaseline(AnalyzerOptions options, System.Threading.CancellationToken cancellationToken)
+    /// <summary>Whether a compilation is the library itself on the newest framework, the one place these gates count.</summary>
+    internal static bool IsGatedCompilation(Compilation compilation, AnalyzerOptions options)
+    {
+        var firstTree = compilation.SyntaxTrees.FirstOrDefault();
+        if (firstTree is null || !firstTree.Options.PreprocessorSymbolNames.Contains("NET10_0_OR_GREATER")) return false;
+        // Only a project that sets ElementWiseGate is gated. The test project loads this analyzer too, and its loops
+        // over tensors build fixtures and check results; they are not hot paths and have no baseline.
+        return options.AnalyzerConfigOptionsProvider.GlobalOptions.TryGetValue("build_property.ElementWiseGate", out var gate)
+            && string.Equals(gate, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Reads a counted baseline file: one "count TAB key" line per entry; '#' starts a comment.</summary>
+    internal static Dictionary<string, int> LoadBaseline(AnalyzerOptions options, string fileName, System.Threading.CancellationToken cancellationToken)
     {
         var baseline = new Dictionary<string, int>(StringComparer.Ordinal);
         var file = options.AdditionalFiles.FirstOrDefault(f =>
-            string.Equals(System.IO.Path.GetFileName(f.Path), "ElementWiseBaseline.txt", StringComparison.OrdinalIgnoreCase));
+            string.Equals(System.IO.Path.GetFileName(f.Path), fileName, StringComparison.OrdinalIgnoreCase));
         var text = file?.GetText(cancellationToken);
         if (text is null) return baseline;
         foreach (var line in text.Lines)

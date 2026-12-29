@@ -533,6 +533,8 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
 
     // 0 until the architecture has been checked against the model's own sizes; the check runs once.
     private int _architectureAgreementChecked;
+    [ThreadStatic]
+    private static bool s_inForecastPipeline;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -541,7 +543,20 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
     public override Tensor<T> Predict(Tensor<T> input)
     {
         RequireArchitectureAgreesWithOptions();
-        return base.Predict(input);
+        if (s_inForecastPipeline)
+            return base.Predict(input);
+
+        s_inForecastPipeline = true;
+        try
+        {
+            var preparedInput = PrepareForecastInput(input);
+            var forecast = base.Predict(preparedInput);
+            return PostProcessForecast(input, forecast, null);
+        }
+        finally
+        {
+            s_inForecastPipeline = false;
+        }
     }
 
     /// <inheritdoc/>
@@ -633,7 +648,25 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
         // Every forecast passes this check, whichever model computes it: the models override ForecastCore, not
         // Forecast, so none can return without it (#2147).
         RequireArchitectureAgreesWithInput();
-        var forecast = ForecastCore(input, quantiles);
+        Tensor<T> forecast;
+        if (s_inForecastPipeline)
+        {
+            forecast = ForecastCore(input, quantiles);
+        }
+        else
+        {
+            s_inForecastPipeline = true;
+            try
+            {
+                var preparedInput = PrepareForecastInput(input);
+                forecast = ForecastCore(preparedInput, quantiles);
+                forecast = PostProcessForecast(input, forecast, quantiles);
+            }
+            finally
+            {
+                s_inForecastPipeline = false;
+            }
+        }
         // A point forecast is what the architecture's OutputSize describes. A quantile forecast lays Q values out per
         // series, so its last axis is series x Q and would be refused against a correct architecture; the check waits
         // for the first point forecast instead.
@@ -641,6 +674,10 @@ public abstract partial class FinancialModelBase<T> : NeuralNetworkBase<T>, IFin
             RequireArchitectureAgreesWithOutput(forecast);
         return forecast;
     }
+
+    private protected virtual Tensor<T> PrepareForecastInput(Tensor<T> input) => input;
+
+    private protected virtual Tensor<T> PostProcessForecast(Tensor<T> input, Tensor<T> forecast, double[]? quantiles) => forecast;
 
     /// <summary>
     /// Computes the forecast <see cref="Forecast"/> returns, after the architecture check. Models override this.

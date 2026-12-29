@@ -70,6 +70,7 @@ public partial class ResNet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new ResNetBackboneOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
+        Options = options;
         _variant = options.Variant;
         _trunkConfiguration = ResNetTrunkConfiguration.For(options.Variant, options.InChannels) with
         {

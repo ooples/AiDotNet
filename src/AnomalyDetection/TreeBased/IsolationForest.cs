@@ -268,6 +268,7 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         var sample = new int[samples];
         for (int t = 0; t < roots.Length; t++)
         {
+            BuildCancellation.ThrowIfRequested();
             // The first steps of a Fisher-Yates shuffle draw the sample without replacement
             for (int i = 0; i < samples; i++)
             {

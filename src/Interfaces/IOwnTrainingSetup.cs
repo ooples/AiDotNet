@@ -27,6 +27,12 @@ internal interface IOwnTrainingSetup<T> : IFullModel<T, Tensor<T>, Tensor<T>>
     /// <param name="epochs">The epochs.</param>
     void BeginTrainingRun(long steps, long epochs);
 
+    /// <summary>
+    /// The <c>Train</c> calls after which running statistics, as of batch normalization, have forgotten their starting
+    /// values, or 0 without any. Until then <c>Predict</c> can score at chance while the training loss falls.
+    /// </summary>
+    long StatisticsSettlingSteps { get; }
+
     /// <summary>Ends an epoch, so learning-rate schedules that step per epoch advance.</summary>
     /// <param name="epochLoss">The epoch's loss, for a schedule that follows a metric.</param>
     void EndTrainingEpoch(T epochLoss);

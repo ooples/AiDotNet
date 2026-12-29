@@ -125,7 +125,10 @@ public partial class ABODDetector<T> : AnomalyDetectorBase<T>
         var training = rows.Fitted.Values;
         var scores = new double[query.Count];
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * rows.Count * d * d, i =>
-            scores[i] = -AngleVariance.Compute(training, null, 0, rows.Count, d, query.Values, i * d, _distanceWeighted));
+        {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            scores[i] = -AngleVariance.Compute(training, null, 0, rows.Count, d, query.Values, i * d, _distanceWeighted);
+        });
         return RowDistances.ToVector<T>(scores);
     }
 }

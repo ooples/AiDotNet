@@ -98,14 +98,14 @@ public partial class MeanShift<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 
         // Estimate bandwidth if not provided
-        _bandwidth = _options.Bandwidth.HasValue ? NumOps.FromDouble(_options.Bandwidth.Value) : EstimateBandwidth(x, metric);
-        double bandwidth = NumOps.ToDouble(_bandwidth);
+        var candidateBandwidth = _options.Bandwidth.HasValue ? NumOps.FromDouble(_options.Bandwidth.Value) : EstimateBandwidth(x, metric);
+        double bandwidth = NumOps.ToDouble(candidateBandwidth);
         if (!(bandwidth > 0))
         {
             throw new InvalidOperationException($"Mean shift needs a positive bandwidth; got {bandwidth}.");
@@ -120,11 +120,13 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var modes = new List<(double[] Center, int Intensity)>();
         for (int s = 0; s < seeds.Rows; s++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var mean = seeds.GetRow(s);
             int within = 0;
             for (int iter = 0; ; iter++)
             {
-                var inside = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, x, mean), _bandwidth);
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                var inside = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, x, mean), candidateBandwidth);
                 var members = Enumerable.Range(0, n).Where(i => inside[i]).ToArray();
                 within = members.Length;
                 if (within == 0) break;
@@ -165,10 +167,11 @@ public partial class MeanShift<T> : ClusteringBase<T>
 
         T mergeRadius = _options.ClusterMergeThreshold.HasValue
             ? NumOps.FromDouble(_options.ClusterMergeThreshold.Value)
-            : _bandwidth;
+            : candidateBandwidth;
         var keep = Enumerable.Repeat(true, sorted.Count).ToArray();
         for (int i = 0; i < sorted.Count; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (!keep[i]) continue;
             var close = ClusteringTensorOps.LessOrEqualFlags(
                 ClusteringTensorOps.DistancesToPoint(metric, sortedCenters, sortedCenters.GetRow(i)), mergeRadius);
@@ -180,18 +183,18 @@ public partial class MeanShift<T> : ClusteringBase<T>
             keep[i] = true;
         }
 
-        ClusterCenters = ClusteringTensorOps.SelectRows(sortedCenters, Enumerable.Range(0, sorted.Count).Where(i => keep[i]).ToArray());
-        NumClusters = ClusterCenters.Rows;
+        var centersForFit = ClusteringTensorOps.SelectRows(sortedCenters, Enumerable.Range(0, sorted.Count).Where(i => keep[i]).ToArray());
+        Vector<T> labelsForFit;
 
         // Each point joins its nearest mode; with ClusterAll off, a point farther than the bandwidth from every mode is
         // noise (-1)
-        if (NumClusters == 0)
+        if (centersForFit.Rows == 0)
         {
-            Labels = new Vector<T>(n);
+            labelsForFit = new Vector<T>(n);
         }
         else
         {
-            var distances = metric.ComputePairwise(x, ClusterCenters);
+            var distances = metric.ComputePairwise(x, centersForFit);
             var nearest = ClusteringTensorOps.ArgMinRows(distances);
             if (!_options.ClusterAll)
             {
@@ -202,9 +205,16 @@ public partial class MeanShift<T> : ClusteringBase<T>
                 }
             }
 
-            Labels = ClusteringTensorOps.FromIntArray<T>(nearest);
+            labelsForFit = ClusteringTensorOps.FromIntArray<T>(nearest);
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        // Publish a complete fit only after validation and all distance calculations succeed.
+        _bandwidth = candidateBandwidth;
+        ClusterCenters = centersForFit;
+        NumClusters = centersForFit.Rows;
+        Labels = labelsForFit;
+        NumFeatures = d;
         IsTrained = true;
     }
 
@@ -233,6 +243,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         int block = Math.Max(1, (1 << 20) / n);
         for (int start = 0; start < n; start += block)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int rows = Math.Min(block, n - start);
             var distances = metric.ComputePairwise(x.GetSubMatrix(start, 0, rows, x.Columns), x);
             var sorted = Engine.TensorMsort(Engine.TensorTranspose(Tensor<T>.FromMatrix(distances))).ToMatrix();
@@ -254,6 +265,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var order = new List<(string Key, double[] Node)>();
         for (int i = 0; i < n; i++)
         {
+            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var node = new double[d];
             for (int j = 0; j < d; j++) node[j] = Math.Round(values[i * d + j] / binSize, MidpointRounding.ToEven);
             string key = string.Join(",", node.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));
@@ -279,6 +291,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
     public override Vector<T> Predict(Matrix<T> x)
     {
         ValidateIsTrained();
+        ValidateFeatureCount(x);
 
         if (ClusterCenters is null || NumClusters == 0)
         {

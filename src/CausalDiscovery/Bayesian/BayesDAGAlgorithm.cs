@@ -96,6 +96,7 @@ public class BayesDAGAlgorithm<T> : BayesianCausalBase<T>
 
         for (int outerIter = 0; outerIter < NumSamples; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Temperature annealing. Floor at 0.5 (not 0.1): the sigmoid-derivative that
             // scales every logit's gradient is P(1-P)/tau, and once P is even moderately away
             // from 0.5 a tiny tau drives that derivative to ~0, freezing the logits. A 0.5 floor

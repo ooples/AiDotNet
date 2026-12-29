@@ -17,6 +17,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 [PaperDefault(nameof(LatentSize), 120, Source = "Brock et al. 2019, Table 4 (128x128): z in R^120")]
 [PaperDefault(nameof(ClassEmbeddingDim), 128, Source = "Brock et al. 2019, Table 4: Embed(y) in R^128")]
 [PaperDefault(nameof(GeneratorChannels), 96, Source = "Brock et al. 2019, Table 1: Ch. 96")]
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Brock et al. 2019 (BigGAN): authors' recipe does not apply global gradient norm clipping")]
 public class BigGANOptions : GanOptions
 {
     /// <summary>Initializes the options with the authors' settings.</summary>

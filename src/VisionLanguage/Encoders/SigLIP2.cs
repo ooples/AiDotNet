@@ -365,6 +365,7 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
         var stepLogits = new List<Tensor<T>>(maxLen);
         for (int step = 0; step < maxLen; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var hidden = DecodeCaption(sequence, memory);
             int positions = hidden.Shape[0];
             var last = Engine.TensorSlice(hidden, [positions - 1, 0], [1, hidden.Shape[1]]);
@@ -860,7 +861,7 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
         if (IsOnnxMode && OnnxImageEncoder is not null)
             return OnnxImageEncoder.Run(input);
 
-        var current = input;
+        var current = PreprocessPredictImage(input);
         for (int i = 0; i < _visionEncoderEnd && i < Layers.Count; i++)
             current = Layers[i].Forward(current);
         return current;
@@ -900,7 +901,7 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
     /// </remarks>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var current = input;
+        var current = PreprocessPredictImage(input);
         for (int i = 0; i < _visionEncoderEnd && i < Layers.Count; i++)
             current = Layers[i].Forward(current);
         return current;

@@ -311,29 +311,33 @@ public partial class VarianceAdaptorLayer<T> : LayerBase<T>, IShapeContract
 
     private int[] PredictedDurations(Tensor<T> logDuration, double scale)
     {
-        int count = logDuration.Length;
-        // max(0, (exp(l) − 1) · scale), rounded half to even.
-        var continuous = Engine.TensorMax(Engine.TensorMultiplyScalar(
-            Engine.TensorAddScalar(Engine.TensorExp(Engine.Reshape(logDuration, new[] { count })), NumOps.FromDouble(-1.0)),
-            NumOps.FromDouble(scale)), NumOps.Zero);
-        var durations = Engine.TensorRound(continuous).Cast<int>().ToArray();
-        int total = durations.Sum();
-        if (total == 0 && count > 0)
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
         {
-            // The first of the longest continuous durations.
-            int longest = Engine.TensorArgMax(continuous, 0).ToArray()[0];
-            // A fresh predictor may round every duration below half a frame. Preserve one frame at the most likely
-            // phoneme instead of inventing one frame for every phoneme: the latter made alpha scaling non-monotonic
-            // (a larger alpha could produce fewer frames once only some values crossed the rounding threshold).
-            durations[longest] = 1;
+            int count = logDuration.Length;
+            // max(0, (exp(l) − 1) · scale), rounded half to even.
+            var continuous = Engine.TensorMax(Engine.TensorMultiplyScalar(
+                Engine.TensorAddScalar(Engine.TensorExp(Engine.Reshape(logDuration, new[] { count })), NumOps.FromDouble(-1.0)),
+                NumOps.FromDouble(scale)), NumOps.Zero);
+            var durations = Engine.TensorRound(continuous).Cast<int>().ToArray();
+            int total = durations.Sum();
+            if (total == 0 && count > 0)
+            {
+                // The first of the longest continuous durations.
+                int longest = Engine.TensorArgMax(continuous, 0).ToArray()[0];
+                // A fresh predictor may round every duration below half a frame. Preserve one frame at the most likely
+                // phoneme instead of inventing one frame for every phoneme: the latter made alpha scaling non-monotonic
+                // (a larger alpha could produce fewer frames once only some values crossed the rounding threshold).
+                durations[longest] = 1;
+            }
+            return durations;
         }
-        return durations;
     }
 
     private Tensor<T> PredictedF0(Tensor<T> pitchSpectrogram, Tensor<T> pitchStatistics)
     {
-        var statistics = pitchStatistics.ToArray();
-        return PitchWaveletTransform.ToF0(pitchSpectrogram, statistics[0], NumOps.Abs(statistics[1]));
+        var mean = Engine.TensorSlice(pitchStatistics, new[] { 0 }, new[] { 1 });
+        var std = Engine.TensorAbs(Engine.TensorSlice(pitchStatistics, new[] { 1 }, new[] { 1 }));
+        return PitchWaveletTransform.ToF0(pitchSpectrogram, mean, std);
     }
 
     /// <summary>torch.bucketize(values, boundaries) with right=False: the index of the first boundary >= value.</summary>
