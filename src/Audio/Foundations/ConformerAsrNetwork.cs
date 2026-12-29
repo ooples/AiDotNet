@@ -251,7 +251,8 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     {
         int? start = savedSentenceTokens?[0] ?? options.DecoderStartToken, end = savedSentenceTokens?[1] ?? options.DecoderEndToken;
         int outputs = (TokenEmbedding ?? Embedding)?.VocabularySize ?? CtcHead?.GetOutputShape()[0] ?? options.VocabSize;
-        if (options.AttentionDecoderLayers > 0)
+        // A copy gets its outputs and tokens after it is built, and they are checked then.
+        if (options.AttentionDecoderLayers > 0 && !AiDotNet.Models.CloneEngine.IsRebuildingModel)
         {
             RequireOutput(start, "start");
             RequireOutput(end, "end");

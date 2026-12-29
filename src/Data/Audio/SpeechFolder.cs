@@ -167,7 +167,7 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
     private static string Locate(string folder, string name, string where)
     {
         string file = name.StartsWith("wavs/", StringComparison.OrdinalIgnoreCase) ? name.Substring(5) : name;
-        if (file.IndexOfAny(new[] { '/', '\\', ':', '\0' }) >= 0 || file is "." or "..")
+        if (file.Length == 0 || file.IndexOfAny(new[] { '/', '\\', ':', '\0' }) >= 0 || file is "." or "..")
             throw new InvalidDataException($"{where}: '{name}' is not the name of a file in the folder.");
 
         string wavs = Path.Combine(folder, "wavs");
@@ -242,7 +242,7 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
     private void RequireRoomForText(string name, int samples, Tensor<T> tokens)
     {
         if (_voice is VocoderBase<T>) return;
-        long room = samples / Math.Max(1, _voice?.HopSize ?? 1), needed = tokens.Length;
+        long room = _voice?.TargetFrames(samples) ?? samples, needed = tokens.Length;
         if (_recognizer is not null)
         {
             // CTC gives each label an encoder frame of its own and puts a blank between equal neighbors.

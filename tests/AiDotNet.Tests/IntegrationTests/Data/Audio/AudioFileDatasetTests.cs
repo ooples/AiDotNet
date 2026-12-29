@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using AiDotNet.Data.Audio;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.TextToSpeech;
 using AiDotNet.TextToSpeech.Classic;
 using AiDotNet.TextToSpeech.Vocoders;
 using Xunit;
@@ -210,6 +211,7 @@ public sealed class AudioFileDatasetTests : IDisposable
     [InlineData("one|a|b|c", "file name|text")]
     [InlineData("|a cat", "names no recording")]
     [InlineData("../one|a cat", "not the name of a file")]
+    [InlineData("wavs/|a cat", "not the name of a file")]
     [InlineData("C:one|a cat", "not the name of a file")]
     [InlineData("music.mp3|a cat", "Convert the recording to WAV")]
     [InlineData("", "names no recordings")]
@@ -269,6 +271,45 @@ public sealed class AudioFileDatasetTests : IDisposable
         WriteTexts("one|cats");
         using var model = Voice(maxTextLength: 4);
         Assert.Equal(4, new SpeechFolder<double>(model, _folder)[0].Tokens.Length);
+    }
+
+    /// <summary>A text may have a symbol for every frame of the model's own mel: GlowTTS centers it, Grad-TTS uses HiFi-GAN's.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ATextMayFillTheFramesOfTheVoice(bool centered)
+    {
+        WriteWav("one.wav", Rate, 1, 16);
+        using TtsModelBase<double> model = centered ? Voice() : new GradTTS<double>(SpeechArchitecture(), new GradTTSOptions
+        { SampleRate = Rate, HopSize = 64, FftSize = 256, MelChannels = 8, UsePronunciationDictionary = false });
+        int frames = model.TargetFrames(Rate);
+        Assert.Equal(centered ? 1 + Rate / 64 : Rate / 64, frames);
+        var derive = typeof(TtsModelBase<double>).GetMethod("DeriveAcousticTargets", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var audio = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { Rate });
+        var targets = Assert.IsType<AcousticTargets<double>>(derive?.Invoke(model, new object[]
+        { new TtsTrainingSample<double> { Tokens = new AiDotNet.Tensors.LinearAlgebra.Tensor<double>(new[] { 1 }), Audio = audio } }));
+        Assert.Equal(targets.Mel.Shape[0], frames);
+
+        int symbols = model.TextToTokens(new string('a', 10)).Length, each = model.TextToTokens(new string('a', 11)).Length - symbols;
+        string Letters(int tokens) => new('a', 10 + (tokens - symbols) / each);
+        int last = symbols + (frames - symbols) / each * each;
+        WriteTexts("one|" + Letters(last));
+        Assert.Equal(last, new SpeechFolder<double>(model, _folder)[0].Tokens.Length);
+        WriteTexts("one|" + Letters(last + each));
+        Assert.Contains("too short", Assert.Throws<InvalidDataException>(() => new SpeechFolder<double>(model, _folder)[0]).Message);
+    }
+
+    /// <summary>A model with fewer outputs than its vocabulary refuses a text it has no output for when the text is read.</summary>
+    [Fact]
+    public void ATextWithoutAnOutput_IsRefusedByName()
+    {
+        WriteWav("one.wav", 16000, 1, 16);
+        using var model = new AiDotNet.SpeechRecognition.CTCVariants.InterCTC<double>(SpeechArchitecture(), new AiDotNet.SpeechRecognition.CTCVariants.InterCTCOptions
+        { EncoderDim = 16, NumEncoderLayers = 2, NumAttentionHeads = 2, NumMels = 16, IntermediateCtcLayers = new[] { 1 }, SampleRate = 16000, VocabSize = 8 });
+        WriteTexts("one|z");
+        string message = Assert.Throws<InvalidDataException>(() => new SpeechFolder<double>(model, _folder)[0]).Message;
+        Assert.Contains("'one'", message);
+        Assert.Contains("8 outputs and none for 'z'", message);
     }
 
     /// <summary>Half a second gives InterCTC 51 mel frames at 16 kHz and 26 at 8 kHz with the same hop: 12 and 5 encoder frames.</summary>

@@ -51,7 +51,8 @@ public abstract partial class AudioNeuralNetworkBase<T>
     /// The label ids <c>[length]</c> of a text, one per character. Upper case falls back to lower case, and punctuation the
     /// vocabulary lacks becomes a space, as in the usual transcripts for speech recognition.
     /// </summary>
-    /// <exception cref="ArgumentException">The vocabulary lacks a letter, digit or sign of the text, or nothing is left.</exception>
+    /// <exception cref="ArgumentException">The vocabulary lacks a letter, digit or sign of the text, the model has no output for
+    /// one, or nothing is left.</exception>
     internal Tensor<T> TranscriptLabels(string text)
     {
         var vocabulary = TranscriptVocabulary
@@ -80,6 +81,10 @@ public abstract partial class AudioNeuralNetworkBase<T>
         }
 
         if (ids.Count == 0) throw new ArgumentException("The text has no letter that the model's vocabulary contains.", nameof(text));
+        int outputs = OutputFeatureWidth, highest = ids.Max();
+        if (highest >= outputs)
+            throw new ArgumentException(
+                $"The model has {outputs} outputs and none for '{vocabulary[highest]}', token {highest} of its vocabulary. Build it with the VocabSize of the vocabulary.", nameof(text));
         return new Tensor<int>(ids.ToArray(), new[] { ids.Count }).Cast<T>();
     }
 

@@ -171,6 +171,36 @@ public class ConformerFamilyVocabularyTests
         }
     }
 
+    /// <summary>A copy and a reopened file have the outputs and sentence tokens of the model, not those of a list that became too
+    /// short for them.</summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(33)]
+    public void ACopy_KeepsSentenceTokensOutsideAReplacedVocabulary(int? token)
+    {
+        var options = new EBranchformerOptions
+        {
+            EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, CgmlpDim = 32, AttentionDecoderLayers = 1,
+            AttentionDecoderFeedForward = 32, NumMels = 16, Seed = 3, MaxTextLength = 6,
+        };
+        if (token is { } explicitToken) options.StartToken = options.EndToken = explicitToken;
+        using var model = new EBranchformer<double>(Architecture(), options);
+        var expected = model.Predict(Audio());
+        ((EBranchformerOptions)model.GetOptions()).Vocabulary = new[] { "", "a" };
+
+        using var copy = Assert.IsType<EBranchformer<double>>(model.Clone());
+        byte[] file = model.Serialize();
+        using var stream = new System.IO.MemoryStream(file);
+        using var opened = Assert.IsType<EBranchformer<double>>(AiDotNet.Helpers.ModelTypeRegistry.CreateInstance<double>(typeof(EBranchformer<>), stream));
+        opened.Deserialize(file);
+        foreach (var other in new[] { copy, opened })
+        {
+            var actual = other.Predict(Audio());
+            Assert.Equal(expected.Shape.ToArray(), actual.Shape.ToArray());
+            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], actual[i], 9);
+        }
+    }
+
     private static object New(Type type) => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} was not created.");
 
     private static PropertyInfo Property(Type type, string name, BindingFlags binding = BindingFlags.Instance | BindingFlags.Public)

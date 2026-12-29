@@ -547,6 +547,18 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             MelChannels, minFrequency, Math.Min(maxFrequency, SampleRate / 2.0)).Forward(audio);
     }
 
+    /// <summary>The frames <see cref="TargetMel"/> gives a recording of <paramref name="samples"/> samples; a centered
+    /// spectrogram here. A model with another mel counts its own.</summary>
+    internal virtual int TargetFrames(int samples)
+        => AiDotNet.Audio.Features.EngineStft<double>.FrameCount(samples, TargetFftSize, HopSize);
+
+    /// <summary>The frames of <see cref="HiFiGanMel"/>, which pads by half of what the window exceeds the hop.</summary>
+    private protected int HiFiGanFrames(int samples)
+    {
+        int inside = samples + 2 * ((TargetFftSize - HopSize) / 2) - TargetFftSize;
+        return inside < 0 ? 0 : 1 + inside / HopSize;
+    }
+
     /// <summary>Analysis window length, in samples, of the spectrograms the targets are computed with.</summary>
     protected virtual int TargetWindowSize => TargetFftSize;
 
