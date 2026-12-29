@@ -29,12 +29,12 @@ public sealed class NaturalSpeechLossTests
         var tokens = new Tensor<float>(new float[] { 118, 25, 22, 93 }, new[] { 4 });
         var sample = Recording(tokens, options);
         var loss = model.EvaluateTrainingObjective(sample);
-        Assert.True(float.IsFinite(loss));
+        Assert.True(!float.IsNaN(loss) && !float.IsInfinity(loss));
         Assert.Equal(loss, model.EvaluateTrainingObjective(sample));
         double warp = options.SoftDtwWarp;
         options.SoftDtwWarp = 2 * warp;
         var changed = model.EvaluateTrainingObjective(sample);
-        Assert.True(float.IsFinite(changed));
+        Assert.True(!float.IsNaN(changed) && !float.IsInfinity(changed));
         Assert.NotEqual(loss, changed);
         Assert.Equal(changed, model.EvaluateTrainingObjective(sample));
         options.SoftDtwWarp = warp;

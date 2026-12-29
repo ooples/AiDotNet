@@ -45,7 +45,7 @@ public class Gpt4TsClassificationOptionTests
         result.FineTune(input, target, epochs: 1);
         var after = result.Predict(input);
         Assert.Equal(new[] { 3, classes }, after.Shape.ToArray());
-        Assert.All(after.ToArray(), value => Assert.True(double.IsFinite(value)));
+        Assert.All(after.ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
         Assert.NotEqual(before, after.ToArray());
     }
 }

@@ -52,7 +52,7 @@ public sealed class MetaVoiceCodebookTests
             .BuildAsync(new[] { sample });
         var trained = Assert.IsType<MetaVoice1B<float>>(result.Model);
         float after = trained.EvaluateTrainingObjective(sample);
-        Assert.True(float.IsFinite(after));
+        Assert.True(!float.IsNaN(after) && !float.IsInfinity(after));
         Assert.NotEqual(before, after);
         using var clone = Assert.IsType<AiModelResult<float, Tensor<float>, Tensor<float>>>(result.Clone());
         var copied = Assert.IsType<MetaVoice1B<float>>(clone.Model);

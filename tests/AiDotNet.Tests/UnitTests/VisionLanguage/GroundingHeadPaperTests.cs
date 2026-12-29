@@ -207,7 +207,7 @@ public class GroundingHeadPaperTests
         var (instruction, target) = decoder.PrepareAnswer(new[] { 1, 36 },
             new Tensor<double>(new[] { 1, 4 }, Vector<double>.FromArray(new[] { 0.1, 0.2, 0.8, 0.9 })));
         var loss = decoder.AnswerLoss(Random(4, 3, 8), instruction, rows => rows, target);
-        Assert.True(double.IsFinite(loss[0]));
+        Assert.True(!double.IsNaN(loss[0]) && !double.IsInfinity(loss[0]));
         for (int i = 0; i < stream.Count; i++)
             Assert.Equal(before[i], stream[i].GetParameters().ToArray());
     }

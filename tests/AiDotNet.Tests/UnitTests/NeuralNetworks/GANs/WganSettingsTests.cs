@@ -41,7 +41,7 @@ public class WganSettingsTests
         Assert.Equal(1, Steps(model.Generator) - generatorCount);
         Assert.Equal(criticSteps, Steps(model.Critic) - criticCount);
         var after = result.Predict(noise).ToArray();
-        Assert.All(after, x => Assert.True(float.IsFinite(x)));
+        Assert.All(after, x => Assert.True(!float.IsNaN(x) && !float.IsInfinity(x)));
         Assert.False(before.SequenceEqual(after));
         Assert.All(model.Critic.GetParameters().ToArray(), w => Assert.InRange(w, -(float)weightLimit, (float)weightLimit));
         Assert.Contains(model.Generator.GetParameters().ToArray(), w => Math.Abs(w) > weightLimit);

@@ -41,6 +41,6 @@ public class OpenVoiceOptimizerTests
         Assert.Equal(1, optimizer.CurrentStep);
         Assert.Equal(expected, optimizer.GetOptions().InitialLearningRate);
         Assert.Equal(trainingRate, options.Training.LearningRate);
-        Assert.All(result.Predict(sample.Audio).ToArray(), value => Assert.True(float.IsFinite(value)));
+        Assert.All(result.Predict(sample.Audio).ToArray(), value => Assert.True(!float.IsNaN(value) && !float.IsInfinity(value)));
     }
 }

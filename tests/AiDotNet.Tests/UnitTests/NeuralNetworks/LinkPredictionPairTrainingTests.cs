@@ -203,7 +203,7 @@ public sealed class LinkPredictionPairTrainingTests
             Assert.Equal(expected, scores.ToArray());
             using var loss = AiDotNet.Tensors.Engines.AiDotNetEngine.Current.ReduceSum(scores);
             var gradient = tape.ComputeGradients(loss, new[] { embeddings })[embeddings].ToArray();
-            Assert.All(gradient, value => Assert.True(double.IsFinite(value)));
+            Assert.All(gradient, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             Assert.All(gradient.Take(4), value => Assert.Equal(0d, value));
             Assert.Contains(gradient, value => value != 0);
         }

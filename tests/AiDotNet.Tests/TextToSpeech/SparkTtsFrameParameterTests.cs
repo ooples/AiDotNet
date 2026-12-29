@@ -49,7 +49,7 @@ public class SparkTtsFrameParameterTests
         for (int i = 0; i < frozen.Length; i++) Assert.Equal(frozen[i], codec.TrainableLayers[i].GetParameters().ToArray());
 
         var logits = result.Predict(sample.Tokens).ToArray();
-        Assert.All(logits, value => Assert.True(float.IsFinite(value)));
+        Assert.All(logits, value => Assert.True(!float.IsNaN(value) && !float.IsInfinity(value)));
         using var clone = Assert.IsType<AiModelResult<float, Tensor<float>, Tensor<float>>>(result.Clone());
         Assert.Equal(logits, clone.Predict(sample.Tokens).ToArray());
     }
