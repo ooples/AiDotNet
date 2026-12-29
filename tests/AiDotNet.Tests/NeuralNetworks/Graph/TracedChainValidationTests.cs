@@ -60,6 +60,32 @@ public class TracedChainValidationTests
         Assert.Same(outer, LayerForwardObserver<double>.Current);
     }
 
+    [Fact]
+    public void AbortedCaptureLeavesNoPartialCallsAndCompletedCapturePublishesOnceInOrder()
+    {
+        using var outer = new LayerForwardObserver<double>();
+        using var inner = new LayerForwardObserver<double>();
+        var first = new DenseLayer<double>(3);
+        var last = new DenseLayer<double>(2);
+        using var input = new Tensor<double>([1, 3]);
+        Tensor<double> Abort()
+        {
+            using var prefix = first.Forward(input);
+            throw new InvalidOperationException("Dynamic output shape");
+        }
+        Assert.Throws<InvalidOperationException>(() => LayerForwardObserver<double>.RecordSuccessfulCapture(Abort));
+        Assert.Empty(outer.Calls);
+        Assert.Empty(inner.Calls);
+        Assert.Same(inner, LayerForwardObserver<double>.Current);
+        using var output = LayerForwardObserver<double>.RecordSuccessfulCapture(() => last.Forward(first.Forward(input)));
+        foreach (var observer in new[] { inner, outer })
+        {
+            Assert.Collection(observer.Calls, x => Assert.Same(first, x.Layer), x => Assert.Same(last, x.Layer));
+            Assert.Same(observer.Calls[0].Output, observer.Calls[1].Input);
+            Assert.Same(output, observer.Calls[1].Output);
+        }
+    }
+
     [Theory]
     [InlineData("ABCNet")]
     [InlineData("SAM2")]

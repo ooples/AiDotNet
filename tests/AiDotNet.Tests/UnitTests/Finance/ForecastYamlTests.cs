@@ -221,7 +221,10 @@ public sealed class ForecastYamlTests
     public void SnapshotRequiresBytesAndAnExplicitArchitecture()
     {
         var builder = new Builder();
-        Assert.Throws<ArgumentNullException>(() => builder.RestoreModelSnapshot(null!));
+        // Exercise the runtime guard even when the caller has no nullable annotations.
+        Func<byte[], Result> restore = builder.RestoreModelSnapshot;
+        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => restore.DynamicInvoke(new object?[] { null }));
+        Assert.IsType<ArgumentNullException>(error.InnerException);
         Assert.Throws<ArgumentException>(() => builder.RestoreModelSnapshot(Array.Empty<byte>()));
         Assert.Throws<InvalidOperationException>(() => builder.RestoreModelSnapshot(new byte[] { 1 }));
     }

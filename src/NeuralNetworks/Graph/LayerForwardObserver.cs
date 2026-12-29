@@ -99,6 +99,22 @@ internal sealed class LayerForwardObserver<T> : IDisposable
         return restore;
     }
 
+    /// <summary>
+    /// A speculative trace may fail on a data-dependent operation halfway through a
+    /// forward. Publish its layer calls only if the entire trace succeeds, in order,
+    /// to every enclosing observer. Eager predictions continue to record directly.
+    /// </summary>
+    internal static TResult RecordSuccessfulCapture<TResult>(Func<TResult> capture)
+    {
+        if (Current is not { } caller) return capture();
+        using var suspended = SuspendForSizeProbe();
+        using var pending = new LayerForwardObserver<T>();
+        var result = capture();
+        foreach (var call in pending.Calls) caller.Record(call.Layer, call.Input, call.Output);
+        if (pending.SuppressedFolding) caller.NoteSuppressedFolding();
+        return result;
+    }
+
     private sealed class RestoreObserver(LayerForwardObserver<T> previous) : IDisposable
     {
         private LayerForwardObserver<T>? _previous = previous;

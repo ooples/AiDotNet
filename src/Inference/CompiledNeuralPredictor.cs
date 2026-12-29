@@ -787,7 +787,10 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
 
                 Func<Tensor<T>> traceForward = () => CaptureCompatiblePredict(_model, staged);
-                var plan = _cache.GetOrCompileInference(staged, traceForward);
+                var plan = NeuralNetworks.Graph.LayerForwardObserver<T>.Current is null
+                    ? _cache.GetOrCompileInference(staged, traceForward)
+                    : NeuralNetworks.Graph.LayerForwardObserver<T>.RecordSuccessfulCapture(
+                        () => _cache.GetOrCompileInference(staged, traceForward));
                 if (derivedScope.HadCacheHits)
                 {
                     lock (_graphGate)
@@ -1079,7 +1082,11 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 using (new NoGradScope<T>())
                 {
                     AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                    var plan = _cache.GetOrCompileInference(staged, () => CaptureCompatiblePredict(_model, staged));
+                    Func<Tensor<T>> traceForward = () => CaptureCompatiblePredict(_model, staged);
+                    var plan = NeuralNetworks.Graph.LayerForwardObserver<T>.Current is null
+                        ? _cache.GetOrCompileInference(staged, traceForward)
+                        : NeuralNetworks.Graph.LayerForwardObserver<T>.RecordSuccessfulCapture(
+                            () => _cache.GetOrCompileInference(staged, traceForward));
                     planOutput = plan.Execute();
                 }
 
@@ -1123,6 +1130,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     {
         try
         {
+            using var isolated = NeuralNetworks.Graph.LayerForwardObserver<T>.SuspendForSizeProbe();
             reference = CaptureCompatiblePredict(_model, probe);
             return true;
         }
