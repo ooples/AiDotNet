@@ -134,16 +134,18 @@ public partial class KMeans<T> : ClusteringBase<T>
         Matrix<T>? bestCenters = null;
         Vector<T>? bestLabels = null;
         T bestInertia = NumOps.MaxValue;
+        int bestIterations = 0;
         if (runs.Count > 0)
         {
             int best = ClusteringTensorOps.ArgMin(Vector<T>.FromEnumerable(runs.Select(run => run.Inertia)));
             bestCenters = runs[best].Centers;
             bestLabels = runs[best].Labels;
             bestInertia = runs[best].Inertia;
-            _numIterations = runs[best].Iterations;
+            bestIterations = runs[best].Iterations;
         }
 
         AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        _numIterations = bestIterations;
         NumFeatures = x.Columns;
         ClusterCenters = bestCenters;
         Labels = bestLabels;

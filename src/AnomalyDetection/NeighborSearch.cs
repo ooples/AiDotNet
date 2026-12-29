@@ -102,9 +102,10 @@ internal sealed class NeighborSearch
         var rows = new int[m * k];
         long visited = LeafSize * (EstimatedInitialLeaves + (long)EstimatedLeavesPerNeighbor * k);
         long work = (long)m * d * (useTree ? Math.Min(n, visited) : n);
+        var cancellation = BuildCancellation.Token;
         CpuParallelSettings.ParallelForOrSerial(0, m, work, i =>
         {
-            BuildCancellation.ThrowIfRequested();
+            cancellation.ThrowIfCancellationRequested();
             var nearest = new Nearest(query, i * d, distances, rows, i * k, k, excludeSelf ? i : -1);
             if (useTree)
             {

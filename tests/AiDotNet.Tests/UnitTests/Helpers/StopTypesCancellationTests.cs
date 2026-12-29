@@ -51,7 +51,6 @@ public class StopTypesCancellationTests
         using var cts = new CancellationTokenSource();
         var sw = new Stopwatch();
         Exception? caught = null;
-        bool cancelIssued = false;
 
         var task = Task.Run(() =>
         {
@@ -69,7 +68,6 @@ public class StopTypesCancellationTests
         var finishedBeforeDelay = await Task.WhenAny(task, Task.Delay(delayMs)) == task;
         if (!finishedBeforeDelay)
         {
-            cancelIssued = true;
             sw.Start();
             cts.Cancel();
             var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(60))) == task;
@@ -78,27 +76,33 @@ public class StopTypesCancellationTests
             {
                 return (false, sw.Elapsed.TotalSeconds, "TIMEOUT (>60s after cancel)");
             }
-            bool cancelled = IsCancelled(caught, cts.Token);
-            return (cancelled, sw.Elapsed.TotalSeconds, cancelled ? "mid-run cancel" : $"finished without cancel ({caught?.GetType().Name ?? "no exception"})");
-        }
-        else
-        {
-            if (caught is not null)
-                return (false, sw.Elapsed.TotalSeconds, $"failed before cancellation: {caught}");
-
-            // Work finished in < delayMs; verify pre-cancelled token stops immediately
-            using var preCts = new CancellationTokenSource();
-            preCts.Cancel();
-            sw.Restart();
-            Exception? preEx = null;
-            using (BuildCancellation.Enter(preCts.Token))
+            if (IsCancelled(caught, cts.Token))
             {
-                try { work(); } catch (Exception ex) { preEx = ex; }
+                return (true, sw.Elapsed.TotalSeconds, "mid-run cancel");
             }
-            sw.Stop();
-            bool preCancelled = IsCancelled(preEx, preCts.Token);
-            return (preCancelled, sw.Elapsed.TotalSeconds, preCancelled ? $"fast (<{delayMs}ms); pre-cancel" : $"pre-cancel ignored ({preEx?.GetType().Name ?? "no exception"})");
+            if (caught is not null)
+            {
+                return (false, sw.Elapsed.TotalSeconds, $"finished without cancel ({caught.GetType().Name})");
+            }
+            // Worker completed normally during the delay/cancel race; fall through to pre-cancel verification.
         }
+        else if (caught is not null)
+        {
+            return (false, sw.Elapsed.TotalSeconds, $"failed before cancellation: {caught}");
+        }
+
+        // Work finished before cancellation took effect; verify pre-cancelled token stops immediately
+        using var preCts = new CancellationTokenSource();
+        preCts.Cancel();
+        sw.Restart();
+        Exception? preEx = null;
+        using (BuildCancellation.Enter(preCts.Token))
+        {
+            try { work(); } catch (Exception ex) { preEx = ex; }
+        }
+        sw.Stop();
+        bool preCancelled = IsCancelled(preEx, preCts.Token);
+        return (preCancelled, sw.Elapsed.TotalSeconds, preCancelled ? $"fast (<{delayMs}ms); pre-cancel" : $"pre-cancel ignored ({preEx?.GetType().Name ?? "no exception"})");
     }
 
     [Theory]
@@ -157,31 +161,39 @@ public class StopTypesCancellationTests
         var empty = new Matrix<double>(0, 3);
 
         // Clustering / Regression IFullModel types
-        var models = new (string Name, IFullModel<double, Matrix<double>, Vector<double>> Model, bool IsSupervised)[]
+        var models = new (string Name, Func<IFullModel<double, Matrix<double>, Vector<double>>> Create, bool IsSupervised)[]
         {
-            ("CURE", new CURE<double>(), false),
-            ("LocallyWeightedRegression", new LocallyWeightedRegression<double>(), true),
-            ("MeanShift", new MeanShift<double>(), false),
-            ("MultilayerPerceptronRegression", new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>> { LayerSizes = [3, 8, 1], MaxEpochs = 10 }), true),
-            ("SUBCLU", new SUBCLU<double>(), false),
-            ("BIRCH", new BIRCH<double>(), false),
-            ("ConsensusClustering", new ConsensusClustering<double>(new ConsensusClusteringOptions<double> { NumBaseClusterings = 3, NumClusters = 3 }), false),
-            ("SpectralClustering", new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = 3 }), false),
-            ("SymbolicRegression", new SymbolicRegression<double>(new SymbolicRegressionOptions { PopulationSize = 10, MaxGenerations = 3 }), true),
+            ("CURE", () => new CURE<double>(), false),
+            ("LocallyWeightedRegression", () => new LocallyWeightedRegression<double>(), true),
+            ("MeanShift", () => new MeanShift<double>(), false),
+            ("MultilayerPerceptronRegression", () => new MultilayerPerceptronRegression<double>(new MultilayerPerceptronOptions<double, Matrix<double>, Vector<double>> { LayerSizes = [3, 8, 1], MaxEpochs = 10 }), true),
+            ("SUBCLU", () => new SUBCLU<double>(), false),
+            ("BIRCH", () => new BIRCH<double>(), false),
+            ("ConsensusClustering", () => new ConsensusClustering<double>(new ConsensusClusteringOptions<double> { NumBaseClusterings = 3, NumClusters = 3 }), false),
+            ("SpectralClustering", () => new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = 3 }), false),
+            ("SymbolicRegression", () => new SymbolicRegression<double>(new SymbolicRegressionOptions { PopulationSize = 10, MaxGenerations = 3 }), true),
         };
 
-        foreach (var (name, model, isSup) in models)
+        foreach (var (name, create, isSup) in models)
         {
+            var model = create();
             if (isSup) model.Train(x, y);
             else model.Train(x, new Vector<double>(x.Rows));
 
             var pred = model.Predict(x);
             Assert.Equal(x.Rows, pred.Length);
 
-            // Save / Load
+            // Clone independently of deserialization
+            var cloned = model.Clone();
+            var predCloned = cloned.Predict(x);
+            Assert.Equal(x.Rows, predCloned.Length);
+            for (int i = 0; i < pred.Length; i++)
+                Assert.Equal(pred[i], predCloned[i], 10);
+
+            // Save / Load into a fresh instance independently of Clone
             var bytes = model.Serialize();
             Assert.NotEmpty(bytes);
-            var restored = model.Clone();
+            var restored = create();
             restored.Deserialize(bytes);
             var predRestored = restored.Predict(x);
             Assert.Equal(x.Rows, predRestored.Length);

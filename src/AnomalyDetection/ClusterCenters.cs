@@ -104,9 +104,10 @@ internal static class ClusterCenters
         var rows = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(data), "X");
         var points = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(centers), "X");
         var scores = new double[data.Rows];
+        var cancellation = BuildCancellation.Token;
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * k * d, i =>
         {
-            BuildCancellation.ThrowIfRequested();
+            cancellation.ThrowIfCancellationRequested();
             int own = Nearest(rows, i * d, points, k, d, null, out double distance);
             int measured = large is null || large[own] ? own : Nearest(rows, i * d, points, k, d, large, out distance);
             scores[i] = score(own, measured, distance);
@@ -153,10 +154,12 @@ internal static class ClusterCenters
 
         for (int c = 1; c < k; c++)
         {
+            BuildCancellation.ThrowIfRequested();
             double keptTotal = double.PositiveInfinity;
             int keptRow = -1;
             for (int trial = 0; trial < trials; trial++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double target = random.NextDouble() * total;
                 int row = 0;
                 double cumulative = closest[0];
@@ -210,11 +213,15 @@ internal static class ClusterCenters
     }
 
     private static void Assign(double[] points, int n, int d, int k, double[] centers, int[] labels, double[] distances)
-        => CpuParallelSettings.ParallelForOrSerial(0, n, (long)n * k * d, i =>
+    {
+        var cancellation = BuildCancellation.Token;
+        CpuParallelSettings.ParallelForOrSerial(0, n, (long)n * k * d, i =>
         {
+            cancellation.ThrowIfCancellationRequested();
             labels[i] = Nearest(points, i * d, centers, k, d, null, out double distance);
             distances[i] = distance;
         });
+    }
 
     // A cluster without rows moves to the row farthest from its center, which leaves the cluster it was in.
     private static double[] Means(double[] points, int n, int d, int k, int[] labels, double[] distances)
@@ -223,6 +230,7 @@ internal static class ClusterCenters
         var counts = new int[k];
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             int c = labels[i];
             counts[c]++;
             for (int j = 0; j < d; j++) sums[c * d + j] += points[i * d + j];
@@ -234,6 +242,7 @@ internal static class ClusterCenters
             int next = 0;
             for (int c = 0; c < k; c++)
             {
+                BuildCancellation.ThrowIfRequested();
                 if (counts[c] > 0) continue;
                 while (next < n && counts[labels[farthest[next]]] < 2) next++;
                 if (next == n) break;
@@ -251,6 +260,7 @@ internal static class ClusterCenters
 
         for (int c = 0; c < k; c++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = 0; j < d; j++) sums[c * d + j] /= Math.Max(1, counts[c]);
         }
 

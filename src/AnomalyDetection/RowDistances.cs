@@ -151,9 +151,10 @@ internal sealed class RowDistances
     public double[] Score(Query query, Func<int, double[], double> score)
     {
         var result = new double[query.Count];
+        var cancellation = BuildCancellation.Token;
         CpuParallelSettings.ParallelForOrSerial(0, query.Count, (long)query.Count * Count * Columns, i =>
         {
-            BuildCancellation.ThrowIfRequested();
+            cancellation.ThrowIfCancellationRequested();
             var distances = ArrayPool<double>.Shared.Rent(Count);
             try
             {

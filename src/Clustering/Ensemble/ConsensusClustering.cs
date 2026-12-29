@@ -370,6 +370,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         // Merge until we have the desired number of clusters
         while (activeClusters.Count > numClusters)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Find closest pair
             if (!TryFindClosestPair(clusterDist, active, out int merge1, out int merge2)) break;
 

@@ -89,6 +89,7 @@ public class CGNNAlgorithm<T> : DeepCausalBase<T>
         for (int i = 0; i < d; i++)
             for (int j = i + 1; j < d; j++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var candidate = OrientPair(data, cov, corr, i, j, h, n, rng);
                 if (candidate.HasValue)
                     candidates.Add(candidate.Value);

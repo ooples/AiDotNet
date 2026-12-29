@@ -100,9 +100,9 @@ public partial class XMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
         int maxClusters = Math.Max(1, _options.MaxClusters);
         var rand = Options.Seed.HasValue ? RandomHelper.CreateSeededRandom(Options.Seed.Value) : RandomHelper.CreateSecureRandom();
 
@@ -175,6 +175,8 @@ public partial class XMeans<T> : ClusteringBase<T>
         }
 
         (labels, centers) = RefineCenters(x, centers);
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
         NumClusters = centers.Rows;
         ClusterCenters = centers;
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
