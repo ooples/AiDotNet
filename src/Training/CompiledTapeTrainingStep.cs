@@ -125,6 +125,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal string? mixedPrecisionSignature;
         internal object? lossScaledPlan;
         internal long fusedStepCount;
+        internal bool workspaceRetired;
         // The configured plan's optimizer step (1-based after its first Step), counted from configuration; -1 when it
         // is unknown (an imported checkpoint set it, or the last fused step ran a different plan).
         internal int planOptimizerStep = -1;
@@ -288,6 +289,53 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         return plans;
+    }
+
+    /// <summary>The fused audit across all slots, including those with retired workspaces.</summary>
+    internal static long FusedStepsOf(object owner) => SnapshotStates(owner).Sum(state => state.fusedStepCount);
+
+    /// <summary>
+    /// At the end of a fit, retire one CPU workspace while keeping the actual AdamW state. Other
+    /// runs, composite objectives and distributed or loss-scaled plans retain their normal lifetime.
+    /// </summary>
+    internal static bool TryReleaseFinishedPlan(object owner, Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (!States.TryGetValue(owner, out var slots)) return false;
+        TrainingState state;
+        lock (slots.Sync)
+        {
+            if (slots.BusyThread != 0 || slots.ByLayerSet.Count != 1) return false;
+            state = slots.ByLayerSet.Values.Single();
+            if (state.configuredPlan is not CompiledTrainingPlan<T>
+                || !ReferenceEquals(state.optimizerContract?.Optimizer, optimizer)
+                // lossScaledPlan also caches a plan whose scaling is disabled. Only an
+                // empty signature confirms the step used no mixed-precision configuration.
+                || state.distributedCompiledUpdate is not null || state.mixedPrecisionSignature != string.Empty
+                || state.closureState is not null || optimizer.PeekPendingFusedOptimizerState() is not null) return false;
+            slots.BusyThread = Environment.CurrentManagedThreadId;
+            slots.Depth++;
+        }
+
+        var previous = _currentState;
+        try
+        {
+            // Export before invalidating. A plan without an export must remain authoritative.
+            optimizer.CarryLiveFusedStateToNextPlan();
+            if (optimizer.PeekPendingFusedOptimizerState() is null) return false;
+            _currentState = state;
+            long steps = state.fusedStepCount;
+            Invalidate();
+            // A workspace release is not a new training history. The optimizer keeps its own
+            // step and schedule in the pending state, this count is the caller's fused audit.
+            state.fusedStepCount = steps;
+            state.workspaceRetired = true;
+            return true;
+        }
+        finally
+        {
+            _currentState = previous;
+            ExitState(slots);
+        }
     }
 
     /// <summary>Drops every compiled plan, optimizer moment and step counter of <paramref name="owner"/>.</summary>
@@ -1745,6 +1793,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // assertion about "fused ran at least N times" should reflect the
         // new lifecycle.
         _fusedStepCount = 0;
+        CurrentState.workspaceRetired = false;
         // AiDotNet#1469 review: a fresh lifecycle must be able to re-enable fused execution. The
         // unavailable-type latch records capability gaps seen during the PREVIOUS lifecycle; clear
         // it here so a re-traced plan (e.g. the same model with new layers) retries the fused path
@@ -2542,7 +2591,10 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
                 else
                 {
-                    Invalidate();
+                    // A completed fit may already have retired the cache and its input leaves.
+                    // Invalidating a second time here would clear that run's fused step audit.
+                    if (!CurrentState.workspaceRetired) Invalidate();
+                    CurrentState.workspaceRetired = false;
                     _persistentInput = new Tensor<T>(input._shape);
                     _persistentTarget = new Tensor<T>(target._shape);
                     _persistentByShape = new List<(Tensor<T>, Tensor<T>)> { (_persistentInput, _persistentTarget) };

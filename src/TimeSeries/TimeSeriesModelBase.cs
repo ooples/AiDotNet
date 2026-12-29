@@ -1950,6 +1950,8 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         }
     }
 
+    internal string? ForecastRecipe { get; set; }
+
     /// <inheritdoc />
     public virtual byte[] Serialize()
     {
@@ -3082,6 +3084,7 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         // Create a new instance through serialization/deserialization for a true deep copy
         byte[] serialized = this.Serialize();
         var newModel = (TimeSeriesModelBase<T>)CreateInstance();
+        newModel.ForecastRecipe = ForecastRecipe;
         newModel.Deserialize(serialized);
 
         return newModel;

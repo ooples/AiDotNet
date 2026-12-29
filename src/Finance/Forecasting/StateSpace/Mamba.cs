@@ -381,7 +381,7 @@ public partial class Mamba<T> : ForecastingModelBase<T>
             Layers.AddRange(LayerHelper<T>.CreateDefaultMambaLayers(
                 Architecture, _contextLength, _forecastHorizon, _numFeatures,
                 _modelDimension, _stateDimension, _expandFactor, _numLayers, _dropout,
-                _convKernelSize));
+                _convKernelSize, _options.SelectionNormEpsilon));
 
             ExtractLayerReferences();
         }

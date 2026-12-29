@@ -246,10 +246,15 @@ public partial class AiModelResult<T, TInput, TOutput>
             return forecast is TOutput output && FinishForecast(output, true) is Vector<T> finished ? finished : forecast;
         }
 
+        if (exogenousVariables is null && EnsureModel is TimeSeriesModelBase<T> series)
+        {
+            var forecast = series.Forecast(ScaledHistory(history), horizon);
+            return forecast is TOutput output && FinishForecast(output, true) is Vector<T> finished ? finished : forecast;
+        }
+
         throw new NotSupportedException(
-            $"Forecast(history, horizon) requires a forecaster used through AsTimeSeriesModel() or a structural time-series model " +
-            $"(BayesianStructuralTimeSeriesModel<T>); the built model is {EnsureModel.GetType().Name}. " +
-            $"For ordinary sequence models use Predict(lookback, horizon).");
+            $"The fitted model {EnsureModel.GetType().Name} does not support the requested forecast from history " +
+            $"with {(exogenousVariables is null ? "no external inputs" : "external inputs")}.");
     }
 
     /// <summary>

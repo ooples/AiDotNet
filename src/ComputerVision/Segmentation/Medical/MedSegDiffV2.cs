@@ -2,6 +2,7 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Inference;
 using AiDotNet.LossFunctions;
 using AiDotNet.ModelLoading;
 using AiDotNet.NeuralNetworks;
@@ -26,10 +27,10 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 /// improved-DDPM UNet over the concatenated image and noisy mask (residual blocks with timestep embeddings,
 /// self-attention at the configured resolutions), with the anchor condition: a highway UNet over the image whose
 /// localization maps are added to the input features, and whose anchor output is the calibration map. The network
-/// predicts the noise and the learned-range variance.
+/// predicts the noise (or the clean mask when configured) and the learned-range variance.
 /// </para>
 /// <para>
-/// <b>Training</b> (the repository's <c>SpacedDiffusion</c>, 1000 linear-schedule steps): the noise-prediction loss
+/// <b>Training</b> (the repository's <c>SpacedDiffusion</c>, 1000 linear-schedule steps): the chosen prediction loss
 /// (the paper's MSE unless another loss is given), the variational bound of the learned variance, and ten times the
 /// calibration MSE against the mask, at a timestep drawn uniformly per sample. Optimizer: AdamW, rate 1e-4, no weight
 /// decay, EMA 0.9999 (<c>segmentation_train.py</c>).
@@ -52,7 +53,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Medical;
 [ResearchPaper("MedSegDiff-V2: Diffusion-based Medical Image Segmentation with Transformer", "https://arxiv.org/abs/2301.11798", Year = 2024, Authors = "Junde Wu, Wei Ji, Huazhu Fu, Min Xu, Yueming Jin, Yanwu Xu")]
 [PaperOptimizer(OptimizerKind.AdamW, LearningRate = 0.0001, WeightDecay = 0.0, EmaDecay = 0.9999,
                 Source = "KidsWithTokens/MedSegDiff segmentation_train.py and train_util.py: AdamW, lr 1e-4, weight_decay 0, ema_rate 0.9999.")]
-public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>
+public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrainingObjectiveProvider<T>, ICompiledPredictionLoop<T>
 {
     private static readonly string[] ModalitiesSupported = ["CT", "MRI_T1", "MRI_T2", "Ultrasound"];
     private readonly MedSegDiffV2Options _options;
@@ -70,12 +71,25 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
     /// <summary>The native network.</summary>
     internal MedSegDiffV2Network<T> Network => Diffusion.Network;
 
+    /// <inheritdoc />
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        if (_diffusion is null || _options is null) return;
+        _options.Validate();
+        _diffusion.Network.RestoreDropoutRates(_options.DropRate, _options.HighwayDropoutRate);
+        // A caller can open a saved result on a builder with different catalog defaults.
+        // Keep the restored layers and rebuild only the schedule and target interpretation.
+        if (_diffusion.Steps != _options.DiffusionSteps || _diffusion.PredictionType != _options.PredictionType)
+            _diffusion = new MedSegDiffV2Diffusion<T>(Engine, _diffusion.Network, _options.DiffusionSteps, _options.PredictionType);
+    }
+
     /// <summary>
     /// Initializes MedSegDiff-V2 in native (trainable) mode.
     /// </summary>
     /// <param name="architecture">Neural network architecture defining input dimensions.</param>
     /// <param name="optimizer">Gradient-based optimizer (default: the paper's AdamW recipe).</param>
-    /// <param name="lossFunction">The noise-prediction loss (default: <see cref="MeanSquaredErrorLoss{T}"/>, the paper's
+    /// <param name="lossFunction">The prediction loss (default: <see cref="MeanSquaredErrorLoss{T}"/>, the paper's
     /// MSE); the variational-bound and calibration terms are always added.</param>
     /// <param name="options">Optional model options.</param>
     public MedSegDiffV2(NeuralNetworkArchitecture<T> architecture,
@@ -127,6 +141,11 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
     /// <summary>Loads a KidsWithTokens/MedSegDiff <c>UNetModel_newpreview</c> state dict.</summary>
     internal void LoadTorchWeights(TorchTensorSource source) => Network.LoadTorchWeights(source);
 
+    bool ICompiledPredictionLoop<T>.CompilePerStep => _useNativeMode;
+
+    Tensor<T> ICompiledPredictionLoop<T>.PredictWithCompiledSteps(Tensor<T> input, bool throwOnFailure)
+        => Diffusion.PredictWithCompiledSteps(() => Predict(input), throwOnFailure);
+
     /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input) => _useNativeMode ? Forward(input) : PredictOnnx(input);
 
@@ -163,7 +182,7 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
 
     /// <summary>
     /// One training step: the target masks are binarized (see the class remarks), a timestep is drawn uniformly per
-    /// sample and the mask noised, and the step minimizes the noise loss plus the variational bound plus ten times the
+    /// sample and the mask noised, and the step minimizes the prediction loss plus the variational bound plus ten times the
     /// calibration loss.
     /// </summary>
     protected override IReadOnlyList<AiDotNet.Training.TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> expectedOutput)
@@ -225,7 +244,7 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
         int seed = _options.Seed ?? 42;
         network.Initialize(Tensors.Helpers.RandomHelper.CreateSeededRandom(seed));
         _trainingRandom = Tensors.Helpers.RandomHelper.CreateSeededRandom(seed + 1);
-        _diffusion = new MedSegDiffV2Diffusion<T>(Engine, network, _options.DiffusionSteps);
+        _diffusion = new MedSegDiffV2Diffusion<T>(Engine, network, _options.DiffusionSteps, _options.PredictionType);
         Layers.AddRange(layers);
         _encoderLayerEnd = layers.Count;
     }
@@ -237,6 +256,8 @@ public partial class MedSegDiffV2<T> : Common.MedicalSegmentationBase<T>, ITrain
         {
             { "ModelName", "MedSegDiffV2" }, { "InputHeight", _height }, { "InputWidth", _width }, { "NumClasses", _numClasses },
             { "ModelChannels", _options.ModelChannels }, { "DiffusionSteps", _options.DiffusionSteps },
+            { "PredictionType", _options.PredictionType.ToString() },
+            { "HighwayDropoutRate", _options.HighwayDropoutRate },
             { "EnsembleSize", _options.EnsembleSize }, { "UseNativeMode", _useNativeMode }, { "NumLayers", Layers.Count },
         },
         ModelDataProvider = () => SerializeForMetadata()

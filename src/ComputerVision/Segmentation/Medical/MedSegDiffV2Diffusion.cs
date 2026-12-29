@@ -1,18 +1,25 @@
+using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Helpers;
+using AiDotNet.Inference;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ComputerVision.Segmentation.Medical;
 
 /// <summary>
 /// MedSegDiff-V2's diffusion over the mask channels, as the official repository's <c>GaussianDiffusion</c> runs it with
-/// the README's settings: a linear beta schedule, noise prediction, a learned-range variance (<c>--learn_sigma True</c>)
-/// and the plain MSE loss type.
+/// the README's default linear beta schedule, learned-range variance (<c>--learn_sigma True</c>) and MSE.
+/// The denoiser predicts noise by default, or the clean mask with <c>--predict_xstart True</c>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <b>Training</b> (<c>training_losses_segmentation</c> and <c>TrainLoop.forward_backward</c>): the mask is binarized, one
-/// timestep per sample is drawn uniformly, the mask channels are noised with <c>q_sample</c>, and the loss is the noise
-/// MSE plus the variational bound of the variance (the KL to the true posterior, the discretized decoder likelihood at
+/// timestep per sample is drawn uniformly, the mask channels are noised with <c>q_sample</c>, and the loss is the
+/// prediction MSE plus the variational bound of the variance (the KL to the true posterior, the discretized decoder likelihood at
 /// t = 0, both in bits, with the mean frozen) plus ten times the MSE of the highway's calibration map against the mask.
 /// </para>
 /// <para>
@@ -28,7 +35,19 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// <remarks>A restore or clone that replaces the model's layers repoints the network at them; a saved model of
     /// another configuration (another layer count) is rejected.</remarks>
     public void RebindLayerAliases(IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> previousLayers, IReadOnlyList<AiDotNet.Interfaces.ILayer<T>> replacementLayers)
-        => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "MedSegDiff-V2");
+    {
+        LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "MedSegDiff-V2");
+        // A changed rate requires a new immutable dropout layer. Its constructor draws a
+        // seed after the original graph's last layer. Reuse the stream for this slot so
+        // fine-tuning is independent of the dropout rate configured on the receiver.
+        for (int i = 0; i < previousLayers.Count; i++)
+        {
+            if (previousLayers[i] is DropoutLayer<T> previous &&
+                replacementLayers[i] is DropoutLayer<T> replacement &&
+                !ReferenceEquals(previous, replacement))
+                replacement.AssignModelSeed(previous.RandomSeed);
+        }
+    }
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private const int CoefficientCount = 7;
@@ -44,13 +63,15 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     private readonly double[] _posteriorCoef1, _posteriorCoef2, _posteriorLogVarianceClipped, _logBetas;
 
     /// <summary>Creates the diffusion over <paramref name="network"/>.</summary>
-    internal MedSegDiffV2Diffusion(IEngine engine, MedSegDiffV2Network<T> network, int steps)
+    internal MedSegDiffV2Diffusion(IEngine engine, MedSegDiffV2Network<T> network, int steps,
+        DiffusionPredictionType predictionType = DiffusionPredictionType.Epsilon)
     {
         if (steps < MinimumSteps)
             throw new ArgumentOutOfRangeException(nameof(steps), $"The linear schedule needs at least {MinimumSteps} steps (its last beta is 20 / steps).");
         _constructionEngine = engine;
         Network = network ?? throw new ArgumentNullException(nameof(network));
         Steps = steps;
+        PredictionType = predictionType;
         // get_named_beta_schedule("linear", steps): the 1000-step range scaled to the step count.
         double scale = 1000.0 / steps, start = scale * 0.0001, end = scale * 0.02;
         var betas = new double[steps];
@@ -82,11 +103,26 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         for (int i = 0; i < steps; i++) _posteriorLogVarianceClipped[i] = Math.Log(posteriorVariance[i == 0 ? 1 : i]);
     }
 
+    // The facade predicts synchronously. Keep the active request's compilation policy
+    // off the network so clones, concurrent callers and nested predictions stay independent.
+    [ThreadStatic]
+    private static (MedSegDiffV2Diffusion<T>? Owner, bool Strict) s_capture;
+
+    internal Tensor<T> PredictWithCompiledSteps(Func<Tensor<T>> predict, bool throwOnFailure)
+    {
+        var previous = s_capture;
+        s_capture = (this, throwOnFailure);
+        try { return predict(); }
+        finally { s_capture = previous; }
+    }
+
     /// <summary>The denoiser and highway.</summary>
     internal MedSegDiffV2Network<T> Network { get; }
 
     /// <summary>The number of diffusion steps.</summary>
     internal int Steps { get; }
+
+    internal DiffusionPredictionType PredictionType { get; }
 
     private int ImageChannels => Network.Configuration.ImageChannels;
 
@@ -115,16 +151,27 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// <param name="timestep">The step t, the same for every sample.</param>
     /// <param name="anchor">The highway's anchor of the image, computed once per reverse diffusion, or null.</param>
     internal (Tensor<T> Mean, Tensor<T> LogVariance) Posterior(Tensor<T> input, int timestep, Tensor<T>? anchor = null)
+        => Posterior(input, timestep, anchor, null);
+
+    private (Tensor<T> Mean, Tensor<T> LogVariance) Posterior(Tensor<T> input, int timestep,
+        Tensor<T>? anchor, CompiledNeuralPredictor<T>.StepCompiler? compiler)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (timestep < 0 || timestep >= Steps) throw new ArgumentOutOfRangeException(nameof(timestep));
         int batch = input.Shape[0];
-        var (output, _) = Network.Forward(input, Embedding(Enumerable.Repeat(timestep, batch).ToArray()), anchor);
-        var (eps, interpolation) = Split(output);
+        var embedding = Embedding(Enumerable.Repeat(timestep, batch).ToArray());
+        // Only the denoiser repeats. Pass all three inputs as leaves so the graph
+        // cannot bind a later timestep to the first mask or time embedding.
+        var output = compiler is null || anchor is null
+            ? Network.Forward(input, embedding, anchor).Output
+            : compiler.Execute([input, embedding, anchor], timestep,
+                a => Network.Forward(a[0], a[1], a[2]).Output);
+        var (prediction, interpolation) = Split(output);
         var mask = MaskOf(input);
-        var start = _engine.TensorClamp(
-            _engine.TensorSubtract(Scale(mask, _sqrtRecip[timestep]), Scale(eps, _sqrtRecipMinusOne[timestep])),
-            NumOps.FromDouble(-1.0), NumOps.One);
+        var estimate = PredictionType == DiffusionPredictionType.Sample
+            ? prediction
+            : _engine.TensorSubtract(Scale(mask, _sqrtRecip[timestep]), Scale(prediction, _sqrtRecipMinusOne[timestep]));
+        var start = _engine.TensorClamp(estimate, NumOps.FromDouble(-1.0), NumOps.One);
         var mean = _engine.TensorAdd(Scale(start, _posteriorCoef1[timestep]), Scale(mask, _posteriorCoef2[timestep]));
         // model_var_values in [-1, 1] interpolates log(beta_t) and the clipped posterior log-variance.
         var fraction = _engine.TensorMultiplyScalar(_engine.TensorAddScalar(interpolation, NumOps.One), NumOps.FromDouble(0.5));
@@ -146,17 +193,41 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         var shape = new[] { image.Shape[0], MaskChannels, image.Shape[2], image.Shape[3] };
         // The highway reads only the image, which every step and ensemble member shares.
         var anchor = Network.Anchor(image);
+        // Anchor, running sum and the current mask must outlive each posterior evaluation.
+        // A long chain otherwise retains thousands of steps in the enclosing inference arena.
+        var trace = AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<T>.Current;
+        bool recycle = InferenceArenaSettings.Enabled && InferenceArenaSettings.DiffusionDenoiseEnabled &&
+            InferenceArenaSettings.RecycleLayerScratch && _engine.GetType() == typeof(CpuEngine) &&
+            !GraphMode.IsActive && !GraphCaptureCompatibility.IsActive &&
+            (trace is null || trace.CanRecycleIndependentBatch);
+        bool compile = ReferenceEquals(s_capture.Owner, this) && !GraphMode.IsActive &&
+            !GraphCaptureCompatibility.IsActive && (trace is null || trace.CanRecycleIndependentBatch);
+        using var compiler = compile ? new CompiledNeuralPredictor<T>.StepCompiler(s_capture.Strict) : null;
+        using var scratch = recycle ? TensorArena.CreateDetached() : null;
         Tensor<T>? sum = null;
         for (int e = 0; e < ensemble; e++)
         {
-            var mask = Gaussian(shape, random);
+            var mask = Gaussian(shape, random, shareAcrossBatch: true);
             for (int t = Steps - 1; t >= 0; t--)
             {
-                var (mean, logVariance) = Posterior(_engine.TensorConcatenate(new[] { image, mask }, 1), t, anchor);
-                mask = t == 0
+                scratch?.Reset();
+                using var active = scratch?.Activate();
+                var (mean, logVariance) = Posterior(_engine.TensorConcatenate(new[] { image, mask }, 1), t, anchor, compiler);
+                var nextMask = t == 0
                     ? mean
                     : _engine.TensorAdd(mean, _engine.TensorMultiply(
-                        _engine.TensorExp(_engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5))), Gaussian(shape, random)));
+                        _engine.TensorExp(_engine.TensorMultiplyScalar(logVariance, NumOps.FromDouble(0.5))),
+                        Gaussian(shape, random, shareAcrossBatch: true)));
+                if (scratch is null)
+                {
+                    mask = nextMask;
+                }
+                else
+                {
+                    // The next step reads only this copy, the input image and the fixed anchor.
+                    nextMask.AsSpan().CopyTo(mask.AsWritableSpan());
+                }
+                trace?.CompleteIndependentBatch();
             }
             sum = sum is null ? mask : _engine.TensorAdd(sum, mask);
         }
@@ -204,28 +275,30 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     }
 
     /// <summary>
-    /// The training loss of one step's <see cref="TrainingData"/>: <paramref name="noiseLoss"/> of the predicted noise
+    /// The training loss of one step's <see cref="TrainingData"/>: <paramref name="predictionLoss"/> of the predicted noise or mask
     /// (the paper's MSE by default) plus the mean variational bound plus ten times the calibration MSE.
     /// </summary>
-    internal Tensor<T> Loss(IReadOnlyList<Tensor<T>> data, ILossFunction<T> noiseLoss)
+    internal Tensor<T> Loss(IReadOnlyList<Tensor<T>> data, ILossFunction<T> predictionLoss)
     {
         if (data is null || data.Count != 5) throw new ArgumentException("Expected the five tensors of TrainingData.", nameof(data));
-        if (noiseLoss is null) throw new ArgumentNullException(nameof(noiseLoss));
+        if (predictionLoss is null) throw new ArgumentNullException(nameof(predictionLoss));
         var (noise, mask, coefficients) = (data[2], data[3], data[4]);
         var (output, ranHighway) = Network.Forward(data[0], data[1]);
         var calibration = ranHighway ?? throw new InvalidOperationException("The training forward runs the highway, which gives the calibration map.");
-        var (eps, interpolation) = Split(output);
+        var (prediction, interpolation) = Split(output);
         var noisyMask = MaskOf(data[0]);
         var shape = mask.Shape.ToArray();
         int batch = shape[0];
         Tensor<T> Column(int index) => _engine.TensorBroadcastTo(
             _engine.Reshape(_engine.TensorSlice(coefficients, new[] { 0, index }, new[] { batch, 1 }), new[] { batch, 1, 1, 1 }), shape);
 
-        var diffusionLoss = noiseLoss.ComputeTapeLoss(eps, noise);
+        bool predictMask = PredictionType == DiffusionPredictionType.Sample;
+        var diffusionLoss = predictionLoss.ComputeTapeLoss(prediction, predictMask ? mask : noise);
 
-        // _vb_terms_bpd with the mean frozen: the variance learns from the bound, the mean only from the noise loss.
-        var start = _engine.TensorSubtract(_engine.TensorMultiply(Column(0), noisyMask),
-            _engine.TensorMultiply(Column(1), _engine.StopGradient(eps)));
+        // The authors' _vb_terms_bpd freezes the prediction head and omits clipping during training.
+        var frozen = _engine.StopGradient(prediction);
+        var start = predictMask ? frozen : _engine.TensorSubtract(_engine.TensorMultiply(Column(0), noisyMask),
+            _engine.TensorMultiply(Column(1), frozen));
         var modelMean = _engine.TensorAdd(_engine.TensorMultiply(Column(2), start), _engine.TensorMultiply(Column(3), noisyMask));
         var trueMean = _engine.TensorAdd(_engine.TensorMultiply(Column(2), mask), _engine.TensorMultiply(Column(3), noisyMask));
         var minLog = Column(4);
@@ -272,7 +345,7 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
     /// drawn from a fixed seed, averaged. Two calls with the same parameters return the same value.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("One scalar loss read per sampled timestep (eight by default), not per element.")]
-    internal double DeterministicObjective(Tensor<T> image, Tensor<T> mask, ILossFunction<T> noiseLoss, int points = 8)
+    internal double DeterministicObjective(Tensor<T> image, Tensor<T> mask, ILossFunction<T> predictionLoss, int points = 8)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
         if (mask is null) throw new ArgumentNullException(nameof(mask));
@@ -283,21 +356,26 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         {
             int t = (int)((k + 0.5) * Steps / points);
             var data = TrainingData(image, mask, Enumerable.Repeat(t, batch).ToArray(), Gaussian(mask.Shape.ToArray(), random));
-            total += NumOps.ToDouble(Loss(data, noiseLoss).ToArray()[0]);
+            total += NumOps.ToDouble(Loss(data, predictionLoss).ToArray()[0]);
         }
         return total / points;
     }
 
-    /// <summary>Standard normal noise of the given shape.</summary>
-    internal static Tensor<T> Gaussian(int[] shape, Random random)
+    /// <summary>Standard normal noise of the given shape. Training draws independent noise for every row.
+    /// During prediction, reuse the draw a singleton would receive across the batch. Each reverse step and
+    /// ensemble member advances the same seeded stream regardless of the batch size or order.</summary>
+    internal static Tensor<T> Gaussian(int[] shape, Random random, bool shareAcrossBatch = false)
     {
         int count = shape.Aggregate(1, (a, b) => a * b);
         var values = new double[count];
-        for (int i = 0; i < count; i++)
+        int draws = shareAcrossBatch && shape[0] > 1 ? count / shape[0] : count;
+        for (int i = 0; i < draws; i++)
         {
             double u1 = 1.0 - random.NextDouble(), u2 = random.NextDouble();
             values[i] = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
         }
+        for (int offset = draws; offset < count; offset += draws)
+            Array.Copy(values, 0, values, offset, draws);
         return new Tensor<double>(values, shape).Cast<T>();
     }
 
@@ -311,7 +389,7 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         return _engine.TensorMultiplyScalar(_engine.TensorAddScalar(tanh, NumOps.One), NumOps.FromDouble(0.5));
     }
 
-    private (Tensor<T> Noise, Tensor<T> Interpolation) Split(Tensor<T> output)
+    private (Tensor<T> Prediction, Tensor<T> Interpolation) Split(Tensor<T> output)
     {
         int batch = output.Shape[0], k = MaskChannels, h = output.Shape[2], w = output.Shape[3];
         return (_engine.TensorSlice(output, new[] { 0, 0, 0, 0 }, new[] { batch, k, h, w }),
@@ -344,6 +422,10 @@ internal interface IMedSegDiffV2Settings
 
     int DiffusionSteps { get; }
 
+    DiffusionPredictionType PredictionType { get; }
+
+    double HighwayDropoutRate { get; }
+
     int EnsembleSize { get; }
 }
 
@@ -364,6 +446,10 @@ internal static class MedSegDiffV2Settings
             throw new ArgumentException($"{owner}.AttentionResolutions must be a list of positive sides.", "options");
         if (settings.AttentionHeads <= 0)
             throw new ArgumentException($"{owner}.AttentionHeads must be positive; got {settings.AttentionHeads}.", "options");
+        if (!(settings.HighwayDropoutRate >= 0 && settings.HighwayDropoutRate < 1))
+            throw new ArgumentException($"{owner}.HighwayDropoutRate must be in [0, 1).", "options");
+        if (settings.PredictionType is not (DiffusionPredictionType.Epsilon or DiffusionPredictionType.Sample))
+            throw new ArgumentException($"{owner}.PredictionType must be Epsilon or Sample. Received {settings.PredictionType}.", "options");
         if (settings.DiffusionSteps < MedSegDiffV2Diffusion<double>.MinimumSteps)
             throw new ArgumentException($"{owner}.DiffusionSteps must be at least {MedSegDiffV2Diffusion<double>.MinimumSteps} (the linear schedule's last beta is 20 / steps, which must stay below 1); got {settings.DiffusionSteps}.", "options");
         if (settings.EnsembleSize <= 0)
@@ -387,6 +473,7 @@ internal static class MedSegDiffV2Settings
             Heads = settings.AttentionHeads,
             UseScaleShiftNorm = settings.UseScaleShiftNorm,
             Dropout = dropout,
+            HighwayDropoutRate = settings.HighwayDropoutRate,
         };
         // attention_ds = image_size // res, on the side the network sees: inputs are zero-padded to the divisor.
         int divisor = configuration.Divisor, side = (Math.Max(height, 1) + divisor - 1) / divisor * divisor;

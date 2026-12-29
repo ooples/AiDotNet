@@ -6225,7 +6225,6 @@
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.Chronos`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.FlowState`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.Kairos`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.LagLlama`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MGTSD`1|Double.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MOIRAI`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MOMENT`1|Single.HostBoundary

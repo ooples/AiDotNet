@@ -37,6 +37,46 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     private static readonly AsyncLocal<LayerForwardObserver<T>?> s_current = new();
 
     private readonly List<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> _calls = new();
+    // Chain diagnostics need layer identities and producer indices, never the activation
+    // buffers. A weak key is enough: while a consumer can still read that tensor, the
+    // lookup must succeed. After that, the recorded edge survives independently.
+    private sealed class RunRecording
+    {
+        private sealed class Producer
+        {
+            internal int Batch;
+            internal int Index;
+        }
+
+        private readonly ConditionalWeakTable<Tensor<T>, Producer> _latest = new();
+        private int _batch;
+        internal readonly List<ILayer<T>> Layers = new();
+        internal readonly List<int> Producers = new();
+        internal readonly List<IReadOnlyList<ILayer<T>>> Completed = new();
+
+        internal int Find(Tensor<T> input) =>
+            _latest.TryGetValue(input, out var producer) && producer.Batch == _batch ? producer.Index : -1;
+
+        internal void Add(ILayer<T> layer, Tensor<T> input, Tensor<T> output)
+        {
+            // Resolve before replacing the producer: an in-place layer may return its input.
+            Producers.Add(Find(input));
+            var latest = _latest.GetValue(output, static _ => new Producer());
+            latest.Batch = _batch;
+            latest.Index = Layers.Count;
+            Layers.Add(layer);
+        }
+
+        internal void ResetBatch()
+        {
+            // A later batch may reuse the very same tensor object as fresh scratch.
+            _batch++;
+            Layers.Clear();
+            Producers.Clear();
+        }
+    }
+
+    private readonly RunRecording? _runs;
     private readonly LayerForwardObserver<T>? _previous;
     private bool _disposed;
 
@@ -67,14 +107,17 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     private static int s_active;
 
     /// <summary>Begins recording, restoring whatever was recording before on dispose.</summary>
-    public LayerForwardObserver()
+    public LayerForwardObserver() : this(runsOnly: false) { }
+
+    internal LayerForwardObserver(bool runsOnly)
     {
-        Interlocked.Increment(ref s_active);
         _previous = s_current.Value;
+        if (runsOnly && _previous is null) _runs = new RunRecording();
+        Interlocked.Increment(ref s_active);
         s_current.Value = this;
     }
 
-    /// <summary>Every layer call seen, in execution order.</summary>
+    /// <summary>Every layer call in a full observation. Chain-only observations retain just the edges.</summary>
     public IReadOnlyList<(ILayer<T> Layer, Tensor<T> Input, Tensor<T> Output)> Calls => _calls;
 
     /// <summary>
@@ -94,6 +137,13 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     public void ValidateInput(ILayer<T> layer, Tensor<T> input, string? portName)
     {
         if (_disposed || layer is null || input is null) return;
+
+        if (_runs is not null)
+        {
+            int index = _runs.Find(input);
+            if (index >= 0) LayerContractValidator.EnsureValueDomainCompatible(_runs.Layers[index], layer, portName);
+            return;
+        }
 
         for (int i = _calls.Count - 1; i >= 0; i--)
         {
@@ -116,7 +166,8 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     public void Record(ILayer<T> layer, Tensor<T> input, Tensor<T> output)
     {
         if (_disposed || layer is null || input is null || output is null) return;
-        _calls.Add((layer, input, output));
+        if (_runs is not null) _runs.Add(layer, input, output);
+        else _calls.Add((layer, input, output));
         _previous?.Record(layer, input, output);
     }
 
@@ -142,6 +193,7 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     /// </remarks>
     public IReadOnlyList<int> ResolveProducers()
     {
+        if (_runs is not null) return _runs.Producers.ToArray();
         var producers = new int[_calls.Count];
         for (int i = 0; i < _calls.Count; i++)
         {
@@ -170,8 +222,30 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     /// </remarks>
     public IReadOnlyList<IReadOnlyList<ILayer<T>>> ContiguousRuns()
     {
+        if (_runs is null || _runs.Completed.Count == 0) return CurrentRuns();
+        var runs = new List<IReadOnlyList<ILayer<T>>>(_runs.Completed);
+        runs.AddRange(CurrentRuns());
+        return runs;
+    }
+
+    // A named-activation observer, including any enclosing one, still needs every real tensor.
+    internal bool CanRecycleIndependentBatch => _runs is not null;
+
+    /// <summary>
+    /// Saves the actual producer-consumer runs before scratch storage is reused. Only valid when
+    /// the next batch consumes none of these layer outputs, including as a branch or skip input.
+    /// </summary>
+    internal void CompleteIndependentBatch()
+    {
+        if (_runs is null || _runs.Layers.Count == 0) return;
+        _runs.Completed.AddRange(CurrentRuns());
+        _runs.ResetBatch();
+    }
+
+    private IReadOnlyList<IReadOnlyList<ILayer<T>>> CurrentRuns()
+    {
         var producers = ResolveProducers();
-        var consumerCount = new int[_calls.Count];
+        var consumerCount = new int[producers.Count];
         foreach (int p in producers)
         {
             if (p >= 0) consumerCount[p]++;
@@ -180,7 +254,7 @@ internal sealed class LayerForwardObserver<T> : IDisposable
         var runs = new List<IReadOnlyList<ILayer<T>>>();
         var current = new List<ILayer<T>>();
 
-        for (int i = 0; i < _calls.Count; i++)
+        for (int i = 0; i < producers.Count; i++)
         {
             bool continues =
                 current.Count > 0
@@ -193,7 +267,7 @@ internal sealed class LayerForwardObserver<T> : IDisposable
                 current = new List<ILayer<T>>();
             }
 
-            current.Add(_calls[i].Layer);
+            current.Add(_runs is null ? _calls[i].Layer : _runs.Layers[i]);
         }
 
         if (current.Count > 1) runs.Add(current);
@@ -217,7 +291,12 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     }
 
     /// <summary>Drops the recorded calls and the tensors they reference, once they have been read.</summary>
-    public void ReleaseRecording() => _calls.Clear();
+    public void ReleaseRecording()
+    {
+        _calls.Clear();
+        _runs?.Completed.Clear();
+        _runs?.ResetBatch();
+    }
 
     /// <inheritdoc />
     public void Dispose()

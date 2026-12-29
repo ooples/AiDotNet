@@ -1,6 +1,13 @@
 using System;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Interfaces;
+using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Models.Results;
+using AiDotNet.Optimizers;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Transformers;
@@ -70,6 +77,141 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         ContextLength = 32, ForecastHorizon = 8, HiddenDimension = 32, NumLayers = 2, NumHeads = 2, IntermediateSize = 32,
         LagIndices = new[] { 1, 2, 3 }, DropoutRate = 0, Seed = 3,
     });
+
+    [Fact]
+    public async Task LagLlama_FittedReadoutSurvivesCloneAndFreshBuilderReload()
+    {
+        var model = SmallLagLlama();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(model);
+        builder.ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.0001, MaxIterations = 2, BatchSize = 2, Seed = 3
+            }));
+        var series = Rows(4, 32, Series);
+        var targets = new Tensor<double>([4, 8], new Vector<double>(
+            Enumerable.Range(0, 32).Select(i => Series(32 * (1 + i / 8) + i % 8)).ToArray()));
+        using var result = await builder.ConfigureDataLoader(DataLoaders.FromTensors(series, targets)).BuildAsync();
+        var input = Rows(1, 32, i => Series(128 + i));
+        var expected = result.Predict(input).ToArray();
+        Assert.Equal(8, expected.Length);
+        Assert.All(expected, value => Assert.True(double.IsFinite(value)));
+        using var copy = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone());
+        Assert.Equal(expected, copy.Predict(input).ToArray());
+        var bytes = result.Serialize();
+        using var restored = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().DeserializeModel(bytes);
+        Assert.Equal(expected, restored.Predict(input).ToArray());
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(35)]
+    public async Task LagLlama_BatchGradientIsMeanOfIndependentSeries(int length)
+    {
+        var model = SmallLagLlama();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(model);
+        builder.ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.0001, MaxIterations = 2, BatchSize = 2, Seed = 3
+            }));
+
+        double Observation(int row, int t) => row % 2 == 0 ? Series(t + 8 * row) : 6 - 2 * Series(t + 8 * row);
+        Tensor<double> History(params int[] rows) =>
+            Rows(rows.Length, length, i => Observation(rows[i / length], i % length));
+        Tensor<double> Target(params int[] rows) => new(new[] { rows.Length, 8 }, new Vector<double>(
+            rows.SelectMany(row => Enumerable.Range(length, 8).Select(t => Observation(row, t))).ToArray()));
+
+        using var result = await builder.BuildAsync(History(0, 1, 2, 3), Target(0, 1, 2, 3), System.Threading.CancellationToken.None);
+        var together = result.ComputeGradients(History(4, 5), Target(4, 5)).ToArray();
+        var first = result.ComputeGradients(History(4), Target(4)).ToArray();
+        var second = result.ComputeGradients(History(5), Target(5)).ToArray();
+        var expected = first.Zip(second, (a, b) => (a + b) / 2).ToArray();
+        Assert.Equal(expected.Length, together.Length);
+        Assert.Contains(expected, value => Math.Abs(value) > 1e-6);
+        double error = MaxAbsDiff(expected, together);
+        Assert.True(error < 1e-9, $"Independent series gave different gradients in a batch (max error {error:R}).");
+
+        var single = result.Predict(History(4)).ToArray();
+        var other = result.Predict(History(5)).ToArray();
+        Assert.Equal(single.Concat(other).ToArray(), result.Predict(History(4, 5)).ToArray());
+        Assert.Equal(other.Concat(single).ToArray(), result.Predict(History(5, 4)).ToArray());
+    }
+
+    [Theory]
+    [InlineData(32)]
+    [InlineData(35)]
+    public async Task LagLlama_OnlyReachableHistorySuppliesTheLagPrefix(int trainingLength)
+    {
+        var model = SmallLagLlama();
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(model);
+        builder.ConfigureOptimizer(new AdamOptimizer<double, Tensor<double>, Tensor<double>>(model,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.0001, MaxIterations = 2, BatchSize = 2, Seed = 3
+            }));
+        var targets = new Tensor<double>([4, 8], new Vector<double>(
+            Enumerable.Range(0, 32).Select(i => Series(trainingLength * (1 + i / 8) + i % 8)).ToArray()));
+        using var result = await builder.BuildAsync(Rows(4, trainingLength, Series), targets, System.Threading.CancellationToken.None);
+
+        // Swap only the two oldest reachable observations. Their sum and second moment are
+        // unchanged, so a difference must come from lagged tokens.
+        static double History(int t) => t switch { 0 => -2, 1 => 2, _ => Series(140 + t) };
+        var window = Rows(1, 35, History);
+        var earlier = Rows(1, 37, i => i < 2 ? 10000 + i : History(i - 2));
+        var swapped = Rows(1, 35, i => History(i < 2 ? 1 - i : i));
+        var expected = result.Predict(window).ToArray();
+        Assert.Equal(expected, result.Predict(earlier).ToArray());
+        Assert.True(MaxAbsDiff(expected, result.Predict(swapped).ToArray()) > 1e-9);
+        using var copy = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone());
+        Assert.Equal(expected, copy.Predict(earlier).ToArray());
+        using var restored = new AiModelBuilder<double, Tensor<double>, Tensor<double>>().DeserializeModel(result.Serialize());
+        Assert.Equal(expected, restored.Predict(earlier).ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(31)]
+    [InlineData(32)]
+    [InlineData(33)]
+    [InlineData(34)]
+    [InlineData(38)]
+    public async Task LagLlama_LastTokenUsesTheCorrectObservationForEachSeries(int lag)
+    {
+        // With five identity layers the six channels pass through unchanged. The
+        // two location parameters are channel 0 (current) and channel 3 (the tested lag).
+        var layers = Enumerable.Range(0, 5).Select(_ => (ILayer<double>)new ActivationLayer<double>(
+            (IActivationFunction<double>)new IdentityActivation<double>())).ToList();
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional,
+            NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 1, outputSize: 2, layers: layers);
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(new LagLlama<double>(architecture, new LagLlamaOptions<double>
+        {
+            ContextLength = 32, ForecastHorizon = 2, HiddenDimension = 6, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 6, LagIndices = new[] { 1, 2, lag, 3, 4 }, DropoutRate = 0, Seed = 3
+        }));
+        var target = new Tensor<double>([4, 2], new Vector<double>(
+            Enumerable.Range(0, 8).Select(i => Series(32 * (1 + i / 2) - 1 - 3 * (i % 2))).ToArray()));
+        using var result = await builder.BuildAsync(Rows(4, 32, Series), target, System.Threading.CancellationToken.None);
+
+        foreach (int width in new[] { 35, 32, 33, 37 })
+        {
+            var predicted = result.Predict(Rows(2, width, t => Series(160 - width + t))).ToArray();
+            Assert.Equal(4, predicted.Length);
+            for (int row = 0; row < 2; row++)
+            {
+                int last = 159 + row * width;
+                // A missing normalized lag is zero, which maps back to the series mean.
+                double delayed = lag < width ? Series(last - lag) : Enumerable.Range(last - width + 1, width).Select(Series).Average();
+                Assert.Equal(Series(last), predicted[2 * row], 12);
+                Assert.Equal(delayed, predicted[2 * row + 1], 12);
+            }
+        }
+    }
 
     // MG-TSD packed the window, the noised target and the diffusion step into a tensor outside the engine, so compiled
     // training repeated the first step's pack.

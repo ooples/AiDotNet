@@ -142,11 +142,19 @@ internal sealed partial class Sam2Network<T>
     /// single-mask output if it is stable, else the best of the three).
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou, Tensor<T> ObjectScore) DecodeMasks(Tensor<T> embedding, Tensor<T>? highRes0, Tensor<T>? highRes1,
-        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask)
+        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask, bool primaryOnly = false)
     {
         var (masks, iou, _, objectScore) = DecodeAll(embedding, highRes0, highRes1, positional, sparse, dense);
-        var (logits, chosenIou, _) = SelectOutputs(masks, iou, multimask);
+        var (logits, chosenIou, _) = primaryOnly ? PrimaryMask(masks, iou) : SelectOutputs(masks, iou, multimask);
         return (logits, chosenIou, objectScore);
+    }
+
+    // Only the primary mask receives automatic foreground supervision.
+    internal (Tensor<T> Logits, Tensor<T> Iou, int Token) PrimaryMask(Tensor<T> masks, Tensor<T> iou)
+    {
+        int n = masks.Shape[0], side = masks.Shape[2];
+        return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
+            _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
     }
 
     /// <summary>
@@ -164,8 +172,7 @@ internal sealed partial class Sam2Network<T>
             return (_engine.TensorSlice(masks, new[] { 0, 1, 0, 0 }, new[] { n, m - 1, side, side }),
                 _engine.TensorSlice(iou, new[] { 0, 1 }, new[] { n, m - 1 }), 1);
         if (Training)
-            return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
-                _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
+            return PrimaryMask(masks, iou);
 
         // Dynamic multimask via stability: keep the single-mask output where its stability (the area above +δ over the
         // area above −δ) reaches the threshold, else the multimask output with the highest predicted IoU.

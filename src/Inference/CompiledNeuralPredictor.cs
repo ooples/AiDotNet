@@ -10,6 +10,16 @@ using AiDotNet.Tensors.LinearAlgebra;
 namespace AiDotNet.Inference;
 
 /// <summary>
+/// The expensive forward of a fixed sampling loop has mutable inputs at each step. Compiling that
+/// forward keeps those inputs live and avoids allocating one graph for every step of every path.
+/// </summary>
+internal interface ICompiledPredictionLoop<T>
+{
+    bool CompilePerStep { get; }
+    Tensor<T> PredictWithCompiledSteps(Tensor<T> input, bool throwOnFailure);
+}
+
+/// <summary>
 /// Compiled inference for a neural network, used by the model facade for every prediction when JIT compilation is
 /// on (the default).
 /// </summary>
@@ -231,6 +241,12 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         // Request-pool workers don't inherit the thread-static codec options set on the builder thread.
         _config.ApplyToTensorCodec();
 
+        if (_model is ICompiledPredictionLoop<T> { CompilePerStep: true } loop)
+        {
+            using var noGrad = new NoGradScope<T>();
+            return [loop.PredictWithCompiledSteps(input, _config.ThrowOnFailure)];
+        }
+
         // A network that predicts uncompiled goes through its own Predict, which runs large inputs in batches itself.
         if (PredictsUncompiled()) return new[] { EagerPredict(_model, input) };
         // Many rows run in batches, as in the model's own Predict: a plan holds every layer's output for its input shape.
@@ -258,7 +274,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         if (consumer is null) throw new ArgumentNullException(nameof(consumer));
         _config.ApplyToTensorCodec();
 
-        if (!PredictsUncompiled())
+        if (_model is not ICompiledPredictionLoop<T> { CompilePerStep: true } && !PredictsUncompiled())
         {
             if (s_tryExecuteBorrowed is not null && TryProgramBorrowed(input, consumer))
                 return;
@@ -287,7 +303,9 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     /// </summary>
     internal ProgramPackage? Export(Tensor<T>? example)
     {
-        if (PredictsUncompiled()) return null;
+        // A single-input whole-model program cannot represent the loop's multi-input step.
+        // Save the weights normally and compile the denoiser on the loaded model's device.
+        if (_model is ICompiledPredictionLoop<T> { CompilePerStep: true } || PredictsUncompiled()) return null;
         lock (_programGate)
         {
             var sample = _example ?? example;
@@ -873,6 +891,82 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     }
 
     // Whether this model never runs a compiled plan: it declares so, or a plan was caught answering wrongly.
+    // A loop owns this cache for ONE prediction, including its checks against the actual
+    // uncompiled forward. Keeping no cross-request state also handles weight replacement,
+    // cloning and a change of device. One entry per shape (full batch and possibly a tail).
+    internal sealed class StepCompiler : IDisposable
+    {
+        private readonly CompiledModelCache<T> _plans = new();
+        private readonly Dictionary<int, (int Step, bool Confirmed)> _checks = new();
+        private readonly Dictionary<int, Tensor<T>[]> _leaves = new();
+        private readonly bool _strict;
+        private bool _unavailable;
+
+        internal StepCompiler(bool throwOnFailure) => _strict = throwOnFailure;
+
+        internal long Replays { get; private set; }
+
+        internal Tensor<T> Execute(Tensor<T>[] inputs, int step, Func<Tensor<T>[], Tensor<T>> forward)
+        {
+            if (_unavailable) return forward(inputs);
+            int rows = inputs[0].Shape[0];
+            try
+            {
+                Tensor<T> result;
+                using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+                {
+                    // The plan writes new values into its first traced input tensors on rebind.
+                    // A view into the live sampler state would overwrite earlier paths before the
+                    // posterior update. Keep private, non-arena leaves for each batch width.
+                    if (!_leaves.TryGetValue(rows, out var leaves))
+                    {
+                        leaves = inputs.Select(ClonePlanOutput).ToArray();
+                        _leaves.Add(rows, leaves);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < inputs.Length; i++)
+                            AiDotNetEngine.Current.TensorCopy(inputs[i].Contiguous(), leaves[i]);
+                    }
+                    var plan = _plans.GetOrCompileInference(leaves, () =>
+                    {
+                        using var compatibility = GraphCaptureCompatibility.Enter();
+                        return forward(leaves);
+                    });
+                    result = ClonePlanOutput(plan.Execute());
+                }
+                // Test the initial capture and a real rebind at a different timestep. A
+                // baked time embedding can agree perfectly on the initial capture.
+                bool seen = _checks.TryGetValue(rows, out var check);
+                if (!seen || (!check.Confirmed && step != check.Step))
+                {
+                    var expected = forward(inputs);
+                    if (!Agrees(result, expected))
+                        throw new InvalidOperationException("The compiled denoiser disagrees with its eager forward.");
+                    _checks[rows] = (step, seen);
+                }
+                Replays++;
+                return result;
+            }
+            catch (Exception ex) when (!_strict && ex is not (OutOfMemoryException or StackOverflowException
+                                                or AccessViolationException or BadImageFormatException or InvalidProgramException))
+            {
+                _unavailable = true;
+                System.Diagnostics.Trace.TraceWarning(
+                    $"Step compilation failed at timestep {step}. Continuing with the eager denoiser. {ex}");
+                return forward(inputs);
+            }
+        }
+
+        public void Dispose()
+        {
+            _plans.Dispose();
+            foreach (var inputs in _leaves.Values)
+                foreach (var input in inputs) input.Dispose();
+            _leaves.Clear();
+        }
+    }
+
     private bool PredictsUncompiled()
     {
         if (!_model.ChoosesNextStepWhilePredicting) return _planDisagreed;

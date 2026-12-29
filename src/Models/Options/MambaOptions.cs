@@ -44,6 +44,10 @@ namespace AiDotNet.Models.Options;
 /// </remarks>
 public class MambaOptions<T> : TimeSeriesRegressionOptions<T>
 {
+    /// <summary>Positive epsilon enables RMS normalization of the input-dependent selection
+    /// projections. Zero retains the original unnormalized projections.</summary>
+    public double SelectionNormEpsilon { get; set; }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="MambaOptions{T}"/> class with default values.
     /// </summary>

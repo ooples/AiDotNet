@@ -1,3 +1,5 @@
+using AiDotNet.Inference;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.LearningRateSchedulers;
 using System;
 using System.Collections.Generic;
@@ -87,7 +89,7 @@ namespace AiDotNet.Finance.Probabilistic;
                         + "and 0.96, under a linearly decaying learning rate that starts at 0.0008 after "
                         + "500 iterations of warmup. The cosine schedule named alongside is the "
                         + "diffusion noise schedule, not the learning rate.")]
-public partial class DiffusionTS<T> : ForecastingModelBase<T>
+public partial class DiffusionTS<T> : ForecastingModelBase<T>, ICompiledPredictionLoop<T>
 {
     #region Fields
 
@@ -152,6 +154,24 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    // SampleWindows reads the clean prediction on the host to generate the next noisy window
+    // and restore the observed context. A single captured graph would retain every denoiser
+    // pass and replay stale inputs. Each denoiser still uses the optimized attention layers.
+    internal override bool ChoosesNextStepWhilePredicting => _useNativeMode;
+
+    [ThreadStatic]
+    private static (DiffusionTS<T>? Owner, bool Strict) s_capture;
+
+    bool ICompiledPredictionLoop<T>.CompilePerStep => _useNativeMode;
+
+    Tensor<T> ICompiledPredictionLoop<T>.PredictWithCompiledSteps(Tensor<T> input, bool throwOnFailure)
+    {
+        var previous = s_capture;
+        s_capture = (this, throwOnFailure);
+        try { return Predict(input); }
+        finally { s_capture = previous; }
+    }
 
     /// <summary>Gets the number of diffusion steps T.</summary>
     public int NumDiffusionSteps => _numDiffusionSteps;
@@ -657,6 +677,10 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
             // buffer until the call returns, and this loop runs NumDiffusionSteps denoiser passes, so all of them
             // stayed live (3.5 GB for one default-sized series). Each pass's output is dead once copied into x.
             using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            var trace = AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<T>.Current;
+            bool compile = ReferenceEquals(s_capture.Owner, this) && !GraphMode.IsActive &&
+                !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive && (trace is null || trace.CanRecycleIndependentBatch);
+            using var compiler = compile ? new CompiledNeuralPredictor<T>.StepCompiler(s_capture.Strict) : null;
             var noisy = new Tensor<T>(new[] { paths, Window, _numFeatures });
             var steps = new Tensor<T>(new[] { paths, 1 });
             for (int k = _numDiffusionSteps - 1; k >= 0; k--)
@@ -669,7 +693,9 @@ public partial class DiffusionTS<T> : ForecastingModelBase<T>
                             noisy[(p * Window + t) * _numFeatures + f] = NumOps.FromDouble(x[p, t, f]);
                 }
 
-                var clean = network.PredictCleanWindow(Engine, noisy, steps);
+                var clean = compiler is null
+                    ? network.PredictCleanWindow(Engine, noisy, steps)
+                    : compiler.Execute([noisy, steps], k, leaves => network.PredictCleanWindow(Engine, leaves[0], leaves[1]));
                 double sigma = Math.Sqrt(_posteriorVariance[k]);
                 double bound = _options.DenoisedClip ?? double.PositiveInfinity;
                 for (int p = 0; p < paths; p++)

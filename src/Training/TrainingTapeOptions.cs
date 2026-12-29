@@ -20,4 +20,15 @@ internal static class TrainingTapeOptions
         Persistent = true,
         ReleaseDeviceActivationsAtLastUse = true,
     };
+
+    /// <summary>
+    /// Each partial gradient is copied into the batch accumulator before the tape is disposed.
+    /// No tape result escapes to the optimizer or to the model's gradient callback.
+    /// </summary>
+    internal static readonly GradientTapeOptions AccumulatedTerm = new()
+    {
+        Persistent = true,
+        ReleaseDeviceActivationsAtLastUse = true,
+        ReleaseResultsAtDispose = true,
+    };
 }

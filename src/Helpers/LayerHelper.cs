@@ -14697,6 +14697,13 @@ public static partial class LayerHelper<T>
         int numLayers = 4,
         double dropout = 0.1,
         int convKernelSize = 4)
+        => CreateDefaultMambaLayers(architecture, contextLength, forecastHorizon, numFeatures,
+            modelDim, stateDim, expandFactor, numLayers, dropout, convKernelSize, 0);
+
+    internal static IEnumerable<ILayer<T>> CreateDefaultMambaLayers(
+        NeuralNetworkArchitecture<T> architecture, int contextLength, int forecastHorizon, int numFeatures,
+        int modelDim, int stateDim, int expandFactor, int numLayers, double dropout, int convKernelSize,
+        double selectionNormEpsilon)
     {
         // === Input Embedding ===
         // Projects each timestep from numFeatures to modelDim.
@@ -14717,7 +14724,8 @@ public static partial class LayerHelper<T>
                 modelDimension: modelDim,
                 stateDimension: stateDim,
                 expandFactor: expandFactor,
-                convKernelSize: convKernelSize);
+                convKernelSize: convKernelSize,
+                selectionNormEpsilon: selectionNormEpsilon);
         }
 
         // === Output Projection ===
@@ -27710,7 +27718,7 @@ public static partial class LayerHelper<T>
         yield return new SpyNetLayer<T>(numLevels: numLevels);
 
         // Feature extraction
-        yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
 
         // Residual blocks. residualScale is the BasicVSR++ paper default (0.2);
         // callers tuning the architecture can override to balance gradient
@@ -27731,8 +27739,8 @@ public static partial class LayerHelper<T>
             yield return new DeformableConvolutionalLayer<T>(
                 outputChannels: numFeatures,
                 kernelSize: 3, padding: 1, deformGroups: deformGroups);
-            yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
-            yield return new ConvolutionalLayer<T>(numFeatures, 3, 1, 1);
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures, 3, null);
         }
 
         // Upsampler (mmagic BasicVSRPlusPlus.upsample, Chan et al. 2022): upconv1 (mid -> 4 mid) and upconv2
@@ -27742,16 +27750,16 @@ public static partial class LayerHelper<T>
         const int hrChannels = 64;
         if (scaleFactor == 4)
         {
-            yield return new ConvolutionalLayer<T>(numFeatures * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+            yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(numFeatures * 4, 3, new LeakyReLUActivation<T>(0.1));
             yield return new PixelShuffleLayer<T>(2);
         }
 
-        yield return new ConvolutionalLayer<T>(hrChannels * 4, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(hrChannels * 4, 3, new LeakyReLUActivation<T>(0.1));
         yield return new PixelShuffleLayer<T>(2);
-        yield return new ConvolutionalLayer<T>(hrChannels, 3, 1, 1, (IActivationFunction<T>)new LeakyReLUActivation<T>(0.1));
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(hrChannels, 3, new LeakyReLUActivation<T>(0.1));
 
         // conv_last
-        yield return new ConvolutionalLayer<T>(channels, 3, 1, 1);
+        yield return Video.Enhancement.BasicVsrBlocks.Conv<T>(channels, 3, null);
     }
 
     /// <summary>
@@ -31861,6 +31869,8 @@ public static partial class LayerHelper<T>
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (hiddenDimension < 2) throw new ArgumentOutOfRangeException(nameof(hiddenDimension),
+            "The denoiser requires at least two features for layer normalization.");
 
         // The denoising MLP runs ONCE PER reverse-diffusion step (DiffusionSteps x
         // NumGranularities times per Predict), so its hidden width must be the per-position model
@@ -31879,7 +31889,7 @@ public static partial class LayerHelper<T>
             // Per-granularity processing
             for (int g = 0; g < numGranularities; g++)
             {
-                yield return new BatchNormalizationLayer<T>();
+                yield return new LayerNormalizationLayer<T>();
                 yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             }
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);
