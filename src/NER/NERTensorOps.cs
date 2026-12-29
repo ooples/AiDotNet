@@ -1,15 +1,16 @@
+using AiDotNet.Tensors.Engines;
+
 namespace AiDotNet.NER;
 
 /// <summary>
-/// Whole-row copies for the NER models' sequence padding and truncation.
+/// Engine-backed sequence padding and truncation for NER models.
 /// </summary>
 internal static class NERTensorOps
 {
     /// <summary>
-    /// Copies the first <c>min(seqLen, maxLen)</c> positions and the first <paramref name="featureDim"/> features of
-    /// a rank-2 <c>[seqLen, features]</c> or rank-3 <c>[batch, seqLen, features]</c> tensor into a zero tensor of
-    /// <c>[maxLen, featureDim]</c> or <c>[batch, maxLen, featureDim]</c>: it pads short sequences and truncates long
-    /// ones, one contiguous row at a time.
+    /// Slices or zero-pads the first <c>min(seqLen, maxLen)</c> positions and first <paramref name="featureDim"/>
+    /// features of a rank-2 <c>[seqLen, features]</c> or rank-3 <c>[batch, seqLen, features]</c> tensor to
+    /// <c>[maxLen, featureDim]</c> or <c>[batch, maxLen, featureDim]</c> using compilable engine operations.
     /// </summary>
     internal static Tensor<T> FitSequence<T>(Tensor<T> source, int maxLen, int featureDim)
     {
@@ -23,43 +24,56 @@ internal static class NERTensorOps
                 $"The tensor has {width} features per position; {featureDim} were requested.");
         }
 
-        var values = ContiguousValues(source);
-        var result = new T[batch * maxLen * featureDim];
+        var engine = AiDotNetEngine.Current;
         int copyLen = Math.Min(seqLen, maxLen);
-        for (int b = 0; b < batch; b++)
+        Tensor<T> result = source;
+        if (copyLen != seqLen || featureDim != width)
         {
-            for (int s = 0; s < copyLen; s++)
-            {
-                values.Slice(((b * seqLen) + s) * width, featureDim)
-                    .CopyTo(result.AsSpan(((b * maxLen) + s) * featureDim, featureDim));
-            }
+            result = batched
+                ? engine.TensorSlice(source, new[] { 0, 0, 0 }, new[] { batch, copyLen, featureDim })
+                : engine.TensorSlice(source, new[] { 0, 0 }, new[] { copyLen, featureDim });
         }
 
-        return new Tensor<T>(result, batched ? new[] { batch, maxLen, featureDim } : new[] { maxLen, featureDim });
+        if (copyLen < maxLen)
+        {
+            int padLen = maxLen - copyLen;
+            var pad = batched
+                ? new Tensor<T>(new[] { batch, padLen, featureDim })
+                : new Tensor<T>(new[] { padLen, featureDim });
+            result = engine.TensorConcatenate(new[] { result, pad }, batched ? 1 : 0);
+        }
+
+        return result;
     }
 
     /// <summary>
-    /// Copies the first <c>min(length, targetLen)</c> labels of each row of a rank-1 <c>[length]</c> or rank-2
-    /// <c>[batch, length]</c> tensor into a zero tensor of <c>[targetLen]</c> or <c>[batch, targetLen]</c>.
+    /// Slices or zero-pads the first <c>min(length, targetLen)</c> labels of each row of a rank-1 <c>[length]</c>
+    /// or rank-2 <c>[batch, length]</c> tensor to <c>[targetLen]</c> or <c>[batch, targetLen]</c>.
     /// </summary>
     internal static Tensor<T> FitLabels<T>(Tensor<T> labels, int targetLen)
     {
         bool batched = labels.Rank == 2;
         int batch = batched ? labels.Shape[0] : 1;
         int length = labels.Shape[batched ? 1 : 0];
-        var values = ContiguousValues(labels);
-        var result = new T[batch * targetLen];
+        var engine = AiDotNetEngine.Current;
         int copyLen = Math.Min(length, targetLen);
-        for (int b = 0; b < batch; b++)
+        Tensor<T> result = labels;
+        if (copyLen != length)
         {
-            values.Slice(b * length, copyLen).CopyTo(result.AsSpan(b * targetLen, copyLen));
+            result = batched
+                ? engine.TensorSlice(labels, new[] { 0, 0 }, new[] { batch, copyLen })
+                : engine.TensorSlice(labels, new[] { 0 }, new[] { copyLen });
         }
 
-        return new Tensor<T>(result, batched ? new[] { batch, targetLen } : new[] { targetLen });
-    }
+        if (copyLen < targetLen)
+        {
+            int padLen = targetLen - copyLen;
+            var pad = batched
+                ? new Tensor<T>(new[] { batch, padLen })
+                : new Tensor<T>(new[] { padLen });
+            result = engine.TensorConcatenate(new[] { result, pad }, batched ? 1 : 0);
+        }
 
-    // The tensor's logical values in row-major order: its own storage when contiguous (no copy, so truncating a long
-    // sequence reads only the retained rows), otherwise one materialized copy of the view.
-    private static ReadOnlySpan<T> ContiguousValues<T>(Tensor<T> tensor)
-        => tensor.TryGetContiguousSpan(out var span) ? span : tensor.ToArray();
+        return result;
+    }
 }

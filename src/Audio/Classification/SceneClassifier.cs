@@ -154,6 +154,8 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
         _useNativeMode = true;
         // The baseline trains with Adam at a learning rate of 0.001, the optimizer's default.
         _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
 
         // Set base class properties
         base.SampleRate = _options.SampleRate;
@@ -199,6 +201,7 @@ public partial class SceneClassifier<T> : AudioClassifierBase<T>, ISceneClassifi
             // (matching the native architecture ctor) so a from-options SceneClassifier can be trained.
             _useNativeMode = true;
             _optimizer = new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this);
+            AdoptConfiguredOptimizer(_optimizer);
             InitializeLayers();
         }
     }

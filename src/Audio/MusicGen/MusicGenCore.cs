@@ -322,6 +322,7 @@ internal sealed class MusicGenCore<T>
         int previous = 0;
         for (int offset = start; offset < steps; offset++)
         {
+            BuildCancellation.ThrowIfRequested();
             int length = offset - previous;
             var condLogits = Run(sequence, previous, length, memory, condCache, false, random, added);
             Tensor<T>? uncondLogits = unconditional is null || uncondCache is null
