@@ -86,6 +86,37 @@ public class InferenceOptimizerTests
     }
 
     /// <summary>
+    /// A loaded model is in evaluation mode and a model that was just trained is not. The attention layers that replace
+    /// the originals follow the network, so both answer through the same path.
+    /// </summary>
+    [Theory(Timeout = 60000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InferenceOptimizer_NewAttentionLayers_FollowTheTrainingModeOfTheNetwork(bool training, bool cache)
+    {
+        await Task.Yield();
+        var model = CreateTinyTransformer(taskType: NeuralNetworkTaskType.Regression);
+        model.SetTrainingMode(training);
+
+        var optimizer = new InferenceOptimizer<float>(new InferenceOptimizationConfig
+        {
+            EnableKVCache = cache,
+            EnablePagedKVCache = false,
+            EnableFlashAttention = !cache,
+            AttentionMasking = cache ? AttentionMaskingMode.Causal : AttentionMaskingMode.Disabled
+        });
+        var (optimized, anyApplied) = optimizer.OptimizeForInference(model, cloneModel: false);
+
+        Assert.True(anyApplied);
+        Assert.DoesNotContain(AttentionHosts(optimized), l => l is MultiHeadAttentionLayer<float>);
+        var mode = typeof(LayerBase<float>).GetField("IsTrainingMode", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Assert.NotNull(mode);
+        Assert.All(AttentionHosts(optimized), l => Assert.Equal(training, mode.GetValue(l)));
+    }
+
+    /// <summary>
     /// Under Auto masking the task type says whether a model generates, but a layer built causal stays causal: a
     /// regression transformer whose attention was made causal must not be rewritten into one that attends to future
     /// positions. Disabled still clears the mask.
