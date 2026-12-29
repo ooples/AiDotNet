@@ -30688,6 +30688,11 @@ public static partial class LayerHelper<T>
         // Embeddings dropout (paper: 0.5) applied before the contextual encoder.
         if (embeddingsDropout > 0) yield return new DropoutLayer<T>(embeddingsDropout);
 
+        // Project incoming token embeddings into hiddenDimension so the lazy transformer encoder
+        // stack operates at the configured HiddenDimension rather than adopting the raw input
+        // feature width unchanged.
+        yield return new DenseLayer<T>(hiddenDimension);
+
         // Stacked contextual encoder. Kept LAZY (no embeddingSize) for the same reason the
         // shared span-NER factory does: the eager constructor materializes every block up front,
         // which at BERT-Large scale is prohibitive under the generated-test memory budget.
