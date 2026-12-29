@@ -28,6 +28,8 @@ public sealed class MetaVoiceCodebookTests
         var model = new MetaVoice1B<float>(new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 4, outputSize: 640)
             { RandomSeed = 2294 }, options);
+        options.CodebookSize = size + 17;
+        Assert.Equal(size, Assert.IsType<MetaVoice1BOptions>(model.GetOptions()).CodebookSize);
         var builder = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
         builder.ConfigureModel(model);
         var domain = model.GetInputDomain(new[] { 4 });
