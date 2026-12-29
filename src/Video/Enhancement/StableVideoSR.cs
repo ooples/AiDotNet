@@ -219,6 +219,23 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
     #region NeuralNetworkBase
 
     /// <inheritdoc />
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (_diffusionCore is not null)
+        {
+            state.DeclareRandom(
+                nameof(StableVideoSR<T>) + ".DiffusionCore.RandomGenerator",
+                () => _diffusionCore.TrainingRandomGenerator,
+                restored =>
+                {
+                    if (restored is not null)
+                        _diffusionCore.TrainingRandomGenerator = restored;
+                });
+        }
+    }
+
+    /// <inheritdoc />
     /// <remarks>
     /// The native diffusion core owns the model's trainable surface. Registering it gives
     /// checkpointing, optimizers, cloning, and the performance census the same stable view of
