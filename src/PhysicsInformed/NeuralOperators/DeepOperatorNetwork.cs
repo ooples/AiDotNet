@@ -6,6 +6,7 @@ using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.LossFunctions;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Attributes;
@@ -211,9 +212,9 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null,
             DeepOperatorNetworkOptions? options = null)
             : base(architecture ?? throw new ArgumentNullException(nameof(architecture)),
-                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType), 0.0)
+                NeuralNetworkHelper<T>.GetDefaultLossFunction(architecture.TaskType),
+                (options ??= new DeepOperatorNetworkOptions()).MaxGradNorm)
         {
-            options ??= new DeepOperatorNetworkOptions();
             _options = options;
             Options = _options;
 
@@ -247,13 +248,19 @@ namespace AiDotNet.PhysicsInformed.NeuralOperators
             _usesDefaultOptimizer = optimizer == null;
             _outputBias = new Tensor<T>(new[] { 1 });
 
-            // Create branch network
+            // Create branch and trunk networks, honoring options.Seed when configured
             var branchNetArchitecture = EnsureOutputSize(branchArchitecture, options.LatentDimension, "Branch");
-            _branchNet = new FeedForwardNeuralNetwork<T>(branchNetArchitecture);
-
-            // Create trunk network
             var trunkNetArchitecture = EnsureOutputSize(trunkArchitecture, options.LatentDimension, "Trunk");
-            _trunkNet = new FeedForwardNeuralNetwork<T>(trunkNetArchitecture);
+            var branchOptions = new FeedForwardNeuralNetworkOptions
+            {
+                Seed = options.Seed,
+            };
+            var trunkOptions = new FeedForwardNeuralNetworkOptions
+            {
+                Seed = options.Seed.HasValue ? unchecked(options.Seed.Value + 1) : null,
+            };
+            _branchNet = new FeedForwardNeuralNetwork<T>(branchNetArchitecture, options: branchOptions);
+            _trunkNet = new FeedForwardNeuralNetwork<T>(trunkNetArchitecture, options: trunkOptions);
 
             InitializeLayers();
         }

@@ -206,7 +206,7 @@ public partial class DragonflyMed<T> : VisionLanguageModelBase<T>, IMedicalVLM<T
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        var c = input;
+        var c = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;
