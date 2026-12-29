@@ -9,11 +9,6 @@ using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Training;
 
-internal static class FirstCompiledStepAllocationGate
-{
-    internal static readonly object Instance = new();
-}
-
 /// <summary>
 /// Compiled training step — auto-compiles the forward + backward pass on the first step,
 /// then replays the compiled plan on subsequent steps for near-zero overhead training.
@@ -42,53 +37,12 @@ public static partial class CompiledTapeTrainingStep<T>
     /// buffers across later replays, so allowing an uninitialized pooled buffer into that first
     /// lifecycle can preserve unwritten values and poison every subsequent optimizer step.
     /// </summary>
-    private readonly struct FirstCompiledStepAllocationScope : IDisposable
-    {
-        private readonly bool _entered;
-        private readonly bool _previousForceFresh;
-
-        private FirstCompiledStepAllocationScope(bool entered, bool previousForceFresh)
-        {
-            _entered = entered;
-            _previousForceFresh = previousForceFresh;
-        }
-
-        /// <summary>
-        /// The same fresh, exact-size allocations for the calling thread only, without the process-wide gate. A
-        /// data-parallel step runs collectives inside the scope (the vote that engages the in-plan update, the plan's
-        /// gradient exchange), and ranks that are threads of one process (an in-memory backend) then deadlock on the
-        /// gate: the rank holding it waits in a collective for its peer, which waits for the gate, until the collective
-        /// times out. The thread-scoped policy needs no gate, as no other thread's pooling changes.
-        /// </summary>
-        public static IDisposable? EnterOnThisThread(bool required)
-            => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
-
-        public static FirstCompiledStepAllocationScope Enter(bool required)
-        {
-            if (!required)
-                return default;
-
-            System.Threading.Monitor.Enter(FirstCompiledStepAllocationGate.Instance);
-            bool previousForceFresh = TensorPool.ForceFreshAllocations;
-            TensorPool.ForceFreshAllocations = true;
-            return new FirstCompiledStepAllocationScope(true, previousForceFresh);
-        }
-
-        public void Dispose()
-        {
-            if (!_entered)
-                return;
-
-            try
-            {
-                TensorPool.ForceFreshAllocations = _previousForceFresh;
-            }
-            finally
-            {
-                System.Threading.Monitor.Exit(FirstCompiledStepAllocationGate.Instance);
-            }
-        }
-    }
+    /// <remarks>
+    /// The tensor pool propagates this scope to its intra-op workers. A process-wide override
+    /// also bypasses unrelated predictions' arenas and can strand a second rank in a collective.
+    /// </remarks>
+    internal static IDisposable? EnterFirstCompiledStepAllocation(bool required)
+        => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
 
     /// <summary>
     /// The compiled-training state of ONE model: its traced plan, the fused optimizer's configuration and
@@ -893,7 +847,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var checkpoint = previous.CaptureFusedOptimizerCheckpoint()
                 ?? throw new NotSupportedException("The configured optimizer has no checkpoint for a layer-slot replacement.");
             var schedules = previous.LearningRateSchedules.ToArray();
-            using var fresh = FirstCompiledStepAllocationScope.Enter(true);
+            using var fresh = EnterFirstCompiledStepAllocation(true);
             using var noArena = TensorArena.Suspend();
             var persistentInput = new Tensor<T>(input._shape);
             var persistentTarget = new Tensor<T>(target._shape);
@@ -2304,7 +2258,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out string? reason)
     {
         // A compiled plan keeps its traced buffers: they must be fresh and outside any per-step arena.
-        using var freshAllocations = FirstCompiledStepAllocationScope.Enter(true);
+        using var freshAllocations = EnterFirstCompiledStepAllocation(true);
         using var closureRecording = ClosureObjectiveGuard<T>.BeginRecording();
         using var stepRandom = CompiledStepRandom<T>.BeginRecording();
         CompiledTrainingPlan<T> plan;
@@ -2608,7 +2562,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // shape. Deciding this before the shape check let the switch path - the short last batch of every
             // epoch - trace its new plan on pooled, unwritten scratch, which the compiled actions then keep.
             using var firstCompiledStepAllocations =
-                FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || _shapeSwitchFrom is not null);
+                EnterFirstCompiledStepAllocation(_configuredPlan is null || _shapeSwitchFrom is not null);
 
             // Copy the caller's fresh per-call data into the persistent
             // tensors BEFORE compilation or replay. The compiled plan's
@@ -3490,7 +3444,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            using (FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || shapeChanged))
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
@@ -3709,8 +3663,8 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            // Thread-scoped: this block runs collectives (see EnterOnThisThread).
-            using (FirstCompiledStepAllocationScope.EnterOnThisThread(_configuredPlan is null || shapeChanged))
+            // This block runs collectives, so ranks must be able to enter independently.
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;

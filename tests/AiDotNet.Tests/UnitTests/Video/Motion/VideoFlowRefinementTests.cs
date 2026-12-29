@@ -18,6 +18,42 @@ namespace AiDotNet.Tests.UnitTests.Video.Motion;
 [Collection("FusedTrainingSerial")]
 public sealed class VideoFlowRefinementTests
 {
+    [Fact]
+    public void FirstCompiledStepKeepsAnIndependentPredictionArenaActive()
+    {
+        // A training trace and a simultaneous prediction used to share a process-wide
+        // allocation flag. Hold the training scope for the whole independent rent.
+        bool previous = TensorPool.ForceFreshAllocations;
+        bool predictionFresh = true;
+        long peak = 0;
+        Exception? failure = null;
+        using (AiDotNet.Training.CompiledTapeTrainingStep<float>.EnterFirstCompiledStepAllocation(true))
+        {
+            Assert.True(TensorPool.ForceFreshAllocations);
+            var prediction = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    predictionFresh = TensorPool.ForceFreshAllocations;
+                    using var arena = TensorArena.Create();
+                    using var scratch = TensorAllocator.Rent<float>(new[] { 1, 8, 8, 8 });
+                    peak = arena.PeakBackingBytes;
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                }
+            });
+            prediction.Start();
+            prediction.Join();
+            Assert.True(TensorPool.ForceFreshAllocations);
+        }
+        Assert.Null(failure);
+        Assert.Equal(previous, TensorPool.ForceFreshAllocations);
+        Assert.False(predictionFresh);
+        Assert.True(peak > 0);
+    }
+
     // Keep the same type, graph, optimizer settings and seed on both sides. Only the
     // lifetime of the compiled CPU workspace changes.
     private sealed class LifetimeProbe(bool release) : VideoFlow<float>(
