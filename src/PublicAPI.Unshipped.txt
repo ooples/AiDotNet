@@ -36907,3 +36907,7 @@ override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.FitSurvival(AiDotNet.
 override AiDotNet.Video.Enhancement.StableVideoSR<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Density.Denclue<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel<T>.TrainOnTask(AiDotNet.Data.Structures.LinkPredictionTask<T>! task, int epochs) -> System.Collections.Generic.Dictionary<string!, System.Collections.Generic.List<double>!>!
+override AiDotNet.Video.VideoNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Document.DocPedia<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Generative.CoCa<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Encoders.DINOv2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

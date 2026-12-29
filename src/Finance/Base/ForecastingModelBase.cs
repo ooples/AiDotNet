@@ -1427,28 +1427,21 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             return work;
 
         double meanT = 0.5 * (horizon - 1);
-        double varT = 0.0;
-        var centered = new T[horizon];
-        var slopeWeights = new T[horizon];
-        for (int t = 0; t < horizon; t++)
-        {
-            double dt = t - meanT;
-            varT += dt * dt;
-            centered[t] = NumOps.FromDouble(dt);
-        }
-
+        double varT = (double)horizon * ((double)horizon * horizon - 1.0) / 12.0;
         if (varT <= 0.0)
             return work;
 
-        for (int t = 0; t < horizon; t++)
-            slopeWeights[t] = NumOps.FromDouble((t - meanT) / varT);
+        Tensor<T> centeredVec;
+        Tensor<T> weightVec;
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        {
+            var centeredDouble = Engine.TensorAddScalar(Engine.TensorArange<double>(0, horizon, 1), -meanT);
+            centeredVec = Engine.Reshape(centeredDouble.Cast<T>(), new[] { 1, horizon, 1, 1 });
+            weightVec = Engine.Reshape(Engine.TensorMultiplyScalar(centeredDouble, 1.0 / varT).Cast<T>(), new[] { 1, horizon, 1, 1 });
+        }
 
-        var centeredGrid = Engine.TensorBroadcastTo(
-            new Tensor<T>(new[] { 1, horizon, 1, 1 }, new Vector<T>(centered)),
-            work._shape);
-        var weightGrid = Engine.TensorBroadcastTo(
-            new Tensor<T>(new[] { 1, horizon, 1, 1 }, new Vector<T>(slopeWeights)),
-            work._shape);
+        var centeredGrid = Engine.TensorBroadcastTo(centeredVec, work._shape);
+        var weightGrid = Engine.TensorBroadcastTo(weightVec, work._shape);
 
         var slope = Engine.ReduceSum(Engine.TensorMultiply(work, weightGrid), new[] { 1 }, keepDims: true);
         if (quantileCount > 1)
