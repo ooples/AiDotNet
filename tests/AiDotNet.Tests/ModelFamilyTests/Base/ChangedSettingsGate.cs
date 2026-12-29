@@ -65,7 +65,9 @@ internal static class ChangedSettingsGate
                 return outcomes;
             }
 
-            properties = Changeable<T>(sample.GetType()).Where(p => p.DeclaringType != typeof(NeuralNetworkBase<T>)).ToList();
+            properties = Changeable<T>(sample.GetType())
+                .Where(p => p.DeclaringType != typeof(NeuralNetworkBase<T>) && InUseOnNetwork(sample, p))
+                .ToList();
             layerValues = AllLayers(sample).SelectMany(layer => InUse<T>(layer).Select(p => LayerValue(layer, p)))
                 .Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.Ordinal).ToList();
             start = Weights(sample);
@@ -177,6 +179,20 @@ internal static class ChangedSettingsGate
     {
         bool lossIsOff = layer.GetType().GetProperty("UseAuxiliaryLoss")?.GetValue(layer) is false;
         return lossIsOff ? Enumerable.Empty<PropertyInfo>() : Changeable<T>(layer.GetType());
+    }
+
+    /// <summary>Whether a network-level loss weight scales an active term in the current configuration.</summary>
+    private static bool InUseOnNetwork<T>(NeuralNetworkBase<T> network, PropertyInfo property)
+    {
+        if (network is GenerativeAdversarialNetwork<T> gan)
+        {
+            if (property.Name == nameof(GenerativeAdversarialNetwork<T>.FeatureMatchingWeight) && !gan.MatchesFeatures)
+                return false;
+            if (property.Name == nameof(GenerativeAdversarialNetwork<T>.AuxiliaryLossWeight) && !gan.HasAuxiliaryTerm)
+                return false;
+        }
+
+        return true;
     }
 
     private static string LayerValue<T>(ILayer<T> layer, PropertyInfo property) => layer.GetType().Name.Split('`')[0] + "." + property.Name;

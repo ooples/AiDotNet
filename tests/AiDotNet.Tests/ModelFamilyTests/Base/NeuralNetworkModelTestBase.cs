@@ -3150,13 +3150,20 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             return null;
         }
 
-        inputShape = oneSample ? inputShape.Prepend(rows).ToArray() : (int[])inputShape.Clone();
-        outputShape = oneSample && outputShape.Length == EffectiveInputShape.Length
-            ? outputShape.Prepend(rows).ToArray()
-            : (int[])outputShape.Clone();
-        inputShape[0] = outputShape[0] = rows;
+        inputShape = LifecycleBatchShape(inputShape, oneSample, rows);
+        outputShape = LifecycleBatchShape(outputShape, oneSample, rows);
         return (CreateRows(inputShape, rng),
             OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
+    }
+
+    // A single image may produce just a class vector. Its class axis survives batching
+    // even though the input and output ranks differ. Leave the cached fixture shapes intact.
+    internal static int[] LifecycleBatchShape(int[] shape, bool oneSample, int rows)
+    {
+        if (oneSample) return shape.Prepend(rows).ToArray();
+        var batched = (int[])shape.Clone();
+        batched[0] = rows;
+        return batched;
     }
 
     // CreateRandomTensor knows the domain of the fixture's own shape only; a batch still needs token ids or pixel values.

@@ -50,7 +50,7 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
     public MetaVoice1B(NeuralNetworkArchitecture<T> architecture, string modelPath, MetaVoice1BOptions? options = null)
         : base(architecture)
     {
-        _options = options ?? new MetaVoice1BOptions(); Options = _options;
+        _options = options is null ? new MetaVoice1BOptions() : new MetaVoice1BOptions(options); Options = _options;
         _random = new Random(InitializationSeed());
         ConfigureProperties();
         if (string.IsNullOrWhiteSpace(modelPath)) throw new ArgumentException("Model path required.", nameof(modelPath));
@@ -65,7 +65,8 @@ public partial class MetaVoice1B<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer = null)
         : base(architecture)
     {
-        _options = options ?? new MetaVoice1BOptions(); Options = _options;
+        // Both actor widths and the restorable constructor settings must use the same owned vocabulary.
+        _options = options is null ? new MetaVoice1BOptions() : new MetaVoice1BOptions(options); Options = _options;
         _useNativeMode = true; _usesDefaultOptimizer = optimizer is null; _random = new Random(InitializationSeed());
         _optimizer = optimizer ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
             ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);

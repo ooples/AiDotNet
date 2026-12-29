@@ -23,6 +23,12 @@ public partial class MetaVoice1B<T>
     internal Func<int[], Tensor<T>>? DiffusionGaussianForAudit { get; set; }
     internal Action<string, Tensor<T>>? ObserveOutputForAudit { get; set; }
 
+    // The causal actor flattens two codebooks. The second actor carries one codebook
+    // per stream. Their audio terminator/pad precedes 512 BPE ranks and one text terminator.
+    private int FirstTextOffset => checked(2 * _options.CodebookSize + 1);
+    private int SecondTextOffset => checked(_options.CodebookSize + 1);
+    private const int TextVocabulary = 513;
+
     private int InitializationSeed() => (Architecture.HasExplicitRandomSeed
         ? Architecture.RandomSeed : _options.Seed ?? Architecture.RandomSeed) ?? 2294;
 
@@ -34,13 +40,15 @@ public partial class MetaVoice1B<T>
             _options.SecondStageDim <= 0 || _options.SecondStageHeads <= 0 || _options.SecondStageDim % _options.SecondStageHeads != 0 ||
             _options.NumFirstStageLayers <= 0 || _options.NumSecondStageLayers <= 0 || _options.FirstStageContext <= 1 ||
             _options.SecondStageContext <= 0 || _options.NumCodebooks != 8 || _options.FirstStageCodebooks != 2 ||
-            _options.CodebookSize != 1024 || _options.CodecLatentDim != 128 || _options.SampleRate != 24000 || _options.HopSize != 320)
-            throw new ArgumentException("MetaVoice dimensions must describe its causal/noncausal GPT and released 24 kHz eight-codebook codec.");
+            _options.CodebookSize < 2 || _options.CodebookSize > (int.MaxValue - TextVocabulary - 1) / 2 ||
+            _options.CodecLatentDim != 128 || _options.SampleRate != 24000 || _options.HopSize != 320)
+            throw new ArgumentException("MetaVoice requires valid actor dimensions and eight codebooks of at least two entries at 24 kHz.");
         int seed = InitializationSeed();
         _first = new MetaVoiceGpt<T>(Engine, new MetaVoiceGptConfiguration
         {
             Dimension = _options.FirstStageDim, Layers = _options.NumFirstStageLayers, Heads = _options.NumHeads,
             Context = _options.FirstStageContext, SpeakerDimension = _options.SpeakerEmbeddingDim,
+            InputVocabularies = new[] { FirstTextOffset + TextVocabulary },
             SwiGluMultiple = _options.SwiGLUMultipleOf, Dropout = _options.TrainingDropout
         }, seed);
         _second = new MetaVoiceGpt<T>(Engine, SecondStageConfiguration(), seed + 1);
@@ -56,7 +64,8 @@ public partial class MetaVoice1B<T>
         Dimension = _options.SecondStageDim, Layers = _options.NumSecondStageLayers, Heads = _options.SecondStageHeads,
         Context = _options.SecondStageContext, SpeakerDimension = _options.SpeakerEmbeddingDim,
         Causal = false, RmsNorm = false, SwiGlu = false, SpeakerDropout = 0,
-        InputVocabularies = new[] { 1538, 1025 }, OutputVocabularies = Enumerable.Repeat(1025, 6).ToArray()
+        InputVocabularies = new[] { SecondTextOffset + TextVocabulary, SecondTextOffset },
+        OutputVocabularies = Enumerable.Repeat(SecondTextOffset, 6).ToArray()
     };
 
     /// <summary>Encodes normalized text using the actual first-stage checkpoint tokenizer.</summary>
@@ -65,7 +74,7 @@ public partial class MetaVoice1B<T>
 
     /// <inheritdoc />
     public override LayerInputDomain GetInputDomain(int[]? inputShape) => HasPaperPipeline
-        ? LayerInputDomain.Indices(2049, 2562) : base.GetInputDomain(inputShape);
+        ? LayerInputDomain.Indices(FirstTextOffset, FirstTextOffset + TextVocabulary) : base.GetInputDomain(inputShape);
 
     /// <inheritdoc />
     protected override Tensor<T> PreprocessText(string text)
@@ -117,16 +126,18 @@ public partial class MetaVoice1B<T>
             _options.FirstStageContext, (prefix, conditioned) => Doubles(_first.Forward(new[] { prefix }, conditioned ? speaker : null,
                 lastOnly: true).Logits[0]), _ => Uniform(random), speaker is not null,
             _options.FirstStageTemperature, _options.FirstStageTopK, _options.FirstStageTopP,
-            speaker is null ? null : (_options.SpeakerGuidance, _options.PromptGuidance));
-        var firstAudio = MetaVoiceTokenAdapters.Decode(new[] { firstTokens }, true).Audio;
+            speaker is null ? null : (_options.SpeakerGuidance, _options.PromptGuidance),
+            endAudio: FirstTextOffset - 1, endText: _firstTokenizer.EndToken);
+        var firstAudio = MetaVoiceTokenAdapters.Decode(new[] { firstTokens }, true, _options.CodebookSize).Audio;
         if (firstAudio[0].Length == 0) throw new InvalidOperationException("MetaVoice generated no paired audio codebooks.");
-        var input = MetaVoiceGeneration.SecondStageInput(_secondTokenizer.Encode(text), firstAudio, _options.SecondStageContext);
+        var input = MetaVoiceGeneration.SecondStageInput(_secondTokenizer.Encode(text), firstAudio,
+            _options.SecondStageContext, _options.CodebookSize);
         var logits = _second.Forward(input, speaker).Logits;
         var arrays = logits.Select(Doubles).ToArray();
         var predicted = MetaVoiceGeneration.NonCausal(6, _options.SecondStageContext,
-            (head, frame) => arrays[head].Skip(frame * 1025).Take(1025).ToArray(), (_, _) => Uniform(random),
+            (head, frame) => arrays[head].Skip(frame * SecondTextOffset).Take(SecondTextOffset).ToArray(), (_, _) => Uniform(random),
             _options.SecondStageTemperature, _options.SecondStageTopK);
-        var audio = MetaVoiceTokenAdapters.Decode(input.Concat(predicted).ToArray(), false).Audio;
+        var audio = MetaVoiceTokenAdapters.Decode(input.Concat(predicted).ToArray(), false, _options.CodebookSize).Audio;
         if (audio[0].Length == 0) throw new InvalidOperationException("MetaVoice generated no complete eight-codebook frames.");
         var codes = new int[8, audio[0].Length];
         for (int q = 0; q < 8; q++) for (int t = 0; t < audio[0].Length; t++) codes[q, t] = audio[q][t];

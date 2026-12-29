@@ -2,10 +2,8 @@ using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
-using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Onnx;
-using AiDotNet.Optimizers;
 using AiDotNet.TextToSpeech.Interfaces;
 
 namespace AiDotNet.TextToSpeech.VoiceCloning;
@@ -187,21 +185,7 @@ public partial class OpenVoiceV2<T> : TtsModelBase<T>, IEndToEndTts<T>, IVoiceCl
         => _optimizer ?? base.GetOrCreateBaseOptimizer();
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreatePaperOptimizer()
-        => new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
-            this,
-            new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                Beta1 = _options.Beta1,
-                Beta2 = _options.Beta2,
-                Epsilon = _options.Epsilon,
-                WeightDecay = _options.WeightDecay,
-                UseAMSGrad = false,
-                UseAdaptiveBetas = false,
-                // MeloTTS/OpenVoice only records the gradient norm here; it does not
-                // clip the generator update in the released training loop.
-                EnableGradientClipping = false,
-            });
+        => OpenVoiceTrainingController<T>.CreateOptimizer(this, _options.Training, _options);
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

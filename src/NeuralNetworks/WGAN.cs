@@ -72,10 +72,14 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
 {
     private readonly WGANOptions _options;
 
-    private static RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> CreateWganRmsPropOptions()
+    private RootMeanSquarePropagationOptimizerOptions<T, Tensor<T>, Tensor<T>> CreateWganRmsPropOptions()
         => new()
         {
-            InitialLearningRate = 0.00005,
+            InitialLearningRate = _options.InitialLearningRate,
+            // martinarjovsky/WassersteinGAN main.py uses torch.optim.RMSprop with its default alpha.
+            Decay = 0.99,
+            EnableGradientClipping = _options.MaxGradNorm > 0,
+            MaxGradientNorm = Math.Max(0.0, _options.MaxGradNorm),
         };
 
     private readonly List<T> _criticLosses = new List<T>();
@@ -259,9 +263,9 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? criticOptimizer = null,
         ILossFunction<T>? lossFunction = null)
         : base(CreateWGANArchitecture(generatorArchitecture, criticArchitecture, inputType),
-               lossFunction ?? new WassersteinLoss<T>())
+               lossFunction ?? new WassersteinLoss<T>(), (options ??= new WGANOptions()).MaxGradNorm)
     {
-        _options = options ?? new WGANOptions();
+        _options = options;
         _options.Validate();
         Options = _options;
 
@@ -291,15 +295,6 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
                 $"Critic output size must be 1 (Wasserstein score), but was {criticArchitecture.OutputSize}. " +
                 "The critic outputs a real-valued score, not a probability distribution.",
                 nameof(criticArchitecture));
-        }
-
-        if (_options.WeightClipValue <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(_options.WeightClipValue), _options.WeightClipValue, "Weight clip value must be positive.");
-        }
-        if (_options.CriticIterations <= 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(_options.CriticIterations), _options.CriticIterations, "Critic iterations must be positive.");
         }
 
         _weightClipValue = _options.WeightClipValue;
@@ -341,15 +336,15 @@ public partial class WGAN<T> : ImageGeneratorModelLayoutBase<T>
     /// <summary>
     /// Creates the appropriate neural network type based on the input type.
     /// </summary>
-    private static NeuralNetworkBase<T> CreateNetworkForInputType(NeuralNetworkArchitecture<T> architecture, InputType inputType)
+    private NeuralNetworkBase<T> CreateNetworkForInputType(NeuralNetworkArchitecture<T> architecture, InputType inputType)
     {
-        return inputType switch
-        {
-            InputType.OneDimensional => new FeedForwardNeuralNetwork<T>(architecture),
-            InputType.TwoDimensional => new FeedForwardNeuralNetwork<T>(architecture),
-            InputType.ThreeDimensional => new ConvolutionalNeuralNetwork<T>(architecture),
-            _ => new FeedForwardNeuralNetwork<T>(architecture)
-        };
+        // Each adversarial objective trains its owning child. Its clipping policy must follow
+        // the WGAN choice even when a caller supplies a different optimizer on one side.
+        return inputType == InputType.ThreeDimensional
+            ? new ConvolutionalNeuralNetwork<T>(architecture,
+                options: new ConvolutionalNeuralNetworkOptions { MaxGradNorm = _options.MaxGradNorm })
+            : new FeedForwardNeuralNetwork<T>(architecture,
+                options: new FeedForwardNeuralNetworkOptions { MaxGradNorm = _options.MaxGradNorm });
     }
 
     /// <summary>
