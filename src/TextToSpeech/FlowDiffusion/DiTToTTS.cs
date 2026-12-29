@@ -210,6 +210,9 @@ public partial class DiTToTTS<T> : TtsModelBase<T>, IEndToEndTts<T>
     private protected override Tensor<T> TargetMel(Tensor<T> audio, Tensor<T> magnitude, TacotronSpectrogram spectrogram)
         => ComputeMel(audio);
 
+    /// <inheritdoc />
+    internal override int TargetFrames(int samples) => HiFiGanFrames(samples);
+
     /// <summary>Builds an optional zero-shot acoustic prompt. When its transcript is supplied, synthesis prepends it to the requested new text before text encoding.</summary>
     public TtsVoice<T> CreateVoice(Tensor<T> recording, int sampleRate, string? transcript = null)
     {

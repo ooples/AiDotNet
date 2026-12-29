@@ -44,20 +44,18 @@ namespace AiDotNet.SpeechRecognition.Streaming;
 [ModelComplexity(ModelComplexity.Medium)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Conformer: Convolution-augmented Transformer for End-to-End Speech Recognition", "https://arxiv.org/abs/2005.08100", Year = 2020, Authors = "Gulati et al.")]
-[PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.98, WarmupSteps = 10000,
-                Schedule = LearningRateSchedulerType.Noam,
-                Source = "Gulati et al. 2020, Sec. 3: the Adam optimizer with beta1 0.9 and beta2 0.98 "
-                        + "under the transformer learning rate schedule, with 10k warm-up steps and a "
-                        + "peak learning rate of 0.05 over the square root of the model dimension. That "
-                        + "peak is exactly the Noam form, whose rate this library derives from the model "
-                        + "dimension, so the schedule is declared rather than a fixed rate.")]
+[PaperOptimizer(OptimizerKind.Adam, Beta1 = 0.9, Beta2 = 0.98, Epsilon = 1e-9, WeightDecay = 1e-6,
+                Schedule = LearningRateSchedulerType.Noam, WarmupSteps = 10000,
+                Source = "Gulati et al. 2020, Sec. 3: Adam with beta1 0.9, beta2 0.98 and epsilon 1e-9, L2 regularization "
+                        + "of 1e-6 on all trainable weights, and the transformer learning rate schedule with 10k warm-up "
+                        + "steps. The peak of 0.05 over the square root of the encoder dimension is passed by the constructor.")]
 [AiDotNet.Attributes.PreprocessesInput("ConformerAsrNetwork converts the waveform to log-mel features and feeds them to the first convolution as a [B, 1, frames, bins] image, so Layers[0] never sees the raw samples.")]
 [AiDotNet.Attributes.StackInputLayout(AiDotNet.Enums.TensorAxis.Batch, AiDotNet.Enums.TensorAxis.Channels, AiDotNet.Enums.TensorAxis.Height, AiDotNet.Enums.TensorAxis.Width)]
 public partial class StreamingConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, ITrainingObjectiveProvider<T>
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
     private protected override AxisRelation? OutputFrames => _network?.EncodedFrames ?? UnstatedFrames;
 
     private readonly StreamingConformerOptions _options;
@@ -89,7 +87,7 @@ public partial class StreamingConformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
     {
         _options = options ?? new StreamingConformerOptions(); Options = _options; _useNativeMode = true;
         _optimizer = optimizer
-        ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, paperPeakRate: 0.05 / Math.Sqrt(_options.EncoderDim)) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
         base.SampleRate = _options.SampleRate; base.NumMels = 0;
         SupportedLanguages = new[] { _options.Language }; InitializeLayersCore();
     }
@@ -138,6 +136,14 @@ public partial class StreamingConformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
         return sb.ToString().Trim();
     }
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration());
+    }
+
     protected override void InitializeLayers() => InitializeLayersCore();
 
     private void InitializeLayersCore()
@@ -162,7 +168,7 @@ public partial class StreamingConformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
     {
         var network = _network ?? throw new InvalidOperationException("No native network.");
         var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-        return Engine.Reshape(joint, new[] { encoded.Shape[0], _options.VocabSize });
+        return Engine.Reshape(joint, new[] { encoded.Shape[0], OutputFeatureWidth });
     }
 
     /// <inheritdoc/>
@@ -173,7 +179,7 @@ public partial class StreamingConformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The transducer loss (Graves 2012) of the target labels over SpecAugmented features (Gulati et al. 2020, section 3.1).</remarks>

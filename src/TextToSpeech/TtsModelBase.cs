@@ -446,7 +446,13 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     /// training goes through <see cref="Train(TtsTrainingSample{T})"/>.
     /// </summary>
     public virtual T EvaluateTrainingObjective(TtsTrainingSample<T> sample)
-        => throw new NotSupportedException($"{GetType().Name} does not define a sample-level training objective.");
+    {
+        Guard.NotNull(sample);
+        // The objective TrainOnSample's token/mel step takes, on the same derived spectrogram.
+        return this is ITrainingObjectiveProvider<T> objective
+            ? objective.EvaluateTrainingObjective(sample.Tokens, DeriveAcousticTargets(sample).Mel)
+            : throw new NotSupportedException($"{GetType().Name} does not define a sample-level training objective.");
+    }
 
     /// <summary>Trains on several utterances, one step each.</summary>
     public void Train(IEnumerable<TtsTrainingSample<T>> samples)
@@ -539,6 +545,18 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         return new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T>(Engine, SampleRate, TargetFftSize, HopSize, TargetWindowSize,
             MelChannels, minFrequency, Math.Min(maxFrequency, SampleRate / 2.0)).Forward(audio);
+    }
+
+    /// <summary>The frames <see cref="TargetMel"/> gives a recording of <paramref name="samples"/> samples; a centered
+    /// spectrogram here. A model with another mel counts its own.</summary>
+    internal virtual int TargetFrames(int samples)
+        => AiDotNet.Audio.Features.EngineStft<double>.FrameCount(samples, TargetFftSize, HopSize);
+
+    /// <summary>The frames of <see cref="HiFiGanMel"/>, which pads by half of what the window exceeds the hop.</summary>
+    private protected int HiFiGanFrames(int samples)
+    {
+        int inside = samples + 2 * ((TargetFftSize - HopSize) / 2) - TargetFftSize;
+        return inside < 0 ? 0 : 1 + inside / HopSize;
     }
 
     /// <summary>Analysis window length, in samples, of the spectrograms the targets are computed with.</summary>

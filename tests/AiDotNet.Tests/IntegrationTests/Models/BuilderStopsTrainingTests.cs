@@ -63,6 +63,72 @@ public class BuilderStopsTrainingTests
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(SlowModel(new CancellingSolver(source, 4))).BuildAsync(x, y, source.Token);
         StoppedAfter(4, result, "cancellation requested");
+
+        // The model is the one of the fourth iteration, not an earlier or unfinished one.
+        var four = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(SlowModel(new CancellingSolver(null, 4))).ConfigureStoppingCriterion(new StopAfter(4)).Build(x, y);
+        Assert.Equal(four.GetParameters().ToArray(), result.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(LogisticSolverType.Lbfgs)]
+    [InlineData(LogisticSolverType.NewtonCholesky)]
+    [InlineData(LogisticSolverType.CoordinateDescent)]
+    [InlineData(LogisticSolverType.Saga)]
+    public async Task ACancellationDuringAnIteration_KeepsTheModelOfThatIteration(LogisticSolverType solver)
+    {
+        var (x, y) = Data();
+        using var source = new CancellationTokenSource();
+        LogisticRegression<double> Model() => new(new LogisticRegressionOptions<double>
+        {
+            SolverType = solver, Tolerance = 1e-14, MaxIterations = 200, Alpha = 0.01, Seed = 1,
+        });
+        var model = Model();
+        // The model's own callback runs before the builder looks at the token, so the build stops at this iteration.
+        model.TrainingEpochCallback = progress =>
+        {
+            if (progress.Epoch == 1) source.Cancel();
+            return true;
+        };
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>().ConfigureModel(model).BuildAsync(x, y, source.Token);
+        StoppedAfter(2, result, "cancellation requested");
+        var two = new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(Model()).ConfigureStoppingCriterion(new StopAfter(2)).Build(x, y);
+        Assert.Equal(two.GetParameters().ToArray(), result.GetParameters().ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task ACancellationBeforeTheFirstIterationIsComplete_ReturnsNoModel(int cancelAt)
+    {
+        var (x, y) = Data();
+        using var source = new CancellationTokenSource();
+        if (cancelAt == 0) source.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(SlowModel(new CancellingSolver(source, cancelAt))).BuildAsync(x, y, source.Token));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASolverThatFails_IsReportedAsAFailure_CanceledOrNot(bool cancel)
+    {
+        var (x, y) = Data();
+        using var source = new CancellationTokenSource();
+        var solver = new CancellingSolver(source, cancel ? 3 : -1, failAt: 3);
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(SlowModel(solver)).BuildAsync(x, y, source.Token));
+        Assert.Contains("The solver broke.", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACanceledFitThatNobodyWatches_StillEndsAtOnce()
+    {
+        var (x, y) = Data();
+        using var source = new CancellationTokenSource();
+        using (AiDotNet.Helpers.BuildCancellation.Enter(source.Token))
+            Assert.ThrowsAny<OperationCanceledException>(() => SlowModel(new CancellingSolver(source, 4)).Train(x, y));
     }
 
     [Fact]
@@ -148,13 +214,15 @@ public class BuilderStopsTrainingTests
     // Gradient descent that cancels the token itself, so the moment does not depend on timing.
     private sealed class CancellingSolver : IFunctionOptimizer<double>, IConstrainedFunctionOptimizer<double>
     {
-        private readonly CancellationTokenSource _source;
+        private readonly CancellationTokenSource? _source;
         private readonly int _cancelAt;
+        private readonly int _failAt;
 
-        public CancellingSolver(CancellationTokenSource source, int cancelAt)
+        public CancellingSolver(CancellationTokenSource? source, int cancelAt, int failAt = -1)
         {
             _source = source;
             _cancelAt = cancelAt;
+            _failAt = failAt;
         }
 
         public bool SupportsL1Penalty => false;
@@ -176,7 +244,8 @@ public class BuilderStopsTrainingTests
             {
                 var gradient = smoothObjectiveAndGradient(point).gradient;
                 for (int u = 0; u < point.Length; u++) point[u] -= 0.5 * gradient[u];
-                if (iteration + 1 == _cancelAt) _source.Cancel();
+                if (iteration + 1 == _cancelAt) _source?.Cancel();
+                if (iteration + 1 == _failAt) throw new InvalidOperationException("The solver broke.");
                 if (onIteration is not null && !onIteration(iteration, smoothObjectiveAndGradient(point).objective))
                 {
                     return new(point, iteration + 1, stopReason: SolverStopReason.StoppedByCallback);

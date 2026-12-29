@@ -127,10 +127,11 @@ internal sealed class LogisticFit
 {
     /// <summary>
     /// Minimizes a smooth function plus an L1 penalty per variable, within bounds, from a starting point. The penalties
-    /// and the bounds are null when the problem has none.
+    /// and the bounds are null when the problem has none, and the callback is when nobody watches the iterations.
     /// </summary>
     internal delegate LogisticCustomSolution CustomMinimizer(
-        double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper);
+        double[] start, Func<double[], (double Value, double[] Gradient)> objective, double[]? l1, double[]? lower, double[]? upper,
+        Func<int, double, bool>? onIteration);
 
     private const int BlockRows = 2048;
     private const int MostBlocks = 16;
@@ -141,6 +142,7 @@ internal sealed class LogisticFit
 
     private Func<int, double, bool>? _onIteration;
     private bool _stopped;
+    private int _reported;
     private readonly double[] _x;
     private readonly int[] _classOfRow;
     private readonly double[]? _weights;
@@ -474,9 +476,31 @@ internal sealed class LogisticFit
     private bool Record(List<double> history, double objective)
     {
         history.Add(objective);
-        if (_onIteration is null || _onIteration(history.Count - 2, objective)) return true;
-        _stopped = true;
-        return false;
+        return Report(history.Count - 2, objective);
+    }
+
+    // Shows an iteration to the callback. False when it asks to stop.
+    private bool Report(int iteration, double objective)
+    {
+        if (_onIteration is null) return true;
+        bool canceled = BuildCancellation.Token.IsCancellationRequested;
+        if (!_stopped)
+        {
+            _reported++;
+            _stopped = !_onIteration(iteration, objective);
+            if (_stopped) return false;
+        }
+
+        // The callback does not watch the token, or the solver goes on although it was told to stop.
+        if (canceled) BuildCancellation.ThrowIfRequested();
+        return !_stopped;
+    }
+
+    // Ends a canceled fit. One whose iterations are watched completes the current iteration instead: the callback then
+    // stops it, and the result of that iteration is kept. Before the first iteration there is nothing to keep.
+    private void EndIfCanceled()
+    {
+        if (_onIteration is null || _reported == 0) BuildCancellation.ThrowIfRequested();
     }
 
     // The history holds the start and one value per iteration.
@@ -505,7 +529,8 @@ internal sealed class LogisticFit
         {
             var gradient = new double[point.Length];
             return (Evaluate(point, gradient), gradient);
-        }, hasL1 ? PerVariable(_l1) : null, hasBounds ? PerVariable(_lower) : null, hasBounds ? PerVariable(_upper) : null);
+        }, hasL1 ? PerVariable(_l1) : null, hasBounds ? PerVariable(_lower) : null, hasBounds ? PerVariable(_upper) : null,
+            _onIteration is null ? null : Report);
         if (solution.Parameters.Length != theta.Length)
         {
             throw new InvalidOperationException(
@@ -558,7 +583,7 @@ internal sealed class LogisticFit
         Random? random = null;
         for (int pass = 0; pass < maxPasses && !converged && !_stopped && steepest > 0.0; pass++)
         {
-            BuildCancellation.ThrowIfRequested();
+            EndIfCanceled();
             random ??= startSampling();
             for (int draw = 0; draw < _rows; draw++)
             {
@@ -652,7 +677,7 @@ internal sealed class LogisticFit
     // curvature.
     private double Evaluate(double[] theta, double[]? gradient)
     {
-        BuildCancellation.ThrowIfRequested();
+        EndIfCanceled();
         int size = theta.Length;
         var losses = new double[_blocks];
         var partials = new double[_blocks][];

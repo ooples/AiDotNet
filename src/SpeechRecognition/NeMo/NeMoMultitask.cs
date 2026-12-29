@@ -22,7 +22,7 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// depthwise-separable convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A Transformer decoder writes the transcript token by token while reading the encoded audio.</para>
 /// <para>
-/// The defaults are Canary-1B (section 3): a Fast Conformer XL encoder (8x subsampling, 24 blocks of width 1024, 4096 feed-forward units, kernel 9, 8 heads) over 128-dimensional log-mel features, and a 24-layer Transformer decoder (width 1024, 4096 feed-forward units, 8 heads, fixed positional encoding) trained with cross-entropy. The vocabulary is 4,128 tokens: four 1024-token language tokenizers and 32 special tokens. The decoder here reads only its start token, not the language, task and punctuation prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The attention uses
+/// The defaults are Canary-1B (section 3): a Fast Conformer XL encoder (8x subsampling, 24 blocks of width 1024, 4096 feed-forward units, kernel 9, 8 heads) over 128-dimensional log-mel features, and a 24-layer Transformer decoder (width 1024, 4096 feed-forward units, 8 heads, fixed positional encoding) trained with cross-entropy. The published vocabulary is 4,128 tokens (the default here is the built-in character list): four 1024-token language tokenizers and 32 special tokens. The decoder here reads only its start token, not the language, task and punctuation prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the decoder's cross-entropy and transcription decodes greedily. The attention uses
 /// Transformer-XL relative positions (Dai et al. 2019) as NeMo computes them.
 /// </para>
 /// </remarks>
@@ -54,7 +54,7 @@ public partial class NeMoMultitask<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
     // Predict gives the decoder's scores of the first token only.
     private protected override AxisRelation? OutputFrames => _network is null ? UnstatedFrames : AxisRelation.Fixed(1);
 
@@ -66,6 +66,8 @@ public partial class NeMoMultitask<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     private ConformerAsrNetwork<T>? _network;
     private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     internal ConformerAsrNetwork<T>? Network => _network;
+
+    private protected override Func<ConformerAsrNetwork<T>?>? SentenceNetwork => () => _network;
     /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
     /// <inheritdoc />
@@ -136,6 +138,14 @@ public partial class NeMoMultitask<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         return sb.ToString().Trim();
     }
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration(), SavedSentenceTokens);
+    }
+
     protected override void InitializeLayers() => InitializeLayersCore();
 
     private void InitializeLayersCore()
@@ -170,7 +180,7 @@ public partial class NeMoMultitask<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>

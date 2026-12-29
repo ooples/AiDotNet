@@ -1,6 +1,6 @@
 # Known gaps of the model gates: 1 TAB gate|model|entry (ModelFamilyTests/Base/ModelGateRecords.cs).
 # Shrink-only: give the default a source or repair the model, then remove the line.
-# AudioGenModel, EfficientConformer and ECAPATDNNLanguageIdentifier, TrainAfterLoad.Different: a copy keeps the position of
+# AudioGenModel and ECAPATDNNLanguageIdentifier, TrainAfterLoad.Different: a copy keeps the position of
 # its learning-rate schedule and a loaded model starts it again. They leave when training resumes exactly from both.
 1	ChangedSettings|AiDotNet.Audio.AudioGen.AudioGenModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Classification.AST`1|Single.LearningRate
@@ -12,7 +12,6 @@
 1	ChangedSettings|AiDotNet.Audio.Enhancement.MPSENet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Fingerprinting.ASTModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Fingerprinting.CLAPModel`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Audio.Fingerprinting.ConformerFP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.EnCodec`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.SoundStream`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.SoundStream`1|Single.Unchanged
@@ -20,7 +19,6 @@
 1	ChangedSettings|AiDotNet.Audio.SourceSeparation.BandSplitRNN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Speaker.SpeakerDiarizer`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Speaker.TitaNet`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Conformer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Whisper.WhisperModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation`1|Single.Unchanged
@@ -4801,11 +4799,8 @@
 1	Lifecycle|AiDotNet.Regression.TimeSeriesRegression`1|Double.OneRowAlone.Different
 1	Lifecycle|AiDotNet.Regression.ZeroInflatedRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Builder.Single.TrainAfterLoad.Rounding
-1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.EfficientConformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
-1	Lifecycle|AiDotNet.SpeechRecognition.Specialized.KeywordSpotting`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.TransferLearning.Algorithms.MappedRandomForestModel`1|Double.Reload.Different
 1	Lifecycle|AiDotNet.Video.ActionRecognition.TimeSformer`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.ActionRecognition.VideoMAE`1|Builder.Single.Train.Error

@@ -346,6 +346,9 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
 
     /// <inheritdoc />
+    internal override int TargetFrames(int samples) => HiFiGanFrames(samples);
+
+    /// <inheritdoc />
     /// <remarks>Grad-TTS finds its own alignment with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {

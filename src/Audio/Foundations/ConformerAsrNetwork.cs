@@ -146,6 +146,18 @@ internal sealed record ConformerAsrConfiguration
     public int? DecoderStartToken { get; init; }
     /// <summary>The token that ends a transcript; the vocabulary's last when null.</summary>
     public int? DecoderEndToken { get; init; }
+
+    /// <summary>The start token a token list itself has, or else the blank, which no transcript holds. An output of another
+    /// size than the list belongs to another tokenizer: there the last token, as in ESPnet.</summary>
+    public static int SentenceStart(int vocabSize, string[] vocabulary) =>
+        vocabSize == vocabulary.Length ? Marker(vocabulary, "<s>", "<sos>", "<bos>", "<sos/eos>") : vocabSize - 1;
+
+    /// <summary>The end token, chosen like <see cref="SentenceStart"/>.</summary>
+    public static int SentenceEnd(int vocabSize, string[] vocabulary) =>
+        vocabSize == vocabulary.Length ? Marker(vocabulary, "</s>", "<eos>", "<sos/eos>") : vocabSize - 1;
+
+    private static int Marker(string[] vocabulary, params string[] names) =>
+        Math.Max(0, Array.FindIndex(vocabulary, token => Array.IndexOf(names, token) >= 0));
     /// <summary>Transformer decoder layers of a hybrid CTC/attention model (Watanabe et al. 2017); zero for none.</summary>
     public int AttentionDecoderLayers { get; init; }
     /// <summary>Feed-forward units of each attention-decoder layer.</summary>
@@ -226,13 +238,46 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly ConformerAsrConfiguration _o;
+    // The output size and the sentence tokens: a loaded model brings its own.
+    private int _vocabSize;
+    private int? _decoderStart, _decoderEnd;
     private readonly MelSpectrogram<T> _mel;
     private readonly int _subsampledBins;
+
+    /// <summary>Takes over the sentence tokens of the options a saved model restored, and the output size of its layers: the
+    /// options follow a vocabulary replaced after the model was built, the layers do not.</summary>
+    /// <exception cref="ArgumentException">A sentence token has no output.</exception>
+    public void UseVocabularyOf(ConformerAsrConfiguration options, int[]? savedSentenceTokens = null)
+    {
+        int? start = savedSentenceTokens?[0] ?? options.DecoderStartToken, end = savedSentenceTokens?[1] ?? options.DecoderEndToken;
+        int outputs = (TokenEmbedding ?? Embedding)?.VocabularySize ?? CtcHead?.GetOutputShape()[0] ?? options.VocabSize;
+        // A copy gets its outputs and tokens after it is built, and they are checked then.
+        if (options.AttentionDecoderLayers > 0 && !AiDotNet.Models.CloneEngine.IsRebuildingModel)
+        {
+            RequireOutput(start, "start");
+            RequireOutput(end, "end");
+        }
+
+        _vocabSize = outputs;
+        _decoderStart = start;
+        _decoderEnd = end;
+
+        void RequireOutput(int? token, string name)
+        {
+            if (token < 0 || token >= outputs)
+                throw new ArgumentException(
+                    $"The {name} token {token} is outside the {outputs} outputs. Set it to a token of the vocabulary.", nameof(options));
+        }
+    }
+
+    /// <summary>The number of outputs the layers were built with.</summary>
+    public int VocabSize => _vocabSize;
 
     public ConformerAsrNetwork(IEngine engine, List<LayerBase<T>> layers, ConformerAsrConfiguration options)
     {
         _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
+        UseVocabularyOf(options);
         TLayer Own<TLayer>(TLayer layer) where TLayer : LayerBase<T>
         {
             layers.Add(layer);
@@ -335,14 +380,14 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         if (_o.Decoder == ConformerAsrDecoder.None) return;
         if (_o.Decoder is ConformerAsrDecoder.Ctc or ConformerAsrDecoder.Attention)
         {
-            if (_o.Decoder == ConformerAsrDecoder.Ctc) CtcHead = Dense(d, _o.VocabSize);
+            if (_o.Decoder == ConformerAsrDecoder.Ctc) CtcHead = Dense(d, _vocabSize);
             else if (_o.AttentionDecoderLayers <= 0) throw new ArgumentException("An attention-only network needs decoder layers.", nameof(options));
-            if (_o.SelfConditioning) Conditioning = Dense(_o.VocabSize, d);
+            if (_o.SelfConditioning) Conditioning = Dense(_vocabSize, d);
             if (_o.AttentionDecoderLayers > 0)
             {
                 // The last token is the start and end of a sentence, as ESPnet sets them.
                 int embedding = _o.DecoderEmbeddingDim > 0 ? _o.DecoderEmbeddingDim : d;
-                TokenEmbedding = Own(new EmbeddingLayer<T>(_o.VocabSize, embedding));
+                TokenEmbedding = Own(new EmbeddingLayer<T>(_vocabSize, embedding));
                 for (int i = 0; i < _o.DecoderContextConvolutions; i++)
                 {
                     DecoderContextConvs.Add(Own(new Conv1DLayer<T>(inputChannels: embedding, outputChannels: embedding, kernelSize: 3, dilation: 1, stride: 1, padding: 0, activation: identity)));
@@ -351,31 +396,31 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
                 if (embedding != d) DecoderEmbeddingProjection = Dense(embedding, d);
                 for (int i = 0; i < _o.AttentionDecoderLayers; i++) DecoderBlocks.Add(new DecoderBlock(_o, layer => Own(layer)));
                 DecoderNorm = Own(new LayerNormalizationLayer<T>(d));
-                DecoderOutput = _o.DecoderTiedOutput ? Own(new TiedEmbeddingHeadLayer<T>(TokenEmbedding)) : Dense(d, _o.VocabSize);
+                DecoderOutput = _o.DecoderTiedOutput ? Own(new TiedEmbeddingHeadLayer<T>(TokenEmbedding)) : Dense(d, _vocabSize);
                 if (_o.ReverseDecoderLayers > 0)
                 {
                     // WeNet's right decoder: its own embedding, layers, norm and output over the reversed transcript.
                     if (embedding != d || DecoderContextConvs.Count > 0 || _o.DecoderTiedOutput)
                         throw new ArgumentException("A right-to-left decoder takes a plain, untied decoder at the encoder's width.", nameof(options));
-                    ReverseTokenEmbedding = Own(new EmbeddingLayer<T>(_o.VocabSize, d));
+                    ReverseTokenEmbedding = Own(new EmbeddingLayer<T>(_vocabSize, d));
                     for (int i = 0; i < _o.ReverseDecoderLayers; i++) ReverseDecoderBlocks.Add(new DecoderBlock(_o, layer => Own(layer)));
                     ReverseDecoderNorm = Own(new LayerNormalizationLayer<T>(d));
-                    ReverseDecoderOutput = Dense(d, _o.VocabSize);
+                    ReverseDecoderOutput = Dense(d, _vocabSize);
                 }
             }
             return;
         }
         // The prediction network reads the previous label, the blank (0) standing for "no label yet".
-        Embedding = Own(new EmbeddingLayer<T>(_o.VocabSize, _o.PredictionEmbeddingDim > 0 ? _o.PredictionEmbeddingDim : _o.PredictionDim));
+        Embedding = Own(new EmbeddingLayer<T>(_vocabSize, _o.PredictionEmbeddingDim > 0 ? _o.PredictionEmbeddingDim : _o.PredictionDim));
         for (int i = 0; i < _o.PredictionLayers; i++) PredictionLstms.Add(Own(new LSTMLayer<T>(_o.PredictionDim)));
         JointEncoder = Dense(d, _o.JointDim);
         JointPrediction = Own(new BiasFreeLinearLayer<T>(_o.PredictionDim, _o.JointDim));
-        JointOutput = Dense(_o.JointDim, _o.VocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0));
+        JointOutput = Dense(_o.JointDim, _vocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0));
     }
 
     private readonly int _channels;
 
-    private static int Subsampled(int length) => (length - 3) / 2 + 1;
+    private static int Subsampled(int length) => length < 3 ? 0 : (length - 3) / 2 + 1;
 
     // A 3x3 stride-2 convolution with padding 1.
     private static int Padded(int length) => (length - 1) / 2 + 1;
@@ -514,13 +559,16 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public DenseLayer<T>? ReverseDecoderOutput { get; }
 
     /// <summary>The start-and-end-of-sentence token of the attention decoder: the vocabulary's last.</summary>
-    public int SentenceBoundary => _o.VocabSize - 1;
+    public int SentenceBoundary => _vocabSize - 1;
 
     /// <summary>The token that starts the decoder's input.</summary>
-    public int StartToken => _o.DecoderStartToken ?? SentenceBoundary;
+    public int StartToken => _decoderStart ?? SentenceBoundary;
 
     /// <summary>The token that ends a transcript.</summary>
-    public int EndToken => _o.DecoderEndToken ?? SentenceBoundary;
+    public int EndToken => _decoderEnd ?? SentenceBoundary;
+
+    /// <summary>The start and the end token of the attention decoder, or null without one.</summary>
+    public int[]? SentenceTokens => _o.AttentionDecoderLayers > 0 ? new[] { StartToken, EndToken } : null;
 
     /// <summary>A feed-forward network of the given activation: ReLU or GELU between two linear layers, or a SwiGLU gate.</summary>
     internal sealed class FeedForward
@@ -645,7 +693,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         var input = new List<int> { StartToken };
         input.AddRange(labels);
         var logits = DecoderLogits(input, encoded, reverse);
-        int n = input.Count, v = _o.VocabSize;
+        int n = input.Count, v = _vocabSize;
         double smooth = _o.LabelSmoothing;
         var weightValues = new double[n * v];
         for (int i = 0; i < n; i++)
@@ -670,11 +718,11 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             BuildCancellation.ThrowIfRequested();
             var logits = DecoderLogits(tokens, encoded);
             int last = tokens.Count - 1;
-            var next = _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize });
+            var next = _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _vocabSize });
             int best = AudioEngineOps.FirstArgMaxSequential(_engine, next);
             if (best == EndToken) break;
             tokens.Add(best);
-            choices.Add(Chosen(_engine, _engine.TensorLogSoftmax(_engine.Reshape(next, new[] { 1, 1, _o.VocabSize }), axis: -1)));
+            choices.Add(Chosen(_engine, _engine.TensorLogSoftmax(_engine.Reshape(next, new[] { 1, 1, _vocabSize }), axis: -1)));
         }
         tokens.RemoveAt(0);
         confidence = MeanProbability(_engine, choices);
@@ -721,12 +769,16 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public int EncodedLength(int melFrames) => _o.Subsampling switch
     {
         ConformerAsrSubsampling.Conv4x => Subsampled(Subsampled(melFrames)),
-        ConformerAsrSubsampling.RawWaveformStem => ((melFrames - 127) / 64 + 1 - 7) / 3 + 1 is int y ? (y - 3) / 2 + 1 : 0,
+        ConformerAsrSubsampling.RawWaveformStem => ((melFrames - 127) / 64 + 1 - 7) / 3 + 1 is int y ? Subsampled(y) : 0,
         ConformerAsrSubsampling.DepthwiseStriding4x when _o.CausalDownsampling => CausalStrided(CausalStrided(melFrames)),
         ConformerAsrSubsampling.DepthwiseStriding4x => Padded(Padded(melFrames)),
         _ when _o.CausalDownsampling => CausalStrided(CausalStrided(CausalStrided(melFrames))),
         _ => Padded(Padded(Padded(melFrames))),
     };
+
+    /// <summary>Encoder frames of a waveform of <paramref name="samples"/> samples.</summary>
+    public int EncodedLengthOf(int samples) => EncodedLength(
+        _o.Subsampling == ConformerAsrSubsampling.RawWaveformStem ? samples : (samples - _o.WindowLength % 2) / _o.HopLength + 1);
 
     /// <summary><see cref="EncodedLength"/> of the centered log-mel frames of a waveform, <c>samples / hop + 1</c> (one sample
     /// fewer with an odd window), as a relation to the samples: the subsampling convolutions as one window over them.</summary>
@@ -986,7 +1038,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>The CTC loss of labels for CTC logits <c>[L, VocabSize]</c>.</summary>
     public Tensor<T> CtcLoss(Tensor<T> logits, int[] labels) =>
-        _engine.TensorCTCLoss(_engine.Reshape(_engine.TensorLogSoftmax(logits, axis: -1), new[] { logits.Shape[0], 1, _o.VocabSize }),
+        _engine.TensorCTCLoss(_engine.Reshape(_engine.TensorLogSoftmax(logits, axis: -1), new[] { logits.Shape[0], 1, _vocabSize }),
             new Tensor<int>(labels, new[] { labels.Length }), new[] { logits.Shape[0] }, new[] { labels.Length }, 0);
 
     /// <summary>
@@ -1053,10 +1105,10 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         var f = _engine.Reshape(JointEncoder.Forward(encoded), new[] { frames, 1, j });
         var g = _engine.Reshape(JointPrediction.Forward(predicted), new[] { 1, width, j });
         var hidden = _engine.Tanh(_engine.TensorAdd(_engine.TensorBroadcastTo(f, new[] { frames, width, j }), _engine.TensorBroadcastTo(g, new[] { frames, width, j })));
-        var logits = _engine.Reshape(JointOutput.Forward(_engine.Reshape(hidden, new[] { frames * width, j })), new[] { frames, width, _o.VocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0) });
+        var logits = _engine.Reshape(JointOutput.Forward(_engine.Reshape(hidden, new[] { frames * width, j })), new[] { frames, width, _vocabSize + (_o.Decoder == ConformerAsrDecoder.TokenAndDuration ? _o.Durations.Length : 0) });
         if (_o.Decoder != ConformerAsrDecoder.TokenAndDuration) return _engine.TensorLogSoftmax(logits, axis: -1);
         // The token and duration distributions are normalized separately (Xu et al. 2023, section 3).
-        int v = _o.VocabSize, n = _o.Durations.Length;
+        int v = _vocabSize, n = _o.Durations.Length;
         var tokens = _engine.TensorLogSoftmax(_engine.TensorSlice(logits, new[] { 0, 0, 0 }, new[] { frames, width, v }), axis: -1);
         var lengths = _engine.TensorLogSoftmax(_engine.TensorSlice(logits, new[] { 0, 0, v }, new[] { frames, width, n }), axis: -1);
         return _engine.TensorConcatenate(new[] { tokens, lengths }, 2);
@@ -1064,7 +1116,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>The transducer loss of a label sequence for an encoded utterance.</summary>
     public Tensor<T> TransducerLoss(Tensor<T> encoded, IReadOnlyList<int> labels) => _o.Decoder == ConformerAsrDecoder.TokenAndDuration
-        ? Foundations.TransducerLoss.ComputeTokenAndDuration(_engine, Joint(encoded, Predict(labels)), _o.VocabSize, _o.Durations, labels, blank: 0)
+        ? Foundations.TransducerLoss.ComputeTokenAndDuration(_engine, Joint(encoded, Predict(labels)), _vocabSize, _o.Durations, labels, blank: 0)
         : Foundations.TransducerLoss.Compute(_engine, Joint(encoded, Predict(labels)), labels, blank: 0, _o.FastEmitLambda);
 
     /// <summary>Greedy transducer decoding: at each frame emit the most likely symbol until it is the blank (at most
@@ -1104,7 +1156,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
             {
                 var g = Predict(labels);
                 var last = _engine.TensorSlice(g, new[] { labels.Count, 0 }, new[] { 1, _o.PredictionDim });
-                var symbols = _engine.TensorSlice(Joint(frame, last), new[] { 0, 0, 0 }, new[] { 1, 1, _o.VocabSize });
+                var symbols = _engine.TensorSlice(Joint(frame, last), new[] { 0, 0, 0 }, new[] { 1, 1, _vocabSize });
                 int best = AudioEngineOps.FirstArgMaxSequential(_engine, symbols);
                 if (best == 0) break;
                 labels.Add(best);
@@ -1119,7 +1171,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     private List<int> GreedyTokenAndDuration(Tensor<T> encoded, int maxSymbolsPerFrame, List<Tensor<T>> choices)
     {
         var labels = new List<int>();
-        int frames = encoded.Shape[0], d = encoded.Shape[1], v = _o.VocabSize, symbols = 0;
+        int frames = encoded.Shape[0], d = encoded.Shape[1], v = _vocabSize, symbols = 0;
         for (int t = 0; t < frames;)
         {
             var g = Predict(labels);

@@ -93,6 +93,8 @@ internal static class PaperOptimizerFactory
     /// the paper's rate rescaled to it; 0 keeps the paper's rate.</param>
     /// <param name="layerwiseLearningRateDecayOverride">The paper's layer-wise decay for this model's size, when the paper
     /// states one per size (SAM: 0.8 for ViT-H and ViT-L, 0.6 for ViT-B).</param>
+    /// <param name="paperPeakRate">The peak rate of a paper that states it as a formula of the model's size, which an attribute
+    /// cannot hold. A rate the user sets comes first.</param>
     /// <param name="phase">The training phase whose declaration applies (a paper can state one optimizer for
     /// pre-training and another for fine-tuning, as AlignTTS and AdaSpeech do).</param>
     internal static IGradientBasedOptimizer<T, TInput, TOutput>? CreateFor<T, TInput, TOutput>(
@@ -100,13 +102,13 @@ internal static class PaperOptimizerFactory
         TrainingPhase phase = TrainingPhase.PreTraining, double? learningRateOverride = null,
         double? weightDecayOverride = null, int modelDimensionOverride = 0, int trainingStepsOverride = 0,
         ILearningRateScheduler? learningRateSchedulerOverride = null, int batchSizeOverride = 0,
-        double? layerwiseLearningRateDecayOverride = null)
+        double? layerwiseLearningRateDecayOverride = null, double? paperPeakRate = null)
     {
         if (model is null) return null;
         var defaults = TrainingDefaultsOf(model);
         // A component's recipe (a GAN's discriminator) is not the one the model's single rate describes.
         var (changedRate, changedDecay) = defaults is null && component.Length == 0 ? ChangedTrainingOptions(model) : (null, null);
-        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? changedRate ?? _flowLearningRate.Value;
+        learningRateOverride ??= ConfiguredLearningRate(defaults) ?? changedRate ?? _flowLearningRate.Value ?? paperPeakRate;
         weightDecayOverride = Valid(weightDecayOverride, nameof(weightDecayOverride), positive: false)
             ?? ConfiguredWeightDecay(defaults) ?? changedDecay;
         if (learningRateOverride is { } rate && (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0))

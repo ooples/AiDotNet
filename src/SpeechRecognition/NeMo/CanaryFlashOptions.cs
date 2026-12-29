@@ -10,7 +10,7 @@ namespace AiDotNet.SpeechRecognition.NeMo;
 /// <para><b>For Beginners:</b> These options set the size of the Conformer encoder, the feature front end and
 /// the training augmentation.</para>
 /// </remarks>
-public class CanaryFlashOptions : ModelOptions
+public class CanaryFlashOptions : ModelOptions, AiDotNet.Models.ISavedOptionsUpgrade
 {
     /// <summary>Initializes a new instance with default values.</summary>
     public CanaryFlashOptions() { }
@@ -38,7 +38,9 @@ public class CanaryFlashOptions : ModelOptions
         FrequencyMaskWidth = other.FrequencyMaskWidth;
         TimeMasks = other.TimeMasks;
         TimeMaskRatio = other.TimeMaskRatio;
-        VocabSize = other.VocabSize;
+        _vocabSize = other._vocabSize;
+        _startToken = other._startToken;
+        _endToken = other._endToken;
         Vocabulary = (string[])other.Vocabulary.Clone();
         Language = other.Language;
         ModelPath = other.ModelPath;
@@ -97,8 +99,43 @@ public class CanaryFlashOptions : ModelOptions
     /// <summary>Largest time mask as a fraction of the utterance (section 3.1: pS = 0.05).</summary>
     public double TimeMaskRatio { get; set; } = 0.05;
 
-    /// <summary>Output vocabulary size, blank (token 0) included (Canary: four 1024-token language tokenizers and 32 special tokens).</summary>
-    public int VocabSize { get; set; } = 4128;
+    /// <summary>Output vocabulary size, blank (token 0) included. Canary has four 1024-token language tokenizers and 32 special tokens.</summary>
+    /// <remarks>The length of <see cref="Vocabulary"/> unless set, so the network has one output for every token it can write.
+    /// Set it only to train on token ids whose texts the list does not hold.</remarks>
+    public int VocabSize
+    {
+        get => _vocabSize ?? Vocabulary.Length;
+        set => _vocabSize = value;
+    }
+
+    private int? _vocabSize;
+
+    /// <summary>The token that starts the decoder's input.</summary>
+    /// <remarks>Unless set: the <c>&lt;s&gt;</c> of <see cref="Vocabulary"/>, or the blank if it has none. With a
+    /// <see cref="VocabSize"/> of another length, the last token.</remarks>
+    public int StartToken
+    {
+        get => _startToken ?? ConformerAsrConfiguration.SentenceStart(VocabSize, Vocabulary);
+        set => _startToken = value;
+    }
+
+    /// <summary>The token that ends a transcript.</summary>
+    /// <remarks>Unless set: the <c>&lt;/s&gt;</c> of <see cref="Vocabulary"/>, or the blank if it has none. With a
+    /// <see cref="VocabSize"/> of another length, the last token.</remarks>
+    public int EndToken
+    {
+        get => _endToken ?? ConformerAsrConfiguration.SentenceEnd(VocabSize, Vocabulary);
+        set => _endToken = value;
+    }
+
+    private int? _startToken, _endToken;
+
+    /// <inheritdoc/>
+    void AiDotNet.Models.ISavedOptionsUpgrade.UpgradeSaved(ICollection<string> savedNames)
+    {
+        // Files from before these options existed were trained with the last token as both.
+        if (!savedNames.Contains(nameof(EndToken))) StartToken = EndToken = VocabSize - 1;
+    }
 
     /// <summary>The text of each token; a token past the list is written as SentencePiece's unknown sign "⁇", and tokens in angle brackets
     /// decode to nothing.</summary>
@@ -119,5 +156,7 @@ public class CanaryFlashOptions : ModelOptions
         NumAttentionHeads = NumAttentionHeads, FeedForwardMultiplier = FeedForwardMultiplier, ConvKernel = ConvKernel, RelativePositions = true, DropoutRate = DropoutRate,
         Decoder = ConformerAsrDecoder.Attention, AttentionDecoderLayers = NumDecoderLayers, AttentionDecoderFeedForward = DecoderFeedForwardDim, CtcWeight = 0, LabelSmoothing = 0, Subsampling = ConformerAsrSubsampling.DepthwiseStriding8x, SubsamplingChannels = SubsamplingChannels, FrequencyMasks = FrequencyMasks, FrequencyMaskWidth = FrequencyMaskWidth, TimeMasks = TimeMasks, TimeMaskRatio = TimeMaskRatio,
         VocabSize = VocabSize,
+        DecoderStartToken = StartToken,
+        DecoderEndToken = EndToken,
     };
 }
