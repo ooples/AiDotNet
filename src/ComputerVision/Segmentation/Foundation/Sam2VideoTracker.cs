@@ -81,6 +81,8 @@ internal sealed class Sam2VideoTracker<T>
     /// alike.</summary>
     public static bool UseMultimask(Tensor<T>? labels) => (labels?.Shape[1] ?? 0) <= 1;
 
+    internal bool AutomaticForeground { get; init; }
+
     /// <summary>
     /// SAM 2's heads on (memory-conditioned) features <c>[1, Dim, g, g]</c>: the prompt encoder and mask decoder, masks
     /// set to −1024 when the object score says the object is absent, upsampled to the image, the best by predicted IoU
@@ -96,10 +98,13 @@ internal sealed class Sam2VideoTracker<T>
             lowMask = maskInput.Shape[2] == side && maskInput.Shape[3] == side ? maskInput : SpatialResampling.ResizeAntialias(_engine, maskInput, side, side);
         var (sparse, dense) = _net.EncodePrompts(points, labels, null, lowMask);
         var (masks, iou, tokens, objectScore) = _net.DecodeAll(features, highRes0, highRes1, _net.DensePositional(), sparse, dense);
-        var (multi, ious, firstToken) = _net.SelectOutputs(masks, iou, multimask);
+        var (multi, ious, firstToken) = AutomaticForeground
+            ? _net.PrimaryMask(masks, iou) : _net.SelectOutputs(masks, iou, multimask);
         int count = multi.Shape[1];
         bool present = NumOps.ToDouble(objectScore[0, 0]) > 0;
-        if (!present)
+        // Foreground training must receive differentiable mask logits even when the
+        // object-presence prediction is wrong. Tracking keeps the occlusion gate.
+        if (!present && !AutomaticForeground)
         {
             multi = new Tensor<T>(multi.Shape.ToArray());
             multi.AsWritableSpan().Fill(NumOps.FromDouble(NoObjectScore));

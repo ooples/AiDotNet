@@ -89,8 +89,8 @@ public class SAM2ModelTests
         var recipe = new Sam2Recipe { LayerDecay = 0.8 };
         var (parameters, optimizer) = Sam2Optimizer.Create(net, layers, recipe);
         var options = (AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
-        var rates = options.LearningRateMask!;
-        var decays = options.WeightDecayMask!;
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("Expected LearningRateMask.");
+        var decays = options.WeightDecayMask ?? throw new InvalidOperationException("Expected WeightDecayMask.");
         Assert.Equal(parameters.Sum(p => p.Length), rates.Length);
         int Offset(Tensor<double> tensor)
         {
@@ -124,6 +124,67 @@ public class SAM2ModelTests
 
     private static Sam2Configuration Sam2VideoReferenceTests_Configuration()
         => AiDotNet.Tests.ComputerVision.Sam2VideoReferenceTests.SmallConfiguration(false);
+
+    [Fact]
+    public void Optimizer_MasksMatchEveryScalarAndRefreshOnRecipeOrParameterChanges()
+    {
+        var layers = new List<LayerBase<float>>();
+        var net = new Sam2Network<float>(AiDotNetEngine.Current, layers, Sam2VideoReferenceTests_Configuration());
+        net.InitializeLikeReference(new Random(42));
+        var recipe = new Sam2Recipe { LearningRate = 0.001, ImageEncoderLearningRate = 0.0003, LayerDecay = 0.85 };
+        var (parameters, optimizer) = Sam2Optimizer.Create(net, layers, recipe);
+        var options = (AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>)optimizer.GetOptions();
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("Expected LearningRateMask.");
+        var decays = options.WeightDecayMask ?? throw new InvalidOperationException("Expected WeightDecayMask.");
+        var biases = new HashSet<LayerBase<float>>(net.BiasValueLayers());
+        int index = 0, offset = 0;
+        foreach (var layer in layers)
+        {
+            double rate = ReferenceRate(layer);
+            foreach (var tensor in AiDotNet.Training.TapeTrainingStep<float>.CollectParameters(new ILayer<float>[] { layer }))
+            {
+                Assert.Same(tensor, parameters[index++]);
+                bool exempt = layer is LayerNormalizationLayer<float> || biases.Contains(layer)
+                    || (layer is DenseLayer<float> && tensor.Rank == 1);
+                for (int i = 0; i < tensor.Length; i++, offset++)
+                {
+                    Assert.Equal((float)rate, rates[offset]);
+                    Assert.Equal(exempt ? 0f : 1f, decays[offset]);
+                }
+            }
+        }
+        Assert.Equal(parameters.Count, index);
+        Assert.Equal(offset, rates.Length);
+        Assert.Equal(offset, decays.Length);
+        Sam2Optimizer.Refresh(optimizer, net, layers, recipe with { }, recipe);
+        Assert.Same(rates, options.LearningRateMask);
+        Assert.Same(decays, options.WeightDecayMask);
+        var changed = recipe with { ImageEncoderLearningRate = 0.0006 };
+        Sam2Optimizer.Refresh(optimizer, net, layers, changed, recipe);
+        Assert.NotSame(rates, options.LearningRateMask);
+        Assert.Contains(0.6f, (options.LearningRateMask ?? throw new InvalidOperationException("Missing updated learning-rate mask.")).ToArray());
+        var nextLayers = new List<LayerBase<float>>();
+        var next = new Sam2Network<float>(AiDotNetEngine.Current, nextLayers, Sam2VideoReferenceTests_Configuration());
+        next.InitializeLikeReference(new Random(43));
+        var rebound = Sam2Optimizer.Refresh(optimizer, next, nextLayers, changed, changed);
+        Assert.Same(rebound, options.MaskParameters);
+        Assert.NotSame(parameters[0], rebound[0]);
+
+        double ReferenceRate(LayerBase<float> layer)
+        {
+            double encoder = recipe.ImageEncoderLearningRate / recipe.LearningRate;
+            if (layer == net.PatchProjection) return encoder * Math.Pow(recipe.LayerDecay, net.Blocks.Count + 1);
+            if (layer == net.BackgroundPosition || layer == net.WindowPosition || net.NeckConvs.Any(neck => neck == layer)) return encoder;
+            for (int i = 0; i < net.Blocks.Count; i++)
+            {
+                var block = net.Blocks[i];
+                if (layer == block.Norm1 || layer == block.Norm2 || layer == block.Qkv || layer == block.Projection ||
+                    layer == block.Mlp1 || layer == block.Mlp2 || layer == block.Shortcut)
+                    return encoder * Math.Pow(recipe.LayerDecay, net.Blocks.Count - i);
+            }
+            return 1.0;
+        }
+    }
 
     [Fact(Timeout = 600000)]
     public async Task PromptedTracking_GivesProbabilitiesAtTheFramesSize()

@@ -152,7 +152,7 @@ internal sealed class Sam2SortedMemoryBank<T>
         var drawn = new List<Entry>(_settings.Capacity);
         for (int d = 0; d < _settings.Capacity; d++)
         {
-            double u = random.NextDouble(), cumulative = 0;
+            double u = Sam2VideoTraining<T>.DrawProbability(random), cumulative = 0;
             int pick = probabilities.Length - 1;
             for (int i = 0; i < probabilities.Length; i++)
             {

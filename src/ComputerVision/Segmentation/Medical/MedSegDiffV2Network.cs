@@ -37,6 +37,9 @@ internal sealed record MedSegDiffV2Configuration
     /// <summary>Dropout inside the residual blocks (0).</summary>
     public double Dropout { get; init; }
 
+    /// <summary>Channel dropout in the image-only encoder and bottleneck (0.5).</summary>
+    public double HighwayDropoutRate { get; init; } = 0.5;
+
     /// <summary>Max-pooling stages of the highway U-Net (<c>Generic_UNet(..., num_pool=5)</c>).</summary>
     internal const int HighwayPools = 5;
 
@@ -122,7 +125,9 @@ internal sealed class MedSegDiffV2Network<T>
             throw new ArgumentException("The channel multipliers must be positive and start at 1 (the output block reads the base width).", nameof(configuration));
         if (c.ResBlocks <= 0) throw new ArgumentException("Each level needs at least one residual block.", nameof(configuration));
         if (c.Heads <= 0) throw new ArgumentException("The attention needs at least one head.", nameof(configuration));
-        if (c.Dropout < 0 || c.Dropout >= 1) throw new ArgumentException("The dropout must be in [0, 1).", nameof(configuration));
+        if (!(c.Dropout >= 0 && c.Dropout < 1)) throw new ArgumentException("The dropout must be in [0, 1).", nameof(configuration));
+        if (!(c.HighwayDropoutRate >= 0 && c.HighwayDropoutRate < 1))
+            throw new ArgumentException("The highway dropout must be in [0, 1).", nameof(configuration));
         _constructionEngine = engine;
         Configuration = c;
         Layers = layers;
@@ -176,7 +181,8 @@ internal sealed class MedSegDiffV2Network<T>
         HighwayConv HighwayBlock(string name, int inputs, int outputs, bool dropout)
         {
             var conv = Conv(name + ".conv", inputs, outputs, 3, 1, 1, InitKind.He);
-            var drop = dropout ? Add(new DropoutLayer<T>(0.5)) : null;
+            // Keep the same layer slots at rate zero so existing checkpoints remain compatible.
+            var drop = dropout ? Add(new DropoutLayer<T>(c.HighwayDropoutRate)) : null;
             var norm = Add(new BatchNormalizationLayer<T>(outputs, 1e-5));
             _batchNorms.Add((norm, name + ".instnorm.", outputs));
             return new HighwayConv(conv, drop, norm);
@@ -261,7 +267,11 @@ internal sealed class MedSegDiffV2Network<T>
     private readonly List<(BatchNormalizationLayer<T> Norm, string Prefix, int Channels)> _batchNorms = new();
 
     /// <summary>The configuration.</summary>
-    internal MedSegDiffV2Configuration Configuration { get; }
+    internal MedSegDiffV2Configuration Configuration { get; private set; }
+
+    /// <summary>The saved layers supply their rates. Keep the network description in step with them.</summary>
+    internal void RestoreDropoutRates(double residual, double highway)
+        => Configuration = Configuration with { Dropout = residual, HighwayDropoutRate = highway };
 
     /// <summary>Every layer, in construction order.</summary>
     internal IReadOnlyList<LayerBase<T>> Layers { get; }
@@ -417,7 +427,7 @@ internal sealed class MedSegDiffV2Network<T>
         foreach (var block in blocks)
         {
             x = block.Conv.Forward(x);
-            if (block.ChannelDrop is not null)
+            if (block.ChannelDrop is not null && Configuration.HighwayDropoutRate > 0)
             {
                 // nn.Dropout2d: one keep-or-drop draw per (sample, channel), scaled by 1 / (1 - p); identity in evaluation.
                 var mask = block.ChannelDrop.Forward(OnesLike(x.Shape[0], x.Shape[1]));

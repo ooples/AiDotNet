@@ -305,6 +305,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     [JsonProperty]
     internal byte[] SerializedModelData { get; private set; } = [];
 
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    internal string? SerializedSeriesRecipe { get; private set; }
+
     /// <summary>
     /// The neural network's forward as an embedded AiDotNet.Tensors program package (portable program, parameters by
     /// shape only, plus compiled plans for the devices it ran on), so a loaded model predicts compiled from its first
@@ -436,7 +439,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// based on features like "square_footage", "num_bedrooms", and "location_score".
     /// </para>
     /// </remarks>
-    [JsonProperty]
+    // LoadModel reads metadata first. Keep the potentially large binary snapshot after it.
+    [JsonProperty(Order = -1)]
     internal ModelMetadata<T> ModelMetaData { get; private set; }
 
     /// <summary>
@@ -2564,7 +2568,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// </summary>
     /// <param name="history">The series so far, oldest value first, in the target's original units.</param>
     /// <param name="steps">The number of steps to forecast.</param>
-    /// <param name="quantiles">The levels to return, each one the model was trained on; null for all of them.</param>
+    /// <param name="quantiles">The requested levels, or null for the model defaults. Analytic distributions accept any levels strictly between zero and one.</param>
     /// <param name="sampling">Settings for this call; null for the ones saved with the model.</param>
     /// <param name="exogenousVariables">
     /// For a model trained with covariates, one column for each: a row per forecast step when the history is the training series,
@@ -2577,9 +2581,13 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         Matrix<T>? exogenousVariables = null)
     {
         if (history is null) throw new ArgumentNullException(nameof(history));
+        using var modelEngineScope = EnterModelEngine();
+        if (EnsureModel is AiDotNet.Finance.Interfaces.IAnalyticQuantileForecaster<T> analytic
+            && analytic.NativeQuantiles.Count > 0)
+            return ForecastTensorQuantiles(analytic, history, steps, quantiles, sampling, exogenousVariables);
         if (EnsureModel is not IQuantileTimeSeriesModel<T> model)
             throw new NotSupportedException(
-                $"ForecastQuantiles requires a forecaster used through AsTimeSeriesModel(); the built model is {EnsureModel.GetType().Name}.");
+                $"The built model {EnsureModel.GetType().Name} does not support quantile forecasts.");
 
         var forecast = model.ForecastQuantiles(ScaledHistory(history), steps, quantiles, sampling, ScaledFeatures(exogenousVariables));
         for (int level = 0; level < forecast.Columns; level++)
@@ -6357,6 +6365,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         try
         {
             var modelToSerialize = Model ?? OptimizationResult?.BestSolution;
+            SerializedSeriesRecipe = (modelToSerialize as AiDotNet.TimeSeries.TimeSeriesModelBase<T>)?.ForecastRecipe;
             if (modelToSerialize != null)
             {
                 // Persist a model-owned snapshot so deserialization can restore state without relying on JSON for model internals.
@@ -6414,14 +6423,16 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             // Serialize the object to JSON bytes
             // Further models, such as ensemble members, are serialized while the JSON is written.
-            string jsonString;
+            byte[] jsonBytes;
             using (SavedTrainingRows.Include(includeTrainingData))
             using (PairwiseStatisticLimit.Use(options?.MaxRowsForDynamicTimeWarping ?? PairwiseStatisticLimit.Default))
             {
-                jsonString = JsonConvert.SerializeObject(this, settings);
+                jsonBytes = SerializedModelData is { Length: >= 1048576 }
+                    ? ModelResultWriter.Write(this, settings, SerializedModelData, value => ModelMetaData?.OwnsMaterializedData(value) == true)
+                    : Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, settings));
             }
 
-            var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
+
 
             // Apply compression if configured
             var compressionConfig = DeploymentConfiguration?.Compression;
@@ -6487,7 +6498,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             // Decompress if needed (CompressionHelper automatically detects compressed data)
             var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-            var jsonString = Encoding.UTF8.GetString(decompressedData);
 
             // Create JSON settings with custom converters and safe type binding
             // Use TypeNameHandling.Auto to match serialization and minimize type info exposure
@@ -6504,7 +6514,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (Model is not null) settings.Error = SkipSavedNetwork;
 
             // Deserialize the object
-            var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
+            var serializer = JsonSerializer.CreateDefault(settings);
+            serializer.CheckAdditionalContent = true;
+            AiModelResult<T, TInput, TOutput>? deserializedObject;
+            using (var reader = ModelResultReader.Open(decompressedData, shareIdenticalSnapshots: true))
+                deserializedObject = serializer.Deserialize<AiModelResult<T, TInput, TOutput>>(reader);
 
             if (deserializedObject != null)
             {
@@ -6528,9 +6542,25 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 CompiledProgram = deserializedObject.CompiledProgram ?? [];
                 AllowNondeterminism = deserializedObject.AllowNondeterminism;
                 SerializedModelData = deserializedObject.SerializedModelData;
+                if (SerializedModelData is { Length: > 0 } snapshot &&
+                    ModelMetaData?.OwnsMaterializedData(snapshot) == true)
+                {
+                    // Capture the bytes for this load, never the mutable result or the JSON input.
+                    ModelMetaData.SetModelDataProvider(() => (byte[])snapshot.Clone());
+                }
 
                 // Model is intentionally facade-hidden and is not serialized directly.
                 // Prefer preserving the existing instance (e.g., builder-supplied), otherwise use the deserialized skeleton.
+                if (Model is null && deserializedObject.SerializedSeriesRecipe is { } recipe)
+                {
+                    if (typeof(TInput) != typeof(Matrix<T>) || typeof(TOutput) != typeof(Vector<T>))
+                        throw new InvalidDataException("Series settings require matrix inputs and vector outputs.");
+                    var restoredSeries = AiDotNet.Configuration.SeriesRecipe<T>.RestoreSeries(recipe);
+                    if (deserializedObject.OptimizationResult?.BestSolution is { } savedSeries &&
+                        savedSeries.GetType() != restoredSeries.GetType())
+                        throw new InvalidDataException("The saved series settings and model type disagree.");
+                    Model = (IFullModel<T, TInput, TOutput>)(object)restoredSeries;
+                }
                 Model ??= deserializedObject.Model ?? deserializedObject.OptimizationResult?.BestSolution;
 
                 // Preserve RAG components and all configuration properties
@@ -6845,7 +6875,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     {
         // Decompress if needed (CompressionHelper automatically detects compressed data)
         var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-        var jsonString = Encoding.UTF8.GetString(decompressedData);
         var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
             // Matches serialization and minimizes type info exposure
@@ -6857,16 +6886,9 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         });
 
         // Only the metadata: creating the model in the file is what the caller's factory is for.
-        using var reader = new JsonTextReader(new StringReader(jsonString));
-        while (reader.Read())
-        {
-            if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName
-                && string.Equals(reader.Value as string, nameof(ModelMetaData), StringComparison.Ordinal))
-            {
-                reader.Read();
-                return serializer.Deserialize<ModelMetadata<T>>(reader) ?? new();
-            }
-        }
+        using var reader = ModelResultReader.Open(decompressedData);
+        if (ModelResultReader.MoveToMetadata(reader))
+            return serializer.Deserialize<ModelMetadata<T>>(reader) ?? new();
 
         return new();
     }
