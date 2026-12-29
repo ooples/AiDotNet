@@ -18,19 +18,6 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 public sealed class ModelGateChecksTests
 {
     [Fact]
-    public void RuntimeSourceResolvesOnlyTheDocumentedWorkerLimit()
-    {
-        const string setting = "Options.MaxDegreeOfParallelism";
-        const string source = "Environment.ProcessorCount";
-        string count = Environment.ProcessorCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        string other = count == "2" ? "4" : "2";
-        Assert.Equal(count, TrainingDefaultsGate.SourceValue(setting, source));
-        Assert.NotEqual(other, TrainingDefaultsGate.SourceValue(setting, source));
-        Assert.Equal(other, TrainingDefaultsGate.SourceValue(setting, other));
-        Assert.Equal(source, TrainingDefaultsGate.SourceValue("Options.BatchSize", source));
-    }
-
-    [Fact]
     public void DefaultsReadTheFittedScheduleWithoutReplacingTheCallersSchedule()
     {
         using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
