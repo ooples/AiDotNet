@@ -205,11 +205,32 @@ internal sealed class WavLmNetwork<T>
         var c = Configuration;
         int length = x.Shape[0], channels = x.Shape[1], kernel = c.ConvKernels[index], stride = c.ConvStrides[index];
         int frames = (length - kernel) / stride + 1;
-        var indices = new int[frames * kernel];
-        for (int t = 0; t < frames; t++)
-            for (int k = 0; k < kernel; k++) indices[t * kernel + k] = t * stride + k;
-        var windows = _engine.Reshape(_engine.TensorGather(x, new Tensor<int>(new[] { indices.Length }, new Vector<int>(indices)), axis: 0),
-            new[] { frames, kernel * channels });
+        // Build strided windows [frames, kernel * channels] with homogeneous slice/reshape/concat ops
+        // instead of TensorGather(Tensor<T>, Tensor<int>) so inference graph capture succeeds.
+        var taps = new Tensor<T>[kernel];
+        for (int k = 0; k < kernel; k++)
+        {
+            if (frames == 1)
+            {
+                taps[k] = _engine.TensorSlice(x, new[] { k, 0 }, new[] { 1, channels });
+            }
+            else if (stride == 1)
+            {
+                taps[k] = _engine.TensorSlice(x, new[] { k, 0 }, new[] { frames, channels });
+            }
+            else
+            {
+                var prefix = _engine.Reshape(
+                    _engine.TensorSlice(x, new[] { k, 0 }, new[] { (frames - 1) * stride, channels }),
+                    new[] { frames - 1, stride, channels });
+                var prefixRows = _engine.Reshape(
+                    _engine.TensorSlice(prefix, new[] { 0, 0, 0 }, new[] { frames - 1, 1, channels }),
+                    new[] { frames - 1, channels });
+                var lastRow = _engine.TensorSlice(x, new[] { (frames - 1) * stride + k, 0 }, new[] { 1, channels });
+                taps[k] = _engine.TensorConcatenate(new[] { prefixRows, lastRow }, axis: 0);
+            }
+        }
+        var windows = kernel == 1 ? taps[0] : _engine.TensorConcatenate(taps, axis: 1);
         var y = Convs[index].Forward(windows);
         if (c.LayerNormFeatureEncoder) y = ConvNorms[index].Forward(y);
         else if (index == 0)

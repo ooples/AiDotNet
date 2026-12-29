@@ -667,10 +667,10 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     // X'X squares the condition number.
     // They are saved, so a loaded or cloned model continues the run.
     // Absent until a run has seen samples; the readout works without them.
-    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    [Scratch]
     private double[]? _stateProducts;
 
-    [Buffer(Availability = AiDotNet.Models.Parameters.ParameterAvailability.Conditional)]
+    [Scratch]
     private double[]? _targetProducts;
 
     // True for a model of release 0.237.1 or earlier, whose readout was fitted on a state that had settled on one input.
@@ -742,6 +742,8 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         base.RegisterState(state);
+        state.DeclareExact("EchoStateNetwork._stateProducts", () => _stateProducts, v => _stateProducts = v);
+        state.DeclareExact("EchoStateNetwork._targetProducts", () => _targetProducts, v => _targetProducts = v);
         // Earlier releases did not save the sums, so their files start a new run.
         state.ResetWhenAbsent("EchoStateNetwork._stateProducts", () => _stateProducts = null);
         state.ResetWhenAbsent("EchoStateNetwork._targetProducts", () => _targetProducts = null);
@@ -953,21 +955,24 @@ public partial class EchoStateNetwork<T> : SequenceModelLayoutBase<T>
     {
         var drive = Drive(sequences);
         var weights = Tensor<T>.FromMatrix(_reservoirWeights);
-        var states = new Tensor<T>(new[] { batch * steps, _reservoirSize });
-        int width = _reservoirSize;
-        for (int t = 0; t < steps; t++)
+        if (steps == 1)
         {
-            var now = new Tensor<T>(new[] { batch, width });
-            for (int b = 0; b < batch; b++)
-                drive.AsSpan().Slice((b * steps + t) * width, width).CopyTo(now.AsWritableSpan().Slice(b * width, width));
-
-            state = Step(state, now, weights);
-
-            for (int b = 0; b < batch; b++)
-                state.AsSpan().Slice(b * width, width).CopyTo(states.AsWritableSpan().Slice((b * steps + t) * width, width));
+            return Step(state, drive, weights);
         }
 
-        return states;
+        int width = _reservoirSize;
+        var drive3d = Engine.Reshape(drive, new[] { batch, steps, width });
+        var stepStates = new Tensor<T>[steps];
+        for (int t = 0; t < steps; t++)
+        {
+            var now = Engine.Reshape(
+                Engine.TensorSlice(drive3d, new[] { 0, t, 0 }, new[] { batch, 1, width }),
+                new[] { batch, width });
+            state = Step(state, now, weights);
+            stepStates[t] = Engine.Reshape(state, new[] { batch, 1, width });
+        }
+
+        return Engine.Reshape(Engine.TensorConcatenate(stepStates, axis: 1), new[] { batch * steps, width });
     }
 
     // What the input and the bias add to every step: f_in(u W_in) + b.

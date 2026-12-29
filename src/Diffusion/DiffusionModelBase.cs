@@ -200,6 +200,16 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     protected Random RandomGenerator;
 
     /// <summary>
+    /// Internal accessor for composite wrappers (e.g., StableVideoSR) that need to persist
+    /// and restore the diffusion core's advancing training RNG continuation state.
+    /// </summary>
+    internal Random TrainingRandomGenerator
+    {
+        get => RandomGenerator;
+        set => RandomGenerator = value;
+    }
+
+    /// <summary>
     /// The step scheduler controlling the diffusion process.
     /// </summary>
     /// <remarks>
