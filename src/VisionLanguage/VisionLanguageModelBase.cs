@@ -444,6 +444,28 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> PreprocessPredictImage(Tensor<T> image) => PreprocessImage(image);
 
     /// <summary>
+    /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
+    /// for 3D image inputs (<see cref="InputType.ThreeDimensional"/>) and <paramref name="input"/> matches
+    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Models configured for non-image
+    /// inputs (such as post-patch-embedding token sequences) and non-image tensors are forwarded unchanged.
+    /// </summary>
+    private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        if (Architecture.InputType != InputType.ThreeDimensional)
+            return input;
+
+        int channels = ImageChannels;
+        if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
+            && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
+        {
+            return NormalizeImage(input, mean, std);
+        }
+
+        return input;
+    }
+
+    /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>
     /// <param name="modelOutput">Raw output from the model.</param>
