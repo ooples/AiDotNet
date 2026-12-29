@@ -199,8 +199,7 @@ public partial class ECAPATDNNLanguageIdentifier<T> : AudioNeuralNetworkBase<T>,
         _optimizer = optimizer
     ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
-        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
-        else SetBaseTrainOptimizer(optimizer);
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
 
         // Initialize MFCC extractor
         _mfccExtractor = new MfccExtractor<T>(new MfccOptions
