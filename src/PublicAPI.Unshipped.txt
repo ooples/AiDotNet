@@ -19,6 +19,36 @@ override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.AudioNeuralNetworkBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Audio.SpeechRecognition.Conformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.SpeechRecognition.RNNTransducer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.Branchformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.ConformerFamily.EBranchformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentation<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.InterCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.CTCVariants.SelfConditionedCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASR<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Multilingual.OWSM<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.CanaryFlash<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.NeMoMultitask<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetCTC<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetRNNT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.NeMo.ParakeetTDT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Robust.ESPnetASR<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Robust.SpeechBrain<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.EmformerRNNT<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.EmformerRNNT<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.SpeechRecognition.Streaming.FastEmit<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.Moonshine<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.MoonshineBase<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingConformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingZipformer<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.SpeechRecognition.Streaming.StreamingZipformer<T>.RebindLayerAliases(System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! previousLayers, System.Collections.Generic.IReadOnlyList<AiDotNet.Interfaces.ILayer<T>!>! replacementLayers) -> void
+override AiDotNet.SpeechRecognition.Streaming.TDTDecoder<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffSeg<T>.OnMutableConstructorConfigurationRestored() -> void
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.ComputeProprietaryAPIEncoderBoundary(int numVisionLayers, double dropoutRate) -> int
 *REMOVED*static AiDotNet.Helpers.LayerHelper<T>.CreateDefaultProprietaryAPILayers(int visionDim = 768, int decoderDim = 768, int numVisionLayers = 6, int numDecoderLayers = 4, int numHeads = 12, double dropoutRate = 0.1) -> System.Collections.Generic.IEnumerable<AiDotNet.Interfaces.ILayer<T>!>!
@@ -12764,6 +12794,46 @@ AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.RopeTheta.get -> double
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.RopeTheta.set -> void
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.NumDecoderLayers.get -> int
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.NumDecoderLayers.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.BranchformerOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformerOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformerOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformerOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.ConvTransformerOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.ConformerFamily.EBranchformerOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentationOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentationOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentationOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.CTCVariants.CTCSegmentationOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.Multilingual.OWSMOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.Multilingual.OWSMOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.Multilingual.OWSMOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.Multilingual.OWSMOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.NeMo.CanaryFlashOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.NeMo.NeMoMultitaskOptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.Robust.ESPnetASROptions.EndToken.set -> void
+AiDotNet.SpeechRecognition.Robust.SpeechBrainOptions.StartToken.get -> int
+AiDotNet.SpeechRecognition.Robust.SpeechBrainOptions.StartToken.set -> void
+AiDotNet.SpeechRecognition.Robust.SpeechBrainOptions.EndToken.get -> int
+AiDotNet.SpeechRecognition.Robust.SpeechBrainOptions.EndToken.set -> void
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.StartToken.get -> int
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.StartToken.set -> void
 AiDotNet.SpeechRecognition.Streaming.MoonshineOptions.EndToken.get -> int

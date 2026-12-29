@@ -151,7 +151,14 @@ internal sealed partial class RelativeConformerLayer<T> : LayerBase<T>, IShapeCo
         h = Engine.TensorMultiply(Engine.TensorSlice(h, new[] { 0, 0, 0 }, half), Engine.Sigmoid(Engine.TensorSlice(h, new[] { 0, 0, _channels }, half)));
         int before = _causal || _causalConvolution ? _kernelSize - 1 : (_kernelSize - 1) / 2;
         h = Engine.TensorPermute(h, new[] { 0, 2, 1 }).Contiguous();
-        if (_kernelSize > 1) h = Engine.TensorConstantPad(h, new[] { before, _kernelSize - 1 - before }, NumOps.Zero);
+        if (_kernelSize > 1)
+        {
+            // Joining zeros on costs a fraction of TensorConstantPad, which visits the values one by one.
+            Tensor<T> Silence(int width) => new(new[] { x.Shape[0], _channels, width });
+            int after = _kernelSize - 1 - before;
+            h = Engine.TensorConcatenate(
+                before == 0 ? new[] { h, Silence(after) } : after == 0 ? new[] { Silence(before), h } : new[] { Silence(before), h, Silence(after) }, 2);
+        }
         h = Engine.Swish(_batchNorm.Forward(_depthwise.Forward(h)));
         return _convolutionOut.Forward(Engine.TensorPermute(h, new[] { 0, 2, 1 }).Contiguous());
     }

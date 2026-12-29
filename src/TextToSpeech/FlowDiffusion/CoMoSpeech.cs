@@ -500,6 +500,9 @@ public partial class CoMoSpeech<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcoustic
         => HiFiGanMel(audio, _options.MelMinFrequency, _options.MelMaxFrequency);
 
     /// <inheritdoc />
+    internal override int TargetFrames(int samples) => HiFiGanFrames(samples);
+
+    /// <inheritdoc />
     /// <remarks>The model aligns itself with monotonic alignment search, so a token/mel pair is its whole supervision.</remarks>
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {

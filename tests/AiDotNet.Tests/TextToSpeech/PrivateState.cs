@@ -25,4 +25,9 @@ internal static class PrivateState
 
     internal static T NotNull<T>(T? value, string what) where T : class =>
         value ?? throw new XunitException("Expected " + what + " to be present.");
+
+    /// <summary>The weights of the time projections of the score network in <paramref name="field"/>.</summary>
+    internal static double[][] TimeProjections(Type owner, string field, object model)
+        => ((AiDotNet.TextToSpeech.Classic.GradTtsScoreEstimator<double>)Required(owner, field, model)).Layers
+            .OfType<AiDotNet.NeuralNetworks.Layers.DenseLayer<double>>().Select(layer => layer.GetParameters().ToArray()).ToArray();
 }

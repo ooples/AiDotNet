@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.Audio.SpeechRecognition;
+using AiDotNet.Data.Audio;
 using AiDotNet.Enums;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.SpeechRecognition.ConformerFamily;
@@ -159,7 +162,7 @@ public class ConformerFamilyPaperTests
     {
         await Task.Yield();
         var o = new ParakeetCTCOptions();
-        Assert.Equal((24, 1024, 8, 9, 256, 1024), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.ConvKernel, o.SubsamplingChannels, o.VocabSize));
+        Assert.Equal((24, 1024, 8, 9, 256, o.Vocabulary.Length), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.ConvKernel, o.SubsamplingChannels, o.VocabSize));
         using var model = new ParakeetCTC<double>(Architecture(), new ParakeetCTCOptions
         {
             EncoderDim = 16, NumEncoderLayers = 1, NumAttentionHeads = 2, ConvKernel = 3, NumMels = 16, SubsamplingChannels = 4,
@@ -230,12 +233,12 @@ public class ConformerFamilyPaperTests
     {
         await Task.Yield();
         // ESPnet LibriSpeech train_asr_conformer10_hop_length160: 12 x 512 Conformer, 8 heads, kernel 31, 6-layer decoder,
-        // CTC weight 0.3, label smoothing 0.1, 5000 BPE tokens.
+        // CTC weight 0.3, label smoothing 0.1. The published 5,000 BPE tokens come with a tokenizer; without one the size is that of the built-in list.
         var e = new ESPnetASROptions();
-        Assert.Equal((12, 512, 8, 31, 6, 2048, 0.3, 0.1, 5000), (e.NumEncoderLayers, e.EncoderDim, e.NumAttentionHeads, e.ConvKernel, e.AttentionDecoderLayers, e.AttentionDecoderFeedForward, e.CtcWeight, e.LabelSmoothing, e.VocabSize));
+        Assert.Equal((12, 512, 8, 31, 6, 2048, 0.3, 0.1, e.Vocabulary.Length), (e.NumEncoderLayers, e.EncoderDim, e.NumAttentionHeads, e.ConvKernel, e.AttentionDecoderLayers, e.AttentionDecoderFeedForward, e.CtcWeight, e.LabelSmoothing, e.VocabSize));
         // OWSM v3.1 medium: 18 x 1024 E-Branchformer, 16 heads, 4096 cgMLP units, 18-layer decoder, 50,002 tokens, absolute positions.
         var o = new OWSMOptions();
-        Assert.Equal((18, 1024, 16, 4096, 18, 4096, 50002, 0.0), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.CgmlpDim, o.AttentionDecoderLayers, o.AttentionDecoderFeedForward, o.VocabSize, o.RopeTheta));
+        Assert.Equal((18, 1024, 16, 4096, 18, 4096, o.Vocabulary.Length, 0.0), (o.NumEncoderLayers, o.EncoderDim, o.NumAttentionHeads, o.CgmlpDim, o.AttentionDecoderLayers, o.AttentionDecoderFeedForward, o.VocabSize, o.RopeTheta));
         Assert.True(o.ToConfiguration().AbsolutePositions);
         // ESPnet LibriSpeech E-Branchformer: 1024 feed-forward units at width 512.
         Assert.Equal(1024, new EBranchformerOptions().EncoderDim * new EBranchformerOptions().FeedForwardMultiplier);
@@ -272,7 +275,7 @@ public class ConformerFamilyPaperTests
         // Table 1: Tiny is width 288 with 6 + 6 layers, Base 416 with 8 + 8; both 8 heads; 32,768 tokens.
         var tiny = new AiDotNet.SpeechRecognition.Streaming.MoonshineOptions();
         var baseline = new AiDotNet.SpeechRecognition.Streaming.MoonshineBaseOptions();
-        Assert.Equal((288, 6, 6, 8, 32768), (tiny.EncoderDim, tiny.NumEncoderLayers, tiny.NumDecoderLayers, tiny.NumAttentionHeads, tiny.VocabSize));
+        Assert.Equal((288, 6, 6, 8, tiny.Vocabulary.Length), (tiny.EncoderDim, tiny.NumEncoderLayers, tiny.NumDecoderLayers, tiny.NumAttentionHeads, tiny.VocabSize));
         Assert.Equal((416, 8, 8, 8), (baseline.EncoderDim, baseline.NumEncoderLayers, baseline.NumDecoderLayers, baseline.NumAttentionHeads));
         using var model = new AiDotNet.SpeechRecognition.Streaming.Moonshine<double>(Architecture(), new AiDotNet.SpeechRecognition.Streaming.MoonshineOptions
         {
@@ -300,7 +303,7 @@ public class ConformerFamilyPaperTests
         await Task.Yield();
         // FireRedASR-AED-L (Table 1, section 2.1): width 1280, 16/16 layers, kernel 33, 7,832 tokens, tied decoder output.
         var f = new AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASROptions();
-        Assert.Equal((1280, 16, 16, 33, 7832, 80), (f.EncoderDim, f.NumEncoderLayers, f.NumDecoderLayers, f.ConvKernel, f.VocabSize, f.NumMels));
+        Assert.Equal((1280, 16, 16, 33, f.Vocabulary.Length, 80), (f.EncoderDim, f.NumEncoderLayers, f.NumDecoderLayers, f.ConvKernel, f.VocabSize, f.NumMels));
         Assert.True(f.ToConfiguration().DecoderTiedOutput);
         // Universal-1 (section 3.2): 24 x 1024 Conformer, 8 heads, 8-second chunks, absolute positions, 2,048 WordPieces.
         var a = new AiDotNet.SpeechRecognition.ProprietaryAPI.AssemblyAIUniversal2Options();
@@ -308,7 +311,7 @@ public class ConformerFamilyPaperTests
         Assert.True(a.ToConfiguration().AbsolutePositions);
         // Canary-1B (section 3): 24 + 24 layers at width 1024, kernel 9, 128 mels.
         var c = new NeMoMultitaskOptions();
-        Assert.Equal((24, 24, 1024, 9, 128, 4128), (c.NumEncoderLayers, c.NumDecoderLayers, c.EncoderDim, c.ConvKernel, c.NumMels, c.VocabSize));
+        Assert.Equal((24, 24, 1024, 9, 128, c.Vocabulary.Length), (c.NumEncoderLayers, c.NumDecoderLayers, c.EncoderDim, c.ConvKernel, c.NumMels, c.VocabSize));
         Assert.Equal((32, 4), (new CanaryFlashOptions().NumEncoderLayers, new CanaryFlashOptions().NumDecoderLayers));
         // Mohamed et al. 2019, section 3.1: 10 + 10 blocks of width 1024, 16 heads, 2048 units, 512-dimensional decoder embedding.
         var t = new ConvTransformerOptions();
@@ -384,7 +387,7 @@ public class ConformerFamilyPaperTests
         Assert.Equal(new[] { 2, 2, 3, 4, 3, 2 }, d.NumLayersPerStack);
         Assert.Equal(new[] { 192, 256, 384, 512, 384, 256 }, d.EncoderDims);
         Assert.Equal(new[] { 1, 2, 4, 8, 4, 2 }, d.Downsampling);
-        Assert.Equal((500, 512, 2), (d.VocabSize, d.DecoderDim, d.ContextSize));
+        Assert.Equal((d.Vocabulary.Length, 512, 2), (d.VocabSize, d.DecoderDim, d.ContextSize));
         using var model = new StreamingZipformer<double>(Architecture(), TinyZipformer());
         var network = model.Network ?? throw new InvalidOperationException("native model");
         var audio = Voice(8000, 180);
@@ -398,5 +401,132 @@ public class ConformerFamilyPaperTests
         double before = Loss();
         for (int step = 0; step < 30; step++) model.Train(audio, target);
         Assert.True(Loss() < 0.5 * before, $"transducer loss {before} -> {Loss()}");
+    }
+
+    private static InterCTC<double> TinyRecognizer() => new(Architecture(), new InterCTCOptions
+    {
+        EncoderDim = 16, NumEncoderLayers = 2, IntermediateCtcLayers = new[] { 1 }, NumAttentionHeads = 2, NumMels = 16,
+        FrequencyMasks = 0, TimeMasks = 0, MaxAudioLengthSeconds = 2, Seed = 5,
+    });
+
+    [Fact(Timeout = 300000)]
+    public async Task ARecognizer_TrainsThroughTheBuilder_OnAFolderOfRecordings()
+    {
+        await Task.Yield();
+        string folder = Path.Combine(Path.GetTempPath(), "speech-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            void Save(string name, int samples, double pitch) => AiDotNet.Helpers.AudioHelper<double>.SaveWav(
+                new Tensor<double>(Voice(samples, pitch).ToArray(), new[] { 1, 1, samples }), Path.Combine(folder, name), 16000);
+            Save("one.wav", 12000, 180);
+            Save("two.wav", 16000, 260);
+            File.WriteAllLines(Path.Combine(folder, "metadata.csv"), new[] { "one|Hi, there!", "two|it is" });
+
+            using var model = TinyRecognizer();
+            var samples = new SpeechFolder<double>(model, folder);
+            // "|" is the word space of the vocabulary; punctuation and capitals are not in it.
+            string[] vocabulary = new InterCTCOptions().Vocabulary;
+            Assert.Equal("hi|there", string.Concat(samples[0].Tokens.ToArray().Select(id => vocabulary[(int)id])));
+
+            var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(model)
+                .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 30, Seed = 3 })
+                .Build(samples);
+            Assert.Same(model, result.Model);
+            var losses = result.GetTrainingMetricsHistory()?["train_loss"] ?? new List<double>();
+            Assert.Equal(30, losses.Count);
+            Assert.True(losses[29] < 0.8 * losses[0], $"CTC loss {losses[0]} -> {losses[29]}");
+
+            using var reopened = TinyRecognizer();
+            reopened.Deserialize(model.Serialize());
+            var wave = samples[0].Audio ?? throw new InvalidOperationException("no recording");
+            Assert.Equal(model.Predict(wave).ToArray(), reopened.Predict(wave).ToArray());
+
+            // A configured optimizer replaces the model's own: at a rate of zero nothing is learned.
+            using var still = TinyRecognizer();
+            still.Predict(wave);
+            var before = still.GetParameters().ToArray();
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(still)
+                .ConfigureOptimizer(new AiDotNet.Optimizers.GradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AiDotNet.Models.Options.GradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0 }))
+                .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 2, Seed = 3 })
+                .Build(samples);
+            Assert.Equal(before, still.GetParameters().ToArray());
+
+            // The same recording twice in a batch has the objective it has alone.
+            var labels = samples[0].Tokens;
+            var twice = new Tensor<double>(wave.ToArray().Concat(wave.ToArray()).ToArray(), new[] { 2, wave.Length });
+            var twiceLabels = new Tensor<double>(labels.ToArray().Concat(labels.ToArray()).ToArray(), new[] { 2, labels.Length });
+            var objective = (AiDotNet.Interfaces.ITrainingObjectiveProvider<double>)model;
+            Assert.Equal(objective.EvaluateTrainingObjective(wave, labels), objective.EvaluateTrainingObjective(twice, twiceLabels), 8);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("room 7", "'7'")]
+    [InlineData("?!", "no letter")]
+    public void ATextTheVocabularyCannotWrite_IsRefused(string text, string message)
+    {
+        using var model = TinyRecognizer();
+        Assert.Contains(message, Assert.Throws<ArgumentException>(() => model.TranscriptLabels(text)).Message);
+    }
+
+    [Fact]
+    public void ARecognizerOfCustomLayers_IsRefused()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 34,
+            layers: new List<AiDotNet.Interfaces.ILayer<double>> { new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(34) });
+        using var model = new AiDotNet.SpeechRecognition.Robust.SpeechBrain<double>(architecture);
+        var samples = new[] { new AiDotNet.TextToSpeech.TtsTrainingSample<double> { Tokens = new Tensor<double>(new[] { 1.0 }, new[] { 1 }), Audio = Voice(16, 180) } };
+        Assert.Contains("does not train on", Assert.Throws<InvalidOperationException>(() =>
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).Build(samples)).Message);
+    }
+
+    [Fact]
+    public void ARecognizerWithoutAVocabulary_IsRefused()
+    {
+        using var model = new ContextNet<double>(Architecture(), new ContextNetOptions { NumBlocks = 1 });
+        Assert.Contains("no vocabulary", Assert.Throws<NotSupportedException>(() => new SpeechFolder<double>(model, Path.GetTempPath())).Message);
+    }
+
+    /// <summary>Gulati et al. 2020, section 3: a peak rate of 0.05/sqrt(d) after 10k steps, then the inverse square root.</summary>
+    [Theory]
+    [InlineData("Conformer", "EncoderDim")]
+    [InlineData("ConformerFP", "HiddenDim")]
+    [InlineData("ConformerCTC", "EncoderDim")]
+    [InlineData("ConformerTransducer", "EncoderDim")]
+    [InlineData("StreamingConformer", "EncoderDim")]
+    [InlineData("AWSTranscribe", "EncoderDim")]
+    public void LearningRate_PeaksAtTheRateOfThePaper(string name, string dimension)
+    {
+        var types = typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<>).Assembly.GetExportedTypes();
+        var optionsType = types.Single(t => t.Name == name + "Options");
+        object options = Activator.CreateInstance(optionsType) ?? throw new InvalidOperationException(name);
+        var dimensionProperty = optionsType.GetProperty(dimension);
+        Assert.NotNull(dimensionProperty);
+        dimensionProperty.SetValue(options, 64);
+        var constructor = types.Single(t => t.Name == name + "`1").MakeGenericType(typeof(double)).GetConstructors()
+            .First(c => c.GetParameters().Any(p => p.ParameterType == optionsType) && c.GetParameters().All(p => p.ParameterType != typeof(string)));
+        using var model = (AiDotNet.NeuralNetworks.NeuralNetworkBase<double>)constructor.Invoke(constructor.GetParameters().Select(p =>
+            p.ParameterType == optionsType ? options
+            : p.ParameterType == typeof(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>)
+                ? new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputFeatures: 80, outputSize: 34) : null).ToArray());
+
+        var optimizer = Assert.IsAssignableFrom<AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(model.ResolveTrainingOptimizer());
+        optimizer.BeginTrainingRun(steps: 100_000, epochs: 10);
+        var settings = Assert.IsType<AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal((0.9, 0.98, 1e-9), (settings.Beta1, settings.Beta2, settings.Epsilon));
+        var schedule = Assert.IsType<AiDotNet.LearningRateSchedulers.NoamSchedule>(settings.LearningRateScheduler);
+        Assert.Equal(10_000, schedule.WarmupSteps);
+        double peak = 0.05 / Math.Sqrt(64);
+        Assert.InRange(schedule.GetLearningRateAtStep(10_000), peak * 0.999, peak * 1.001);
+        Assert.InRange(schedule.GetLearningRateAtStep(5_000), peak * 0.499, peak * 0.501);
+        Assert.InRange(schedule.GetLearningRateAtStep(40_000), peak * 0.499, peak * 0.501);
     }
 }

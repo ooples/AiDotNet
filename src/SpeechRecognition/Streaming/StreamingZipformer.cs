@@ -60,7 +60,16 @@ public partial class StreamingZipformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
+
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _network is null ? null : _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override int TranscriptFrames(int samples) => _network?.EncodedLengthOf(samples) ?? base.TranscriptFrames(samples);
+
+    /// <inheritdoc />
+    internal override bool NeedsFramePerLabel => false;
 
     private readonly StreamingZipformerOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -139,6 +148,14 @@ public partial class StreamingZipformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
         return sb.ToString().Trim();
     }
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseRestoredVocabulary();
+    }
+
     protected override void InitializeLayers() => InitializeLayersCore();
 
     private void InitializeLayersCore()
@@ -163,7 +180,7 @@ public partial class StreamingZipformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
     {
         var network = _network ?? throw new InvalidOperationException("No native network.");
         var joint = network.Joint(encoded, network.Predict(Array.Empty<int>()));
-        return Engine.Reshape(joint, new[] { encoded.Shape[0], _options.VocabSize });
+        return Engine.Reshape(joint, new[] { encoded.Shape[0], OutputFeatureWidth });
     }
 
     /// <inheritdoc/>
@@ -174,7 +191,7 @@ public partial class StreamingZipformer<T> : AudioNeuralNetworkBase<T>, ISpeechR
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ZipformerNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ZipformerNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The transducer loss (Graves 2012) of the target labels over SpecAugmented features.</remarks>

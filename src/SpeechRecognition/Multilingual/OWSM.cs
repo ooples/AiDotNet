@@ -22,7 +22,7 @@ namespace AiDotNet.SpeechRecognition.Multilingual;
 /// convolutions, and encodes it with Conformer blocks, each mixing self-attention (long-range context) with a convolution
 /// (local patterns). A linear layer gives every frame a probability for each token; collapsing repeats and blanks gives the transcript.</para>
 /// <para>
-/// The defaults are OWSM v3.1 medium (Table 1 and its released configuration): an 18-block E-Branchformer encoder, width 1024, 16 heads, 4096 gating-MLP and feed-forward units, 31-wide gating and merge convolutions and sinusoidal absolute positions (section 2.1), an 18-layer Transformer decoder with 4096 feed-forward units, CTC weight 0.3, label smoothing 0.1 and the 50,002-token vocabulary. The decoder here reads only the sentence boundary token, not OWSM's language, task and timestamp prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily.
+/// The defaults are OWSM v3.1 medium (Table 1 and its released configuration): an 18-block E-Branchformer encoder, width 1024, 16 heads, 4096 gating-MLP and feed-forward units, 31-wide gating and merge convolutions and sinusoidal absolute positions (section 2.1), an 18-layer Transformer decoder with 4096 feed-forward units, CTC weight 0.3, label smoothing 0.1 and one output per entry of the built-in character list (the published model: 50,002 tokens). The decoder here reads only the sentence boundary token, not OWSM's language, task and timestamp prompt. SpecAugment masks the features in training (section 3.1). Training minimizes the joint CTC/attention loss (Watanabe et al. 2017); transcription decodes the attention decoder greedily.
 /// </para>
 /// </remarks>
 /// <example>
@@ -56,7 +56,7 @@ public partial class OWSM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
 
     private readonly OWSMOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -66,6 +66,8 @@ public partial class OWSM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
     private ConformerAsrNetwork<T>? _network;
     private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     internal ConformerAsrNetwork<T>? Network => _network;
+
+    private protected override Func<ConformerAsrNetwork<T>?>? SentenceNetwork => () => _network;
     /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
     /// <inheritdoc />
@@ -136,6 +138,14 @@ public partial class OWSM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
         return sb.ToString().Trim();
     }
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration(), SavedSentenceTokens);
+    }
+
     protected override void InitializeLayers() => InitializeLayersCore();
 
     private void InitializeLayersCore()
@@ -170,7 +180,7 @@ public partial class OWSM<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>, 
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>

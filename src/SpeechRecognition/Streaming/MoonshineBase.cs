@@ -47,7 +47,16 @@ public partial class MoonshineBase<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 {
     /// <inheritdoc />
     /// <remarks>The output vocabulary, blank (0) included.</remarks>
-    protected override int OutputFeatureWidth => _options.VocabSize;
+    protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
+
+    /// <inheritdoc />
+    private protected override string[]? TranscriptVocabulary => _network is null ? null : _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override int TranscriptFrames(int samples) => _network?.EncodedLengthOf(samples) ?? base.TranscriptFrames(samples);
+
+    /// <inheritdoc />
+    internal override bool NeedsFramePerLabel => false;
 
     private readonly MoonshineBaseOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
@@ -57,6 +66,8 @@ public partial class MoonshineBase<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
     private ConformerAsrNetwork<T>? _network;
     private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     internal ConformerAsrNetwork<T>? Network => _network;
+
+    private protected override Func<ConformerAsrNetwork<T>?>? SentenceNetwork => () => _network;
     /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
     /// <inheritdoc />
@@ -126,6 +137,14 @@ public partial class MoonshineBase<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         return sb.ToString().Trim();
     }
 
+    /// <inheritdoc />
+    /// <remarks>A saved model may have another output size than this one was built with.</remarks>
+    protected override void OnMutableConstructorConfigurationRestored()
+    {
+        base.OnMutableConstructorConfigurationRestored();
+        _network?.UseVocabularyOf(_options.ToConfiguration(), SavedSentenceTokens);
+    }
+
     protected override void InitializeLayers() => InitializeLayersCore();
 
     private void InitializeLayersCore()
@@ -160,7 +179,7 @@ public partial class MoonshineBase<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
 
     // The labels a training target names: label ids [length], or one distribution per encoder frame [frames, vocabulary]
     // read as a CTC alignment (the most likely symbol per frame, repeats merged, blanks removed).
-    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, _options.VocabSize, ConformerAsrNetwork<T>.GreedyCtc);
+    private int[] Labels(Tensor<T> target) => ParseCtcOrTokenTargetLabels(target, OutputFeatureWidth, ConformerAsrNetwork<T>.GreedyCtc);
 
     /// <inheritdoc />
     /// <remarks>The CTC loss (Graves et al. 2006) of the target labels over SpecAugmented features.</remarks>

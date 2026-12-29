@@ -325,6 +325,78 @@ public class RelativeConformerPaperTests
         Assert.Equal(new[] { 40, 4 }, block.Forward(Input(40, 4)).Shape.ToArray());
         Assert.Equal(new[] { 1, 4 }, block.Forward(Input(1, 4)).Shape.ToArray());
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void CausalAttention_OnAShortClip_MatchesTheStartOfALongerOne(int length)
+    {
+        var layer = new RelativePositionAttentionLayer<double>(4, 2, causal: true);
+        var full = Input(1, 5, 4);
+        layer.Forward(full);
+        Load(layer);
+        var start = new Tensor<double>(full.ToArray().Take(length * 4).ToArray(), new[] { 1, length, 4 });
+        Close(layer.Forward(full).ToArray().Take(length * 4).ToArray(), layer.Forward(start));
+    }
+
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(4, false)]
+    [InlineData(5, false)]
+    [InlineData(2, true)]
+    [InlineData(4, true)]
+    [InlineData(5, true)]
+    public void Convolution_PutsItsSilenceWhereExplicitPaddingDoes(int kernel, bool causal)
+    {
+        var engine = AiDotNetEngine.Current;
+        var block = new RelativeConformerLayer<double>(4, 2, 6, kernel, causalConvolution: causal);
+        block.SetTrainingMode(false);
+        block.Forward(Input(2, 5, 4));
+        Load(block);
+        int before = causal ? kernel - 1 : (kernel - 1) / 2;
+
+        // The block again, with the engine's padding.
+        Tensor<double> Expected(Tensor<double> x)
+        {
+            int batch = x.Shape[0], length = x.Shape[1];
+            Tensor<double> Half(Tensor<double> v, int expand) => engine.TensorMultiplyScalar(
+                block.Linears[expand + 1].Forward(engine.Swish(block.Linears[expand].Forward(v))), 0.5);
+            x = engine.TensorAdd(x, Half(block.Norms[0].Forward(x), 0));
+            x = engine.TensorAdd(x, block.Attention.Forward(block.Norms[1].Forward(x)));
+            var h = block.Linears[2].Forward(block.Norms[2].Forward(x));
+            var half = new[] { batch, length, 4 };
+            h = engine.TensorMultiply(engine.TensorSlice(h, new[] { 0, 0, 0 }, half), engine.Sigmoid(engine.TensorSlice(h, new[] { 0, 0, 4 }, half)));
+            h = engine.TensorPermute(h, new[] { 0, 2, 1 }).Contiguous();
+            if (kernel > 1) h = engine.TensorConstantPad(h, new[] { before, kernel - 1 - before }, 0.0);
+            h = engine.Swish(block.BatchNorm.Forward(block.Depthwise.Forward(h)));
+            x = engine.TensorAdd(x, block.Linears[3].Forward(engine.TensorPermute(h, new[] { 0, 2, 1 }).Contiguous()));
+            return block.Norms[4].Forward(engine.TensorAdd(x, Half(block.Norms[3].Forward(x), 4)));
+        }
+
+        var sources = block.Linears[2].GetTrainableParameters().Concat(block.Depthwise.GetTrainableParameters()).ToArray();
+        double[][] Gradients(Func<Tensor<double>, Tensor<double>> forward, Tensor<double> x)
+        {
+            using var tape = new GradientTape<double>();
+            var y = forward(x);
+            // Unequal weights: a layer normalization's plain sum does not depend on its input.
+            var loss = engine.ReduceSum(engine.TensorMultiply(y, Input(y.Shape.ToArray())), null);
+            var gradients = tape.ComputeGradients(loss, sources: sources);
+            return sources.Select(s => gradients[s].ToArray()).ToArray();
+        }
+
+        foreach (int length in new[] { 1, 2, 5 })
+        {
+            var x = Input(2, length, 4);
+            Close(Expected(x).ToArray(), block.Forward(x));
+            var expected = Gradients(Expected, x);
+            var actual = Gradients(v => block.Forward(v), x);
+            Assert.Contains(expected[^1], g => Math.Abs(g) > 1e-6);
+            for (int s = 0; s < sources.Length; s++)
+                for (int i = 0; i < expected[s].Length; i++)
+                    Assert.InRange(actual[s][i] - expected[s][i], -Tolerance, Tolerance);
+        }
+    }
 }
 
 /// <summary>What the recognizers with relative positions have in common.</summary>

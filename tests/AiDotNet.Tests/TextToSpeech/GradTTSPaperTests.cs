@@ -50,6 +50,67 @@ public class GradTTSPaperTests
         return mel;
     }
 
+    /// <summary>A model saved before it ever ran opens with the weights it had, and predicts and trains as the original does.</summary>
+    [Theory(Timeout = 180000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavedBeforeItRan_PredictsAndTrainsLikeTheOriginal(bool ranFirst)
+    {
+        await Task.Yield();
+        using var original = CreateModel();
+        using var reopened = CreateModel();
+        var tokens = Tokens(5);
+        var mel = Mel(14);
+        if (ranFirst) original.Predict(tokens);
+        reopened.Deserialize(original.Serialize());
+
+        var saved = original.GetParameters().ToArray();
+        Assert.Equal(saved, reopened.GetParameters().ToArray());
+        Assert.Equal(original.Predict(tokens).ToArray(), reopened.Predict(tokens).ToArray());
+        // The weights that were saved are the ones the model runs with.
+        Assert.Equal(saved, original.GetParameters().ToArray());
+        Assert.Equal(saved, reopened.GetParameters().ToArray());
+
+        original.Train(tokens, mel);
+        reopened.Train(tokens, mel);
+        var trained = reopened.GetParameters().ToArray();
+        Assert.Equal(original.GetParameters().ToArray(), trained);
+        Assert.NotEqual(saved, trained);
+    }
+
+    /// <summary>Older releases saved a model that never ran with time projections of a guessed width; such a file still trains.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task SavedBeforeItRanByAnOlderRelease_Trains()
+    {
+        await Task.Yield();
+        using var original = CreateModel();
+        var network = Assert.IsType<GradTtsScoreEstimator<double>>(
+            PrivateState.Required(typeof(GradTTS<double>), "_scoreNetwork", original));
+        var projections = network.Layers.OfType<AiDotNet.NeuralNetworks.Layers.DenseLayer<double>>().ToList();
+        Assert.NotEmpty(projections);
+        foreach (var projection in projections)
+        {
+            projection.Forward(new Tensor<double>(new[] { 1, 1 }));
+            Assert.Equal(new[] { 1 }, projection.GetInputShape());
+        }
+
+        using var reopened = CreateModel();
+        reopened.Deserialize(original.Serialize());
+        var saved = reopened.GetParameters().ToArray();
+        Assert.Equal(original.GetParameters().ToArray(), saved);
+        reopened.Train(Tokens(5), Mel(14));
+        Assert.True(reopened.GetParameters().Length > saved.Length);
+        // The projections were sized for the diffusion time, and the optimizer trains the resized weights.
+        var opened = Assert.IsType<GradTtsScoreEstimator<double>>(
+            PrivateState.Required(typeof(GradTTS<double>), "_scoreNetwork", reopened));
+        var first = opened.Layers.OfType<AiDotNet.NeuralNetworks.Layers.DenseLayer<double>>().First();
+        Assert.Equal(new[] { 8 }, first.GetInputShape());
+        var sized = first.GetParameters().ToArray();
+        reopened.Train(Tokens(5), Mel(14));
+        Assert.NotEqual(sized, first.GetParameters().ToArray());
+        Assert.All(reopened.Predict(Tokens(5)).ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
+    }
+
     [Fact(Timeout = 180000)]
     public async Task Training_ReducesTheDurationPriorAndDiffusionObjective()
     {
