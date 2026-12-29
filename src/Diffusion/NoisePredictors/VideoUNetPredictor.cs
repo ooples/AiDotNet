@@ -1279,12 +1279,12 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         int h = nchw.Shape[2];
         int w = nchw.Shape[3];
         // [B, C, H, W] → [B, H, W, C] → [B, H*W, C]
-        var bhwc = Engine.TensorPermute(nchw, new[] { 0, 2, 3, 1 }).Contiguous();
+        var bhwc = Engine.TensorPermute(nchw, new[] { 0, 2, 3, 1 });
         var seq = Engine.Reshape(bhwc, new[] { b, h * w, c });
         var attended = PreNormResidual(seq, norm, normed => attn.Forward(normed));
         // [B, H*W, C] → [B, H, W, C] → [B, C, H, W]
         var attendedHwc = Engine.Reshape(attended, new[] { b, h, w, c });
-        return Engine.TensorPermute(attendedHwc, new[] { 0, 3, 1, 2 }).Contiguous();
+        return Engine.TensorPermute(attendedHwc, new[] { 0, 3, 1, 2 });
     }
 
     // Same NCHW↔BSC reshape for cross-attention (query is spatial, KV is conditioning).
@@ -1294,11 +1294,11 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         int c = nchw.Shape[1];
         int h = nchw.Shape[2];
         int w = nchw.Shape[3];
-        var bhwc = Engine.TensorPermute(nchw, new[] { 0, 2, 3, 1 }).Contiguous();
+        var bhwc = Engine.TensorPermute(nchw, new[] { 0, 2, 3, 1 });
         var seq = Engine.Reshape(bhwc, new[] { b, h * w, c });
         var attended = PreNormResidual(seq, norm, normed => attn.Forward(normed, kv));
         var attendedHwc = Engine.Reshape(attended, new[] { b, h, w, c });
-        return Engine.TensorPermute(attendedHwc, new[] { 0, 3, 1, 2 }).Contiguous();
+        return Engine.TensorPermute(attendedHwc, new[] { 0, 3, 1, 2 });
     }
 
     /// <summary>
@@ -1406,14 +1406,14 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         int frames = video.Shape[2];
         int height = video.Shape[3];
         int width = video.Shape[4];
-        var bfchw = Engine.TensorPermute(video, [0, 2, 1, 3, 4]).Contiguous();
+        var bfchw = Engine.TensorPermute(video, [0, 2, 1, 3, 4]);
         var frameBatch = Engine.Reshape(
             bfchw, [batch * frames, video.Shape[1], height, width]);
         var processed = processFrame(frameBatch);
         var restored = Engine.Reshape(
             processed,
             [batch, frames, processed.Shape[1], processed.Shape[2], processed.Shape[3]]);
-        return Engine.TensorPermute(restored, [0, 2, 1, 3, 4]).Contiguous();
+        return Engine.TensorPermute(restored, [0, 2, 1, 3, 4]);
     }
 
     private Tensor<T> ApplySpatialResBlockToVideo(
@@ -1423,7 +1423,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         int frames = video.Shape[2];
         int height = video.Shape[3];
         int width = video.Shape[4];
-        var bfchw = Engine.TensorPermute(video, [0, 2, 1, 3, 4]).Contiguous();
+        var bfchw = Engine.TensorPermute(video, [0, 2, 1, 3, 4]);
         var frameBatch = Engine.Reshape(
             bfchw, [batch * frames, video.Shape[1], height, width]);
 
@@ -1447,7 +1447,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         var restored = Engine.Reshape(
             processed,
             [batch, frames, processed.Shape[1], processed.Shape[2], processed.Shape[3]]);
-        return Engine.TensorPermute(restored, [0, 2, 1, 3, 4]).Contiguous();
+        return Engine.TensorPermute(restored, [0, 2, 1, 3, 4]);
     }
 
     /// <summary>
@@ -1489,7 +1489,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
         // [batch, height, width, frames, channels] -> [batch, channels, frames, height, width]
         // .Contiguous() materializes the permuted view — downstream ops
         // (ExtractFrame, AsSpan callers) require a contiguous backing buffer.
-        var result = Engine.TensorPermute(reshapedBack, new[] { 0, 4, 3, 1, 2 }).Contiguous();
+        var result = Engine.TensorPermute(reshapedBack, new[] { 0, 4, 3, 1, 2 });
 
         return result;
     }

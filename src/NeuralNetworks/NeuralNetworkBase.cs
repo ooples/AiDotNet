@@ -68,6 +68,64 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
+        state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
+    }
+
+    private CheckpointRollback? _activeCheckpointRollback;
+
+    private string? CaptureTrainingSchedulerState()
+    {
+        var optimizer = ActiveStepOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        var scheduler = optimizer?.LearningRateScheduler;
+        if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
+            return null;
+
+        var typeName = scheduler.GetType().FullName ?? scheduler.GetType().Name;
+        var payload = new Dictionary<string, object>
+        {
+            ["type"] = typeName,
+            ["state"] = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler),
+        };
+        return JsonConvert.SerializeObject(payload);
+    }
+
+    private void RestoreTrainingSchedulerState(string? serialized)
+    {
+        if (string.IsNullOrEmpty(serialized))
+            return;
+
+        var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
+        if (payload is null
+            || !payload.TryGetValue("type", out var typeObj)
+            || typeObj is not string typeName
+            || !payload.TryGetValue("state", out var stateObj)
+            || stateObj is null)
+            return;
+
+        var stateDict = stateObj as Dictionary<string, object>
+            ?? (stateObj as Newtonsoft.Json.Linq.JObject)?.ToObject<Dictionary<string, object>>();
+        if (stateDict is null)
+            return;
+
+        if (!LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCreateBuiltInScheduler(
+                typeName, stateDict, out var restored))
+            return;
+
+        restored.LoadState(stateDict);
+        var activeRollback = _activeCheckpointRollback;
+        var optimizer = ActiveStepOptimizer;
+        if (optimizer is null)
+        {
+            if (activeRollback is not null)
+                activeRollback.Add(CaptureOwnOptimizers());
+            optimizer = ResolveTrainingOptimizer();
+        }
+
+        if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
+        {
+            Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
+            receiver.ReceiveSavedSchedule(restored, onUndo);
+        }
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -25434,6 +25492,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var rebuild = BeginCheckpointGraphRebuild();
         var maskedOptimizers = OptimizersWithNamedMasks();
         var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
+        var previousRollback = _activeCheckpointRollback;
+        _activeCheckpointRollback = rollback;
         try
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
@@ -25461,10 +25521,16 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         catch (Exception rejection)
         {
+            _activeCheckpointRollback = previousRollback;
+            AiDotNet.Models.CloneEngine.RejectStagedMaskedOptimizers(this);
             // The parts are put back into the graph they were read into, then the graph itself is put back.
             try { rollback.Undo(this, rejection); }
             finally { rebuild?.Finish(false); }
             throw;
+        }
+        finally
+        {
+            _activeCheckpointRollback = previousRollback;
         }
 
         rebuild?.Finish(true);

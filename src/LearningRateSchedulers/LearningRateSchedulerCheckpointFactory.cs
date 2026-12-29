@@ -96,6 +96,23 @@ internal static class LearningRateSchedulerCheckpointFactory
                     StateValue<int>(state, "total_steps"),
                     StateValue<double>(state, "power"),
                     StateValue<double>(state, "end_lr")),
+            [typeof(TriStageScheduler)] = state =>
+                state.ContainsKey("initial_scale")
+                    ? new TriStageScheduler(
+                        StateValue<double>(state, "base_lr"),
+                        StateValue<int>(state, "warmup_steps"),
+                        StateValue<int>(state, "hold_steps"),
+                        StateValue<int>(state, "total_steps"),
+                        StateValue<double>(state, "initial_scale"),
+                        StateValue<double>(state, "final_scale"),
+                        StateValue<bool>(state, "exponential_decay"))
+                    : new TriStageScheduler(
+                        StateValue<double>(state, "base_lr"),
+                        StateValue<int>(state, "warmup_steps"),
+                        StateValue<int>(state, "hold_steps"),
+                        StateValue<int>(state, "total_steps"),
+                        StateValue<double>(state, "min_lr"),
+                        StateValue<double>(state, "decay_power")),
             [typeof(ReduceOnPlateauScheduler)] = state =>
                 new ReduceOnPlateauScheduler(
                     StateValue<double>(state, "base_lr"),
@@ -121,6 +138,26 @@ internal static class LearningRateSchedulerCheckpointFactory
             pair => pair.Key.FullName is { } fullName ? fullName : pair.Key.Name,
             pair => pair.Value,
             StringComparer.Ordinal);
+
+    /// <summary>
+    /// Returns true when <paramref name="scheduler"/> (and any nested children) can be checkpointed.
+    /// </summary>
+    internal static bool IsSupportedBuiltIn(ILearningRateScheduler scheduler)
+    {
+        if (!BuiltInFactories.ContainsKey(scheduler.GetType()))
+            return false;
+
+        if (scheduler is SequentialLRScheduler sequential)
+        {
+            foreach (ILearningRateScheduler child in sequential.Schedulers)
+            {
+                if (!IsSupportedBuiltIn(child))
+                    return false;
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>
     /// Captures a complete scheduler recipe and mutable progress after validating portability.
