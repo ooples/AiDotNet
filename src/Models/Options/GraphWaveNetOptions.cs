@@ -47,6 +47,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/1906.00121
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(NumFeatures), 2, Source = "Wu et al. (2019), Graph WaveNet, Sec. 4.1: speed + time-of-day (2 input features)")]
 public class GraphWaveNetOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

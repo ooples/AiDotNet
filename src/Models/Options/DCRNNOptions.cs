@@ -48,6 +48,7 @@ namespace AiDotNet.Models.Options;
 /// https://arxiv.org/abs/1707.01926
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(NumFeatures), 2, Source = "Li et al. (2018), DCRNN, Sec. 4.1: speed + time-of-day (2 input features)")]
 public class DCRNNOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

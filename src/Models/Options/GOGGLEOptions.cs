@@ -40,6 +40,7 @@ namespace AiDotNet.Models.Options;
 /// (Liu et al., ICLR 2023)
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Liu et al. 2023 (GOGGLE): authors' recipe does not apply global gradient norm clipping")]
 public class GOGGLEOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>

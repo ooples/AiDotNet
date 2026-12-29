@@ -570,22 +570,25 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         }
 
         var result = Normalize(flat, NumOps.FromDouble(epsilon), out var directMean, out var directStd);
-        bool finite;
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive)
         {
-            finite = (TensorReductionHelper.AllFinite(Engine, directMean) && TensorReductionHelper.AllFinite(Engine, directStd))
-                || !TensorReductionHelper.AllFinite(Engine, flat);
-        }
-
-        if (!finite)
-        {
-            T scale;
+            bool finite;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
-                scale = NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(flat)), NumOps.One);
-            T unitEpsilon = NumOps.Divide(NumOps.FromDouble(epsilon), NumOps.Multiply(scale, scale));
-            result = Normalize(Engine.TensorDivideScalar(flat, scale), unitEpsilon, out var unitMean, out var unitStd);
-            directMean = Engine.TensorMultiplyScalar(unitMean, scale);
-            directStd = Engine.TensorMultiplyScalar(unitStd, scale);
+            {
+                finite = (TensorReductionHelper.AllFinite(Engine, directMean) && TensorReductionHelper.AllFinite(Engine, directStd))
+                    || !TensorReductionHelper.AllFinite(Engine, flat);
+            }
+
+            if (!finite)
+            {
+                T scale;
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                    scale = NumOps.Add(Engine.TensorMaxValue(Engine.TensorAbs(flat)), NumOps.One);
+                T unitEpsilon = NumOps.Divide(NumOps.FromDouble(epsilon), NumOps.Multiply(scale, scale));
+                result = Normalize(Engine.TensorDivideScalar(flat, scale), unitEpsilon, out var unitMean, out var unitStd);
+                directMean = Engine.TensorMultiplyScalar(unitMean, scale);
+                directStd = Engine.TensorMultiplyScalar(unitStd, scale);
+            }
         }
 
         mean = directMean;
@@ -799,6 +802,26 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         int features = input.Shape.Length > 2 ? input.Shape[2] : NumFeatures;
 
         int stepsUsed = Math.Min(stepsToShift, seqLen);
+        if (stepsUsed <= 0)
+            return input;
+
+        int expectedInputLen = batchSize * seqLen * features;
+        int expectedPredLen = batchSize * stepsUsed * features;
+        if (input.Length == expectedInputLen && predictions.Length >= expectedPredLen)
+        {
+            var src3d = Engine.Reshape(input.IsContiguous ? input : input.Contiguous(), new[] { batchSize, seqLen, features });
+            var predFlat = Engine.Reshape(predictions.IsContiguous ? predictions : predictions.Contiguous(), new[] { predictions.Length });
+            var predSlice = predictions.Length == expectedPredLen
+                ? predFlat
+                : Engine.TensorNarrow(predFlat, 0, 0, expectedPredLen);
+            var pred3d = Engine.Reshape(predSlice, new[] { batchSize, stepsUsed, features });
+            int keepSteps = seqLen - stepsUsed;
+            var combined = keepSteps == 0
+                ? pred3d
+                : Engine.TensorConcatenate(new[] { Engine.TensorNarrow(src3d, 1, stepsUsed, keepSteps), pred3d }, 1);
+            return Engine.Reshape(combined, (int[])input._shape.Clone());
+        }
+
         var shifted = new Tensor<T>(input._shape);
 
         for (int b = 0; b < batchSize; b++)
@@ -846,8 +869,39 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         int batchSize = predictions[0].Shape[0];
         int features = predictions[0].Shape.Length > 2 ? predictions[0].Shape[2] : NumFeatures;
 
-        var result = new Tensor<T>(new[] { batchSize, totalSteps, features });
+        var chunks = new List<Tensor<T>>(predictions.Count + 1);
         int currentStep = 0;
+        bool canUseTensorOps = true;
+
+        foreach (var pred in predictions)
+        {
+            int predSteps = pred.Shape.Length > 1 ? pred.Shape[1] : 1;
+            int stepsToCopy = Math.Min(predSteps, totalSteps - currentStep);
+            if (stepsToCopy <= 0)
+                break;
+
+            if (pred.Length != batchSize * predSteps * features)
+            {
+                canUseTensorOps = false;
+                break;
+            }
+
+            var pred3d = Engine.Reshape(pred.IsContiguous ? pred : pred.Contiguous(), new[] { batchSize, predSteps, features });
+            chunks.Add(stepsToCopy == predSteps ? pred3d : Engine.TensorNarrow(pred3d, 1, 0, stepsToCopy));
+            currentStep += stepsToCopy;
+            if (currentStep >= totalSteps)
+                break;
+        }
+
+        if (canUseTensorOps && chunks.Count > 0)
+        {
+            if (currentStep < totalSteps)
+                chunks.Add(new Tensor<T>(new[] { batchSize, totalSteps - currentStep, features }));
+            return chunks.Count == 1 ? chunks[0] : Engine.TensorConcatenate(chunks.ToArray(), 1);
+        }
+
+        var result = new Tensor<T>(new[] { batchSize, totalSteps, features });
+        currentStep = 0;
 
         foreach (var pred in predictions)
         {
@@ -1026,10 +1080,15 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         for (int s = 0; s < n; s++)
             rows[s] = Engine.TensorNarrow(Engine.Reshape(samples[s].Contiguous(), new[] { samples[s].Length }), 0, 0, horizon);
         var grid = Engine.TensorStack(rows, 0);
-        if (Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive
+            && Engine.TensorCountNonzero(Engine.TensorIsNan(grid)) > 0)
             return false;
         var sorted = Engine.TensorSort(grid, 0, false).Values;
-        var chosen = Engine.TensorIndexSelect(sorted, new Tensor<int>(new[] { picks.Length }, new Vector<int>(picks)), 0);
+        var pickedRows = new Tensor<T>[picks.Length];
+        for (int q = 0; q < picks.Length; q++)
+            pickedRows[q] = Engine.TensorNarrow(sorted, 0, picks[q], 1);
+        var chosen = Engine.TensorConcatenate(pickedRows, 0);
         result = Engine.Reshape(Engine.TensorTranspose(chosen).Contiguous(), new[] { 1, horizon, quantiles.Length });
         return true;
     }
