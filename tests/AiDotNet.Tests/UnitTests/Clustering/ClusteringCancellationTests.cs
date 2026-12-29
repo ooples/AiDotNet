@@ -163,6 +163,31 @@ public class ClusteringCancellationTests
     }
 
     [Fact]
+    public void Denclue_AllNoiseReloadPreservesEmptyAttractorsAndZeroDensity()
+    {
+        var x = SampleData(12);
+        var y = new Vector<double>(x.Rows);
+        var options = new DenclueOptions<double> { Bandwidth = 1.0, MinDensity = 1e9 };
+        var model = new Denclue<double>(options);
+        model.Train(x, y);
+        Assert.True(model.IsTrained);
+        Assert.NotNull(model.Attractors);
+        Assert.Empty(model.Attractors);
+
+        var probe = x.GetRow(0);
+        Assert.Equal(0.0, model.GetDensity(probe), 10);
+
+        byte[] payload = model.Serialize();
+        var reloaded = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 1.0, MinDensity = 1e9 });
+        reloaded.Deserialize(payload);
+
+        Assert.True(reloaded.IsTrained);
+        Assert.NotNull(reloaded.Attractors);
+        Assert.Empty(reloaded.Attractors);
+        Assert.Equal(0.0, reloaded.GetDensity(probe), 10);
+    }
+
+    [Fact]
     public void ReloadPreservesTrainingRowLabels_ForAgglomerativeConsensusAndSpectral()
     {
         var x = SampleData(18);

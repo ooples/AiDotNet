@@ -79,9 +79,11 @@ public partial class Denclue<T> : ClusteringBase<T>
         base.RegisterState(state);
         state.Declare(
             "Denclue.Attractors",
-            () => _attractors is { Length: > 0 }
-                ? Matrix<T>.FromRows(_attractors.Select(row => (IEnumerable<T>)row).ToArray())
-                : null,
+            () => _attractors is null
+                ? null
+                : _attractors.Length == 0
+                    ? new Matrix<T>(0, NumFeatures)
+                    : Matrix<T>.FromRows(_attractors.Select(row => (IEnumerable<T>)row).ToArray()),
             matrix => _attractors = matrix is null
                 ? null
                 : Enumerable.Range(0, matrix.Rows).Select(r => matrix.GetRow(r).ToArray()).ToArray());

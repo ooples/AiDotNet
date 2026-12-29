@@ -187,6 +187,8 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         return Engine.TensorDivideScalar(together, _numOps.FromDouble(clusterings.Count)).ToMatrix();
     }
 
+    private const int CancellationCheckInterval = 32;
+
     private int EstimateNumClusters(Matrix<T> coAssoc, int n)
     {
         // Simple heuristic based on the matrix structure:
@@ -198,7 +200,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
-            if ((i & 31) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            if (i % CancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[i]) continue;
 
             visited[i] = true;

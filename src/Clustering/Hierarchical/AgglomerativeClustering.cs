@@ -137,8 +137,8 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
             clusterSizes[i] = 1;
         }
 
-        // Dendrogram storage
-        _dendrogram = new List<(int, int, T, int)>();
+        // Dendrogram storage (commit to _dendrogram only after merge loop completes so cancellation cannot expose partial state)
+        var dendrogram = new List<(int, int, T, int)>();
 
         // Active clusters (using UnionFind-like structure)
         var active = new HashSet<int>();
@@ -171,7 +171,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
             // Record merge
             int newSize = clusterSizes[minI] + clusterSizes[minJ];
-            _dendrogram.Add((minI, minJ, minDist, newSize));
+            dendrogram.Add((minI, minJ, minDist, newSize));
             clusterSizes[nextClusterId] = newSize;
 
             // Update distance matrix with Lance-Williams formula
@@ -186,6 +186,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
         }
 
         // Assign final cluster labels
+        _dendrogram = dendrogram;
         Labels = AssignLabels(n, active);
         NumClusters = active.Count;
 

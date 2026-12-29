@@ -116,10 +116,11 @@ public partial class BIRCH<T> : ClusteringBase<T>
         // closest leaf subcluster when the merged radius stays within Threshold, a full node splits around its two
         // farthest subclusters, and a split propagates up to the root
         var tree = new CfTree(_options.Threshold, _options.BranchingFactor, d);
+        const int cancellationCheckInterval = 32;
         var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
         {
-            if ((i & 31) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            if (i % cancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var point = new double[d];
             Array.Copy(rows, i * d, point, 0, d);
             tree.Insert(point);
