@@ -2702,7 +2702,7 @@
 1	Defaults|AiDotNet.Regression.BetaRegression`1|Options.PrecisionL1Regularization=0
 1	Defaults|AiDotNet.Regression.BetaRegression`1|Options.PrecisionL2Regularization=0
 1	Defaults|AiDotNet.Regression.BetaRegression`1|Options.Tolerance=1E-06
-1	Defaults|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Options.MaxDegreeOfParallelism=4
+1	Defaults|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Options.MaxDegreeOfParallelism=Environment.ProcessorCount
 1	Defaults|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Options.MaxFeatures=1
 1	Defaults|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Options.MinImpurityDecrease=0
 1	Defaults|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Options.ScaleSoftTreeTemperature=False
@@ -2807,7 +2807,7 @@
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.SubsampleRatio=1
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.UseSoftTree=False
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.ValidationFraction=0.15
-1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MaxDegreeOfParallelism=4
+1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MaxDegreeOfParallelism=Environment.ProcessorCount
 1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MaxDepth=10
 1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MaxFeatures=1
 1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MinImpurityDecrease=0
@@ -3085,7 +3085,7 @@
 1	Defaults|AiDotNet.Regression.PrincipalComponentRegression`1|Options.ExplainedVarianceRatio=0.95
 1	Defaults|AiDotNet.Regression.PrincipalComponentRegression`1|Options.NumComponents=0
 1	Defaults|AiDotNet.Regression.PrincipalComponentRegression`1|Options.UseIntercept=True
-1	Defaults|AiDotNet.Regression.QuantileRegressionForests`1|Options.MaxDegreeOfParallelism=4
+1	Defaults|AiDotNet.Regression.QuantileRegressionForests`1|Options.MaxDegreeOfParallelism=Environment.ProcessorCount
 1	Defaults|AiDotNet.Regression.QuantileRegressionForests`1|Options.MaxFeatures=1
 1	Defaults|AiDotNet.Regression.QuantileRegressionForests`1|Options.MinImpurityDecrease=0
 1	Defaults|AiDotNet.Regression.QuantileRegressionForests`1|Options.MinSamplesLeaf=1

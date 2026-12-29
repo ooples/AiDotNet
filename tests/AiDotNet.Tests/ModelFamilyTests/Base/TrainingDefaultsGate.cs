@@ -130,6 +130,13 @@ internal static class TrainingDefaultsGate
         finally { (built as IDisposable)?.Dispose(); }
     }
 
+    // Compare sources and log evidence using the actual numeric value. Only the known-gap
+    // key is portable: the default thread budget follows the runtime's available processors.
+    internal static string GapEntry(string setting, string value)
+        => setting == "Options.MaxDegreeOfParallelism" && value == Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture)
+            ? setting + "=Environment.ProcessorCount"
+            : setting + "=" + value;
+
     private static void Check(Type fixture, string testMethod, Type modelType,
         SortedDictionary<string, string> settings, HashSet<string> declared)
     {
@@ -152,7 +159,7 @@ internal static class TrainingDefaultsGate
             }
 
             string entry = setting.Key + "=" + setting.Value;
-            if (problem is not null) gaps[entry] = problem;
+            if (problem is not null) gaps[GapEntry(setting.Key, setting.Value)] = problem;
             PaperFidelityResultLog.Record(PaperFidelityCheck.TrainingDefaults, fixture, model, entry,
                 problem is null ? "Matches" : "NoSource", problem, testMethod);
         }
@@ -162,7 +169,7 @@ internal static class TrainingDefaultsGate
         ModelGateRecords.Enforce(ModelGateRecords.DefaultsGate, model, gaps, entry =>
         {
             string name = entry.Split(new[] { '=' }, 2)[0];
-            return !settings.TryGetValue(name, out var value) || entry == name + "=" + value;
+            return !settings.TryGetValue(name, out var value) || entry == GapEntry(name, value);
         });
     }
 
