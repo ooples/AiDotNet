@@ -1321,14 +1321,7 @@
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedSAM`1|Options.MaxGradNorm=1
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0)
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Options.MaxGradNorm=1
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, EnableGradientClipping=False)
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.ImageEncoderLearningRate=6E-05
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.LearningRate=0.0003
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.MaxGradNorm=1
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.MaxGradientNorm=0.1
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.TrainingSteps=150000
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.WarmupSteps=7500
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Options.WeightDecay=0.1
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.NnUNet`1|Optimizer=NesterovAcceleratedGradientOptimizer(InitialLearningRate=0.001, InitialMomentum=0.99, UseAdaptiveMomentum=False, MaxGradientNorm=12, LearningRateScheduler=PolynomialLRScheduler)
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.NnUNet`1|Options.MaxGradNorm=1
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Medical.SegMamba`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
