@@ -134,7 +134,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.CanaryQwen`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.NeMoMultitask`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.ParakeetCTC`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribe`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.GladiaASR`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.GroqWhisper`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Robust.NoiseRobustASR`1|Single.LearningRate

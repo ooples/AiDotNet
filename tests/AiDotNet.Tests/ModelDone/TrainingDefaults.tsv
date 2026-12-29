@@ -98,8 +98,10 @@ AiDotNet.Regression.ConditionalInferenceTreeRegression`1	Options.MinSamplesLeaf	
 AiDotNet.Regression.ConditionalInferenceTreeRegression`1	Options.MinSamplesSplit	20	R partykit 1.2-23, R/ctree.R, ctree_control maxdepth=Inf (unbounded), minbucket=7 and minsplit=20
 AiDotNet.Regression.QuantileRegressionForests`1	Options.MaxDepth	2147483647	zillow/quantile-forest 1.3.11, quantile_forest/_quantile_forest.py, RandomForestQuantileRegressor max_depth=None (unbounded)
 AiDotNet.SpeechRecognition.NeMo.NemotronSpeech`1	Options.DropoutRate	0.1	nvidia/nemotron-speech-streaming-en-0.6b ebe59e5a8171, config.json encoder dropout
+AiDotNet.Audio.SpeechRecognition.FastConformer`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	NVIDIA/NeMo v2.3.0, examples/asr/conf/fastconformer/fast-conformer_ctc_bpe.yaml, AdamW with CosineAnnealing after 15000 warmup steps (linear warmup, then cosine)
 AiDotNet.SpeechRecognition.NeMo.ParakeetRNNT`1	Options.DropoutRate	0.1	NVIDIA/NeMo v2.3.0, examples/asr/conf/fastconformer/fast-conformer_transducer_bpe.yaml, encoder dropout and dropout_att 0.1
 AiDotNet.SpeechRecognition.Robust.ESPnetASR`1	Options.DropoutRate	0.1	espnet v.202402, egs2/librispeech/asr1/conf/tuning/train_asr_conformer10_hop_length160.yaml, dropout_rate
+AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribe`1	Options.DropoutRate	0.1	Gulati et al. 2020, arXiv:2005.08100, section 3.2, residual dropout P_drop = 0.1 (the streaming Conformer transducer that stands in for Transcribe)
 AiDotNet.SpeechRecognition.Streaming.StreamingConformer`1	Options.DropoutRate	0.1	Gulati et al. 2020, arXiv:2005.08100, section 3.2, residual dropout P_drop = 0.1
 AiDotNet.TextToSpeech.Classic.AdaSpeech2`1	Options.WeightDecay	0	Chen et al., arXiv:2104.09715, training uses standard Adam. PyTorch 2.9.0, torch/optim/adam.py, default weight_decay=0
 AiDotNet.TextToSpeech.Classic.AdaSpeech`1	Options.WeightDecay	0	Chen et al., arXiv:2103.00993, section 3 specifies standard Adam. PyTorch 2.9.0, torch/optim/adam.py, default weight_decay=0
