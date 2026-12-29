@@ -44,6 +44,30 @@ public class VoiceFlowPaperTests
         return new TtsTrainingSample<double> { Tokens = tokens, Mel = mel, Durations = new[] { 3, 3, 3, 3 } };
     }
 
+    /// <summary>A model saved before it ever ran opens with the weights it had, and predicts and trains as the original does.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task SavedBeforeItRan_PredictsAndTrainsLikeTheOriginal()
+    {
+        await Task.Yield();
+        using var original = CreateModel();
+        using var reopened = CreateModel();
+        var sample = Sample();
+        reopened.Deserialize(original.Serialize());
+
+        var saved = original.GetParameters().ToArray();
+        Assert.Equal(saved, reopened.GetParameters().ToArray());
+        var projections = PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", original);
+        Assert.NotEmpty(projections);
+        Assert.Equal(original.Predict(sample.Tokens).ToArray(), reopened.Predict(sample.Tokens).ToArray());
+        // The weights that were saved are the ones both models run with.
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", original));
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", reopened));
+        original.Train(sample);
+        reopened.Train(sample);
+        Assert.Equal(original.GetParameters().ToArray(), reopened.GetParameters().ToArray());
+        Assert.NotEqual(saved, reopened.GetParameters().ToArray());
+    }
+
     [Fact(Timeout = 240000)]
     public async Task Training_ReducesTheFlowMatchingAndDurationObjective()
     {
