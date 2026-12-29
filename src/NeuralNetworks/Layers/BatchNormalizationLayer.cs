@@ -1030,16 +1030,35 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 // Recalibration (see OverwriteRunningStatistics) replaces the statistics outright: momentum 0.
                 T momentum = OverwriteRunningStatistics ? NumOps.Zero : _momentum;
                 T oneMinusMomentum = NumOps.Subtract(NumOps.One, momentum);
-                // running = momentum * running + (1 - momentum) * batch, one in-place launch per statistic on a GPU
-                // engine (the scale / scale / add composition took three).
-                AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningMean, batchMean, momentum,
-                    oneMinusMomentum);
                 // The batch normalizes with its biased variance, but the inference statistic is the unbiased
                 // estimate m/(m-1)·σ²_B over the m values per feature (Ioffe & Szegedy 2015, Algorithm 2; PyTorch's
                 // running_var).
                 T unbiased = OverwriteRunningStatistics ? NumOps.One : NumOps.FromDouble(valuesPerFeature / (valuesPerFeature - 1.0));
-                AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningVariance, batchVariance,
-                    momentum, NumOps.Multiply(oneMinusMomentum, unbiased));
+                T varWeight = NumOps.Multiply(oneMinusMomentum, unbiased);
+                if (Engine is DirectGpuTensorEngine)
+                {
+                    // running = momentum * running + (1 - momentum) * batch, one in-place launch per statistic on a GPU
+                    // engine (the scale / scale / add composition took three).
+                    AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningMean, batchMean, momentum,
+                        oneMinusMomentum);
+                    AiDotNet.Tensors.Engines.RunningStatistics.UpdateInPlace(Engine, _runningVariance, batchVariance,
+                        momentum, varWeight);
+                }
+                else
+                {
+                    // On CPU under GraphMode, RunningStatistics.UpdateInPlace mutates the backing array via an
+                    // untracked span write, permanently flagging RewrittenInPlace on _runningMean/_runningVariance so
+                    // ConvBnFusionPass refuses to fuse trained models while fusing freshly reloaded/cloned copies.
+                    // Tracked TensorAdd + TensorCopy keeps version tracking intact and preserves Conv+BN fusion parity.
+                    var nextMean = Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(_runningMean, momentum),
+                        Engine.TensorMultiplyScalar(batchMean, oneMinusMomentum));
+                    Engine.TensorCopy(nextMean, _runningMean);
+                    var nextVariance = Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(_runningVariance, momentum),
+                        Engine.TensorMultiplyScalar(batchVariance, varWeight));
+                    Engine.TensorCopy(nextVariance, _runningVariance);
+                }
                 // Bump tensor versions so ConvolutionBatchNormFolding's engine-side folded-weight cache
                 // (keyed on source tensor identity + version) rebuilds whenever running statistics change.
                 _runningMean.IncrementVersion();

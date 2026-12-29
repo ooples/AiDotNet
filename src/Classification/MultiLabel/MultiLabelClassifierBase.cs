@@ -61,6 +61,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     protected virtual void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         AiDotNet.Helpers.FitSeed.Declare(state, nameof(UsedSeed), () => UsedSeed, seed => UsedSeed = seed);
+        state.DeclareOptions(nameof(Options), () => Options);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>

@@ -68,6 +68,53 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _restoredUsedSeed = seed;
             _usedSeedIsRestored = true;
         });
+        state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
+    }
+
+    private string? CaptureTrainingSchedulerState()
+    {
+        var optimizer = (DeclaredTrainingOptimizer ?? _baseTrainOptimizer) as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        var scheduler = optimizer?.LearningRateScheduler;
+        if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
+            return null;
+
+        var typeName = scheduler.GetType().FullName ?? scheduler.GetType().Name;
+        var payload = new Dictionary<string, object>
+        {
+            ["type"] = typeName,
+            ["state"] = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler),
+        };
+        return JsonConvert.SerializeObject(payload);
+    }
+
+    private void RestoreTrainingSchedulerState(string? serialized)
+    {
+        if (string.IsNullOrEmpty(serialized))
+            return;
+
+        var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
+        if (payload is null
+            || !payload.TryGetValue("type", out var typeObj)
+            || typeObj is not string typeName
+            || !payload.TryGetValue("state", out var stateObj)
+            || stateObj is null)
+            return;
+
+        var stateDict = stateObj as Dictionary<string, object>
+            ?? (stateObj as Newtonsoft.Json.Linq.JObject)?.ToObject<Dictionary<string, object>>();
+        if (stateDict is null)
+            return;
+
+        if (!LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCreateBuiltInScheduler(
+                typeName, stateDict, out var restored))
+            return;
+
+        restored.LoadState(stateDict);
+        var optimizer = (DeclaredTrainingOptimizer ?? _baseTrainOptimizer) ?? ResolveTrainingOptimizer();
+        if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
+        {
+            receiver.ReceiveSavedSchedule(restored, _ => { });
+        }
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>

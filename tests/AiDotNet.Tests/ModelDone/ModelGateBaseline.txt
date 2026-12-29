@@ -6029,7 +6029,6 @@
 1	Lifecycle|AiDotNet.Audio.SpeechRecognition.FastConformer`1|Builder.Single.TrainAfterLoad.Rounding
 1	Lifecycle|AiDotNet.Classification.Linear.PerceptronClassifier`1|Double.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Classification.MultiLabel.BinaryRelevance`1|Single.TrainAfterLoad.Error
-1	Lifecycle|AiDotNet.Classification.MultiLabel.ClassifierChainClassifier`1|Single.Copy.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.ClassifierChainClassifier`1|Single.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.Copy.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.Reload.Error
@@ -6084,8 +6083,6 @@
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.HTMNetwork`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.ResNetNetwork`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.ResNetNetwork`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1|Single.Copy.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1|Single.Copy.Different
@@ -6131,8 +6128,6 @@
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.Specialized.KeywordSpotting`1|Builder.Single.TrainAfterLoad.Different
-1	Lifecycle|AiDotNet.TimeSeries.NBEATSModel`1|Double.Reload.Error
-1	Lifecycle|AiDotNet.TimeSeries.NBEATSModel`1|Double.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.TransferLearning.Algorithms.MappedRandomForestModel`1|Double.Reload.Different
 1	Lifecycle|AiDotNet.Video.ActionRecognition.TimeSformer`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.ActionRecognition.VideoMAE`1|Builder.Single.Train.Error
@@ -6290,7 +6285,6 @@
 1	Uncompiled|AiDotNet.NeuralNetworks.ConditionalGAN`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.NeuralNetworks.CycleGAN`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.DifferentiableNeuralComputer`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.NeuralNetworks.EchoStateNetwork`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.NeuralNetworks.EfficientNetNetwork`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.NeuralNetworks.FastText`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.GRUNeuralNetwork`1|Single.InputValuesCaptured

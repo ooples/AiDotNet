@@ -132,7 +132,7 @@ public class TriStageScheduler : LearningRateSchedulerBase
             totalSteps, initialScale, finalScale, exponentialDecay);
     }
 
-    private TriStageScheduler(double peak, int warmup, int hold, int total, double initialScale, double finalScale, bool exponentialDecay)
+    internal TriStageScheduler(double peak, int warmup, int hold, int total, double initialScale, double finalScale, bool exponentialDecay)
         : this(peak, warmup, hold, total)
     {
         _initialScale = initialScale;
