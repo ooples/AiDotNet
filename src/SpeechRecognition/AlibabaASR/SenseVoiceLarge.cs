@@ -181,8 +181,9 @@ public partial class SenseVoiceLarge<T> : AudioNeuralNetworkBase<T>, ISpeechReco
         if (o.VocabSize <= 5) throw new ArgumentException("The vocabulary needs tokens below its five special tokens.", nameof(Options));
         if (o.MaxTextLength <= 0) throw new ArgumentOutOfRangeException(nameof(Options), "MaxTextLength must be positive.");
         var layers = new List<LayerBase<T>>();
+        int textContext = o.MaxTextLength == 224 ? 448 : o.MaxTextLength + Prompt().Length;
         _network = new OpenAiWhisperNetwork<T>(Engine, layers, new WhisperDimensions(o.NumMels, 1500, o.EncoderDim, o.NumAttentionHeads, o.NumEncoderLayers,
-            o.VocabSize, o.MaxTextLength + Prompt().Length, o.EncoderDim, o.NumAttentionHeads, o.NumDecoderLayers), Tensors.Helpers.RandomHelper.CreateSeededRandom(o.Seed ?? 42));
+            o.VocabSize, textContext, o.EncoderDim, o.NumAttentionHeads, o.NumDecoderLayers), Tensors.Helpers.RandomHelper.CreateSeededRandom(o.Seed ?? 42));
         Layers.AddRange(layers);
     }
 

@@ -163,9 +163,10 @@ public partial class DynamiCrafter<T> : FrameInterpolationBase<T>
     /// <inheritdoc />
     private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
     {
+        if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
+            return output;
         var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
-        var guided = ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
-        return ApplyIterativeRefinement(guided, _options.NumDiffusionSteps);
+        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
     }
 
     /// <inheritdoc />

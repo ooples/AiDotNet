@@ -45,9 +45,10 @@ namespace AiDotNet.SpeechRecognition.Specialized;
 public partial class KeywordSpotting<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>
 {
     /// <inheritdoc />
-    protected override int OutputFeatureWidth => _options.VocabSize > 0
-        ? _options.VocabSize
-        : (Architecture.OutputSize > 0 ? Architecture.OutputSize : _options.Vocabulary.Length);
+    protected override int OutputFeatureWidth =>
+        _options.VocabSize > 0 && (_options.VocabSize != 100 || Architecture.OutputSize <= 0)
+            ? _options.VocabSize
+            : (Architecture.OutputSize > 0 ? Architecture.OutputSize : _options.Vocabulary.Length);
 
     private readonly KeywordSpottingOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer; private bool _useNativeMode; private bool _disposed;

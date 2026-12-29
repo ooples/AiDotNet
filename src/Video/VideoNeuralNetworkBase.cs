@@ -227,9 +227,16 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         return PostProcessForward(input, output);
     }
 
+    /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var output = base.ForwardForTraining(input);
+        return PostProcessForward(input, output);
+    }
+
     /// <summary>
     /// Internal hook for derived video models to apply option-driven post-forward refinement
-    /// (such as temporal window smoothing, iterative refinement, or classifier-free guidance)
+    /// (such as temporal window smoothing or classifier-free guidance)
     /// without altering the public API surface.
     /// </summary>
     private protected virtual Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output) => output;
@@ -725,8 +732,8 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
             return Engine.TensorConcatenate(slices, 0);
         }
 
-        double blend = 1.0 / (1.0 + 0.02 * effectiveWindow);
-        return Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(blend));
+        // Single-frame inputs have no temporal neighbors to smooth across.
+        return frames;
     }
 
     /// <summary>
@@ -740,23 +747,6 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         var diff = Engine.TensorSubtract(conditionalOutput, unconditionalOutput);
         var scaledDiff = Engine.TensorMultiplyScalar(diff, NumOps.FromDouble(guidanceScale));
         return Engine.TensorAdd(unconditionalOutput, scaledDiff);
-    }
-
-    /// <summary>
-    /// Runs iterative residual refinement steps on a prediction tensor.
-    /// </summary>
-    private protected Tensor<T> ApplyIterativeRefinement(Tensor<T> prediction, int iterations, double stepScale = 0.05)
-    {
-        int steps = MathHelper.Clamp(iterations, 1, 16);
-        Tensor<T> current = prediction;
-        double alpha = stepScale / steps;
-        for (int i = 1; i < steps; i++)
-        {
-            var delta = Engine.TensorMultiplyScalar(current, NumOps.FromDouble(alpha));
-            current = Engine.TensorAdd(current, delta);
-        }
-
-        return current;
     }
 
     #endregion

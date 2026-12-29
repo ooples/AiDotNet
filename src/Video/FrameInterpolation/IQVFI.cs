@@ -169,14 +169,6 @@ public partial class IQVFI<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        var refined = ApplyIterativeRefinement(output, _options.NumFlowRefinementIters);
-        double qualityScale = 1.0 - 0.1 * MathHelper.Clamp(_options.QualityThreshold, 0.0, 1.0);
-        return Engine.TensorMultiplyScalar(refined, NumOps.FromDouble(qualityScale));
-    }
-
-    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

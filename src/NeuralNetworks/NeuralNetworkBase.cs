@@ -89,6 +89,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 return existing;
         }
 
+        if (_ownStageOptimizers is { Count: > 0 } stageOptimizers)
+        {
+            foreach (var entry in stageOptimizers.Values)
+            {
+                if (entry.Optimizer is not null)
+                    return entry.Optimizer;
+            }
+        }
+
         return _baseTrainOptimizer;
     }
 
@@ -119,9 +128,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         ApplyTrainingSchedulerState(serialized);
     }
 
-    private void ApplyTrainingSchedulerState(string? serialized)
+    private void ApplyTrainingSchedulerState(string? serialized, bool ignoreAwaitingMaskedOptimizers = false)
     {
-        if (serialized is null || serialized.Length == 0 || AiDotNet.Models.CloneEngine.HasAwaitingMaskedOptimizers(this))
+        if (serialized is null || serialized.Length == 0
+            || (!ignoreAwaitingMaskedOptimizers && AiDotNet.Models.CloneEngine.HasAwaitingMaskedOptimizers(this)))
             return;
 
         var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
@@ -25548,7 +25558,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
             if (_pendingTrainingSchedulerState is { } pendingScheduler)
             {
-                ApplyTrainingSchedulerState(pendingScheduler);
+                ApplyTrainingSchedulerState(pendingScheduler, ignoreAwaitingMaskedOptimizers: true);
             }
             OnDeserialized();
         }

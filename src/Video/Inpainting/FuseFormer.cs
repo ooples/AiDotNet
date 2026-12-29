@@ -130,13 +130,9 @@ public partial class FuseFormer<T> : VideoInpaintingBase<T>, ITrainingObjectiveP
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
             int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
-            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumHeads) * 2 + Math.Max(1, _options.PatchSize), 8, 256);
-            Layers.AddRange(CreateConfigurableVideoLayers(
-                LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
-                    inputChannels: ch, inputHeight: h, inputWidth: w,
-                    numFeatures: features),
-                bottleneckChannels: bottleneckChannels,
-                extraBottleneckLayers: Math.Max(1, _options.NumTransformerLayers)));
+            Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
+                inputChannels: ch, inputHeight: h, inputWidth: w,
+                numFeatures: features));
         }
     }
 

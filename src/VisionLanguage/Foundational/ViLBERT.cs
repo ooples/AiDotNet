@@ -384,7 +384,7 @@ public partial class ViLBERT<T> : VisionLanguageModelBase<T>, IVisionLanguageFus
         bool isRegionFeatures = rank >= 2
             && (lastDim == _options.VisualFeatureDim || lastDim == _options.VisionDim);
         bool isImage = rank >= 3 && !isRegionFeatures;
-        var c = PreprocessPredictImage(input);
+        var c = input;
         bool ranVisionStream;
         if (isImage)
         {

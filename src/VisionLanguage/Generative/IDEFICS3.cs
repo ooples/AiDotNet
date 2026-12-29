@@ -218,7 +218,7 @@ public partial class IDEFICS3<T> : VisionLanguageModelBase<T>, IGenerativeVision
         SetTrainingMode(false);
         // The native stack opens with attention over VisionDim, so it reads post-patch-embedding
         // tokens [batch, tokens, VisionDim]; pixel normalization applies to images, not to them.
-        var c = PreprocessPredictImage(input);
+        var c = input;
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

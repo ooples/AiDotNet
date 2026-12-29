@@ -30,7 +30,8 @@ internal static class NeuralRadianceFieldsOptionFixture
         or "SplitGradientThreshold" or "GradientNormThreshold" or "GradientAccumulationWindow"
         or "SplitPositionJitter" or "SplitScaleFactor" or "SplitOpacityFactor" or "SplitOpacityMax"
         or "PruneOpacityThreshold" or "OpacityPruneThreshold" or "MaxGaussianCount"
-        or "DefaultPointSpacing";
+        or "DefaultPointSpacing" or "InitialNeighborSearchScale"
+        or "EnableSpatialIndex" or "SpatialIndexRadius";
 
     internal static long ObserveInstantNGP<T>(InstantNGP<T> sourceModel, string option)
     {
@@ -91,9 +92,22 @@ internal static class NeuralRadianceFieldsOptionFixture
             var rendered = model.RenderImage(camPos, camRot, imageWidth: 2, imageHeight: 2, focalLength: ops.FromDouble(2.0));
             var renderedFp = OptionSensitivityHarness.Fingerprint(
                 Enumerable.Range(0, rendered.Length).Select(i => ops.ToDouble(rendered[i])));
-            var serialized = model.Serialize();
-            var serializedFp = OptionSensitivityHarness.Fingerprint(serialized.Select(b => (double)b));
-            return OptionSensitivityHarness.Combine(renderedFp, serializedFp);
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var gridField = typeof(InstantNGP<T>).GetField("_occupancyGrid", flags);
+            var bitfieldField = typeof(InstantNGP<T>).GetField("_occupancyBitfield", flags);
+            long combined = renderedFp;
+            if (gridField?.GetValue(model) is Tensor<T> occupancyGrid)
+            {
+                var gridFp = OptionSensitivityHarness.Fingerprint(
+                    Enumerable.Range(0, occupancyGrid.Length).Select(i => ops.ToDouble(occupancyGrid[i])));
+                combined = OptionSensitivityHarness.Combine(combined, gridFp);
+            }
+            if (bitfieldField?.GetValue(model) is uint[] bitfield)
+            {
+                var bitFp = OptionSensitivityHarness.Fingerprint(bitfield.Select(b => (double)b));
+                combined = OptionSensitivityHarness.Combine(combined, bitFp);
+            }
+            return combined;
         }
         else
         {

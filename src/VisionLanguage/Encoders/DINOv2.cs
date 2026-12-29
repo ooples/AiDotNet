@@ -176,6 +176,15 @@ public partial class DINOv2<T> : VisionLanguageModelBase<T>, IVisualEncoder<T>
     }
 
     /// <inheritdoc />
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var c = PreprocessPredictImage(input);
+        foreach (var l in Layers)
+            c = l.Forward(c);
+        return c;
+    }
+
+    /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>

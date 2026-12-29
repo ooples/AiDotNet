@@ -130,10 +130,6 @@ public partial class PWStableNet<T> : VideoStabilizationBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-        => ApplyIterativeRefinement(output, _options.NumRefinementIters);
-
-    /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
 
     /// <inheritdoc/>

@@ -147,10 +147,6 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-        => ApplyIterativeRefinement(output, _options.NumFlowIters);
-
-    /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeInpaintFrames(rawFrames);
 
     /// <inheritdoc/>

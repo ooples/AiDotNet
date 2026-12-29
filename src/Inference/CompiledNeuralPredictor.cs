@@ -76,15 +76,21 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         // compared with the network differed from the traced one. Positions compared in different inputs are not joined:
         // the plan may hold a value that depends on several of them together.
         internal bool[]? CheckedPositions;
+        internal T[]? CheckedValues;
         internal bool ProbeRefused;
 
-        /// <summary>Whether <paramref name="input"/> differs from the traced input only where one compared input did too.</summary>
+        /// <summary>Whether every coordinate of <paramref name="input"/> matches either the traced value or a previously verified value.</summary>
         internal bool Covers(Tensor<T> input)
         {
-            if (CheckedPositions is not { } seen || TracedValues is not { } traced || input.Length != traced.Length) return false;
+            if (CheckedPositions is not { } seen || CheckedValues is not { } checkedVals || TracedValues is not { } traced || input.Length != traced.Length) return false;
             var current = input.Contiguous().AsSpan();
+            var cmp = EqualityComparer<T>.Default;
             for (int i = 0; i < traced.Length; i++)
-                if (!seen[i] && !EqualityComparer<T>.Default.Equals(traced[i], current[i])) return false;
+            {
+                if (cmp.Equals(traced[i], current[i])) continue;
+                if (seen[i] && cmp.Equals(checkedVals[i], current[i])) continue;
+                return false;
+            }
             return true;
         }
 
@@ -102,7 +108,11 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 if (differs[i]) count++;
             }
 
-            if (CheckedPositions is null || count > CheckedPositions.Count(position => position)) CheckedPositions = differs;
+            if (CheckedPositions is null || count > CheckedPositions.Count(position => position))
+            {
+                CheckedPositions = differs;
+                CheckedValues = current.ToArray();
+            }
             return count == traced.Length;
         }
     }
@@ -197,6 +207,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     {
         var package = _package;
         _package = null;
+        _programConfirmed = false;
+        _programTracedValues = null;
         package?.ClearTargets();
     }
 
@@ -636,7 +648,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 throw new InvalidOperationException("the traced program names parameters the model does not have.");
             }
             _package = package;
-            if (!_programConfirmed) _programTracedValues = example.Contiguous().AsSpan().ToArray();
+            _programConfirmed = false;
+            _programTracedValues = example.Contiguous().AsSpan().ToArray();
             _programDerivedStamp = derivedScope.HadCacheHits ? new ParameterMutationStamp(_model) : null;
             RecordBinding(traced);
             return true;
@@ -844,10 +857,23 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     double probeDiscrepancy = MaxAbsoluteDifference(probeReplayed, probeReference);
                     if (probeDiscrepancy <= ValueStabilityTolerance)
                     {
-                        slot.TracedValues = input.Contiguous().AsSpan().ToArray();
-                        stability.MarkVerified();
                         AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                        return Compiled(ClonePlanOutput(plan.Execute()));
+                        var originalReplayed = ClonePlanOutput(plan.Execute());
+                        var originalExpected = CaptureCompatiblePredict(_model, input);
+                        if (Agrees(originalReplayed, originalExpected))
+                        {
+                            slot.TracedValues = input.Contiguous().AsSpan().ToArray();
+                            stability.MarkVerified();
+                            return Compiled(originalReplayed);
+                        }
+                        if (stability.TryMarkPermanentlyDisabled())
+                        {
+                            _planDisagreed = true;
+                            System.Diagnostics.Trace.TraceWarning(
+                                $"JIT disabled for {_model.GetType().FullName}: compiled plan disagreed on the original input " +
+                                $"at shape [{string.Join(", ", input.Shape)}]. Falling back to eager inference.");
+                        }
+                        return new[] { originalExpected };
                     }
                     if (stability.TryMarkPermanentlyDisabled())
                     {
@@ -931,28 +957,23 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         return AllElementsEqual(current, traced);
     }
 
-    // Rounding grows with the size of the answers, so the tolerance does too.
+    // Bound each output coordinate against its own expected magnitude so one large entry cannot mask errors in another.
     private static bool Agrees(Tensor<T> answer, Tensor<T> expected)
     {
         if (!answer.Shape.ToArray().SequenceEqual(expected.Shape.ToArray())) return false;
         var left = ConversionsHelper.ToDoubles<T>(answer.Contiguous().AsSpan());
         var right = ConversionsHelper.ToDoubles<T>(expected.Contiguous().AsSpan());
-        double difference = 0, scale = 1;
         for (int i = 0; i < left.Length; i++)
         {
             double a = left[i], b = right[i];
-            if (a.Equals(b))
-            {
-                if (!double.IsNaN(b) && !double.IsInfinity(b)) scale = Math.Max(scale, Math.Abs(b));
-                continue;
-            }
+            if (a.Equals(b)) continue;
 
             double distance = Math.Abs(a - b);
             if (double.IsNaN(distance) || double.IsInfinity(distance)) return false;
-            difference = Math.Max(difference, distance);
-            scale = Math.Max(scale, Math.Abs(b));
+            double coordScale = Math.Max(1.0, Math.Abs(b));
+            if (distance > ValueStabilityTolerance * coordScale) return false;
         }
-        return difference <= ValueStabilityTolerance * scale;
+        return true;
     }
 
     private static Tensor<T> EagerPredict(NeuralNetworkBase<T> model, Tensor<T> input)

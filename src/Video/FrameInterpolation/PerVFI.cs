@@ -146,14 +146,6 @@ public partial class PerVFI<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        var refined = ApplyIterativeRefinement(output, _options.NumRefinementIters);
-        double perceptualScale = 1.0 / (1.0 + 0.05 * Math.Max(0.0, _options.PerceptualWeight));
-        return Engine.TensorMultiplyScalar(refined, NumOps.FromDouble(perceptualScale));
-    }
-
-    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

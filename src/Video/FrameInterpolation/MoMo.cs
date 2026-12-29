@@ -158,14 +158,6 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        var refined = ApplyIterativeRefinement(output, _options.NumDiffusionSteps);
-        double momentum = MathHelper.Clamp(_options.MomentumCoefficient, 0.0, 0.99);
-        return Engine.TensorMultiplyScalar(refined, NumOps.FromDouble(1.0 - 0.1 * momentum));
-    }
-
-    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
