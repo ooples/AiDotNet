@@ -254,7 +254,8 @@ public partial class AiModelResult<T, TInput, TOutput>
 
         throw new NotSupportedException(
             $"The fitted model {EnsureModel.GetType().Name} does not support the requested forecast from history " +
-            $"with {(exogenousVariables is null ? "no external inputs" : "external inputs")}.");
+            $"with {(exogenousVariables is null ? "no external inputs" : "external inputs")}. " +
+            "For ordinary sequence models without external inputs use Predict(lookback, horizon).");
     }
 
     /// <summary>

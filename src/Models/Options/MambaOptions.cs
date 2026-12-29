@@ -80,6 +80,7 @@ public class MambaOptions<T> : TimeSeriesRegressionOptions<T>
         NumLayers = other.NumLayers;
         DropoutRate = other.DropoutRate;
         DtRank = other.DtRank;
+        SelectionNormEpsilon = other.SelectionNormEpsilon;
         UseBidirectional = other.UseBidirectional;
     }
 
