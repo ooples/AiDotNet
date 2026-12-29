@@ -342,6 +342,7 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.ComputerVision.Segmentation.Video.DEVA`1::ModelSize", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1::DropRate", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1::MaxGradNorm", OptionSensitivityOutcome.Insensitive },
+            { "AiDotNet.Diffusion.Conditioning.ChatGLM3TextConditioner`1::Variant", OptionSensitivityOutcome.NoValidPerturbation },
             { "AiDotNet.Diffusion.Conditioning.GemmaTextConditioner`1::Variant", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Diffusion.Conditioning.Qwen2TextConditioner`1::Variant", OptionSensitivityOutcome.Insensitive },
             { "AiDotNet.Document.Analysis.PageSegmentation.DocBank`1::ImageHeight", OptionSensitivityOutcome.Insensitive },
