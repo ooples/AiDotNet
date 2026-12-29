@@ -281,9 +281,11 @@ public static class PitchWaveletTransform
         var centred = engine.TensorSubtract(sum, mean);
         var variance = engine.ReduceMean(engine.TensorMultiply(centred, centred), new[] { 0 }, keepDims: true);
         var std = engine.TensorBroadcastTo(engine.TensorSqrt(variance), new[] { n });
-        var safeStd = engine.TensorMax(std, ops.FromDouble(1e-30));
+        var isPositive = engine.TensorGreaterThan(std, ops.Zero);
+        var ones = engine.TensorAddScalar(engine.TensorZerosLike(std), ops.One);
+        var safeStd = engine.TensorWhere(isPositive, std, ones);
         var standardized = engine.TensorWhere(
-            engine.TensorGreaterThan(std, ops.Zero),
+            isPositive,
             engine.TensorDivide(centred, safeStd),
             engine.TensorZerosLike(centred));
         var meanVec = engine.TensorBroadcastTo(logF0Mean, new[] { n });

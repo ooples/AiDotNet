@@ -706,10 +706,12 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         var peak = Engine.ReduceMax(abs, allAxes, keepDims: true);
         var safePeak = Engine.TensorMax(peak, NumOps.FromDouble(1e-30));
         var scaled = Engine.TensorDivide(tensor, safePeak);
-        var sqSum = Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true);
-        var norm = Engine.TensorMultiply(safePeak, Engine.TensorSqrt(sqSum));
-        var denom = Engine.TensorMax(norm, NumOps.FromDouble(eps));
-        return Engine.TensorDivide(tensor, denom);
+        var scaledNorm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true));
+        var scaledEps = Engine.TensorDivide(
+            new Tensor<T>(new[] { NumOps.FromDouble(eps) }, safePeak._shape),
+            safePeak);
+        var scaledDenom = Engine.TensorMax(scaledNorm, scaledEps);
+        return Engine.TensorDivide(scaled, scaledDenom);
     }
 
     /// <summary>
@@ -1106,12 +1108,14 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         var peak = Engine.ReduceMax(abs, allAxes, keepDims: true);
         var safePeak = Engine.TensorMax(peak, NumOps.FromDouble(1e-30));
         var scaled = Engine.TensorDivide(tensor, safePeak);
-        var sqSum = Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true);
-        var norm = Engine.TensorBroadcastTo(Engine.TensorMultiply(safePeak, Engine.TensorSqrt(sqSum)), tensor._shape);
-        var threshold = NumOps.FromDouble(1e-8);
-        var safeNorm = Engine.TensorMax(norm, threshold);
-        var normalized = Engine.TensorDivide(tensor, safeNorm);
-        return Engine.TensorWhere(Engine.TensorGreaterThan(norm, threshold), normalized, tensor);
+        var scaledNorm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true));
+        var scaledThreshold = Engine.TensorDivide(
+            new Tensor<T>(new[] { NumOps.FromDouble(1e-8) }, safePeak._shape),
+            safePeak);
+        var safeScaledNorm = Engine.TensorBroadcastTo(Engine.TensorMax(scaledNorm, scaledThreshold), tensor._shape);
+        var aboveThreshold = Engine.TensorBroadcastTo(Engine.TensorGreaterThan(scaledNorm, scaledThreshold), tensor._shape);
+        var normalized = Engine.TensorDivide(scaled, safeScaledNorm);
+        return Engine.TensorWhere(aboveThreshold, normalized, tensor);
     }
 
     /// <summary>

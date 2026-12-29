@@ -477,8 +477,9 @@ public abstract partial class TransformerNERBase<T> : SequenceLabeling.SequenceL
         if (_optimizer is not null && _optimizerLearningRate == _options.LearningRate)
             return;
 
+        var created = CreateDefaultOptimizer();
+        _optimizer = created;
         _optimizerLearningRate = _options.LearningRate;
-        _optimizer = CreateDefaultOptimizer();
     }
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()

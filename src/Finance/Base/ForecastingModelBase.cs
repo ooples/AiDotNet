@@ -569,9 +569,36 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             return Engine.TensorNarrow(normalized, 0, 0, length).Contiguous();
         }
 
-        var result = Normalize(flat, NumOps.FromDouble(epsilon), out var directMean, out var directStd);
-        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && !AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive)
+        Tensor<T> result;
+        Tensor<T> directMean;
+        Tensor<T> directStd;
+        if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive || AiDotNet.NeuralNetworks.GraphCaptureCompatibility.IsActive)
         {
+            var scaleT = Engine.TensorAddScalar(
+                Engine.ReduceMax(Engine.TensorAbs(flat), new[] { 0 }, keepDims: false),
+                NumOps.One);
+            var scaledFlat = Engine.TensorDivide(flat, Engine.TensorBroadcastTo(scaleT, flat._shape));
+            var scaledSeries = Engine.Reshape(
+                Engine.TensorConcatenate(new[] { scaledFlat, new Tensor<T>(new[] { padding }) }, 0),
+                new[] { 1, steps, numFeatures });
+            var unitMean = Engine.TensorDivide(Engine.ReduceSum(scaledSeries, new[] { 1 }, true), counts);
+            var centered = Engine.TensorMultiply(Engine.TensorSubtract(scaledSeries, unitMean), mask);
+            var unitVar = Engine.TensorDivide(
+                Engine.ReduceSum(Engine.TensorMultiply(centered, centered), new[] { 1 }, true), counts);
+            var scaleSq = Engine.TensorMultiply(scaleT, scaleT);
+            var epsTensor = Engine.TensorDivide(
+                new Tensor<T>(new[] { NumOps.FromDouble(epsilon) }, scaleSq._shape),
+                scaleSq);
+            var unitStd = Engine.TensorSqrt(Engine.TensorAdd(unitVar, Engine.TensorBroadcastTo(epsTensor, unitVar._shape)));
+            var normalized = Engine.Reshape(Engine.TensorDivide(centered, unitStd), new[] { steps * numFeatures });
+            result = Engine.TensorNarrow(normalized, 0, 0, length).Contiguous();
+            var scaleBroadcast = Engine.TensorBroadcastTo(scaleT, unitMean._shape);
+            directMean = Engine.TensorMultiply(unitMean, scaleBroadcast);
+            directStd = Engine.TensorMultiply(unitStd, scaleBroadcast);
+        }
+        else
+        {
+            result = Normalize(flat, NumOps.FromDouble(epsilon), out directMean, out directStd);
             bool finite;
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {

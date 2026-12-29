@@ -473,13 +473,9 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         }
 
         int[] channelShape = image.Rank == 4 ? [1, channels, 1, 1] : [channels, 1, 1];
-        var invStd = new double[channels];
-        for (int c = 0; c < channels; c++)
-            invStd[c] = 1.0 / std[c];
-
         var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(mean), channelShape), image._shape);
-        var invStdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(invStd), channelShape), image._shape);
-        return Engine.TensorMultiply(Engine.TensorSubtract(image, meanTensor), invStdTensor);
+        var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(std), channelShape), image._shape);
+        return Engine.TensorDivide(Engine.TensorSubtract(image, meanTensor), stdTensor);
     }
 
     /// <summary>
