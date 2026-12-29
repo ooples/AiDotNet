@@ -138,6 +138,7 @@ public class RFE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFeatu
         // Recursive elimination
         while (remaining.Count > nToSelect)
         {
+            BuildCancellation.ThrowIfRequested();
             rounds++;
             var features = remaining.ToArray();
 

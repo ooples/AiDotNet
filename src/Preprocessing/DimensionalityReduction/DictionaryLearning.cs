@@ -126,7 +126,6 @@ public class DictionaryLearning<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
         int k = _nComponents > 0 ? _nComponents : p;
@@ -139,7 +138,6 @@ public class DictionaryLearning<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Initialize dictionary: atom c starts from sample c (a random sample once c >= n) plus uniform noise
         // in [-0.05, 0.05), drawn atom by atom in the original order, then normalized
@@ -160,6 +158,7 @@ public class DictionaryLearning<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Alternating optimization
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldComponents = components;
 
             // Sparse coding step: update codes given dictionary
@@ -177,6 +176,8 @@ public class DictionaryLearning<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = components.ToMatrix();
     }
 

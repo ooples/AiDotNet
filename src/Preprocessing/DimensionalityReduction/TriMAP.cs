@@ -134,7 +134,6 @@ public class TriMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
         int n = data.Rows;
 
         // TriMAP requires at least 3 samples to form triplets (anchor, positive, negative)
@@ -163,6 +162,7 @@ public class TriMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         // Step 5: Optimize using triplet loss
         _embedding = OptimizeEmbedding(y, anchors, positives, negatives, weights).ToMatrix();
+        _nSamples = data.Rows;
     }
 
     /// <summary>
@@ -329,6 +329,7 @@ public class TriMAP<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var gradients = new Tensor<T>(new[] { n, _nComponents });
 
             if (anchors.Length > 0)

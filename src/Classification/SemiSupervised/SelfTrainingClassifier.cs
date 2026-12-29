@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Validation;
@@ -263,47 +264,67 @@ public partial class SelfTrainingClassifier<T> : SemiSupervisedClassifierBase<T>
         engine.TensorFill(pseudoLabels, NumOps.FromDouble(-1));
         var pseudoConfidences = new Tensor<T>(new[] { unlabeledX.Rows });
 
-        IterationsPerformed = 0;
-        SamplesAdded = 0;
+        int prevIterations = IterationsPerformed;
+        int prevSamples = SamplesAdded;
+        var prevBase = _baseClassifier.Clone() as IClassifier<T>;
 
-        for (int iteration = 0; iteration < _maxIterations && remainingUnlabeled.Count > 0; iteration++)
+        int iterationsPerformed = 0;
+        int samplesAdded = 0;
+
+        try
         {
-            IterationsPerformed++;
-
-            // Train the base classifier
-            _baseClassifier.Train(trainX.ToMatrix(), trainY.ToVector());
-
-            // Get predictions and confidences for remaining unlabeled samples
-            var (selectedIndices, predictedLabels, confidences) = SelectSamplesToAdd(unlabeledX, remainingUnlabeled);
-
-            if (selectedIndices.Count == 0)
+            for (int iteration = 0; iteration < _maxIterations && remainingUnlabeled.Count > 0; iteration++)
             {
-                break; // No more samples meet criteria
-            }
+                BuildCancellation.ThrowIfRequested();
+                iterationsPerformed++;
 
-            // Add selected samples to training set. selectedIndices index into remainingUnlabeled;
-            // predictedLabels and confidences are parallel lists aligned with selectedIndices.
-            var originals = selectedIndices.Select(idx => remainingUnlabeled[idx]).ToArray();
-            var originalIndex = new Tensor<int>(originals, new[] { originals.Length });
-            var labels = new Tensor<T>(predictedLabels.ToArray(), new[] { originals.Length });
-            trainX = engine.TensorConcatenate(new[] { trainX, engine.TensorIndexSelect(unlabeled, originalIndex, 0) }, 0);
-            trainY = engine.TensorConcatenate(new[] { trainY, labels }, 0);
+                // Train the base classifier
+                _baseClassifier.Train(trainX.ToMatrix(), trainY.ToVector());
 
-            // Store pseudo-label info
-            pseudoLabels = engine.TensorIndexCopy(pseudoLabels, 0, originalIndex, labels);
-            pseudoConfidences = engine.TensorIndexCopy(
-                pseudoConfidences, 0, originalIndex, new Tensor<T>(confidences.ToArray(), new[] { originals.Length }));
+                // Get predictions and confidences for remaining unlabeled samples
+                var (selectedIndices, predictedLabels, confidences) = SelectSamplesToAdd(unlabeledX, remainingUnlabeled);
 
-            SamplesAdded += selectedIndices.Count;
+                if (selectedIndices.Count == 0)
+                {
+                    break; // No more samples meet criteria
+                }
 
-            // Remove added samples from remaining unlabeled (in reverse order to maintain indices)
-            var sortedIndices = selectedIndices.OrderByDescending(x => x).ToList();
-            foreach (int idx in sortedIndices)
-            {
-                remainingUnlabeled.RemoveAt(idx);
+                // Add selected samples to training set. selectedIndices index into remainingUnlabeled;
+                // predictedLabels and confidences are parallel lists aligned with selectedIndices.
+                var originals = selectedIndices.Select(idx => remainingUnlabeled[idx]).ToArray();
+                var originalIndex = new Tensor<int>(originals, new[] { originals.Length });
+                var labels = new Tensor<T>(predictedLabels.ToArray(), new[] { originals.Length });
+                trainX = engine.TensorConcatenate(new[] { trainX, engine.TensorIndexSelect(unlabeled, originalIndex, 0) }, 0);
+                trainY = engine.TensorConcatenate(new[] { trainY, labels }, 0);
+
+                // Store pseudo-label info
+                pseudoLabels = engine.TensorIndexCopy(pseudoLabels, 0, originalIndex, labels);
+                pseudoConfidences = engine.TensorIndexCopy(
+                    pseudoConfidences, 0, originalIndex, new Tensor<T>(confidences.ToArray(), new[] { originals.Length }));
+
+                samplesAdded += selectedIndices.Count;
+
+                // Remove added samples from remaining unlabeled (in reverse order to maintain indices)
+                var sortedIndices = selectedIndices.OrderByDescending(x => x).ToList();
+                foreach (int idx in sortedIndices)
+                {
+                    remainingUnlabeled.RemoveAt(idx);
+                }
             }
         }
+        catch
+        {
+            IterationsPerformed = prevIterations;
+            SamplesAdded = prevSamples;
+            if (prevBase is not null)
+            {
+                _baseClassifier = prevBase;
+            }
+            throw;
+        }
 
+        IterationsPerformed = iterationsPerformed;
+        SamplesAdded = samplesAdded;
         PseudoLabels = pseudoLabels.ToVector();
         PseudoLabelConfidences = pseudoConfidences.ToVector();
 

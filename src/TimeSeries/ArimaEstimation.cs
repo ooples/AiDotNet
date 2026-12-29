@@ -500,6 +500,7 @@ internal static class ArimaEstimation
         double best = SumOfSquares(fit.Residuals, start);
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            if (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested) break;
             var columns = new double[terms][];
             int column = 0;
             foreach (int lag in fit.ArLags)

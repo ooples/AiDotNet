@@ -125,7 +125,6 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nSamples = data.Rows;
         int n = data.Rows;
 
         var random = _randomState.HasValue
@@ -158,6 +157,8 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update momentum
             if (iter == 250)
             {
@@ -191,6 +192,7 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             y = DimensionalityReductionOps.SubtractRow(y, DimensionalityReductionOps.ColumnMeans(y));
         }
 
+        _nSamples = data.Rows;
         _embedding = y.ToMatrix();
     }
 
@@ -250,6 +252,8 @@ public class TSNE<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < 50; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // P_i|j with the current sigma, normalized where the row sum exceeds 1e-10
             var scale = engine.TensorMultiplyScalar(engine.TensorSquare(sigma), two);
             var unnormalized = engine.TensorMultiply(

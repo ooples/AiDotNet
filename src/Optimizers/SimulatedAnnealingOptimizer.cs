@@ -151,6 +151,7 @@ public partial class SimulatedAnnealingOptimizer<T, TInput, TOutput> : Optimizer
 
         for (int iteration = 0; iteration < _saOptions.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var newSolution = GenerateNeighborSolution(currentSolution);
             var currentStepData = EvaluateSolution(newSolution, inputData);
 

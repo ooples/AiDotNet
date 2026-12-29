@@ -198,6 +198,7 @@ public partial class PowellOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInp
 
         for (int iteration = 0; iteration < _options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             _iteration++;
 
             var directions = GenerateDirections(n);

@@ -1,6 +1,7 @@
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Kernels;
 using AiDotNet.LinearAlgebra;
@@ -232,28 +233,33 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// </remarks>
     protected override void TrainSemiSupervisedCore(Matrix<T> labeledX, Vector<T> labeledY, Matrix<T> unlabeledX)
     {
-        _numLabeled = labeledX.Rows;
+        int numLabeled = labeledX.Rows;
         int totalSamples = labeledX.Rows + unlabeledX.Rows;
 
-        // Combine labeled and unlabeled data
-        _allFeatures = CombineData(labeledX, unlabeledX);
+        // Combine labeled and unlabeled data into local state until propagation completes
+        var allFeatures = CombineData(labeledX, unlabeledX);
 
         // Build affinity matrix
-        var affinity = BuildAffinityMatrix(_allFeatures);
+        var affinity = BuildAffinityMatrix(allFeatures);
 
         // Normalize the affinity matrix to create transition probabilities
         var transitionMatrix = NormalizeAffinity(affinity);
 
         // Initialize label distributions
-        _labelDistributions = InitializeLabelDistributions(labeledY, totalSamples);
+        var initialDistributions = InitializeLabelDistributions(labeledY, totalSamples);
 
         // Store the initial labeled distributions (they won't change)
-        var fixedLabels = _numLabeled == 0
+        var fixedLabels = numLabeled == 0
             ? new Matrix<T>(0, NumClasses)
-            : Tensor<T>.FromMatrix(_labelDistributions).Slice(0, 0, _numLabeled).ToMatrix();
+            : Tensor<T>.FromMatrix(initialDistributions).Slice(0, 0, numLabeled).ToMatrix();
 
-        // Propagate labels
-        PropagateLabels(transitionMatrix, fixedLabels);
+        // Propagate labels locally so cancellation leaves any prior fit intact
+        var convergedDistributions = PropagateLabels(transitionMatrix, initialDistributions, fixedLabels, numLabeled);
+
+        // Commit fitted state only after propagation succeeds
+        _numLabeled = numLabeled;
+        _allFeatures = allFeatures;
+        _labelDistributions = convergedDistributions;
 
         // Extract pseudo-labels for unlabeled data
         ExtractPseudoLabels();
@@ -392,34 +398,36 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
     /// like ink spreading through water.
     /// </para>
     /// </remarks>
-    private void PropagateLabels(Matrix<T> transitionMatrix, Matrix<T> fixedLabels)
+    private Matrix<T> PropagateLabels(Matrix<T> transitionMatrix, Matrix<T> initialDistributions, Matrix<T> fixedLabels, int numLabeled)
     {
         var engine = Engine;
-        int n = _labelDistributions.Rows;
+        int n = initialDistributions.Rows;
         var transition = Tensor<T>.FromMatrix(transitionMatrix);
         var fixedPart = Tensor<T>.FromMatrix(fixedLabels);
+        var current = Tensor<T>.FromMatrix(initialDistributions);
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
-            var previous = Tensor<T>.FromMatrix(_labelDistributions);
+            BuildCancellation.ThrowIfRequested();
+            var previous = current;
 
             // Propagate: new_dist = transition_matrix @ old_dist
             // Each row renormalized to a distribution (rows with no mass yet stay empty), as scikit-learn does
             var propagated = NormalizeRowSums(engine.TensorMatMul(transition, previous), false);
 
             // Clamp the labeled samples back to their original distributions
-            if (_numLabeled >= n)
+            if (numLabeled >= n)
             {
                 // Every sample is labeled: nothing can change
-                _labelDistributions = fixedPart.ToMatrix();
+                current = fixedPart;
                 break;
             }
 
-            var unlabeledPart = propagated.Slice(0, _numLabeled, n);
-            var updated = _numLabeled == 0
+            var unlabeledPart = propagated.Slice(0, numLabeled, n);
+            var updated = numLabeled == 0
                 ? propagated
                 : engine.TensorConcatenate(new[] { fixedPart, unlabeledPart }, 0);
-            _labelDistributions = updated.ToMatrix();
+            current = updated;
 
             // Stop when the total change of every distribution entry falls below the tolerance
             if (NumOps.Compare(TotalAbsoluteChange(updated, previous), _tolerance) < 0)
@@ -427,6 +435,8 @@ public partial class LabelPropagation<T> : SemiSupervisedClassifierBase<T>, IPro
                 break;
             }
         }
+
+        return current.ToMatrix();
     }
 
     /// <summary>
