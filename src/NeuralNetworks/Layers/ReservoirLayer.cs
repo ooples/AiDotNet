@@ -67,6 +67,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "ReservoirLayer carries mutable recurrent reservoir state across Forward calls.";
+
+    /// <inheritdoc />
     /// <remarks>
     /// <para>
     /// The trailing axis is <c>Fixed(_reservoirSize)</c>, straight off
