@@ -443,6 +443,18 @@ public class ConformerFamilyPaperTests
             var wave = samples[0].Audio ?? throw new InvalidOperationException("no recording");
             Assert.Equal(model.Predict(wave).ToArray(), reopened.Predict(wave).ToArray());
 
+            // A configured optimizer replaces the model's own: at a rate of zero nothing is learned.
+            using var still = TinyRecognizer();
+            still.Predict(wave);
+            var before = still.GetParameters().ToArray();
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(still)
+                .ConfigureOptimizer(new AiDotNet.Optimizers.GradientDescentOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AiDotNet.Models.Options.GradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 0 }))
+                .ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 2, Seed = 3 })
+                .Build(samples);
+            Assert.Equal(before, still.GetParameters().ToArray());
+
             // The same recording twice in a batch has the objective it has alone.
             var labels = samples[0].Tokens;
             var twice = new Tensor<double>(wave.ToArray().Concat(wave.ToArray()).ToArray(), new[] { 2, wave.Length });

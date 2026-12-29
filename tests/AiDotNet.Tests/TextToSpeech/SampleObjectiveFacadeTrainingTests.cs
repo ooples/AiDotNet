@@ -293,7 +293,8 @@ public class SampleObjectiveFacadeTrainingTests
             builder.ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { ValidationFraction = 1.0 }));
     }
 
-    private static GlowTTS<double> SmallGlow() => new(
+    private static GlowTTS<double> SmallGlow(
+        AiDotNet.Interfaces.IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null) => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 8, outputSize: 8) { RandomSeed = 11 },
         new GlowTTSOptions
         {
@@ -301,7 +302,7 @@ public class SampleObjectiveFacadeTrainingTests
             DropoutRate = 0.0, DurationPredictorFilterChannels = 16, NumFlowBlocks = 2, DecoderHiddenChannels = 16,
             CouplingLayers = 2, DecoderDropout = 0.0, MelChannels = 8, UsePronunciationDictionary = false,
         },
-        Adam());
+        optimizer ?? Adam());
 
     // Tones of different lengths, each with a short text.
     private static void WithSpeechFolder(Action<string> use)
@@ -356,6 +357,37 @@ public class SampleObjectiveFacadeTrainingTests
             reopened.Deserialize(model.Serialize());
             var tokens = model.TextToTokens("the cat");
             Assert.Equal(model.Predict(tokens).ToArray(), reopened.Predict(tokens).ToArray());
+        });
+    }
+
+    [Fact(Timeout = 300000)]
+    public async Task Build_OnAFolderOfRecordings_UsesTheConfiguredOptimizer()
+    {
+        await Task.Yield();
+        static AiDotNet.Optimizers.GradientDescentOptimizer<double, Tensor<double>, Tensor<double>> Descent() =>
+            new(null, new GradientDescentOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 });
+        WithSpeechFolder(folder =>
+        {
+            double[] Trained(GlowTTS<double> model, AiDotNet.Interfaces.IOptimizer<double, Tensor<double>, Tensor<double>>? configured)
+            {
+                using (model)
+                {
+                    var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                        .ConfigureModel(model)
+                        .ConfigureSampleObjectiveTraining(new SampleObjectiveTrainingOptions { Epochs = 2, Seed = 3 });
+                    if (configured is not null) builder.ConfigureOptimizer(configured);
+                    builder.Build(new SpeechFolder<double>(model, folder));
+                    return model.GetParameters().ToArray();
+                }
+            }
+
+            var own = Trained(SmallGlow(Descent()), null);
+            Assert.Equal(own, Trained(SmallGlow(), Descent()));
+            Assert.NotEqual(own, Trained(SmallGlow(), null));
+
+            var refused = Assert.Throws<InvalidOperationException>(() => Trained(SmallGlow(),
+                new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<double, Tensor<double>, Tensor<double>>(null)));
+            Assert.Contains("gradient-based", refused.Message);
         });
     }
 
