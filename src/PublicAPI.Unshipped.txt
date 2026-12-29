@@ -1,4 +1,14 @@
 #nullable enable
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.RestoreModelSnapshot(byte[]! snapshot) -> AiDotNet.Models.Results.AiModelResult<T, TInput, TOutput>!
+AiDotNet.Configuration.YamlModelConfig.Model.get -> System.Collections.Generic.Dictionary<string!, object!>?
+AiDotNet.Configuration.YamlModelConfig.Model.set -> void
+AiDotNet.Configuration.YamlOptimizerSection.Options.get -> System.Collections.Generic.Dictionary<string!, object!>?
+AiDotNet.Configuration.YamlOptimizerSection.Options.set -> void
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.GetInputContract(int[]? inputShape = null) -> AiDotNet.NeuralNetworks.InputContractManifest!
+override AiDotNet.Finance.Forecasting.Foundation.LagLlama<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
+override AiDotNet.Finance.Forecasting.Foundation.LagLlama<T>.GetInputShapeConstraint() -> AiDotNet.NeuralNetworks.ModelInputShapeConstraint
+override AiDotNet.Finance.Forecasting.Foundation.LagLlama<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.MGTSD<T>.GetInputContract(int[]? inputShape = null) -> AiDotNet.NeuralNetworks.InputContractManifest!
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.get -> int?
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.get -> int?
@@ -3051,6 +3061,7 @@ AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.MemoryFuserDimen
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.MemoryAttentionFeedForwardDimension.set -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedSAM2<T>.LoadPretrainedWeights(string! path) -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T>.MedicalSAM2(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<T>! architecture, AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>? optimizer = null, AiDotNet.Interfaces.ILossFunction<T>? lossFunction = null, AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options? options = null) -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T>.CreateDefaultOptimizer() -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>!
 override AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T>.InitializeLayers() -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.MedSAM2<T>.SetTrainingMode(bool isTraining) -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2Options.MemoryFuserDimension.set -> void
@@ -3172,6 +3183,8 @@ AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.FocalGamma.get -> d
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.FocalGamma.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.FocalAlpha.get -> double
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.FocalAlpha.set -> void
+AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.AutomaticMaskTraining.get -> bool
+AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.AutomaticMaskTraining.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.CorrectionPoints.get -> int
 AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options.CorrectionPoints.set -> void
 override AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2<T>.ResolveLazyLayerShapes() -> void
@@ -6111,6 +6124,7 @@ override AiDotNet.ComputerVision.Detection.ObjectDetection.RCNN.CascadeRCNN<T>.D
 AiDotNet.Video.Segmentation.SAM2<T>.LoadPretrainedWeights(string! path) -> void
 override AiDotNet.Video.Enhancement.BasicVSRPlusPlus<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 override AiDotNet.Video.Enhancement.BasicVSRPlusPlus<T>.GetOutputDomain(int[]? outputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
+override AiDotNet.Video.Enhancement.BasicVSRPlusPlus<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Enhancement.MIAVSR<T>.GetInputDomain(int[]? inputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 override AiDotNet.Video.Enhancement.MIAVSR<T>.GetOutputDomain(int[]? outputShape) -> AiDotNet.NeuralNetworks.Layers.LayerInputDomain
 override AiDotNet.Video.Enhancement.StableVideoSR<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32037,6 +32051,11 @@ AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.UseScaleShiftNo
 AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.UseScaleShiftNorm.set -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.DiffusionSteps.get -> int
 AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.DiffusionSteps.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.HighwayDropoutRate.get -> double
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.HighwayDropoutRate.set -> void
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.PredictionType.get -> AiDotNet.Enums.DiffusionPredictionType
+AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.PredictionType.set -> void
+override AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2<T>.OnMutableConstructorConfigurationRestored() -> void
 AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.EnsembleSize.get -> int
 AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2Options.EnsembleSize.set -> void
 override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32057,6 +32076,11 @@ AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.U
 AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.UseScaleShiftNorm.set -> void
 AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.DiffusionSteps.get -> int
 AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.DiffusionSteps.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.HighwayDropoutRate.get -> double
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.HighwayDropoutRate.set -> void
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.PredictionType.get -> AiDotNet.Enums.DiffusionPredictionType
+AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.PredictionType.set -> void
+override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.OnMutableConstructorConfigurationRestored() -> void
 AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.EnsembleSize.get -> int
 AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2SegmentationOptions.EnsembleSize.set -> void
 override AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation<T>.PredictCore(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
@@ -32108,6 +32132,7 @@ AiDotNet.NeuralNetworks.Layers.SwinTransformerBlockLayer<T>.InputWidth.get -> in
 override AiDotNet.NeuralNetworks.Layers.TransformerEncoderLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.TransformerEncoderBlock<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.NeuralNetworks.Layers.TransformerDecoderLayer<T>.ForwardTracedMany(params AiDotNet.Tensors.LinearAlgebra.Tensor<T>![]! inputs) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.Document.DocumentNeuralNetworkBase<T>.AreLayersCompatible(AiDotNet.Interfaces.ILayer<T>! prevLayer, AiDotNet.Interfaces.ILayer<T>! currentLayer) -> bool
 override AiDotNet.Document.DocumentNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 *REMOVED*AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int vocabSize = 30522, int hiddenDim = 768, int maxSequenceLength = 512, int maxPosition2D = 1024, bool includeTokens = true) -> void
 AiDotNet.NeuralNetworks.Layers.LayoutEmbeddingLayer<T>.LayoutEmbeddingLayer(int vocabSize = 30522, int hiddenDim = 768, int maxSequenceLength = 512, int maxPosition2D = 1024, bool includeTokens = true, int coordinateSize = 0) -> void
@@ -36773,7 +36798,9 @@ AiDotNet.AnomalyDetection.NeuralNetwork.DeepSVDDDetector<T>.DeepSVDDDetector(int
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.ForwardNativeForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.Finance.Forecasting.Foundation.ChronosBolt<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Foundation.LLMTime<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+override AiDotNet.Finance.Forecasting.Foundation.MGTSD<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Finance.Forecasting.Foundation.TS2Vec<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Neural.LSTNet<T>.DefineTrainingObjectives(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! target) -> System.Collections.Generic.IReadOnlyList<AiDotNet.Training.TrainingObjective<T>!>?
 override AiDotNet.Finance.Forecasting.Transformers.Crossformer<T>.Evaluate(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! inputs, AiDotNet.Tensors.LinearAlgebra.Tensor<T>! targets) -> System.Collections.Generic.Dictionary<string!, T>!
@@ -36968,6 +36995,14 @@ AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.DropoutRate.get -> doub
 AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.DropoutRate.set -> void
 override AiDotNet.NeuralNetworks.VisionTransformer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.VisionTransformer<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
+AiDotNet.Models.Options.MambaOptions<T>.SelectionNormEpsilon.get -> double
+AiDotNet.Models.Options.MambaOptions<T>.SelectionNormEpsilon.set -> void
 override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.FitSurvival(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events) -> void
+override AiDotNet.Video.Enhancement.BasicVSRPlusPlus<T>.ResolveLazyLayerShapes() -> void
 override AiDotNet.Video.Enhancement.StableVideoSR<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Clustering.Density.Denclue<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
+AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel<T>.TrainOnTask(AiDotNet.Data.Structures.LinkPredictionTask<T>! task, int epochs) -> System.Collections.Generic.Dictionary<string!, System.Collections.Generic.List<double>!>!
+override AiDotNet.Video.VideoNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Document.DocPedia<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Generative.CoCa<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.VisionLanguage.Encoders.DINOv2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!

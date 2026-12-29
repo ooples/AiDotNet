@@ -151,25 +151,32 @@ public partial class MoG<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumFlowScales) * 4, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
 
-            // The shared factory's flat chain ends at 1/8 resolution (three
-            // stride-2 pyramid levels; its NOTE delegates upsampling back to
-            // the caller). MoG's generative refinement produces the
-            // intermediate frame at FULL resolution (MoG 2025 §3 — the
-            // diffusion decoder emits the frame itself, not a low-res
-            // feature map), so append a learnable coarse-to-fine ×8 decoder
-            // that returns the default Train/Predict chain to [ch, H, W].
             for (int i = 0; i < 3; i++)
             {
                 Layers.Add(new UpsamplingLayer<T>(2));
-                Layers.Add(new ConvolutionalLayer<T>(_options.NumFeatures, 3, 1, 1,
+                Layers.Add(new ConvolutionalLayer<T>(features, 3, 1, 1,
                     new ReLUActivation<T>() as IActivationFunction<T>));
             }
             Layers.Add(new ConvolutionalLayer<T>(ch, 3, 1, 1));
         }
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
+            return output;
+        var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
+        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
     }
 
     /// <inheritdoc />

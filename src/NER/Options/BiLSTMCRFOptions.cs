@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Models.Options;
 using AiDotNet.Onnx;
@@ -495,6 +496,7 @@ public class BiLSTMCRFOptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is not positive.</exception>
+    [PaperDefault(0.01, Source = "Lample et al., NAACL 2016, Sec. 4: SGD learning rate 0.01")]
     public double LearningRate
     {
         get => _learningRate;
@@ -534,6 +536,7 @@ public class BiLSTMCRFOptions : NeuralNetworkOptions
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when value is outside [0, 1].</exception>
+    [PaperDefault(0.5, Source = "Lample et al., NAACL 2016, Sec. 4: dropout rate 0.5")]
     public double DropoutRate
     {
         get => _dropoutRate;

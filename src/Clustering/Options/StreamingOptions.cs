@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -25,6 +26,7 @@ namespace AiDotNet.Clustering.Options;
 /// The learning rate controls how much new data affects existing clusters.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 1, Source = "Bottou & Bengio 1995 (Online k-means): single-pass streaming update")]
 public class OnlineKMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

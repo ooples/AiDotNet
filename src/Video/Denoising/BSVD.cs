@@ -142,11 +142,16 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultBSVDLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures,
-                numUNetStages: _options.NumUNetStages,
-                shiftedChannelRatio: _options.ShiftedChannelRatio));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(Math.Max(8, _options.BufferDim) + Math.Max(1, _options.NumLevels) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultBSVDLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features,
+                    numUNetStages: _options.NumUNetStages,
+                    shiftedChannelRatio: _options.ShiftedChannelRatio),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumRecurrentBlocks)));
         }
     }
 

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -16,6 +18,8 @@ namespace AiDotNet.Models.Options;
 /// The result is often a more reliable model, especially for data where some variables have many possible 
 /// values and others have few.</para>
 /// </remarks>
+[PaperDefault(nameof(MinSamplesSplit), 20, Source = "Hothorn et al. 2006 (party::ctree_control): minsplit=20")]
+[PaperDefault(nameof(MinSamplesLeaf), 7, Source = "Hothorn et al. 2006 (party::ctree_control): minbucket=7")]
 public class ConditionalInferenceTreeOptions : DecisionTreeOptions
 {
     /// <summary>Creates options with the default values.</summary>

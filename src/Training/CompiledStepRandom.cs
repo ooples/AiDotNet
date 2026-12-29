@@ -416,6 +416,8 @@ public static class CompiledStepRandom<T>
                 tensor.AsSpan().CopyTo(copy.AsWritableSpan());
                 return copy;
             });
+            if (t_replay is null)
+                _previous?.Add(tensor);
         }
 
         /// <summary>

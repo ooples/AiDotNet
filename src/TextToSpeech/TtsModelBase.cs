@@ -291,7 +291,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             + "so it cannot turn text into the token ids it was trained on. Give the token ids to Predict.");
         if (ids.Count == 0)
             throw new ArgumentException("The text has no symbol that the model's symbol table contains.", nameof(text));
-        return new Tensor<int>(ids.ToArray(), new[] { ids.Count }).Cast<T>();
+        return TtsIdTensors.From<T>(ids);
     }
 
     /// <summary>The token ids of <paramref name="text"/>, or null when the model has no text front end.</summary>
@@ -583,7 +583,8 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     }
 
     /// <summary>FFT and window size used to derive targets from a recording (Tacotron 2: 1024).</summary>
-    protected virtual int TargetFftSize => 1024;
+    protected virtual int TargetFftSize =>
+        Options is TtsModelOptions ttsOptions && ttsOptions.FftSize > 0 ? ttsOptions.FftSize : 1024;
 
     private Tensor<T> AlignToFrames(Tensor<T> values, int frames)
     {
@@ -719,14 +720,17 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     {
         Guard.NotNull(tensor);
         if (tensor.Length == 0) return tensor;
-        var peak = Engine.TensorMaxValue(Engine.TensorAbs(tensor));
-        if (NumOps.Equals(peak, NumOps.Zero)) return new Tensor<T>(tensor._shape);
-        var scaled = Engine.TensorDivideScalar(tensor, peak);
-        var scaledNorm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(scaled)));
-        var floor = NumOps.FromDouble(eps);
-        return NumOps.LessThan(NumOps.Multiply(peak, scaledNorm), floor)
-            ? Engine.TensorDivideScalar(tensor, floor)
-            : Engine.TensorDivideScalar(scaled, scaledNorm);
+        var allAxes = Enumerable.Range(0, tensor.Rank).ToArray();
+        var abs = Engine.TensorAbs(tensor);
+        var peak = Engine.ReduceMax(abs, allAxes, keepDims: true);
+        var safePeak = Engine.TensorMax(peak, NumOps.FromDouble(1e-30));
+        var scaled = Engine.TensorDivide(tensor, safePeak);
+        var scaledNorm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true));
+        var scaledEps = Engine.TensorDivide(
+            new Tensor<T>(new[] { NumOps.FromDouble(eps) }, safePeak._shape),
+            safePeak);
+        var scaledDenom = Engine.TensorMax(scaledNorm, scaledEps);
+        return Engine.TensorDivide(scaled, scaledDenom);
     }
 
     /// <summary>
@@ -781,7 +785,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         var flat = new int[frames * levels];
         for (int f = 0; f < frames; f++)
             for (int q = 0; q < levels; q++) flat[f * levels + q] = codes[q, f];
-        return new Tensor<int>(flat, new[] { frames, levels }).Cast<T>();
+        return TtsIdTensors.From<T>(flat, new[] { frames, levels });
     }
 
     /// <summary>Frame-major codec tokens <c>[frames, levels]</c> carried in T, rounded half to even, as level-major
@@ -831,10 +835,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     protected static Tensor<T> IntMatrixTensor(int[,] values)
     {
         Guard.NotNull(values);
-        int rows = values.GetLength(0), columns = values.GetLength(1);
-        var flat = new int[rows * columns];
-        Buffer.BlockCopy(values, 0, flat, 0, flat.Length * sizeof(int));
-        return new Tensor<int>(flat, new[] { rows, columns }).Cast<T>();
+        return TtsIdTensors.FromGrid<T>(values);
     }
 
     /// <summary>A <c>[rows, columns]</c> tensor of ids carried in T, rounded half to even, as an int matrix.</summary>
@@ -882,7 +883,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         Guard.NotNull(flags);
         var set = new int[flags.Count];
         for (int i = 0; i < set.Length; i++) set[i] = flags[i] ? 1 : 0;
-        return Engine.TensorTile(new Tensor<int>(set, new[] { set.Length, 1 }).Cast<T>(), new[] { 1, columns });
+        return Engine.TensorTile(TtsIdTensors.From<T>(set, new[] { set.Length, 1 }), new[] { 1, columns });
     }
 
     /// <summary>
@@ -903,8 +904,11 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             for (int f = 0; f < durations[i]; f++) owner[frame++] = i;
         if (total == 0 || durations.Length == 0)
             return new Tensor<T>(new[] { durations.Length, total });
-        var frameToPhoneme = engine.TensorOneHot<T>(new Tensor<int>(owner, new[] { total }), durations.Length);
-        return engine.TensorTranspose(frameToPhoneme);
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        {
+            var frameToPhoneme = engine.TensorOneHot<T>(new Tensor<int>(owner, new[] { total }), durations.Length);
+            return engine.TensorTranspose(frameToPhoneme);
+        }
     }
 
     /// <summary>
@@ -923,7 +927,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         var alignment = DurationAlignment(engine, durations);                                           // [L, total]
         if (total < frames)
             alignment = engine.TensorConcatenate(new[] { alignment, new Tensor<T>(new[] { durations.Length, frames - total }) }, 1);
-        var counts = new Tensor<int>((int[])durations.Clone(), new[] { durations.Length, 1 }).Cast<T>();
+        var counts = TtsIdTensors.From<T>(durations, new[] { durations.Length, 1 });
         var inverse = engine.TensorWhere(engine.TensorEquals(counts, ops.Zero), counts, engine.TensorReciprocal(counts));
         return engine.TensorMultiply(alignment, engine.TensorTile(inverse, new[] { 1, frames }));
     }
@@ -1063,7 +1067,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
         for (int frame = 0; frame < frames; frame++)
             for (int token = Math.Max(0, tokens - frames + frame); token <= Math.Min(tokens - 1, frame); token++)
                 bandBits[frame * tokens + token] = 1;
-        var band = new Tensor<int>(bandBits, new[] { frames, tokens }).Cast<T>();
+        var band = TtsIdTensors.From<T>(bandBits, new[] { frames, tokens });
         var byFrame = engine.TensorTranspose(scores);                                                   // [frames, tokens]
         // x − x is NaN exactly where x is NaN or infinite; only the band's scores are read.
         var nonFinite = engine.TensorWhere(band, engine.TensorSubtract(byFrame, byFrame), Tensor<T>.CreateDefault(new[] { frames, tokens }, ops.Zero));
@@ -1118,15 +1122,19 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
             return tensor;
         // Scale by the largest magnitude first so the sum of squares cannot overflow a narrow T:
         // x / ||x|| = (x / m) / ||x / m||.
-        var peak = Engine.TensorMaxValue(Engine.TensorAbs(tensor));
-        if (NumOps.Equals(peak, NumOps.Zero))
-            return tensor;
-        var scaled = Engine.TensorDivideScalar(tensor, peak);
-        var scaledNorm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(scaled)));
-        if (NumOps.LessThan(NumOps.Multiply(peak, scaledNorm), NumOps.FromDouble(1e-8)))
-            return tensor;
-
-        return Engine.TensorDivideScalar(scaled, scaledNorm);
+        var allAxes = Enumerable.Range(0, tensor.Rank).ToArray();
+        var abs = Engine.TensorAbs(tensor);
+        var peak = Engine.ReduceMax(abs, allAxes, keepDims: true);
+        var safePeak = Engine.TensorMax(peak, NumOps.FromDouble(1e-30));
+        var scaled = Engine.TensorDivide(tensor, safePeak);
+        var scaledNorm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(scaled), allAxes, keepDims: true));
+        var scaledThreshold = Engine.TensorDivide(
+            new Tensor<T>(new[] { NumOps.FromDouble(1e-8) }, safePeak._shape),
+            safePeak);
+        var safeScaledNorm = Engine.TensorBroadcastTo(Engine.TensorMax(scaledNorm, scaledThreshold), tensor._shape);
+        var aboveThreshold = Engine.TensorBroadcastTo(Engine.TensorGreaterThan(scaledNorm, scaledThreshold), tensor._shape);
+        var normalized = Engine.TensorDivide(scaled, safeScaledNorm);
+        return Engine.TensorWhere(aboveThreshold, normalized, tensor);
     }
 
     /// <summary>

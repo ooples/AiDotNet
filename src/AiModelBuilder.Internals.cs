@@ -678,6 +678,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             _trainingNotices.AddRange(modelNotices.Except(_trainingNotices).ToArray());
             result.ReturnedEpoch = _returnedEpoch;
             result.TrainingNotices = _trainingNotices.ToArray();
+            if (result.Model is NeuralNetworks.NeuralNetworkBase<T> network) network.FinishCompiledFit();
         }
         else if (result.TrainingNotices.Count == 0)
         {

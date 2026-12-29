@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -27,6 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Model complexity (penalizes too many clusters)
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "Pelleg & Moore 2000 (X-means): internal k-means iteration cap")]
 public class XMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

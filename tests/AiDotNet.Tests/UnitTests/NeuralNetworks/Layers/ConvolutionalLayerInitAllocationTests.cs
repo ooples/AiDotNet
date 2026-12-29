@@ -1,5 +1,13 @@
 using System;
+using System.Linq;
+using System.Threading.Tasks;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Engines;
+using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -103,7 +111,77 @@ public class ConvolutionalLayerInitAllocationTests
         }
     }
 
+    [Theory(Timeout = 120000)]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(InputDepth)]
+    public async Task Reset_KeepsWeightsAndTheNextTrainingStep(int groups)
+    {
+        const int side = 4;
+        var caller = AiDotNetEngine.Current;
+        Tensor<double> Image(int offset)
+        {
+            var frame = new Tensor<double>([InputDepth, side, side]);
+            for (int i = 0; i < frame.Length; i++) frame[i] = ((i + offset) % 31 - 15) / 32.0;
+            return frame;
+        }
+
+        async Task<(double[] Weights, double[] Prediction)> Train(bool reset)
+        {
+            var layer = new ConvolutionalLayer<double>(OutputDepth, 3, 1, 1, groups: groups, biasMode: BiasMode.Always)
+                { RandomSeed = 401 };
+            layer.ResolveFromShape([InputDepth, side, side]);
+            var original = layer.GetParameters().ToArray();
+            if (reset)
+            {
+                layer.ResetState();
+                layer.ResetState();
+                Assert.Equal(original, layer.GetParameters().ToArray());
+            }
+            var architecture = new NeuralNetworkArchitecture<double>(InputType.ThreeDimensional,
+                NeuralNetworkTaskType.Regression, inputHeight: side, inputWidth: side, inputDepth: InputDepth,
+                outputSize: OutputDepth * side * side, layers: [layer]) { RandomSeed = 401 };
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+            builder.ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu });
+            builder.ConfigureModel(new NeuralNetwork<double>(architecture));
+            builder.ConfigureDataLoader(DataLoaders.Streaming<double, Tensor<double>, Tensor<double>>(
+                2, (i, _) => Task.FromResult((Image(i), Image(i + 5))), batchSize: 2),
+                new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>> { MaxSteps = 1, Seed = 401 });
+            using var result = await builder.BuildAsync();
+            using var heldOut = Image(19).Reshape([1, InputDepth, side, side]);
+            using var output = result.Predict(heldOut);
+            var weights = result.GetParameters().ToArray();
+            Assert.Equal(original.Length, weights.Length);
+            Assert.False(original.SequenceEqual(weights));
+            Assert.All(output.ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
+            return (weights, output.ToArray());
+        }
+
+        var clean = await Train(false);
+        var cleared = await Train(true);
+        Assert.Equal(clean.Weights, cleared.Weights);
+        Assert.Equal(clean.Prediction, cleared.Prediction);
+        Assert.Same(caller, AiDotNetEngine.Current);
+    }
+
 #if NET6_0_OR_GREATER
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    [InlineData(InputDepth)]
+    public void Reset_DiscardingActivationsDoesNotAllocateDenseKernels(int groups)
+    {
+        var layer = new ConvolutionalLayer<double>(OutputDepth, KernelSize, stride: 1, padding: 2, groups: groups);
+        layer.ResolveFromShape([InputDepth, 8, 8]);
+        layer.ResetState();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        layer.ResetState();
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        // Two empty tensor descriptors fit well within 16 KiB. The two dense
+        // kernel-shaped placeholders previously used more than 1.5 MiB here.
+        Assert.True(bytes < 16 * 1024, $"Reset allocated {bytes} bytes with {groups} groups.");
+    }
+
     // Thread-local, not GC.GetTotalAllocatedBytes: the process-wide counter picks up other tests'
     // allocations under xunit's parallel run and makes this flaky.
     [Fact]

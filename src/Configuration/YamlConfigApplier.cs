@@ -22,8 +22,22 @@ internal static partial class YamlConfigApplier<T, TInput, TOutput>
     /// <param name="builder">The builder to apply configuration to.</param>
     internal static void Apply(YamlModelConfig config, AiModelBuilder<T, TInput, TOutput> builder)
     {
+        if (config.Model is not null && config.TimeSeriesModel is not null)
+            throw new ArgumentException("Supply only one of model and timeSeriesModel.", nameof(config));
+
+        if (config.Optimizer?.Options is not null &&
+            (config.Model is null || !string.Equals(config.Optimizer.Type, "Adam", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("optimizer.options requires an Adam optimizer and a tensor forecasting model.", nameof(config));
+
+        if (config.Model is not null)
+        {
+            if (config.TimeSeriesModel is not null)
+                throw new ArgumentException("Select one model using either model or timeSeriesModel.", nameof(config));
+            ModelRecipeConfig.Apply(config.Model, config.Optimizer?.Options, builder);
+        }
+
         // Optimizer: parse enum, use OptimizerFactory to create instance with default options
-        if (config.Optimizer is not null && !string.IsNullOrWhiteSpace(config.Optimizer.Type))
+        if (config.Optimizer is not null && config.Optimizer.Options is null && !string.IsNullOrWhiteSpace(config.Optimizer.Type))
         {
             if (!Enum.TryParse<OptimizerType>(config.Optimizer.Type, ignoreCase: true, out var optimizerType))
             {

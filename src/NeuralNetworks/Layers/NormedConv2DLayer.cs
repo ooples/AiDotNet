@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
-using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Training;
 
 namespace AiDotNet.NeuralNetworks.Layers;
@@ -312,14 +312,18 @@ public partial class NormedConv2DLayer<T> : LayerBase<T>, IShapeContract
             var uNormInv = Engine.TensorPow(Engine.TensorAddScalar(uNormSq, NumOps.FromDouble(1e-24)), NumOps.FromDouble(-0.5));
             uNormed = Engine.TensorMultiply(uUnnorm, Engine.TensorTile(uNormInv, new[] { 1, rows }));
 
-            if (!GraphMode.IsActive && !CompiledStepRandom<T>.InNonStepForward && !GraphMode.IsProbe)
+            if (!CompiledStepRandom<T>.InNonStepForward)
             {
-                using (GraphMode.SuspendRecording())
+                // Record the same node sequence during a closure probe. The probe discards these
+                // writes, whereas each real replay advances both buffers in order on the engine.
+                using (new NoGradScope<T>())
                 {
-                    Engine.Reshape(uNormed, new[] { rows }).CopyTo(_u.AsWritableSpan());
-                    Engine.Reshape(vNormed, new[] { per }).CopyTo(_v.AsWritableSpan());
-                    Engine.InvalidatePersistentTensor(_u);
-                    Engine.InvalidatePersistentTensor(_v);
+                    Engine.TensorCopyInPlace(_u, Engine.Reshape(uNormed, _u._shape));
+                    Engine.TensorCopyInPlace(_v, Engine.Reshape(vNormed, _v._shape));
+                    // As in torch.nn.utils.spectral_norm, preserve this forward's estimates for
+                    // backward even when a discriminator evaluates a second image in the same step.
+                    uNormed = Engine.Reshape(Engine.TensorAddScalar(_u, NumOps.Zero), new[] { 1, rows });
+                    vNormed = Engine.Reshape(Engine.TensorAddScalar(_v, NumOps.Zero), new[] { 1, per });
                 }
             }
         }

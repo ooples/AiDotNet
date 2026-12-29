@@ -19,6 +19,7 @@ namespace AiDotNet.Models.Options;
 /// </code>
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Song et al. 2019 (AutoInt): authors' recipe does not apply global gradient norm clipping")]
 public class AutoIntOptions<T> : TabularNetworkOptions
 {
     /// <summary>Initializes the settings with the paper's defaults.</summary>

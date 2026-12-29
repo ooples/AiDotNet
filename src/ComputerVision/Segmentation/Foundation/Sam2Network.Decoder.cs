@@ -142,11 +142,19 @@ internal sealed partial class Sam2Network<T>
     /// single-mask output if it is stable, else the best of the three).
     /// </summary>
     public (Tensor<T> Logits, Tensor<T> Iou, Tensor<T> ObjectScore) DecodeMasks(Tensor<T> embedding, Tensor<T>? highRes0, Tensor<T>? highRes1,
-        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask)
+        Tensor<T> positional, Tensor<T> sparse, Tensor<T> dense, bool multimask, bool primaryOnly = false)
     {
         var (masks, iou, _, objectScore) = DecodeAll(embedding, highRes0, highRes1, positional, sparse, dense);
-        var (logits, chosenIou, _) = SelectOutputs(masks, iou, multimask);
+        var (logits, chosenIou, _) = primaryOnly ? PrimaryMask(masks, iou) : SelectOutputs(masks, iou, multimask);
         return (logits, chosenIou, objectScore);
+    }
+
+    // Only the primary mask receives automatic foreground supervision.
+    internal (Tensor<T> Logits, Tensor<T> Iou, int Token) PrimaryMask(Tensor<T> masks, Tensor<T> iou)
+    {
+        int n = masks.Shape[0], side = masks.Shape[2];
+        return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
+            _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
     }
 
     /// <summary>
@@ -164,38 +172,31 @@ internal sealed partial class Sam2Network<T>
             return (_engine.TensorSlice(masks, new[] { 0, 1, 0, 0 }, new[] { n, m - 1, side, side }),
                 _engine.TensorSlice(iou, new[] { 0, 1 }, new[] { n, m - 1 }), 1);
         if (Training)
-            return (_engine.TensorSlice(masks, new[] { 0, 0, 0, 0 }, new[] { n, 1, side, side }),
-                _engine.TensorSlice(iou, new[] { 0, 0 }, new[] { n, 1 }), 0);
+            return PrimaryMask(masks, iou);
 
         // Dynamic multimask via stability: keep the single-mask output where its stability (the area above +δ over the
         // area above −δ) reaches the threshold, else the multimask output with the highest predicted IoU.
-        var chosenMasks = new Tensor<T>[n];
-        var chosenIou = new Tensor<T>[n];
-        var all = masks.ToArray();
-        for (int i = 0; i < n; i++)
+        // A captured program must choose again on every invocation. Keep the comparisons,
+        // the strict IoU tie break and the per-image choices in the tensor graph.
+        var (primary, primaryScore, _) = PrimaryMask(masks, iou);
+        if (m < 2) return (primary, primaryScore, 0);
+        var axes = new[] { 2, 3 };
+        var above = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(c.StabilityDelta)), axes, false);
+        var within = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(-c.StabilityDelta)), axes, false);
+        // Zero area is stable. Compare areas directly to avoid division by zero.
+        var unstable = _engine.TensorLessThan(above, _engine.TensorMultiplyScalar(within, NumOps.FromDouble(c.StabilityThreshold)));
+        var chosen = primary;
+        var score = primaryScore;
+        for (int k = 1; k < m; k++)
         {
-            int index = 0;
-            double above = 0, within = 0;
-            for (int j = 0; j < side * side; j++)
-            {
-                double v = NumOps.ToDouble(all[i * m * side * side + j]);
-                if (v > c.StabilityDelta) above++;
-                if (v > -c.StabilityDelta) within++;
-            }
-            double stability = within > 0 ? above / within : 1.0;
-            if (stability < c.StabilityThreshold)
-            {
-                double best = double.NegativeInfinity;
-                for (int k = 1; k < m; k++)
-                {
-                    double score = NumOps.ToDouble(iou[i, k]);
-                    if (score > best) { best = score; index = k; }
-                }
-            }
-            chosenMasks[i] = _engine.TensorSlice(masks, new[] { i, index, 0, 0 }, new[] { 1, 1, side, side });
-            chosenIou[i] = _engine.TensorSlice(iou, new[] { i, index }, new[] { 1, 1 });
+            var candidate = _engine.TensorSlice(iou, new[] { 0, k }, new[] { n, 1 });
+            var use = k == 1 ? unstable : _engine.TensorMultiply(unstable, _engine.TensorGreaterThan(candidate, score));
+            var logits = _engine.TensorSlice(masks, new[] { 0, k, 0, 0 }, new[] { n, 1, side, side });
+            chosen = _engine.TensorWhere(_engine.TensorBroadcastTo(_engine.Reshape(use, new[] { n, 1, 1, 1 }),
+                primary.Shape.ToArray()), logits, chosen);
+            score = _engine.TensorWhere(use, candidate, score);
         }
-        return (n == 1 ? chosenMasks[0] : _engine.TensorConcatenate(chosenMasks, 0), n == 1 ? chosenIou[0] : _engine.TensorConcatenate(chosenIou, 0), 0);
+        return (chosen, score, 0);
     }
 
     /// <summary>
@@ -241,6 +242,15 @@ internal sealed partial class Sam2Network<T>
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
 
         var image = _engine.Reshape(_engine.TensorPermute(keys, new[] { 0, 2, 1 }), new[] { n, p, g, g });
+        // The transposed convolutions resolve their engine through the active model lease.
+        // Carry the bound device's recorder into both pixel shuffles so their inputs
+        // remain live when the compiled program receives a different image.
+        using var recordingLease = _engine is AiDotNet.Tensors.Engines.Export.TracingEngine recorder
+            && !ReferenceEquals(AiDotNet.Engines.ModelEngineLease.Current?.Engine, recorder)
+            ? AiDotNet.Engines.ModelEngineLease.Create(recorder, ownsEngine: false,
+                options: AiDotNet.Engines.ModelEngineLease.CurrentOptions)
+            : null;
+        using var recordingScope = recordingLease?.Enter();
         Tensor<T> up;
         if (highRes0 is null || highRes1 is null)
         {

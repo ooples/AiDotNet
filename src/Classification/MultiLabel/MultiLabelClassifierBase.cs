@@ -178,7 +178,7 @@ public abstract partial class MultiLabelClassifierBase<T> : IRecordsUsedSeed, IM
     /// <summary>
     /// Gets the classifier options.
     /// </summary>
-    protected ClassifierOptions<T> Options { get; }
+    protected ClassifierOptions<T> Options { get; private set; }
 
     /// <inheritdoc/>
     public virtual ModelOptions GetOptions() => Options;

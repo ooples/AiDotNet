@@ -60,6 +60,7 @@ public partial class SwinTransformer<T> : NeuralNetworkBase<T>, IDetectionBackbo
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new SwinTransformerOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
+        Options = options;
         _variant = options.Variant;
         _windowSize = options.WindowSize;
         _inChannels = options.InChannels;

@@ -49,6 +49,7 @@ import _fixture  # noqa: E402  (beside this script)
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 OUT = os.path.join(REPO, "tests", "AiDotNet.Tests", "ComputerVision", "ReferenceData", "medsegdiffv2_reference.json")
+STEP_OUT = os.path.join(os.path.dirname(OUT), "medsegdiffv2_adamw.json")
 COMMIT = "28b343fddd6bb6dc1bccdaed94ca7ebefe9142f3"
 BASE = f"https://raw.githubusercontent.com/KidsWithTokens/MedSegDiff/{COMMIT}/"
 SAMPLE_STRIDE = 13
@@ -187,10 +188,12 @@ def main():
                                    output=record(out), calibration=record(cal))
         print(name, list(out.shape), float(out.abs().sum()), float(cal.abs().sum()))
 
-    # The README's diffusion: 1000 linear-schedule steps, learned-range variance, noise prediction, plain MSE.
+    # script_util.create_gaussian_diffusion uses START_X for --predict_xstart True and EPSILON by default.
+    predict_xstart = "--predict-xstart" in sys.argv
     diffusion = respace.SpacedDiffusion(
         use_timesteps=respace.space_timesteps(1000, [1000]), betas=gd.get_named_beta_schedule("linear", 1000),
-        model_mean_type=gd.ModelMeanType.EPSILON, model_var_type=gd.ModelVarType.LEARNED_RANGE,
+        model_mean_type=gd.ModelMeanType.START_X if predict_xstart else gd.ModelMeanType.EPSILON,
+        model_var_type=gd.ModelVarType.LEARNED_RANGE,
         loss_type=gd.LossType.MSE, dpm_solver=False, rescale_timesteps=False)
     cfg = CONFIGS["Heads1Plain"]
     torch.manual_seed(0)
@@ -208,13 +211,30 @@ def main():
     mask = (pattern([cfg["batch"], 1, cfg["height"], cfg["width"]], 0.013, 0.5) > 0.6).double()
     noise = pattern([cfg["batch"], 1, cfg["height"], cfg["width"]], 0.17, 0.9, scale=1.3, offset=0.0)
     t = torch.tensor([0, 537])
-    with torch.no_grad(), float64_casts():
+    # Hold BatchNorm and dropout in evaluation mode as for the forward fixture, but differentiate the
+    # actual training objective, including the detached mean in the variational term and the highway loss.
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0.0)
+    with float64_casts():
         terms, _ = diffusion.training_losses_segmentation(model, None, torch.cat([image, mask], 1), t, noise=noise)
-    total = (terms["loss"] * 1.0 + terms["loss_cal"] * 10).mean()
+        total = (terms["loss"] * 1.0 + terms["loss_cal"] * 10).mean()
+        total.backward()
     data["training_loss"] = {"timesteps": t.tolist(), "loss_diff": terms["loss_diff"].tolist(), "vb": terms["vb"].tolist(),
-                             "loss_cal": terms["loss_cal"].tolist(), "total": float(total)}
+                             "loss_cal": terms["loss_cal"].tolist(), "total": float(total.detach())}
     print("loss", data["training_loss"])
-    _fixture.write_json(OUT, data)
+    optimizer.step()
+    step = {
+        name: {"gradient": record(param.grad), "weight": record(param.detach())}
+        for name, param in model.named_parameters()
+        if name in ("input_blocks.0.0.weight", "out.2.weight", "hwm.seg_outputs.0.weight")
+    }
+    if predict_xstart:
+        _fixture.write_json(os.path.join(os.path.dirname(OUT), "medsegdiffv2_xstart.json"),
+                            {"generator": data["generator"] + " --predict-xstart", "commit": COMMIT,
+                             "posterior_steps": steps, "training_loss": data["training_loss"], "adamw_step": step})
+        return
+    _fixture.write_json(STEP_OUT, {"generator": data["generator"], "commit": COMMIT, "adamw_step": step})
+    if "--step-only" not in sys.argv:
+        _fixture.write_json(OUT, data)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.NER.Options;
 
 /// <summary>
@@ -16,6 +18,8 @@ namespace AiDotNet.NER.Options;
 /// <para><b>For Beginners:</b> These are the settings the paper's authors actually used to get
 /// their published results. You can change any of them, but the defaults are the paper.</para>
 /// </remarks>
+[PaperDefault(nameof(DropoutRate), 0.2, Source = "Yu et al., ACL 2020 (Biaffine-NER), Table 1: FFNN dropout 0.2")]
+[PaperDefault(nameof(LearningRate), 1e-3, Source = "Yu et al., ACL 2020 (Biaffine-NER), Table 1: Adam learning rate 1e-3")]
 public class BiaffineNEROptions : SpanBasedNEROptions
 {
     /// <summary>Initializes a new instance with the paper's published defaults.</summary>

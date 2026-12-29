@@ -522,6 +522,33 @@ public class SharedTrainingStepTests
             Assert.True(Math.Abs(finalA[i] - referenceA[i]) <= 1e-4f, $"group A parameter {i}: {finalA[i]} vs {referenceA[i]}.");
     }
 
+    [Fact]
+    public void AccumulatedGradientsAndCapturedInputsOutliveThePartialTapes()
+    {
+        var engine = AiDotNetEngine.Current;
+        var parameter = new Tensor<float>(new[] { 2f, 4f }, new[] { 1, 2 });
+        // The callback exposes the optimizer's gradient tensors. Clipping would mutate
+        // them in place and obscure whether a later tape reused their storage.
+        var optimizer = new StochasticGradientDescentOptimizer<float, Tensor<float>, Tensor<float>>(null,
+            new StochasticGradientDescentOptimizerOptions<float, Tensor<float>, Tensor<float>>
+            {
+                InitialLearningRate = 0.05, UseAdaptiveLearningRate = false, EnableGradientClipping = false
+            });
+        using var outer = AiDotNet.Tensors.Helpers.TensorArena.Create();
+        var input = engine.TensorMultiplyScalar(new Tensor<float>(new[] { 1f, 3f }, new[] { 1, 2 }), 2f);
+        var reports = new List<Tensor<float>>();
+        for (int run = 1; run <= 2; run++)
+        {
+            TapeTrainingStepper<float>.EagerAccumulatedObjectiveStep(new[] { parameter }, 3,
+                i => engine.ReduceSum(engine.TensorMultiply(parameter, engine.TensorMultiplyScalar(input, run * (i + 1f))), null),
+                optimizer, g => reports.Add(g[parameter]));
+        }
+        Assert.Equal(2, reports.Count);
+        Assert.Equal(new[] { 2f, 6f }, input.ToArray());
+        Assert.Equal(new[] { 4f, 12f }, reports[0].ToArray());
+        Assert.Equal(new[] { 8f, 24f }, reports[1].ToArray());
+    }
+
     /// <summary>
     /// The shared accumulation step (one tape per micro-batch, one update from the mean gradient) must equal one
     /// update from a single tape over the mean of the same micro-objectives.

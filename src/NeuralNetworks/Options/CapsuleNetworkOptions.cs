@@ -6,6 +6,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Settings of the <see cref="CapsuleNetwork{T}"/>. The defaults are those of Sabour et al. 2017 and the authors' code.
 /// </summary>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Sabour et al. 2017 (CapsNet): authors' recipe does not apply global gradient norm clipping")]
 public class CapsuleNetworkOptions : ModelHyperparameterOptions
 {
     /// <summary>Creates the paper's settings. The authors' code does not clip gradients, so MaxGradNorm starts at 0.</summary>

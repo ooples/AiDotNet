@@ -114,6 +114,22 @@ public partial class LinearQLearningAgent<T> : ReinforcementLearningAgentBase<T>
         T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, maxNextQ));
         T tdError = NumOps.Subtract(target, currentQ);
 
+        // Clip semi-gradient g = tdError * phi(s) to MaxGradientNorm using the active feature prefix
+        if (_options.MaxGradientNorm > 0.0)
+        {
+            var usedFeatures = RLTensorOps.Head(state, _weights.Columns);
+            double stateNorm = Math.Sqrt(NumOps.ToDouble(usedFeatures.DotProduct(usedFeatures)));
+            if (stateNorm > 0.0)
+            {
+                double maxTdError = _options.MaxGradientNorm / stateNorm;
+                double tdErrorValue = NumOps.ToDouble(tdError);
+                if (Math.Abs(tdErrorValue) > maxTdError)
+                {
+                    tdError = NumOps.FromDouble(tdErrorValue >= 0.0 ? maxTdError : -maxTdError);
+                }
+            }
+        }
+
         // Update weights: w_a ← w_a + α * δ * φ(s)
         T learningRateT = NumOps.Multiply(LearningRate, tdError);
         RLTensorOps.AddScaledToRow(_weights, actionIndex, state, learningRateT);

@@ -37,6 +37,7 @@ internal sealed class ChatterboxT3<T>
         TextEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.VocabSize, options.LLMDim));
         SpeechEmbedding = Own(layers, new TiedEmbeddingLayer<T>(options.SpeechVocabularySize, options.LLMDim));
         SpeakerProjection = Own(layers, Dense(options.LLMDim));
+        SpeakerProjection.ResolveShapesOnly(new[] { options.T3SpeakerEmbeddingDim });
         TextHead = Own(layers, new BiasFreeLinearLayer<T>(options.LLMDim, options.VocabSize));
         SpeechHead = Own(layers, new BiasFreeLinearLayer<T>(options.LLMDim, options.SpeechVocabularySize));
         double Gaussian(double std)

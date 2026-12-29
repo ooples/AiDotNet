@@ -71,8 +71,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// reshuffles the samples every epoch, holds 10% out and measures the model's objective on them after every
     /// epoch, stops early when that stops improving, reports every epoch to the configured training callbacks and
     /// monitor, and is reproducible unless <c>AllowNondeterminism()</c> was called. Change any of it with
-    /// <see cref="ConfigureSampleObjectiveTraining"/>. The model keeps the optimizer its paper uses, unless
-    /// <c>ConfigureOptimizer</c> set another gradient-based one.
+    /// <see cref="ConfigureSampleObjectiveTraining"/>. Neural models use their own optimizer by default.
+    /// An explicitly configured gradient optimizer takes precedence.
     /// </para>
     /// <para><b>For Beginners:</b> Fill one sample per recording with what your model needs (the error message names
     /// anything missing), hand the list to <c>Build</c>, and use the trained model.</para>
@@ -276,6 +276,17 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         bool earlyStop = false;
         string? stopReason = null;
         int steps = 0;
+
+        // Build(samples) dispatches before the tensor training pipeline. Install an explicit
+        // gradient optimizer on the network that owns this objective, just as Build(X, y)
+        // does. Leave its declared optimizer and moments alone when no override was supplied.
+        if (!_trainsWithModelOptimizer && _optimizer is not null && model is NeuralNetworks.NeuralNetworkBase<T> network)
+        {
+            if (_optimizer is not Interfaces.IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> configured)
+                throw new NotSupportedException(
+                    $"{_optimizer.GetType().Name} cannot update a neural sample objective. Configure a gradient-based optimizer.");
+            InstallTrainingOptimizer(network, configured);
+        }
 
         // Null when the build was cancelled before the pass was complete.
         double? MeanObjective(int[] indices, bool update)
