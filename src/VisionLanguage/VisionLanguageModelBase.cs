@@ -444,27 +444,21 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> PreprocessPredictImage(Tensor<T> image) => PreprocessImage(image);
 
     /// <summary>
-    /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when <paramref name="input"/>
-    /// matches <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>, and forwards non-image
-    /// tensors (such as post-patch-embedding token sequences or single-channel frames) unchanged.
+    /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
+    /// for 3D image inputs (<see cref="InputType.ThreeDimensional"/>) and <paramref name="input"/> matches
+    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Models configured for non-image
+    /// inputs (such as post-patch-embedding token sequences) and non-image tensors are forwarded unchanged.
     /// </summary>
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
+        if (Architecture.InputType != InputType.ThreeDimensional)
+            return input;
+
         int channels = ImageChannels;
         if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
-            // Guard against rank-3 token batches [3, tokens, features] whose leading batch axis
-            // happens to equal ImageChannels when the first layer expects token feature vectors.
-            if (input.Rank == 3 && Layers.Count > 0 && Layers[0] is DenseLayer<T> firstDense
-                && firstDense.GetInputShape() is { Length: > 0 } expectedShape
-                && expectedShape[0] == input.Shape[2]
-                && input.Shape[1] != input.Shape[2])
-            {
-                return input;
-            }
-
             return NormalizeImage(input, mean, std);
         }
 
