@@ -502,13 +502,15 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         TensorProgram? program = null;
         try
         {
+            var tracedInput = example.Clone();
             program = TensorProgram.Trace(x =>
             {
                 bool otherSize = !x.Shape.ToArray().SequenceEqual(size);
                 if (otherSize && replaced) throw new InvalidOperationException("the network replaces its weights for another input size.");
-                // Alternate sizes discover dynamic axes. They are not examples supplied by
-                // the caller, and their temporary buffers may be recycled after capture.
-                using var isolated = otherSize ? NeuralNetworks.Graph.LayerForwardObserver<T>.SuspendForSizeProbe() : null;
+                // TensorProgram also verifies reversed values at the original shape.
+                // Only the actual example belongs in the caller's layer observations.
+                using var isolated = ReferenceEquals(x, tracedInput)
+                    ? null : NeuralNetworks.Graph.LayerForwardObserver<T>.SuspendForSizeProbe();
                 try
                 {
                     return CaptureCompatiblePredict(_model, x);
@@ -523,7 +525,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     }
                     else if (otherSize && own is not null) replaced |= !SameTensors(own, CurrentWeights());
                 }
-            }, example.Clone(), options);
+            }, tracedInput, options);
         }
         catch (Exception ex) when (replaced)
         {

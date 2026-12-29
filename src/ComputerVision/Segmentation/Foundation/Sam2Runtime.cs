@@ -128,7 +128,7 @@ internal sealed class Sam2Runtime<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
-    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
+    private IEngine _engine => Sam2Network<T>.ResolveEngine(_constructionEngine);
     private readonly ISam2Settings _settings;
     private readonly Sam2TrainingSettings _training;
     private readonly int _sizeIndex;
