@@ -1145,13 +1145,29 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 // layout; passing it through keeps a device-resident activation from being re-staged.
                 bool alreadyNchw = rank == 4 && channelAxis == 1;
                 var folded = alreadyNchw ? input : Engine.Reshape(input, [outer, input.Shape[channelAxis], inner, 1]);
+                // When capturing a compiled inference graph (GraphMode.IsActive && !tapeActive),
+                // copy _runningMean/_runningVariance into fresh pinned tensors so ConvBnFusionPass
+                // sees clean non-RewrittenInPlace tensors with the latest live statistics without
+                // ever replacing _runningMean/_runningVariance or invalidating CompiledTapeTrainingStep.
+                Tensor<T> inferenceMean = _runningMean;
+                Tensor<T> inferenceVariance = _runningVariance;
+                if (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                    && _runningMean.Length > 0 && _runningVariance.Length > 0)
+                {
+                    var freshMean = TensorAllocator.RentPinned<T>([_runningMean.Length]);
+                    _runningMean.Data.Span.CopyTo(freshMean.AsWritableSpan());
+                    var freshVar = TensorAllocator.RentPinned<T>([_runningVariance.Length]);
+                    _runningVariance.Data.Span.CopyTo(freshVar.AsWritableSpan());
+                    inferenceMean = freshMean;
+                    inferenceVariance = freshVar;
+                }
                 // A caller that applies ReLU next (ForwardThenReLU) gets it in the same pass, on a rank-4 input.
                 bool fuseReLU = _fuseReLUNext && alreadyNchw;
                 var normalized = fuseReLU
-                    ? Engine.BatchNormInference(folded, _gamma, _beta, _runningMean, _runningVariance,
+                    ? Engine.BatchNormInference(folded, _gamma, _beta, inferenceMean, inferenceVariance,
                         NumOps.ToDouble(_epsilon), FusedActivationType.ReLU)
                     : Engine.BatchNormInference(
-                        folded, _gamma, _beta, _runningMean, _runningVariance, NumOps.ToDouble(_epsilon));
+                        folded, _gamma, _beta, inferenceMean, inferenceVariance, NumOps.ToDouble(_epsilon));
                 _reluApplied = fuseReLU;
                 var fusedResult = alreadyNchw ? normalized : Engine.Reshape(normalized, input.Shape.ToArray());
 

@@ -75,6 +75,14 @@ internal abstract class GroundingHeadModule<T>
     protected DenseLayer<T> Linear(int outputs, bool bias = true)
         => Add(new DenseLayer<T>(outputs, (IActivationFunction<T>?)null, null, bias ? BiasMode.Always : BiasMode.Never));
 
+    /// <summary>A linear layer <c>xW + b</c> (or <c>xW</c> without a bias) with a known input width.</summary>
+    protected DenseLayer<T> Linear(int inputs, int outputs, bool bias = true)
+    {
+        var layer = Linear(outputs, bias);
+        layer.ResolveShapesOnly(new[] { inputs });
+        return layer;
+    }
+
     /// <summary>A layer normalization over the last axis whose width resolves on first use.</summary>
     protected LayerNormalizationLayer<T> Norm() => Add(new LayerNormalizationLayer<T>(1e-5));
 

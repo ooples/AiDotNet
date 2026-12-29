@@ -5973,14 +5973,9 @@
 1	Lifecycle|AiDotNet.Finance.Graph.TemporalGCN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.CapsuleNetwork`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Builder.Single.Reload.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.HTMNetwork`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.ResNetNetwork`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.ResNetNetwork`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1|Single.Copy.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator`1|Single.Copy.Different
@@ -6018,8 +6013,6 @@
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.SpeechRecognition.Specialized.KeywordSpotting`1|Builder.Single.TrainAfterLoad.Different
-1	Lifecycle|AiDotNet.TimeSeries.NBEATSModel`1|Double.Reload.Error
-1	Lifecycle|AiDotNet.TimeSeries.NBEATSModel`1|Double.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.TransferLearning.Algorithms.MappedRandomForestModel`1|Double.Reload.Different
 1	Lifecycle|AiDotNet.Video.ActionRecognition.TimeSformer`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.ActionRecognition.VideoMAE`1|Builder.Single.Train.Error
@@ -6046,13 +6039,11 @@
 1	Uncompiled|AiDotNet.Audio.Foundations.Data2Vec2`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.Foundations.HuBERT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.Foundations.Wav2Vec2`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Audio.Foundations.WavLM`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.MusicGen.MusicGenModel`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerDiarizer`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerEmbeddingExtractor`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerVerifier`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Audio.Speaker.WavLMSpeaker`1|Double.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.VoiceActivity.SileroVad`1|Builder.Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Audio.VoiceActivity.WebRTCVad`1|Single.InputValuesCaptured
@@ -6216,7 +6207,6 @@
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.HuBERTASR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.SPIRAL`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.UniSpeech`1|Double.HeterogeneousInput
-1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.WavLMASR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.Phi4Audio`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.SpeechRecognition.Multilingual.MMS`1|Single.HeterogeneousInput
@@ -6224,7 +6214,6 @@
 1	Uncompiled|AiDotNet.SpeechRecognition.Multilingual.XLSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Robust.AVHuBERT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Robust.RobustConformer`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.SpeechRecognition.Robust.WavLMRobust`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Specialized.MedicalASR`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Streaming.Moshi`1|Double.HostBoundary

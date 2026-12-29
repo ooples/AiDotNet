@@ -36902,3 +36902,4 @@ AiDotNet.NeuralNetworks.Options.VisionTransformerOptions.DropoutRate.set -> void
 override AiDotNet.NeuralNetworks.VisionTransformer<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.NeuralNetworks.VisionTransformer<T>.TrainingOptimizer.get -> AiDotNet.Interfaces.IGradientBasedOptimizer<T, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!, AiDotNet.Tensors.LinearAlgebra.Tensor<T>!>?
 override AiDotNet.SurvivalAnalysis.RandomSurvivalForest<T>.FitSurvival(AiDotNet.Tensors.LinearAlgebra.Matrix<T>! x, AiDotNet.Tensors.LinearAlgebra.Vector<T>! times, AiDotNet.Tensors.LinearAlgebra.Vector<int>! events) -> void
+override AiDotNet.Video.Enhancement.StableVideoSR<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
