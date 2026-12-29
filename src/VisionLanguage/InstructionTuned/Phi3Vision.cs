@@ -236,7 +236,7 @@ public partial class Phi3Vision<T> : VisionLanguageModelBase<T>, IInstructionTun
             input,
             () =>
             {
-                var c = input;
+                var c = NormalizeImage(input, _options.ImageMean, _options.ImageStd);
                 foreach (var l in Layers)
                     c = l.Forward(c);
                 return c;

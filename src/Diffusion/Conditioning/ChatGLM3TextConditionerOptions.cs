@@ -25,6 +25,7 @@ public class ChatGLM3TextConditionerOptions : TextConditionerOptions
     /// gets built, not merely how it is labelled.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("ChatGLM3Variant has only a single published value (SixB), so no distinct variant exists to perturb against.")]
     public ChatGLM3Variant Variant { get; set; } = ChatGLM3Variant.SixB;
 
     /// <summary>

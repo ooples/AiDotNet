@@ -263,7 +263,7 @@ public partial class Qwen25VL<T> : VisionLanguageModelBase<T>, IInstructionTuned
         SetTrainingMode(false);
         // The native stack opens with attention over VisionDim, so it reads post-patch-embedding
         // tokens [batch, tokens, VisionDim]; pixel normalization applies to images, not to them.
-        var c = input;
+        var c = NormalizeImage(input, _options.ImageMean, _options.ImageStd);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

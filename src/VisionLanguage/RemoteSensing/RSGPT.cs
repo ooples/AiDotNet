@@ -191,7 +191,7 @@ public partial class RSGPT<T> : VisionLanguageModelBase<T>, IRemoteSensingVLM<T>
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        var c = input;
+        var c = NormalizeImage(input, _options.ImageMean, _options.ImageStd);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

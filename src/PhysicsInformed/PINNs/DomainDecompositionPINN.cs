@@ -177,6 +177,7 @@ public partial class DomainDecompositionPINN<T> : PhysicsInformedNeuralNetwork<T
                    NumCollocationPoints = options.NumCollocationPointsPerSubdomain,
                    PdeWeight = options.PdeWeight,
                    BoundaryWeight = options.BoundaryWeight,
+                   Seed = options.Seed,
                })
     {
         _options = options;
@@ -232,6 +233,7 @@ public partial class DomainDecompositionPINN<T> : PhysicsInformedNeuralNetwork<T
                     NumCollocationPoints = options.NumCollocationPointsPerSubdomain,
                     PdeWeight = options.PdeWeight,
                     BoundaryWeight = options.BoundaryWeight,
+                    Seed = options.Seed.HasValue ? unchecked(options.Seed.Value + i + 1) : null,
                 };
                 subdomainOptions.CopyMaxGradNormOriginFrom(options);
                 var subNetwork = new PhysicsInformedNeuralNetwork<T>(
@@ -353,7 +355,7 @@ public partial class DomainDecompositionPINN<T> : PhysicsInformedNeuralNetwork<T
     private Tensor<T> GenerateBoundaryPoints(T fixedValue, int fixedDim, SubdomainDefinition<T> subdomain, int numPoints)
     {
         int inputDim = subdomain.LowerBounds.Length;
-        var random = RandomHelper.CreateSeededRandom(42);
+        var random = RandomHelper.CreateSeededRandom(_options.Seed ?? 42);
         var unit = Engine.TensorRandomUniformRange<T>(new[] { numPoints, inputDim }, NumOps.Zero, NumOps.One, random.Next());
         var inBox = MapUnitPointsToBox(unit, subdomain);
 
