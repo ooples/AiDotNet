@@ -12,10 +12,14 @@ public abstract partial class NeuralNetworkBase<T> : INestedWeightOwner
         => Layers.Count > 0 || GetExtraTrainableLayers().Any(layer => layer is not null)
             || GetExtraTrainableTensors().Any() || NestedStateNames().Any();
 
-    // Construction is checked separately. The fit seed describes provenance, not learned values.
+    // Construction is checked separately. The fit seed and per-instance RNG streams describe provenance, not learned values.
     private IEnumerable<string> NestedStateNames() => DeclaredState.LiveStates()
         .Select(state => state.Name)
-        .Where(name => name != ModelStateEnvelope.ConstructionEntry && name != nameof(UsedSeed));
+        .Where(name => name is not (ModelStateEnvelope.ConstructionEntry
+            or nameof(UsedSeed)
+            or "NeuralNetworkBase._constructionSequence"
+            or "NeuralNetworkBase._modelRandom"
+            or "NeuralNetworkBase._drawnSeed"));
 
     internal bool HasSameNestedState(Stream first, Stream second)
     {
