@@ -777,7 +777,10 @@ public sealed class ModelStateRegistry<T>
     /// <summary>Writes how <paramref name="model"/> was constructed, so a loader can build one from the file alone.</summary>
     internal void DeclareConstruction(object model)
     {
-        Add(ModelStateEnvelope.ConstructionEntry, writer => CloneEngine.WriteConstruction(writer, model), _ => NoOp)
+        Add(ModelStateEnvelope.ConstructionEntry,
+            writer => CloneEngine.WriteConstruction(writer, model),
+            reader => CloneEngine.StageMaskedOptimizers(model, reader),
+            restoreAfterParameters: true)
             .Informational = true;
     }
 

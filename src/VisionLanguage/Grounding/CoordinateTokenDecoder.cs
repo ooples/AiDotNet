@@ -60,9 +60,9 @@ internal sealed class CoordinateTokenDecoder<T> : GroundingHeadModule<T>
         if (c.Width <= 0 || c.VocabSize <= 0 || c.MaxTextLength <= 0 || c.Bins <= 1 || !(c.Divisor > 0))
             throw new ArgumentException("The coordinate decoder needs a positive width, vocabulary, text length, bins and divisor.", nameof(configuration));
         Configuration = c;
-        _textEmbedding = Linear(c.Width, bias: false);
-        _coordinateEmbedding = Linear(c.Width, bias: false);
-        _head = Linear(Vocabulary, bias: false);
+        _textEmbedding = Linear(c.VocabSize, c.Width, bias: false);
+        _coordinateEmbedding = Linear(Vocabulary, c.Width, bias: false);
+        _head = Linear(c.Width, Vocabulary, bias: false);
         int places = Math.Max(0, (int)Math.Round(Math.Log10(c.Divisor)));
         string format = "F" + places.ToString(CultureInfo.InvariantCulture);
         _spellings = new string[c.Bins];
