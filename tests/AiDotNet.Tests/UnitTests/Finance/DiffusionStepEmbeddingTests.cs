@@ -5,6 +5,8 @@ using System.Linq;
 using System.Reflection;
 using AiDotNet.Enums;
 using AiDotNet.Finance.Forecasting.Foundation;
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -21,23 +23,23 @@ public sealed class DiffusionStepEmbeddingTests
 {
     private const int Length = 8;
 
-    private static CSDI<double> Csdi(int steps) => new(
+    private static CSDI<double> Csdi(int steps, int length = Length) => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
-            NetworkComplexity.Simple, inputSize: 1, outputSize: Length),
+            NetworkComplexity.Simple, inputSize: 1, outputSize: length),
         new CSDIOptions<double>
         {
-            SequenceLength = Length, HiddenDimension = 8, NumResidualLayers = 1, NumDiffusionSteps = steps, NumSamples = 1,
+            SequenceLength = length, HiddenDimension = 8, NumResidualLayers = 1, NumDiffusionSteps = steps, NumSamples = 1,
             NumHeads = 2, TimeEmbeddingDim = 8, FeatureEmbeddingDim = 4, DropoutRate = 0, Seed = 3,
         });
 
-    private static MGTSD<double> Mgtsd(int steps) => new(
+    private static MGTSD<double> Mgtsd(int steps, ILossFunction<double>? loss = null) => new(
         new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             NetworkComplexity.Simple, inputSize: Length, outputSize: Length) { RandomSeed = 5 },
         new MGTSDOptions<double>
         {
             ContextLength = Length, ForecastHorizon = Length, HiddenDimension = 8, NumLayers = 1, NumHeads = 2,
             DiffusionSteps = steps, DropoutRate = 0, NumGranularities = 2, GuidanceWeight = 0.5, Seed = 3,
-        });
+        }, lossFunction: loss);
 
     private static Tensor<double> Waves(int rows, params int[] trailing) => new(
         new[] { rows, Length }.Concat(trailing).ToArray(),
@@ -45,6 +47,7 @@ public sealed class DiffusionStepEmbeddingTests
 
     private static void AssertFarApart(IReadOnlyList<double[]> rows)
     {
+        Assert.Equal(3, rows.Count);
         for (int a = 0; a < rows.Count; a++)
             for (int b = a + 1; b < rows.Count; b++)
                 Assert.True(rows[a].Zip(rows[b], (x, y) => Math.Abs(x - y)).Max() > 0.5, $"Steps {a} and {b} look alike.");
@@ -55,6 +58,72 @@ public sealed class DiffusionStepEmbeddingTests
         double[] values = table.ToArray();
         int width = values.Length / table.Shape[0];
         return Enumerable.Range(0, table.Shape[0]).Select(r => values.Skip(r * width).Take(width).ToArray()).ToArray();
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void CsdiOneStepTrainingKeepsCompactWindowsIndependent()
+    {
+        var build = typeof(CSDI<double>).GetMethod("BuildCsdiSlots", BindingFlags.NonPublic | BindingFlags.Instance, null,
+            new[] { typeof(Tensor<double>), typeof(Tensor<double>) }, null);
+        Assert.NotNull(build);
+        var target = new Tensor<double>(new[] { 2, 1 }, new Vector<double>(new[] { 3d, 9d }));
+        IReadOnlyList<Tensor<double>> Slots(params int[] shape)
+        {
+            using var model = Csdi(5, length: 1);
+            var input = new Tensor<double>(shape, new Vector<double>(new[] { 2d, 11d }));
+            return Assert.IsAssignableFrom<IReadOnlyList<Tensor<double>>>(
+                build.Invoke(model, new object[] { input, target }));
+        }
+
+        var compact = Slots(2, 1);
+        var expanded = Slots(2, 1, 1);
+        Assert.Equal(6, compact.Count);
+        Assert.Equal(new[] { 0d, 0d }, compact[5].ToArray());
+        for (int slot = 0; slot < compact.Count; slot++)
+        {
+            Assert.Equal(2, compact[slot].Shape[0]);
+            Assert.Equal(expanded[slot].Shape.ToArray(), compact[slot].Shape.ToArray());
+            Assert.Equal(expanded[slot].ToArray(), compact[slot].ToArray());
+        }
+    }
+
+    private sealed class WindowSquaredError : MeanSquaredErrorLoss<double>
+    {
+        public double Expected { get; private set; }
+        public int Calls { get; private set; }
+
+        public override Tensor<double> ComputeTapeLoss(Tensor<double> predicted, Tensor<double> target)
+        {
+            Calls++;
+            Assert.Equal(new[] { 32 * 2, 2 * Length }, predicted.Shape.ToArray());
+            Assert.Equal(predicted.Shape.ToArray(), target.Shape.ToArray());
+            var labels = target.ToArray();
+            for (int row = 0; row < 64; row++)
+            {
+                int offset = row * 2 * Length;
+                double value = labels[offset + Length];
+                Assert.True(row % 2 == 0 ? value > 0 : value < 0);
+                for (int column = 0; column < 2 * Length; column++)
+                    Assert.Equal(column >= Length / 2 && column < Length ? 0d : value, labels[offset + column], 12);
+            }
+            Expected = predicted.ToArray().Zip(labels, (x, y) => (x - y) * (x - y)).Sum() / 64;
+            return AiDotNet.Tensors.Engines.AiDotNetEngine.Current.TensorMultiplyScalar(
+                base.ComputeTapeLoss(predicted, target), (double)predicted.Shape[1]);
+        }
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void MgtsdEvaluatesEachWindowWithAllGranularitiesAsColumns()
+    {
+        var loss = new WindowSquaredError();
+        using var model = Mgtsd(4, loss);
+        var target = new Tensor<double>(new[] { 2, Length },
+            new Vector<double>(Enumerable.Repeat(5d, Length).Concat(Enumerable.Repeat(-5d, Length)).ToArray()));
+        double actual = ((ITrainingObjectiveProvider<double>)model).EvaluateTrainingObjective(Waves(2, 1), target);
+        Assert.Equal(1, loss.Calls);
+        Assert.Equal(loss.Expected, actual, 9);
     }
 
     [Fact]

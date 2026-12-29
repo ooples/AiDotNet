@@ -306,9 +306,12 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// other input is returned as it is.
     /// </summary>
     private Tensor<T> AsWindowBatch(Tensor<T> input)
-        => _numFeatures == 1 && input.Rank == 2 && input.Shape[1] == _sequenceLength
+        => IsCompactWindowBatch(input)
             ? Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 })
             : input;
+
+    private bool IsCompactWindowBatch(Tensor<T> input)
+        => _numFeatures == 1 && input.Rank == 2 && input.Shape[1] == _sequenceLength;
 
     /// <summary>
     /// The number of examples in a training call: the leading dimension when both the windows (<c>[B, L]</c> of a
@@ -316,7 +319,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// </summary>
     private int CountTrainingExamples(Tensor<T> input, Tensor<T> target)
     {
-        bool batchedInput = input.Rank >= 3 || (_numFeatures == 1 && input.Rank == 2 && input.Shape[1] > 1);
+        bool batchedInput = input.Rank >= 3 || IsCompactWindowBatch(input);
         return batchedInput && target.Rank >= 2 && input.Shape[0] > 1 && input.Shape[0] == target.Shape[0]
             ? input.Shape[0]
             : 1;

@@ -1081,9 +1081,15 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
             offset += rows;
         }
 
-        return allPredictions is null
-            ? NumOps.FromDouble(weightedLoss / totalRows)
-            : LossFunction.ComputeLoss(allPredictions, Engine.TensorTile(x0Base, new[] { gridCount, 1 }));
+        if (allPredictions is null) return NumOps.FromDouble(weightedLoss / totalRows);
+
+        // ForwardForTraining and PrepareTrainingPair give each window all its granularities
+        // as columns. Keep that layout, even if a denoiser chunk split a window. ComputeLoss
+        // flattens its arguments, which changes how a row-wise custom loss reduces the data.
+        var lossShape = new[] { checked(gridCount * batch), checked(_numGranularities * fh) };
+        var prediction = Engine.Reshape(allPredictions, lossShape);
+        var truth = Engine.Reshape(Engine.TensorTile(x0Base, new[] { gridCount, 1 }), lossShape);
+        return LossFunction.ComputeTapeLoss(prediction, truth)[0];
     }
 
     #endregion
