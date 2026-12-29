@@ -66,6 +66,8 @@ public partial class CanaryFlash<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     private ConformerAsrNetwork<T>? _network;
     private Random _random = Tensors.Helpers.RandomHelper.CreateSeededRandom(43);
     internal ConformerAsrNetwork<T>? Network => _network;
+
+    private protected override Func<ConformerAsrNetwork<T>?>? SentenceNetwork => () => _network;
     /// <inheritdoc/>
     public IReadOnlyList<string> SupportedLanguages { get; }
     /// <inheritdoc />
@@ -141,7 +143,7 @@ public partial class CanaryFlash<T> : AudioNeuralNetworkBase<T>, ISpeechRecogniz
     protected override void OnMutableConstructorConfigurationRestored()
     {
         base.OnMutableConstructorConfigurationRestored();
-        _network?.UseVocabularyOf(_options.ToConfiguration());
+        _network?.UseVocabularyOf(_options.ToConfiguration(), SavedSentenceTokens);
     }
 
     protected override void InitializeLayers() => InitializeLayersCore();

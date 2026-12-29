@@ -137,10 +137,44 @@ public class ConformerFamilyVocabularyTests
         Assert.Equal(before.ToArray(), model.Predict(Audio()).ToArray());
     }
 
+    public static IEnumerable<object[]> ReplacedVocabularies() =>
+        from options in OptionsWithVocabulary() from size in new int?[] { 34, null } select new[] { options[0], size };
+
+    /// <summary>A model saved after its list of tokens was replaced has the outputs of its layers when it is loaded.</summary>
+    [Theory]
+    [MemberData(nameof(ReplacedVocabularies))]
+    public void SavedModel_KeepsItsOutputs_AfterItsVocabularyIsReplaced(Type type, int? size)
+    {
+        using var saved = Small(type, size);
+        _ = ((ISpeechRecognizer<double>)saved).Transcribe(Audio());
+        const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var network = saved.GetType().GetProperty("Network", any)?.GetValue(saved) as ConformerAsrNetwork<double>;
+        var built = (network?.StartToken, network?.EndToken, network?.VocabSize);
+
+        // The new list is longer and has no sentence tokens, so nothing about the outputs can be read from it.
+        var tokens = Property(type, "Vocabulary");
+        object options = saved.GetOptions();
+        tokens.SetValue(options, Read<string[]>(tokens, options).Select(token => token is "<s>" or "</s>" ? "#" : token).Concat(new[] { "1", "2" }).ToArray());
+        string expected = ((ISpeechRecognizer<double>)saved).Transcribe(Audio()).Text;
+        using var loaded = Small(type, null);
+        loaded.Deserialize(saved.Serialize());
+        using var copy = Assert.IsAssignableFrom<NeuralNetworkBase<double>>(saved.Clone());
+        foreach (var other in new[] { loaded, copy })
+        {
+            Assert.Equal(expected, ((ISpeechRecognizer<double>)other).Transcribe(Audio()).Text);
+            if (network is null) continue; // The other recognizers read features, not a waveform, in Predict.
+            var same = Read<ConformerAsrNetwork<double>>(Property(other.GetType(), "Network", any), other);
+            Assert.Equal(built, ((int?)same.StartToken, (int?)same.EndToken, (int?)same.VocabSize));
+            Tensor<double> logits = saved.Predict(Audio()), again = other.Predict(Audio());
+            Assert.Equal(logits.Shape.ToArray(), again.Shape.ToArray());
+            for (int i = 0; i < logits.Length; i++) Assert.Equal(logits[i], again[i], 9);
+        }
+    }
+
     private static object New(Type type) => Activator.CreateInstance(type) ?? throw new InvalidOperationException($"{type.Name} was not created.");
 
-    private static PropertyInfo Property(Type type, string name)
-        => type.GetProperty(name) ?? throw new InvalidOperationException($"{type.Name} has no {name}.");
+    private static PropertyInfo Property(Type type, string name, BindingFlags binding = BindingFlags.Instance | BindingFlags.Public)
+        => type.GetProperty(name, binding) ?? throw new InvalidOperationException($"{type.Name} has no {name}.");
 
     private static TValue Read<TValue>(PropertyInfo property, object owner)
         => property.GetValue(owner) is TValue value ? value : throw new InvalidOperationException($"{property.Name} has no value.");

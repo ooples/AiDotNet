@@ -94,7 +94,7 @@ internal sealed class EmformerRnntNetwork<T> : ILayerAliasOwner<T>
     {
         _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
-        UseVocabularyOf(options);
+        _vocabSize = _o.VocabSize;
         if (_o.SegmentLength % _o.TimeReductionStride != 0 || _o.RightContextLength % _o.TimeReductionStride != 0)
             throw new ArgumentException("The segment and right-context lengths must be multiples of the time-reduction stride.", nameof(options));
         _width = _o.TimeReductionInputDim * _o.TimeReductionStride;
@@ -134,8 +134,11 @@ internal sealed class EmformerRnntNetwork<T> : ILayerAliasOwner<T>
 
     public EmformerRnntConfiguration Configuration => _o;
 
-    /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
-    public void UseVocabularyOf(EmformerRnntConfiguration options) => _vocabSize = options.VocabSize;
+    /// <summary>Takes over the output size of the layers a saved model restored.</summary>
+    public void UseRestoredVocabulary() => _vocabSize = Embedding.VocabularySize;
+
+    /// <summary>Encoder frames of a waveform of <paramref name="samples"/> samples: the last ones only serve as right context.</summary>
+    public int EncodedLengthOf(int samples) => ((samples - _o.WindowLength % 2) / _o.HopLength + 1) / _o.TimeReductionStride - _o.RightContextLength / _o.TimeReductionStride;
 
     /// <summary>The number of outputs the layers were built with.</summary>
     public int VocabSize => _vocabSize;

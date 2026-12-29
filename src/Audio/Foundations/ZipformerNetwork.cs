@@ -145,7 +145,7 @@ internal sealed class ZipformerNetwork<T> : ILayerAliasOwner<T>
     {
         _constructionEngine = engine ?? throw new ArgumentNullException(nameof(engine));
         _o = options ?? throw new ArgumentNullException(nameof(options));
-        UseVocabularyOf(options);
+        _vocabSize = _o.VocabSize;
         int stacks = _o.EncoderDims.Length;
         if (_o.NumLayers.Length != stacks || _o.Downsampling.Length != stacks || _o.FeedForwardDims.Length != stacks || _o.NumHeads.Length != stacks || _o.ConvKernels.Length != stacks)
             throw new ArgumentException("Every per-stack setting needs one entry per stack.", nameof(options));
@@ -230,8 +230,12 @@ internal sealed class ZipformerNetwork<T> : ILayerAliasOwner<T>
 
     public ZipformerConfiguration Configuration => _o;
 
-    /// <summary>Takes over the output size of the options a saved model restored with its layers.</summary>
-    public void UseVocabularyOf(ZipformerConfiguration options) => _vocabSize = options.VocabSize;
+    /// <summary>Takes over the output size of the layers a saved model restored.</summary>
+    public void UseRestoredVocabulary() => _vocabSize = DecoderEmbedding.VocabularySize;
+
+    /// <summary>Encoder frames of a waveform of <paramref name="samples"/> samples: Conv-Embed's three convolutions, then the
+    /// downsampling by two of the output.</summary>
+    public int EncodedLengthOf(int samples) => (Math.Max(0, (samples / 160 + 1 - 5) / 2 - 1) + 1) / 2;
 
     /// <summary>The number of outputs the layers were built with.</summary>
     public int VocabSize => _vocabSize;

@@ -478,6 +478,17 @@ public class ConformerFamilyPaperTests
     }
 
     [Fact]
+    public void ARecognizerOfCustomLayers_IsRefused()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 16, outputSize: 34,
+            layers: new List<AiDotNet.Interfaces.ILayer<double>> { new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(34) });
+        using var model = new AiDotNet.SpeechRecognition.Robust.SpeechBrain<double>(architecture);
+        var samples = new[] { new AiDotNet.TextToSpeech.TtsTrainingSample<double> { Tokens = new Tensor<double>(new[] { 1.0 }, new[] { 1 }), Audio = Voice(16, 180) } };
+        Assert.Contains("does not train on", Assert.Throws<InvalidOperationException>(() =>
+            new AiModelBuilder<double, Tensor<double>, Tensor<double>>().ConfigureModel(model).Build(samples)).Message);
+    }
+
+    [Fact]
     public void ARecognizerWithoutAVocabulary_IsRefused()
     {
         using var model = new ContextNet<double>(Architecture(), new ContextNetOptions { NumBlocks = 1 });

@@ -9,6 +9,7 @@ override AiDotNet.NeuralNetworks.Layers.RBFLayer<T>.OnParameterValuesChanged() -
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.get -> bool
 AiDotNet.NeuralNetworks.Options.RadialBasisFunctionNetworkOptions.UseTrainingExamplesAsCenters.set -> void
 override AiDotNet.ComputerVision.Segmentation.Semantic.DiffCut<T>.OnMutableConstructorConfigurationRestored() -> void
+override AiDotNet.Audio.AudioNeuralNetworkBase<T>.RegisterState(AiDotNet.Models.ModelStateRegistry<T>! state) -> void
 override AiDotNet.Audio.SpeechRecognition.Conformer<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.Audio.SpeechRecognition.FastConformer<T>.OnMutableConstructorConfigurationRestored() -> void
 override AiDotNet.Audio.SpeechRecognition.RNNTransducer<T>.OnMutableConstructorConfigurationRestored() -> void

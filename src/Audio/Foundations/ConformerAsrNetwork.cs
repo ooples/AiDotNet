@@ -244,25 +244,28 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     private readonly MelSpectrogram<T> _mel;
     private readonly int _subsampledBins;
 
-    /// <summary>Takes over the output size and sentence tokens of the options a saved model restored with its layers.</summary>
+    /// <summary>Takes over the sentence tokens of the options a saved model restored, and the output size of its layers: the
+    /// options follow a vocabulary replaced after the model was built, the layers do not.</summary>
     /// <exception cref="ArgumentException">A sentence token has no output.</exception>
-    public void UseVocabularyOf(ConformerAsrConfiguration options)
+    public void UseVocabularyOf(ConformerAsrConfiguration options, int[]? savedSentenceTokens = null)
     {
+        int? start = savedSentenceTokens?[0] ?? options.DecoderStartToken, end = savedSentenceTokens?[1] ?? options.DecoderEndToken;
+        int outputs = (TokenEmbedding ?? Embedding)?.VocabularySize ?? CtcHead?.GetOutputShape()[0] ?? options.VocabSize;
         if (options.AttentionDecoderLayers > 0)
         {
-            RequireOutput(options.DecoderStartToken, "start");
-            RequireOutput(options.DecoderEndToken, "end");
+            RequireOutput(start, "start");
+            RequireOutput(end, "end");
         }
 
-        _vocabSize = options.VocabSize;
-        _decoderStart = options.DecoderStartToken;
-        _decoderEnd = options.DecoderEndToken;
+        _vocabSize = outputs;
+        _decoderStart = start;
+        _decoderEnd = end;
 
         void RequireOutput(int? token, string name)
         {
-            if (token < 0 || token >= options.VocabSize)
+            if (token < 0 || token >= outputs)
                 throw new ArgumentException(
-                    $"The {name} token {token} is outside the {options.VocabSize} outputs. Set it to a token of the vocabulary.", nameof(options));
+                    $"The {name} token {token} is outside the {outputs} outputs. Set it to a token of the vocabulary.", nameof(options));
         }
     }
 
@@ -416,7 +419,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     private readonly int _channels;
 
-    private static int Subsampled(int length) => (length - 3) / 2 + 1;
+    private static int Subsampled(int length) => length < 3 ? 0 : (length - 3) / 2 + 1;
 
     // A 3x3 stride-2 convolution with padding 1.
     private static int Padded(int length) => (length - 1) / 2 + 1;
@@ -562,6 +565,9 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
 
     /// <summary>The token that ends a transcript.</summary>
     public int EndToken => _decoderEnd ?? SentenceBoundary;
+
+    /// <summary>The start and the end token of the attention decoder, or null without one.</summary>
+    public int[]? SentenceTokens => _o.AttentionDecoderLayers > 0 ? new[] { StartToken, EndToken } : null;
 
     /// <summary>A feed-forward network of the given activation: ReLU or GELU between two linear layers, or a SwiGLU gate.</summary>
     internal sealed class FeedForward
@@ -761,12 +767,16 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
     public int EncodedLength(int melFrames) => _o.Subsampling switch
     {
         ConformerAsrSubsampling.Conv4x => Subsampled(Subsampled(melFrames)),
-        ConformerAsrSubsampling.RawWaveformStem => ((melFrames - 127) / 64 + 1 - 7) / 3 + 1 is int y ? (y - 3) / 2 + 1 : 0,
+        ConformerAsrSubsampling.RawWaveformStem => ((melFrames - 127) / 64 + 1 - 7) / 3 + 1 is int y ? Subsampled(y) : 0,
         ConformerAsrSubsampling.DepthwiseStriding4x when _o.CausalDownsampling => CausalStrided(CausalStrided(melFrames)),
         ConformerAsrSubsampling.DepthwiseStriding4x => Padded(Padded(melFrames)),
         _ when _o.CausalDownsampling => CausalStrided(CausalStrided(CausalStrided(melFrames))),
         _ => Padded(Padded(Padded(melFrames))),
     };
+
+    /// <summary>Encoder frames of a waveform of <paramref name="samples"/> samples.</summary>
+    public int EncodedLengthOf(int samples) => EncodedLength(
+        _o.Subsampling == ConformerAsrSubsampling.RawWaveformStem ? samples : (samples - _o.WindowLength % 2) / _o.HopLength + 1);
 
     /// <summary><see cref="EncodedLength"/> of the centered log-mel frames of a waveform, <c>samples / hop + 1</c> (one sample
     /// fewer with an odd window), as a relation to the samples: the subsampling convolutions as one window over them.</summary>

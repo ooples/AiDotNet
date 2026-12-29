@@ -1,3 +1,4 @@
+using AiDotNet.Audio.Foundations;
 using AiDotNet.Interfaces;
 using AiDotNet.TextToSpeech;
 
@@ -6,9 +7,26 @@ namespace AiDotNet.Audio;
 // Training a speech recognizer on recordings with their texts.
 public abstract partial class AudioNeuralNetworkBase<T>
 {
+    /// <summary>Reads the network of a recognizer whose attention decoder starts and ends a sentence with tokens.</summary>
+    private protected virtual Func<ConformerAsrNetwork<T>?>? SentenceNetwork => null;
+
+    /// <summary>The start and end token of the loaded file; null for a new model or a file from before they were saved.</summary>
+    private protected int[]? SavedSentenceTokens { get; private set; }
+
+    /// <inheritdoc />
+    /// <remarks>The options derive the sentence tokens from their list of tokens, which can be replaced after the model was
+    /// built, so a file and a copy carry the tokens the network uses.</remarks>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        if (SentenceNetwork is not { } network) return;
+        state.DeclareObject("AudioNeuralNetworkBase.SentenceTokens", () => network()?.SentenceTokens, tokens => SavedSentenceTokens = tokens);
+        state.ResetWhenAbsent("AudioNeuralNetworkBase.SentenceTokens", () => SavedSentenceTokens = null);
+    }
+
     /// <summary>
     /// The symbols a recognizer writes, in the order of their ids, or null for a model that is not trained on recordings
-    /// with their texts through <c>AiModelBuilder.Build(samples)</c>.
+    /// with their texts through <c>AiModelBuilder.Build(samples)</c>, such as one built from custom layers.
     /// </summary>
     private protected virtual string[]? TranscriptVocabulary => null;
 
@@ -21,6 +39,10 @@ public abstract partial class AudioNeuralNetworkBase<T>
     /// transducer writes several labels in a frame, and an attention decoder has no alignment.
     /// </summary>
     internal virtual bool NeedsFramePerLabel => true;
+
+    /// <summary>The encoder frames of a recording of <paramref name="samples"/> samples, for the labels of its text.</summary>
+    internal virtual int TranscriptFrames(int samples) => throw new NotSupportedException(
+        $"{GetType().Name.Split('`')[0]} does not train on recordings with their texts.");
 
     /// <summary>The longest recording the model reads whole, or null without a limit.</summary>
     internal int? LongestTranscribedSeconds => NativeWaveformMaxAudioLengthSeconds;

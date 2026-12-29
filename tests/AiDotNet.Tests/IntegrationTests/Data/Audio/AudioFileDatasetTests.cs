@@ -31,9 +31,9 @@ public sealed class AudioFileDatasetTests : IDisposable
     private static double Sine(int sample, int rate) => 0.5 * Math.Sin(2 * Math.PI * Tone * sample / rate);
 
     // One second of the tone. Format 1 is PCM, 3 is floating point; the extensible header wraps either.
-    private void WriteWav(string name, int rate, short format, short bits, short channels = 1, bool extensible = false)
+    private void WriteWav(string name, int rate, short format, short bits, short channels = 1, bool extensible = false, double seconds = 1)
     {
-        int data = rate * channels * bits / 8, header = extensible ? 40 : 16;
+        int data = (int)(rate * seconds) * channels * bits / 8, header = extensible ? 40 : 16;
         using var writer = new BinaryWriter(File.Create(Path.Combine(_folder, name)));
         writer.Write("RIFF".ToCharArray());
         writer.Write(20 + header + data);
@@ -56,7 +56,7 @@ public sealed class AudioFileDatasetTests : IDisposable
 
         writer.Write("data".ToCharArray());
         writer.Write(data);
-        for (int i = 0; i < rate * channels; i++)
+        for (int i = 0; i < (int)(rate * seconds) * channels; i++)
         {
             double value = Sine(i / channels, rate);
             if (format == 3 && bits == 32) writer.Write((float)value);
@@ -269,6 +269,23 @@ public sealed class AudioFileDatasetTests : IDisposable
         WriteTexts("one|cats");
         using var model = Voice(maxTextLength: 4);
         Assert.Equal(4, new SpeechFolder<double>(model, _folder)[0].Tokens.Length);
+    }
+
+    /// <summary>Half a second gives InterCTC 51 mel frames at 16 kHz and 26 at 8 kHz with the same hop: 12 and 5 encoder frames.</summary>
+    [Theory]
+    [InlineData(16000, "abcdefghijkl", 12)]
+    [InlineData(8000, "abcde", 5)]
+    public void ATextNeedsTheFramesOfTheEncoder(int rate, string fits, int frames)
+    {
+        WriteWav("one.wav", rate, 1, 16, seconds: 0.5);
+        using var model = new AiDotNet.SpeechRecognition.CTCVariants.InterCTC<double>(SpeechArchitecture(), new AiDotNet.SpeechRecognition.CTCVariants.InterCTCOptions
+        { EncoderDim = 16, NumEncoderLayers = 2, NumAttentionHeads = 2, NumMels = 16, IntermediateCtcLayers = new[] { 1 }, SampleRate = rate });
+        WriteTexts("one|" + fits);
+        var sample = new SpeechFolder<double>(model, _folder)[0];
+        Assert.Equal(frames, model.Predict(sample.Audio ?? throw new InvalidOperationException("no recording")).Shape[0]);
+        Assert.Equal(frames, sample.Tokens.Length);
+        WriteTexts("one|" + fits + "z");
+        Assert.Contains("too short", Assert.Throws<InvalidDataException>(() => new SpeechFolder<double>(model, _folder)[0]).Message);
     }
 
     [Theory]

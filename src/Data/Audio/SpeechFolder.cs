@@ -35,9 +35,6 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
     // -60 dB of full scale: below it a recording holds no speech that could be learned.
     private const double SilentPeak = 1e-3;
 
-    // The recognizers read 100 mel frames a second and join every four; CTC gives each label a joined frame of its own.
-    private const int LabelsPerSecond = 25;
-
     private const TtsSupervision Supplied = TtsSupervision.Recording | TtsSupervision.Text;
 
     private readonly TtsModelBase<T>? _voice;
@@ -248,8 +245,8 @@ internal sealed class SpeechFolder<T> : IReadOnlyList<TtsTrainingSample<T>>
         long room = samples / Math.Max(1, _voice?.HopSize ?? 1), needed = tokens.Length;
         if (_recognizer is not null)
         {
-            // The convolutions lose two joined frames at the edges, and CTC puts a blank between equal neighbors.
-            room = (long)samples * LabelsPerSecond / _sampleRate - 2;
+            // CTC gives each label an encoder frame of its own and puts a blank between equal neighbors.
+            room = _recognizer.TranscriptFrames(samples);
             double[] labels = tokens.Cast<double>().ToArray();
             needed = _recognizer.NeedsFramePerLabel
                 ? needed + Enumerable.Range(1, labels.Length - 1).Count(i => labels[i].Equals(labels[i - 1]))

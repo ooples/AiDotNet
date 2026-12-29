@@ -52,7 +52,10 @@ public partial class InterCTC<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<
     protected override int OutputFeatureWidth => _network?.VocabSize ?? _options.VocabSize; // The options can change later.
 
     /// <inheritdoc />
-    private protected override string[]? TranscriptVocabulary => _options.Vocabulary;
+    private protected override string[]? TranscriptVocabulary => _network is null ? null : _options.Vocabulary;
+
+    /// <inheritdoc />
+    internal override int TranscriptFrames(int samples) => _network?.EncodedLengthOf(samples) ?? base.TranscriptFrames(samples);
 
     private readonly InterCTCOptions _options;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
