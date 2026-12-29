@@ -83,7 +83,9 @@ public partial class VGG16BNBackbone<T> : NeuralNetworkBase<T>, IDetectionBackbo
                   VGG16BNBackboneOptions.OrDefault(options).Seed),
               new MeanSquaredErrorLoss<T>())
     {
-        VGG16BNBackboneOptions.OrDefault(options).Validate();
+        var resolved = VGG16BNBackboneOptions.OrDefault(options);
+        Options = resolved;
+        resolved.Validate();
         IActivationFunction<T>? linear = null; // the ReLU follows the batch norm, not the conv
         _blocks = BlockChannels
             .Select(block => block

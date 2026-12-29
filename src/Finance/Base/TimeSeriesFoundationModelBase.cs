@@ -380,10 +380,20 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
             new[] { rows, 1 });
 
         // The clean signal is the target's first outputLength values, zero-padded when the target is shorter.
-        var clean = new Tensor<T>(new[] { 1, outputLength });
         int cleanCount = Math.Min(outputLength, target.Length);
-        if (cleanCount > 0)
-            target.Contiguous().AsSpan().Slice(0, cleanCount).CopyTo(clean.Data.Span);
+        Tensor<T> clean;
+        if (cleanCount <= 0)
+        {
+            clean = new Tensor<T>(new[] { 1, outputLength });
+        }
+        else
+        {
+            var flatTarget = Engine.Reshape(target.IsContiguous ? target : target.Contiguous(), new[] { target.Length });
+            var sliced = cleanCount == target.Length ? flatTarget : Engine.TensorNarrow(flatTarget, 0, 0, cleanCount);
+            if (cleanCount < outputLength)
+                sliced = Engine.TensorConcatenate(new[] { sliced, new Tensor<T>(new[] { outputLength - cleanCount }) }, 0);
+            clean = Engine.Reshape(sliced, new[] { 1, outputLength });
+        }
 
         var noisy = Engine.TensorAdd(
             Engine.TensorMultiply(rowAlpha, clean),

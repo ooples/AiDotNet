@@ -36,6 +36,7 @@ namespace AiDotNet.Models.Options;
 /// and Contrastive Pre-Training" (2021)
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Somepalli et al. 2021 (SAINT): authors' recipe does not apply global gradient norm clipping")]
 public class SAINTOptions<T> : RiskModelOptions<T>
 {
     private int? _numHeads;

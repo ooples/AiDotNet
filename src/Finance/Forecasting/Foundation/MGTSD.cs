@@ -730,12 +730,9 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
 
     /// <inheritdoc />
     public override Tensor<T> ApplyInstanceNormalization(Tensor<T> input)
-        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper. The previous
-        // hand-rolled version accumulated mean/variance with scalar NumOps arithmetic and wrote the
-        // output through result.Data.Span[...], which the autodiff tape cannot observe: the normalised
-        // tensor came back as a LEAF, so no gradient could flow through the normalisation. RevIN is a
-        // differentiable layer in the paper, not a preprocessing step.
-        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon, out _, out _);
+        // RevIN forward (Kim et al. 2022), delegated to the shared tape-tracked helper without host-copying
+        // unused mean/std vectors so compiled training does not break on a host read of the traced statistics.
+        => NormalizeInstanceOnTape(input, DefaultRevInEpsilon);
 
     /// <inheritdoc />
     public override Dictionary<string, T> GetFinancialMetrics() { T lastLoss = LastLoss is not null ? LastLoss : NumOps.Zero; return new Dictionary<string, T> { ["ContextLength"] = NumOps.FromDouble(_contextLength), ["ForecastHorizon"] = NumOps.FromDouble(_forecastHorizon), ["NumGranularities"] = NumOps.FromDouble(_numGranularities), ["LastLoss"] = lastLoss }; }

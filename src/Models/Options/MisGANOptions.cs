@@ -36,6 +36,7 @@ namespace AiDotNet.Models.Options;
 /// Reference: "MisGAN: Learning from Incomplete Data with GANs" (Li et al., ICLR 2019)
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Li et al. 2019 (MisGAN): authors' recipe does not apply global gradient norm clipping")]
 public class MisGANOptions<T> : SyntheticDataGeneratorOptions<T>
 {
     /// <summary>

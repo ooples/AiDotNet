@@ -780,8 +780,8 @@ public class GroundingHeadPaperTests
     [Fact]
     public void Pyramid_NormalizesEachLevelsChannelsOverTheMap_AsDinosGroupNorm()
     {
-        var previousSeed = LayerInitializationSeedScope.AmbientFallbackSeed;
-        LayerInitializationSeedScope.AmbientFallbackSeed = 28;
+        var previousScope = LayerInitializationSeedScope.CaptureScope();
+        LayerInitializationSeedScope.ResetForModelConstruction(28);
         FeatureLevels<double> levels;
         try
         {
@@ -792,7 +792,7 @@ public class GroundingHeadPaperTests
         }
         finally
         {
-            LayerInitializationSeedScope.AmbientFallbackSeed = previousSeed;
+            LayerInitializationSeedScope.RestoreScope(previousScope);
         }
 
         Assert.Equal(new[] { (4, 4), (2, 2), (1, 1), (1, 1) }, levels.Shapes);

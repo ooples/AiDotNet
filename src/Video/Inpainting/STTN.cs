@@ -129,9 +129,10 @@ public partial class STTN<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvide
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
             Layers.AddRange(LayerHelper<T>.CreateDefaultVideoInpaintingLayers(
                 inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+                numFeatures: features));
         }
     }
 

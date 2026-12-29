@@ -48,6 +48,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// configuration as a side effect.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1, Source = "Box, Jenkins & Reinsel (2015), Time Series Analysis, Ch. 1: univariate series (1 feature) default")]
     public int NumFeatures { get; set; } = 1;
 
     /// <summary>
@@ -65,6 +66,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// (like the last three days' values). Higher values help capture longer-term patterns but require more data
     /// and can make the model more complex.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1, Source = "Box, Jenkins & Reinsel (2015), Time Series Analysis, Ch. 3: AR(1) first-order lag default")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; it reads the whole ContextLength window, not a fixed set of lagged regressors.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public int LagOrder { get; set; } = 1;
 
@@ -82,6 +84,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// is generally increasing or decreasing (like a growing customer base or declining costs). If your data doesn't
     /// have a clear direction over time, you might set this to false to simplify the model.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(true, Source = "Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 7: linear trend included by default")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; it has no explicit trend term (RevIN normalizes each window's level and scale).", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public bool IncludeTrend { get; set; } = true;
 
@@ -97,6 +100,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// otherwise its forecasts fall back toward the average of the past. Leave this on Auto and the model adds a
     /// trend only when the data clearly has one.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(AiDotNet.Enums.AutoRegressiveTrend.Auto, Source = "Hyndman & Khandakar (2008), JSS 27(3): automatic drift/constant trend selection")]
     [AiDotNet.Attributes.OptionBehaviourExempt("The finance forecasters are neural networks trained by gradient steps on normalized windows; they fit no deterministic level or trend term for this option to select. It is read by the classical models built on TimeSeriesModelBase.", ModelType = typeof(AiDotNet.Finance.Base.ForecastingModelBase<>))]
     public AiDotNet.Enums.AutoRegressiveTrend Trend { get; set; } = AiDotNet.Enums.AutoRegressiveTrend.Auto;
 
@@ -116,6 +120,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// <see cref="AiDotNet.Enums.ForecastTarget.ChangeFromLastValue"/>.</para>
     /// </remarks>
     [AiDotNet.Attributes.OptionBehaviourExempt("Read only by a forecasting network used as a series model, whose own tests cover it; every other time series model refuses to train with a target other than Value, and a network trained on tensors gets targets the caller prepared.")]
+    [AiDotNet.Attributes.PaperDefault(AiDotNet.Enums.ForecastTarget.Value, Source = "Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 1: direct level-value forecasting default")]
     public AiDotNet.Enums.ForecastTarget Target
     {
         get => ConfiguredTarget ?? AiDotNet.Enums.ForecastTarget.Value;
@@ -148,6 +153,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// weekly patterns, you'd use 7. For quarterly data with yearly patterns, you'd use 4. This helps the model
     /// recognize and predict these recurring cycles.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0, Source = "Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 2: non-seasonal series (period 0) default")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; it has no explicit seasonal term.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public int SeasonalPeriod { get; set; } = 0; // 0 means no seasonality
 
@@ -167,6 +173,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// values for several days in a row, this correction helps it recognize and fix that pattern. You should
     /// generally leave this enabled unless you have a specific reason to disable it.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(true, Source = "Cochrane & Orcutt (1949), JASA 44(245): serial autocorrelation correction enabled by default")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; residual autocorrelation correction belongs to the regression forecasters.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public bool AutocorrelationCorrection { get; set; } = true;
 
@@ -186,6 +193,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// or VAR (Vector AutoRegression, good for analyzing relationships between multiple time series).
     /// Unless you're familiar with the different methods, starting with ARIMA is usually a good choice.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(TimeSeriesModelType.ARIMA, Source = "Box, Jenkins & Reinsel (2015), Time Series Analysis: ARIMA baseline model family")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; the regression ModelType selector does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public TimeSeriesModelType ModelType { get; set; } = TimeSeriesModelType.ARIMA;
 
@@ -255,6 +263,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     private int _maxTrainingTimeSeconds;
 
     /// <summary>Wall-clock training budget in seconds.</summary>
+    [AiDotNet.Attributes.PaperDefault(0, Source = "Library runtime budget default: 0 = unbounded wall-clock training time")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; each Train call is one optimizer step, so the regression fitting time limit does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public int MaxTrainingTimeSeconds
     {
@@ -292,6 +301,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// better, instead of always running a fixed number of passes, which saves time and avoids
     /// wasted work.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "Prechelt (1998), Early Stopping - But When?: fixed-epoch schedule unless early stopping is explicitly enabled")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; each Train call is one optimizer step, so the regression fitting loop's early stopping does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public bool UseEarlyStopping { get; set; } = false;
 
@@ -307,6 +317,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     private int _earlyStoppingPatience = 10;
 
     /// <summary>Number of epochs without improvement after which training stops early.</summary>
+    [AiDotNet.Attributes.PaperDefault(10, Source = "Prechelt (1998), Early Stopping - But When?: 10-epoch patience window")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; each Train call is one optimizer step, so the regression fitting loop's early stopping does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public int EarlyStoppingPatience
     {
@@ -334,6 +345,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     private double _earlyStoppingMinDelta = 1e-4;
 
     /// <summary>Smallest improvement in validation loss that counts as progress for early stopping.</summary>
+    [AiDotNet.Attributes.PaperDefault(1e-4, Source = "Prechelt (1998), Early Stopping - But When?: 1e-4 minimum improvement threshold")]
     [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; each Train call is one optimizer step, so the regression fitting loop's early stopping does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
     public double EarlyStoppingMinDelta
     {

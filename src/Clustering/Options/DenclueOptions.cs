@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -28,6 +29,7 @@ namespace AiDotNet.Clustering.Options;
 /// - MinDensity: Minimum density for a peak to be a cluster center
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "Hinneburg & Gabriel 2007 (DENCLUE 2.0): hill-climbing iteration cap")]
 public class DenclueOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

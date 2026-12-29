@@ -258,6 +258,41 @@ public static class PitchWaveletTransform
         return engine.TensorExp(engine.TensorAddScalar(engine.TensorMultiplyScalar(standardized, logF0Std), logF0Mean));
     }
 
+    /// <summary>
+    /// Graph-traceable <see cref="ToF0{T}(Tensor{T}, T, T)"/> taking <c>[1]</c> tensor statistics.
+    /// </summary>
+    internal static Tensor<T> ToF0<T>(Tensor<T> spectrogram, Tensor<T> logF0Mean, Tensor<T> logF0Std)
+    {
+        if (spectrogram is null) throw new ArgumentNullException(nameof(spectrogram));
+        if (spectrogram.Rank != 2) throw new ArgumentException("Expected a [time, scale] spectrogram.", nameof(spectrogram));
+        var engine = AiDotNetEngine.Current;
+        var ops = MathHelper.GetNumericOperations<T>();
+        int n = spectrogram.Shape[0], scales = spectrogram.Shape[1];
+        if (n == 0) return new Tensor<T>(new[] { 0 });
+        var weightValues = new double[scales];
+        for (int i = 0; i < scales; i++) weightValues[i] = Math.Pow(i + 1 + 2.5, -2.5);
+        Tensor<T> weights;
+        using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+        {
+            weights = new Tensor<double>(weightValues, new[] { scales, 1 }).Cast<T>();
+        }
+        var sum = engine.Reshape(engine.TensorMatMul(spectrogram, weights), new[] { n });
+        var mean = engine.TensorBroadcastTo(engine.ReduceMean(sum, new[] { 0 }, keepDims: true), new[] { n });
+        var centred = engine.TensorSubtract(sum, mean);
+        var variance = engine.ReduceMean(engine.TensorMultiply(centred, centred), new[] { 0 }, keepDims: true);
+        var std = engine.TensorBroadcastTo(engine.TensorSqrt(variance), new[] { n });
+        var isPositive = engine.TensorGreaterThan(std, ops.Zero);
+        var ones = engine.TensorAddScalar(engine.TensorZerosLike(std), ops.One);
+        var safeStd = engine.TensorWhere(isPositive, std, ones);
+        var standardized = engine.TensorWhere(
+            isPositive,
+            engine.TensorDivide(centred, safeStd),
+            engine.TensorZerosLike(centred));
+        var meanVec = engine.TensorBroadcastTo(logF0Mean, new[] { n });
+        var stdVec = engine.TensorBroadcastTo(logF0Std, new[] { n });
+        return engine.TensorExp(engine.TensorAdd(engine.TensorMultiply(standardized, stdVec), meanVec));
+    }
+
     // norm · ψ(s_j ω_k) of every scale j and FFT bin k, [scale, n] (the per-bin factor of Forward).
     private static double[] WaveletFactors(int n)
     {
