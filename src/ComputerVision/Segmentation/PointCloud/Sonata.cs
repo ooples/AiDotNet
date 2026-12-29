@@ -256,8 +256,10 @@ public partial class Sonata<T> : Common.SemanticSegmentationBase<T>
         {
             for (int epoch = 0; epoch < _options.PretrainingEpochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int sceneIndex = 0; sceneIndex < scenes.Count; sceneIndex++)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var scene = scenes[sceneIndex];
                     var settings = new StepSettings(maskSize.Get(step), maskRatio.Get(step), teacherTemperature.Get(step));
                     var batch = PrepareStep(scene, settings, random);

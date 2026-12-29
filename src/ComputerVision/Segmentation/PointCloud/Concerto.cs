@@ -257,8 +257,10 @@ public partial class Concerto<T> : Common.SemanticSegmentationBase<T>
         {
             for (int epoch = 0; epoch < _options.PretrainingEpochs; epoch++)
             {
+                BuildCancellation.ThrowIfRequested();
                 for (int sampleIndex = 0; sampleIndex < samples.Count; sampleIndex++)
                 {
+                    BuildCancellation.ThrowIfRequested();
                     var sample = samples[sampleIndex];
                     if (sample is null) throw new ArgumentException("A pretraining sample was null.", nameof(samples));
 

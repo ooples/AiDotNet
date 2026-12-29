@@ -207,9 +207,11 @@ internal sealed class MedSegDiffV2Diffusion<T> : ILayerAliasOwner<T>
         Tensor<T>? sum = null;
         for (int e = 0; e < ensemble; e++)
         {
+            BuildCancellation.ThrowIfRequested();
             var mask = Gaussian(shape, random, shareAcrossBatch: true);
             for (int t = Steps - 1; t >= 0; t--)
             {
+                BuildCancellation.ThrowIfRequested();
                 scratch?.Reset();
                 using var active = scratch?.Activate();
                 var (mean, logVariance) = Posterior(_engine.TensorConcatenate(new[] { image, mask }, 1), t, anchor, compiler);
