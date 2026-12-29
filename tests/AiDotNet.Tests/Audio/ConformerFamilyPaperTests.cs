@@ -508,7 +508,9 @@ public class ConformerFamilyPaperTests
         var types = typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<>).Assembly.GetExportedTypes();
         var optionsType = types.Single(t => t.Name == name + "Options");
         object options = Activator.CreateInstance(optionsType) ?? throw new InvalidOperationException(name);
-        optionsType.GetProperty(dimension)!.SetValue(options, 64);
+        var dimensionProperty = optionsType.GetProperty(dimension);
+        Assert.NotNull(dimensionProperty);
+        dimensionProperty.SetValue(options, 64);
         var constructor = types.Single(t => t.Name == name + "`1").MakeGenericType(typeof(double)).GetConstructors()
             .First(c => c.GetParameters().Any(p => p.ParameterType == optionsType) && c.GetParameters().All(p => p.ParameterType != typeof(string)));
         using var model = (AiDotNet.NeuralNetworks.NeuralNetworkBase<double>)constructor.Invoke(constructor.GetParameters().Select(p =>
