@@ -5,6 +5,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the GRUNeuralNetwork.
 /// </summary>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Cho et al. 2014 (GRU): no global gradient norm clipping by default")]
 public class GRUOptions : ModelHyperparameterOptions
 {
     /// <summary>Creates the options with their defaults.</summary>

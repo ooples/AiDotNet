@@ -72,10 +72,38 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     }
 
     private CheckpointRollback? _activeCheckpointRollback;
+    private string? _pendingTrainingSchedulerState;
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FindExistingStepOptimizer()
+    {
+        if (_externalStepOptimizer is not null)
+            return _externalStepOptimizer;
+
+        if (BaseTrainOptimizerTakesPrecedence)
+            return _baseTrainOptimizer;
+
+        foreach (var field in GetOwnedOptimizerPlan(GetType()).Optimizers)
+        {
+            if (field.DeclaringType != typeof(NeuralNetworkBase<T>)
+                && field.GetValue(this) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> existing)
+                return existing;
+        }
+
+        if (_ownStageOptimizers is { Count: > 0 } stageOptimizers)
+        {
+            foreach (var entry in stageOptimizers.Values)
+            {
+                if (entry.Optimizer is not null)
+                    return entry.Optimizer;
+            }
+        }
+
+        return _baseTrainOptimizer;
+    }
 
     private string? CaptureTrainingSchedulerState()
     {
-        var optimizer = ActiveStepOptimizer as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
+        var optimizer = FindExistingStepOptimizer() as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         var scheduler = optimizer?.LearningRateScheduler;
         if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
             return null;
@@ -91,7 +119,19 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private void RestoreTrainingSchedulerState(string? serialized)
     {
-        if (serialized is null || serialized.Length == 0)
+        if (_activeCheckpointRollback is not null)
+        {
+            _pendingTrainingSchedulerState = serialized;
+            return;
+        }
+
+        ApplyTrainingSchedulerState(serialized);
+    }
+
+    private void ApplyTrainingSchedulerState(string? serialized, bool ignoreAwaitingMaskedOptimizers = false)
+    {
+        if (serialized is null || serialized.Length == 0
+            || (!ignoreAwaitingMaskedOptimizers && AiDotNet.Models.CloneEngine.HasAwaitingMaskedOptimizers(this)))
             return;
 
         var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
@@ -113,13 +153,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         restored.LoadState(stateDict);
         var activeRollback = _activeCheckpointRollback;
-        var optimizer = ActiveStepOptimizer;
-        if (optimizer is null)
-        {
-            if (activeRollback is not null)
-                activeRollback.Add(CaptureOwnOptimizers());
-            optimizer = ResolveTrainingOptimizer();
-        }
+        var optimizer = ActiveStepOptimizer ?? ResolveTrainingOptimizer();
 
         if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
         {
@@ -931,7 +965,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     public virtual double MaxGradNormValue => ResolveClippingNorm(OwnMaxGradNorm);
 
     /// <summary>The model's own norm, before the optimizer or an override replaces it.</summary>
-    private protected virtual double OwnMaxGradNorm => NumOps.ToDouble(MaxGradNorm);
+    private protected virtual double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } hpOpts
+            ? hpOpts.MaxGradNorm
+            : NumOps.ToDouble(MaxGradNorm);
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)
@@ -23500,7 +23537,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     // asked first, it hid the optimizer the model was given, so a build set the options of the wrong one, a batch run in
     // parts stepped with it, and a copy or a loaded model went on with it.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> PreferredBaseOptimizer()
-        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : TrainingOptimizer ?? _baseTrainOptimizer)
+        => (BaseTrainOptimizerTakesPrecedence ? _baseTrainOptimizer : DeclaredTrainingOptimizer ?? _baseTrainOptimizer)
             ?? GetOrCreateBaseOptimizer();
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FirstOfSeveralOwnOptimizers()
@@ -25512,9 +25549,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var maskedOptimizers = OptimizersWithNamedMasks();
         var trainedBefore = maskedOptimizers.Count > 0 ? TrainedTensorLists() : null;
         var previousRollback = _activeCheckpointRollback;
+        var previousPendingScheduler = _pendingTrainingSchedulerState;
         _activeCheckpointRollback = rollback;
+        _pendingTrainingSchedulerState = null;
         try
         {
+            rollback.Add(CaptureOwnOptimizers());
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
             if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, source, undo => rollback.Add(() =>
@@ -25534,13 +25574,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // An optimizer with an entry per weight can be created only now that the network has its final tensors.
-            rollback.Add(CaptureOwnOptimizers());
             AiDotNet.Models.CloneEngine.RestoreMaskedOptimizers(this, ResolveTrainingOptimizer, rollback.Add);
+            if (_pendingTrainingSchedulerState is { } pendingScheduler)
+            {
+                ApplyTrainingSchedulerState(pendingScheduler, ignoreAwaitingMaskedOptimizers: true);
+            }
             OnDeserialized();
         }
         catch (Exception rejection)
         {
             _activeCheckpointRollback = previousRollback;
+            _pendingTrainingSchedulerState = previousPendingScheduler;
             AiDotNet.Models.CloneEngine.RejectStagedMaskedOptimizers(this);
             // The parts are put back into the graph they were read into, then the graph itself is put back.
             try { rollback.Undo(this, rejection); }
@@ -25550,6 +25594,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         finally
         {
             _activeCheckpointRollback = previousRollback;
+            _pendingTrainingSchedulerState = previousPendingScheduler;
         }
 
         rebuild?.Finish(true);

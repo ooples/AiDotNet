@@ -315,6 +315,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PaperAdam());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -358,6 +359,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PaperAdam());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -633,7 +635,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet
                 new[] { input, expectedOutput },
                 data => loss.ComputeTapeLoss(EnhanceNormalized(PreprocessFrames(data[0])), NormalizeFrames(data[1])))
             {
-                Optimizer = PaperAdam(),
+                Optimizer = TrainingOptimizer ?? PaperAdam(),
                 Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
             },
         };

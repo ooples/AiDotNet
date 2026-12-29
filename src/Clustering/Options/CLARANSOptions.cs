@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -30,6 +31,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Randomized: may find different solutions each run
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 2, Source = "Ng & Han 2002 (CLARANS): numlocal=2 local minima")]
 public class CLARANSOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

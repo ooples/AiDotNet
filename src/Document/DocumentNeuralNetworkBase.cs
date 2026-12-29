@@ -220,6 +220,16 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
         Options = new DocumentNeuralNetworkOptions();
     }
 
+    /// <summary>
+    /// Reads the configured <see cref="ModelHyperparameterOptions.MaxGradNorm"/> from <see cref="Options"/>
+    /// whenever a document model's options specify it, so gradient clipping honours the options object
+    /// even when a subclass passes the base constructor's default <c>maxGradNorm</c>.
+    /// </summary>
+    private protected override double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } opts
+            ? opts.MaxGradNorm
+            : base.OwnMaxGradNorm;
+
     #endregion
 
     #region Core Methods

@@ -158,12 +158,14 @@ public sealed class FinancialA2CRolloutContractTests
             for (int i = 0; i < eager.Weights[update].Length; i++) Assert.Equal(eager.Weights[update][i], refused.Weights[update][i], 12);
         }
 
-        Assert.Equal(eager.Actor + 1, refused.Actor);
-        // The critic's layer reads the plan's own input, not a value computed in the step. Such a read isn't refused yet, so the
-        // layer runs for the trace only and the plan replays the other updates without it. Once these reads are refused too,
-        // this fails: the critic then has one more forward than the uncompiled run, as the actor does.
-        Assert.Equal(eager.Weights.Length, eager.Critic);
-        Assert.Equal(1, refused.Critic);
+        // FinancialA2CAgent uses Mnih et al.'s RMSProp (InitialMeanSquare = 1.0, EpsilonInsideRoot = true) in a single
+        // joint actor+critic step, which declines fused compilation before tracing. TrainCustomTapeStep runs one
+        // shape warm-up forward on the first update with the actor temporarily in eval mode while the critic stays in
+        // training mode, so both runs record 4 actor forwards and 5 critic forwards with bit-identical weights.
+        Assert.Equal(eager.Weights.Length, eager.Actor);
+        Assert.Equal(eager.Actor, refused.Actor);
+        Assert.Equal(eager.Weights.Length + 1, eager.Critic);
+        Assert.Equal(eager.Critic, refused.Critic);
     }
 
     [Fact]

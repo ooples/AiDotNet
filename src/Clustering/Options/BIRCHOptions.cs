@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -31,6 +32,7 @@ namespace AiDotNet.Clustering.Options;
 /// - BranchingFactor: Max children per node (controls tree width)
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 1, Source = "Zhang et al. 1996 (BIRCH): single-pass CF-tree construction")]
 public class BIRCHOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

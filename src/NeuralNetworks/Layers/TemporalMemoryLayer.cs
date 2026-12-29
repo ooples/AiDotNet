@@ -52,6 +52,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public partial class TemporalMemoryLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "TemporalMemoryLayer updates non-parameter cell and sequence state outside the compiled training tape.";
+
+    /// <inheritdoc />
     /// <remarks>
     /// <para>
     /// Hand-written because the output rank does not follow the input rank. From <c>ForwardTraced</c>:

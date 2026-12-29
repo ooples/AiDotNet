@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -27,6 +28,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Lower: Less likely to split (fewer clusters)
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "Hamerly & Elkan 2003 (G-means): internal k-means iteration cap")]
 public class GMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

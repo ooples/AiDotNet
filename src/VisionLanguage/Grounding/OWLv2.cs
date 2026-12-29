@@ -289,7 +289,7 @@ public partial class OWLv2<T> : VisionLanguageModelBase<T>, IVisualGroundingMode
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        var c = input;
+        var c = PreprocessPredictImage(input);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;
