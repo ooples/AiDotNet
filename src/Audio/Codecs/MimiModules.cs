@@ -331,6 +331,7 @@ internal sealed class MimiCodebook<T>
             var bins = new int[_size];
             for (int iteration = 0; iteration < 50; iteration++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var buckets = rows.Select(r =>
                 {
                     int best = 0;

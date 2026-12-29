@@ -271,12 +271,17 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         return AssignLabelsForNewData(x);
     }
 
+    private const int CorePointCancellationCheckInterval = 32;
+    private const int LabelCancellationCheckInterval = 64;
+
     private HashSet<int> IdentifyCorePoints(bool[] within, int n, HashSet<int> clusterPoints)
     {
         var corePoints = new HashSet<int>();
 
+        int visitedPoints = 0;
         foreach (int pointIdx in clusterPoints)
         {
+            if (visitedPoints++ % CorePointCancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int neighborCount = 0;
             foreach (int otherIdx in clusterPoints)
             {
@@ -471,6 +476,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if (i % LabelCancellationCheckInterval == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             foreach (var cluster in sortedClusters)
             {
                 if (cluster.Points.Contains(i))
