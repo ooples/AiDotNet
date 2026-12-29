@@ -409,6 +409,25 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
             : new MeanSquaredErrorLoss<T>();
 
     /// <summary>
+    /// Bind the two-dimensional form of univariate window batches for models that explicitly
+    /// support it. The denoiser expands this layout only after the graph validates the input.
+    /// The default contract still publishes the full sequence and feature axes.
+    /// </summary>
+    private protected InputContractManifest WindowBatchContract(int[]? inputShape, bool native)
+    {
+        var contract = base.GetInputContract(inputShape);
+        if (!native || NumFeatures != 1 || SequenceLength < 1 || inputShape is not { Length: 2 })
+            return contract;
+
+        var windows = contract.ShapeConstraint with
+        {
+            ExactRank = 2,
+            ExactAxisSizes = new[] { 0, SequenceLength }
+        };
+        return new InputContractManifest(contract.OwnerName, contract.InputPorts, contract.OutputPorts, windows);
+    }
+
+    /// <summary>
     /// Views a series as [batch, steps, features]. Accepts [batch, steps, features], one window as [steps, features],
     /// a flat window, and [batch, steps] when there is one feature.
     /// </summary>

@@ -290,6 +290,11 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
 
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc />
+    public override InputContractManifest GetInputContract(int[]? inputShape = null)
+        => WindowBatchContract(inputShape, _useNativeMode);
+
     /// <inheritdoc />
     // The native core draws the paths of ONE series, so a batch of windows is predicted row by row: each row's forecast is
     // the one that window gets alone. An ONNX graph gets the whole batch, as before: it declares its own batch axis.
@@ -301,7 +306,7 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
     /// other input is returned as it is.
     /// </summary>
     private Tensor<T> AsWindowBatch(Tensor<T> input)
-        => _numFeatures == 1 && input.Rank == 2 && input.Shape[0] > 1 && input.Shape[1] == _sequenceLength && _sequenceLength > 1
+        => _numFeatures == 1 && input.Rank == 2 && input.Shape[1] == _sequenceLength
             ? Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 })
             : input;
 

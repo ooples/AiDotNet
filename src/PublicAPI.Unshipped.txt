@@ -1,4 +1,6 @@
 #nullable enable
+override AiDotNet.Finance.Forecasting.Foundation.CSDI<T>.GetInputContract(int[]? inputShape = null) -> AiDotNet.NeuralNetworks.InputContractManifest!
+override AiDotNet.Finance.Forecasting.Foundation.MGTSD<T>.GetInputContract(int[]? inputShape = null) -> AiDotNet.NeuralNetworks.InputContractManifest!
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.get -> int?
 AiDotNet.Audio.Whisper.WhisperOptions.EncoderLayerCount.set -> void
 AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQOptions.EncoderLayerCount.get -> int?

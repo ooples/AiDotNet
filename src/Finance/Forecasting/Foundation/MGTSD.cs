@@ -445,6 +445,11 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
 
     /// <inheritdoc />
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc />
+    public override InputContractManifest GetInputContract(int[]? inputShape = null)
+        => WindowBatchContract(inputShape, _useNativeMode);
+
     /// <inheritdoc />
     // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
     // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
@@ -453,7 +458,7 @@ public partial class MGTSD<T> : TimeSeriesFoundationModelBase<T>, ITrainingObjec
 
     /// <summary>Windows stacked as <c>[B, L]</c>, given the <c>[B, L, 1]</c> layout the per-row forecast splits.</summary>
     private Tensor<T> AsWindowBatch(Tensor<T> input)
-        => input.Rank == 2 && input.Shape[0] > 1 && input.Shape[1] == _contextLength && _contextLength > 1
+        => input.Rank == 2 && input.Shape[1] == _contextLength
             ? Engine.Reshape(input, new[] { input.Shape[0], input.Shape[1], 1 })
             : input;
 
