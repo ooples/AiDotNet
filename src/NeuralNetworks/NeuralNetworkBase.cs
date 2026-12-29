@@ -91,7 +91,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private void RestoreTrainingSchedulerState(string? serialized)
     {
-        if (string.IsNullOrEmpty(serialized))
+        if (serialized is null || serialized.Length == 0)
             return;
 
         var payload = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
