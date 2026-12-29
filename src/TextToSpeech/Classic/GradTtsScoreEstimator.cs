@@ -168,6 +168,7 @@ internal sealed class GradTtsScoreEstimator<T>
     private readonly int _dim;
     private readonly double _positionScale;
     private readonly List<LayerBase<T>> _layers = new();
+    private readonly List<(DenseLayer<T> Layer, int Inputs)> _timeProjections = new();
 
     private readonly DenseLayer<T> _timeMlp1;
     private readonly DenseLayer<T> _timeMlp2;
@@ -184,9 +185,8 @@ internal sealed class GradTtsScoreEstimator<T>
         _constructionEngine = engine;
         _dim = dim;
         _positionScale = positionScale;
-        IActivationFunction<T> identity = new IdentityActivation<T>();
-        _timeMlp1 = Add(new DenseLayer<T>(dim * 4, identity));
-        _timeMlp2 = Add(new DenseLayer<T>(dim, identity));
+        _timeMlp1 = TimeProjection(dim, dim * 4);
+        _timeMlp2 = TimeProjection(dim * 4, dim);
 
         var dims = new List<int> { 2 };
         dims.AddRange(dimMults.Select(m => dim * m));
@@ -217,11 +217,30 @@ internal sealed class GradTtsScoreEstimator<T>
         return layer;
     }
 
+    // These layers read the diffusion time, not the output of the layer before them in the flat list, so each states its
+    // input width: a model saved before it ran would otherwise keep weights of the width of that other layer.
+    private DenseLayer<T> TimeProjection(int inputs, int outputs)
+    {
+        var projection = Add(new DenseLayer<T>(outputs, new IdentityActivation<T>() as IActivationFunction<T>));
+        projection.ResolveShapesOnly(new[] { inputs });
+        _timeProjections.Add((projection, inputs));
+        return projection;
+    }
+
+    // Lets this input size the time projections that a file holds at another width. Older releases saved such weights only
+    // for a model that had never run, as this network cannot run with them, so they are an unused random draw.
+    private void ReleaseUnusedTimeProjections()
+    {
+        foreach (var (layer, inputs) in _timeProjections)
+            if (layer.GetInputShape()[^1] != inputs) layer.WeightsInUse = false;
+    }
+
     /// <summary>Estimates the score for <paramref name="xt"/> <c>[frames, mel]</c> given the aligned prior mean
     /// <paramref name="mu"/> and diffusion time <paramref name="t"/>; <paramref name="mask"/> is 1 on real frames.
     /// <c>frames</c> must be divisible by 4.</summary>
     public Tensor<T> Estimate(Tensor<T> xt, Tensor<T> mu, double t, Tensor<T> mask)
     {
+        ReleaseUnusedTimeProjections();
         int frames = xt.Shape[0], bins = xt.Shape[1];
         // [frames, mel] -> [1, 2, mel, frames] image with channels (mu, x).
         var image = _engine.TensorConcatenate(new[]
@@ -337,7 +356,7 @@ internal sealed class GradTtsScoreEstimator<T>
         {
             _owner = owner;
             _dimOut = dimOut;
-            _timeProjection = owner.Add(new DenseLayer<T>(dimOut, new IdentityActivation<T>() as IActivationFunction<T>));
+            _timeProjection = owner.TimeProjection(timeDim, dimOut);
             _block1 = new Block(owner, dim, dimOut);
             _block2 = new Block(owner, dimOut, dimOut);
             if (dim != dimOut) _residual = owner.Add(new TorchConv2DLayer<T>(dim, dimOut, 1, 1, 0, false, true));

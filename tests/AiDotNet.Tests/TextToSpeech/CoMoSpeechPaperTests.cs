@@ -43,6 +43,25 @@ public class CoMoSpeechPaperTests
         return (tokens, mel);
     }
 
+    /// <summary>A model saved before it ever ran opens with the weights it had, and predicts and trains as the original does.</summary>
+    [Fact(Timeout = 180000)]
+    public async Task SavedBeforeItRan_PredictsAndTrainsLikeTheOriginal()
+    {
+        await Task.Yield();
+        using var original = CreateModel();
+        using var reopened = CreateModel();
+        var (tokens, mel) = Example();
+        reopened.Deserialize(original.Serialize());
+
+        var saved = original.GetParameters().ToArray();
+        Assert.Equal(saved, reopened.GetParameters().ToArray());
+        Assert.Equal(original.Predict(tokens).ToArray(), reopened.Predict(tokens).ToArray());
+        original.Train(tokens, mel);
+        reopened.Train(tokens, mel);
+        Assert.Equal(original.GetParameters().ToArray(), reopened.GetParameters().ToArray());
+        Assert.NotEqual(saved, reopened.GetParameters().ToArray());
+    }
+
     [Fact(Timeout = 240000)]
     public async Task TeacherTraining_ReducesTheDurationPriorAndEdmObjective()
     {
