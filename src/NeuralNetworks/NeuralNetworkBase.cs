@@ -8469,7 +8469,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private Tensor<T> PredictInInferenceMode(Tensor<T> input)
     {
-        BindInputContract(input.Shape.ToArray()).Validate(input);
+        // Route the network input through the same validation node as layer inputs. A
+        // custom domain (e.g. finite video pixels) must check every new set of values
+        // at replay time, without tracing its boolean masks as floating-point features.
+        input = BindInputContract(input.Shape.ToArray()).ValidateForGraph(input);
 
         // ONE-SHOT chain validation, on the first real forward rather than at construction.
         //

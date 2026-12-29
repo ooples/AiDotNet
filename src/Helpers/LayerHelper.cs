@@ -31861,6 +31861,8 @@ public static partial class LayerHelper<T>
     {
         if (contextLength < 1) throw new ArgumentOutOfRangeException(nameof(contextLength));
         if (forecastHorizon < 1) throw new ArgumentOutOfRangeException(nameof(forecastHorizon));
+        if (hiddenDimension < 2) throw new ArgumentOutOfRangeException(nameof(hiddenDimension),
+            "The denoiser requires at least two features for layer normalization.");
 
         // The denoising MLP runs ONCE PER reverse-diffusion step (DiffusionSteps x
         // NumGranularities times per Predict), so its hidden width must be the per-position model
@@ -31879,7 +31881,7 @@ public static partial class LayerHelper<T>
             // Per-granularity processing
             for (int g = 0; g < numGranularities; g++)
             {
-                yield return new BatchNormalizationLayer<T>();
+                yield return new LayerNormalizationLayer<T>();
                 yield return new DenseLayer<T>( outputSize: hiddenDimension, activationFunction: new GELUActivation<T>());
             }
             if (dropout > 0) yield return new DropoutLayer<T>(dropout);

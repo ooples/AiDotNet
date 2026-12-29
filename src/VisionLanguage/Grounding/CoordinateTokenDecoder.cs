@@ -63,6 +63,12 @@ internal sealed class CoordinateTokenDecoder<T> : GroundingHeadModule<T>
         _textEmbedding = Linear(c.Width, bias: false);
         _coordinateEmbedding = Linear(c.Width, bias: false);
         _head = Linear(Vocabulary, bias: false);
+        // The vision-only prediction path does not visit these auxiliary layers. Parameter discovery
+        // can precede the first caption, so declare the two one-hot widths and the decoder width
+        // without materializing weights or advancing the initialization random stream.
+        _textEmbedding.ResolveShapesOnly([c.VocabSize]);
+        _coordinateEmbedding.ResolveShapesOnly([Vocabulary]);
+        _head.ResolveShapesOnly([c.Width]);
         int places = Math.Max(0, (int)Math.Round(Math.Log10(c.Divisor)));
         string format = "F" + places.ToString(CultureInfo.InvariantCulture);
         _spellings = new string[c.Bins];
@@ -84,12 +90,25 @@ internal sealed class CoordinateTokenDecoder<T> : GroundingHeadModule<T>
     /// <summary>The end-of-answer token.</summary>
     public int End => EndToken;
 
-    public Tensor<T> EmbedText(IReadOnlyList<int> tokenIds)
+    public Tensor<T> EmbedText(IReadOnlyList<int> tokenIds) => EmbedInstruction(InstructionRows(tokenIds));
+
+    private Tensor<T> InstructionRows(IReadOnlyList<int> tokenIds)
     {
         if (tokenIds is null || tokenIds.Count == 0) throw new ArgumentException("The instruction has no tokens.", nameof(tokenIds));
         var ids = tokenIds.Take(Math.Min(tokenIds.Count, Configuration.MaxTextLength)).ToList();
-        return Rows(_textEmbedding, OneHot(ids, Configuration.VocabSize));
+        // A bias-free one-hot projection selects rows of the saved dense matrix. Carry only the IDs
+        // into the compiled objective when each ID is exactly representable. A 2,048-token caption
+        // with a 32,000-entry vocabulary otherwise needs 250 MiB of temporary float storage.
+        if (typeof(T) != typeof(double) && (typeof(T) != typeof(float) || Configuration.VocabSize > 16_777_216))
+            return OneHot(ids, Configuration.VocabSize);
+        if (ids.Any(id => id < 0 || id >= Configuration.VocabSize))
+            throw new ArgumentOutOfRangeException(nameof(tokenIds), $"Every token id must lie in [0, {Configuration.VocabSize}).");
+        return new Tensor<int>([ids.Count], Vector<int>.FromList(ids)).Cast<T>();
     }
+
+    private Tensor<T> EmbedInstruction(Tensor<T> instruction) => instruction.Rank == 1
+        ? Engine.TensorEmbeddingLookupFromFloatIndices(_textEmbedding.GetWeights(), instruction)
+        : Rows(_textEmbedding, instruction);
 
     /// <summary>The output tokens <c>[1, 16]</c> (as 0/1) that keep <paramref name="tokens"/> a well-formed answer.</summary>
     internal Tensor<T> Allowed(IReadOnlyList<int> tokens, int maxBoxes)
@@ -178,26 +197,33 @@ internal sealed class CoordinateTokenDecoder<T> : GroundingHeadModule<T>
     }
 
     /// <summary>
+    /// Tokenize and encode the supervision before recording the objective. Both are per-step inputs,
+    /// so the compiled graph never has to capture the integer-to-model-type conversion or parse text.
+    /// The trainable projections still run inside the objective, including on replay.
+    /// </summary>
+    internal (Tensor<T> Instruction, Tensor<T> Target) PrepareAnswer(IReadOnlyList<int> tokenIds, Tensor<T> boxes)
+        => (InstructionRows(tokenIds), OneHot(AnswerTokens(boxes), Vocabulary));
+
+    /// <summary>
     /// The training loss of the references (Shikra and Ferret train the language model with next-token cross-entropy
-    /// on the answer): the answer that writes <paramref name="boxes"/> is read teacher-forced after the image tokens and
+    /// on the answer): the answer in <paramref name="target"/> is read teacher-forced after the image tokens and
     /// the instruction, and every answer token takes the cross-entropy of the head's prediction at the position before
     /// it. Returns the mean over the answer's tokens, a one-element tensor.
     /// </summary>
-    internal Tensor<T> AnswerLoss(Tensor<T> imageTokens, IReadOnlyList<int> tokenIds, Func<Tensor<T>, Tensor<T>> languageModel,
-        Tensor<T> boxes)
+    internal Tensor<T> AnswerLoss(Tensor<T> imageTokens, Tensor<T> instruction, Func<Tensor<T>, Tensor<T>> languageModel,
+        Tensor<T> target)
     {
         if (imageTokens is null) throw new ArgumentNullException(nameof(imageTokens));
         if (languageModel is null) throw new ArgumentNullException(nameof(languageModel));
-        var answer = AnswerTokens(boxes);
-        var prefix = Engine.TensorConcatenate(new[] { AsRows(Engine, imageTokens), EmbedText(tokenIds) }, 0);
-        int length = answer.Count, start = prefix.Shape[0] - 1;
+        var prefix = Engine.TensorConcatenate(new[] { AsRows(Engine, imageTokens), EmbedInstruction(instruction) }, 0);
+        int length = target.Shape[0], start = prefix.Shape[0] - 1;
+        // The first length-1 target rows are the teacher input. Reuse their storage.
         var inputs = length > 1
-            ? Engine.TensorConcatenate(new[] { prefix, Rows(_coordinateEmbedding, OneHot(answer.Take(length - 1).ToList(), Vocabulary)) }, 0)
+            ? Engine.TensorConcatenate(new[] { prefix, Rows(_coordinateEmbedding, Engine.TensorNarrow(target, 0, 0, length - 1)) }, 0)
             : prefix;
         var hidden = AsRows(Engine, languageModel(inputs));
         var predicting = Engine.TensorSlice(hidden, new[] { start, 0 }, new[] { length, hidden.Shape[1] });
         var logProbabilities = Engine.TensorLogSoftmax(Rows(_head, predicting).Reshape(new[] { length, Vocabulary }), 1);
-        var target = Engine.TensorOneHot<T>(new Tensor<int>(new[] { length }, Vector<int>.FromList(answer)), Vocabulary);
         var total = Engine.ReduceSum(Engine.TensorMultiply(logProbabilities, target), new[] { 0, 1 }, false);
         return Engine.TensorMultiplyScalar(total, NumOps.FromDouble(-1.0 / length));
     }

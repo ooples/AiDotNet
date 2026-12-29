@@ -463,6 +463,23 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _outputConv = (ConvolutionalLayer<T>)Layers[idx++];
     }
 
+    /// <inheritdoc/>
+    protected override void ResolveLazyLayerShapes()
+    {
+        if (LayerShapesResolved || !_useNativeMode || _outputConv is null) return;
+
+        // The flat parameter order is not the forward graph. Alignment receives the current
+        // feature and two temporal neighbours (3C), and propagation receives the current and
+        // aligned features (2C). A sequential shape walk sizes both kernels for C channels.
+        // Two frames exercise both directions, including the zero-filled second-order slots.
+        using var noGrad = new NoGradScope<T>();
+        int side = 1 << (FlowEstimator.NumLevels - 1);
+        int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
+        using var clip = new Tensor<T>([2, channels, side, side]);
+        using var output = EnhanceVideoNative(clip);
+        MarkLayerShapesResolved();
+    }
+
     #endregion
 
     #region Public Methods

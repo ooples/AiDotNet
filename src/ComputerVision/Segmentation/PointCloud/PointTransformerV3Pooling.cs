@@ -36,13 +36,14 @@ internal sealed class PointTransformerV3Pooling<T>
     }
 
     internal PointCloudLevel<T> Forward(PointCloudLevel<T> level, IReadOnlyList<ISpaceFillingCurve> curves,
-        bool shuffleOrders, bool training)
+        bool shuffleOrders, bool training, Tensor<T>? inputShift = null)
     {
         var pooled = Pool(level, curves, shuffleOrders, training);
         var cluster = pooled.PoolingInverse ?? throw new InvalidOperationException("Missing pooling cluster map.");
         var engine = _ctx.Engine;
-        var features = engine.ScatterMax(_projection.Forward(level.Features), PtOps.Indices(cluster), out _, 0, pooled.Count);
-        pooled.Features = engine.TensorGELU(_norm.Forward(features, training));
+        Tensor<T> Maximum(Tensor<T> values) => engine.ScatterMax(values, PtOps.Indices(cluster), out _, 0, pooled.Count);
+        var features = _norm.Project(_projection, level.Features, training, pool: Maximum, inputShift: inputShift);
+        pooled.Features = engine.TensorGELU(features);
         return pooled;
     }
 
@@ -50,18 +51,20 @@ internal sealed class PointTransformerV3Pooling<T>
     /// The feature half of <see cref="Forward"/> on padded levels: <paramref name="x"/> has the finer level's rows and
     /// the result <paramref name="coarse"/>'s.
     /// </summary>
-    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> coarse, Tensor<T> x)
+    internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> coarse, Tensor<T> x, Tensor<T>? inputShift = null)
     {
         var engine = _ctx.Engine;
-        var projected = _projection.Forward(x);
-        int channels = projected.Shape[1];
-        var source = engine.TensorConcatenate(new[]
+        Tensor<T> Maximum(Tensor<T> projected)
         {
-            projected, engine.TensorBroadcastTo(coarse.ZeroRow(channels), new[] { coarse.Rows + 1, channels })
-        }, 0);
-        var cells = PaddedPointCloudOps.CellMaximum(engine, source, coarse.Cells, coarse.Rows + 1);
-        var features = engine.TensorSlice(cells, new[] { 0, 0 }, new[] { coarse.Rows, channels });
-        return engine.TensorGELU(_norm.ForwardPadded(features, coarse));
+            int channels = projected.Shape[1];
+            var source = engine.TensorConcatenate(new[]
+            {
+                projected, engine.TensorBroadcastTo(coarse.ZeroRow(channels), new[] { coarse.Rows + 1, channels })
+            }, 0);
+            var cells = PaddedPointCloudOps.CellMaximum(engine, source, coarse.Cells, coarse.Rows + 1);
+            return engine.TensorSlice(cells, new[] { 0, 0 }, new[] { coarse.Rows, channels });
+        }
+        return engine.TensorGELU(_norm.Project(_projection, x, true, coarse, Maximum, inputShift));
     }
 
     /// <summary>
@@ -176,23 +179,23 @@ internal sealed class PointTransformerV3Unpooling<T>
         _skipNorm = MakeNorm(ctx, outputChannels, revision, name + ".proj_skip");
     }
 
-    internal Tensor<T> Forward(PointCloudLevel<T> coarse, PointCloudLevel<T> parent, bool training)
+    internal Tensor<T> Forward(PointCloudLevel<T> coarse, PointCloudLevel<T> parent, bool training, Tensor<T>? skipShift = null)
     {
         var inverse = coarse.PoolingInverse
             ?? throw new InvalidOperationException("Unpooling needs the cluster map its pooling recorded.");
         var engine = _ctx.Engine;
-        var up = engine.TensorGELU(_norm.Forward(_projection.Forward(coarse.Features), training));
-        var skip = engine.TensorGELU(_skipNorm.Forward(_skipProjection.Forward(parent.Features), training));
+        var up = engine.TensorGELU(_norm.Project(_projection, coarse.Features, training));
+        var skip = engine.TensorGELU(_skipNorm.Project(_skipProjection, parent.Features, training, inputShift: skipShift));
         return engine.TensorAdd(skip, engine.TensorIndexSelect(up, PtOps.Indices(inverse), 0));
     }
 
     /// <summary>The same unpooling between padded levels.</summary>
     internal Tensor<T> ForwardPadded(PaddedPointCloudLevel<T> coarse, Tensor<T> coarseFeatures,
-        PaddedPointCloudLevel<T> parent, Tensor<T> parentFeatures)
+        PaddedPointCloudLevel<T> parent, Tensor<T> parentFeatures, Tensor<T>? skipShift = null)
     {
         var engine = _ctx.Engine;
-        var up = engine.TensorGELU(_norm.ForwardPadded(_projection.Forward(coarseFeatures), coarse));
-        var skip = engine.TensorGELU(_skipNorm.ForwardPadded(_skipProjection.Forward(parentFeatures), parent));
+        var up = engine.TensorGELU(_norm.Project(_projection, coarseFeatures, true, coarse));
+        var skip = engine.TensorGELU(_skipNorm.Project(_skipProjection, parentFeatures, true, parent, inputShift: skipShift));
         return engine.TensorAdd(skip, engine.TensorIndexSelect(up, coarse.ParentCells, 0));
     }
 

@@ -59,7 +59,7 @@ internal static class Sam2Optimizer
     /// <summary>Sets the optimizer's per-parameter rates and decay exemptions from the network's current parameter tensors
     /// (loading weights may replace them) and returns those parameters in mask order.</summary>
     public static List<Tensor<T>> Refresh<T>(AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer, Sam2Network<T> network,
-        IReadOnlyList<LayerBase<T>> layers, Sam2Recipe recipe)
+        IReadOnlyList<LayerBase<T>> layers, Sam2Recipe recipe, Sam2Recipe? previousRecipe = null)
     {
         var ops = MathHelper.GetNumericOperations<T>();
         double encoder = recipe.ImageEncoderLearningRate / recipe.LearningRate, decay = recipe.LayerDecay;
@@ -81,25 +81,43 @@ internal static class Sam2Optimizer
         var biasValues = new HashSet<LayerBase<T>>(network.BiasValueLayers());
 
         var parameters = new List<Tensor<T>>();
-        var rates = new List<double>();
-        var decays = new List<double>();
+        var multipliers = new List<(T Rate, T Decay)>();
+        int length = 0;
         foreach (var layer in layers)
         {
-            double r = rate.TryGetValue(layer, out var v) ? v : 1.0;
+            T r = ops.FromDouble(rate.TryGetValue(layer, out var v) ? v : 1.0);
             foreach (var p in Training.TapeTrainingStep<T>.CollectParameters(new ILayer<T>[] { layer }))
             {
                 bool exempt = layer is LayerNormalizationLayer<T> || biasValues.Contains(layer) || (layer is DenseLayer<T> && p.Rank == 1);
                 parameters.Add(p);
-                for (int i = 0; i < p.Length; i++)
-                {
-                    rates.Add(r);
-                    decays.Add(exempt ? 0.0 : 1.0);
-                }
+                multipliers.Add((r, exempt ? ops.Zero : ops.One));
+                length = checked(length + p.Length);
             }
         }
         var options = (AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions();
-        options.WeightDecayMask = new Vector<T>(decays.Select(ops.FromDouble).ToArray());
-        options.LearningRateMask = new Vector<T>(rates.Select(ops.FromDouble).ToArray());
+        // Loading a checkpoint can replace parameter tensors. Only reuse the runtime's own
+        // recipe masks when every tensor is still present in the same position.
+        if (previousRecipe == recipe && options.MaskParameters is { } previous
+            && options.LearningRateMask?.Length == length && options.WeightDecayMask?.Length == length
+            && previous.Count == parameters.Count && parameters.SequenceEqual(previous, AiDotNet.Helpers.TensorReferenceComparer<Tensor<T>>.Instance))
+            return parameters;
+
+        // Each tensor has constant multipliers. Fill the final typed masks directly, without
+        // retaining two growing double lists and their model-sized conversion arrays.
+        var rates = new Vector<T>(length);
+        var decays = new Vector<T>(length);
+        var rateSpan = rates.AsWritableSpan();
+        var decaySpan = decays.AsWritableSpan();
+        int offset = 0;
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            int count = parameters[i].Length;
+            rateSpan.Slice(offset, count).Fill(multipliers[i].Rate);
+            decaySpan.Slice(offset, count).Fill(multipliers[i].Decay);
+            offset += count;
+        }
+        options.WeightDecayMask = decays;
+        options.LearningRateMask = rates;
         options.MaskParameters = parameters;
         return parameters;
     }

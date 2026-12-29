@@ -436,7 +436,8 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     /// based on features like "square_footage", "num_bedrooms", and "location_score".
     /// </para>
     /// </remarks>
-    [JsonProperty]
+    // LoadModel reads metadata first. Keep the potentially large binary snapshot after it.
+    [JsonProperty(Order = -1)]
     internal ModelMetadata<T> ModelMetaData { get; private set; }
 
     /// <summary>
@@ -6414,14 +6415,16 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
 
             // Serialize the object to JSON bytes
             // Further models, such as ensemble members, are serialized while the JSON is written.
-            string jsonString;
+            byte[] jsonBytes;
             using (SavedTrainingRows.Include(includeTrainingData))
             using (PairwiseStatisticLimit.Use(options?.MaxRowsForDynamicTimeWarping ?? PairwiseStatisticLimit.Default))
             {
-                jsonString = JsonConvert.SerializeObject(this, settings);
+                jsonBytes = SerializedModelData is { Length: >= 1048576 }
+                    ? ModelResultWriter.Write(this, settings, SerializedModelData, value => ModelMetaData?.OwnsMaterializedData(value) == true)
+                    : Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, settings));
             }
 
-            var jsonBytes = Encoding.UTF8.GetBytes(jsonString);
+
 
             // Apply compression if configured
             var compressionConfig = DeploymentConfiguration?.Compression;
@@ -6487,7 +6490,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         {
             // Decompress if needed (CompressionHelper automatically detects compressed data)
             var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-            var jsonString = Encoding.UTF8.GetString(decompressedData);
 
             // Create JSON settings with custom converters and safe type binding
             // Use TypeNameHandling.Auto to match serialization and minimize type info exposure
@@ -6504,7 +6506,11 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             if (Model is not null) settings.Error = SkipSavedNetwork;
 
             // Deserialize the object
-            var deserializedObject = JsonConvert.DeserializeObject<AiModelResult<T, TInput, TOutput>>(jsonString, settings);
+            var serializer = JsonSerializer.CreateDefault(settings);
+            serializer.CheckAdditionalContent = true;
+            AiModelResult<T, TInput, TOutput>? deserializedObject;
+            using (var reader = ModelResultReader.Open(decompressedData))
+                deserializedObject = serializer.Deserialize<AiModelResult<T, TInput, TOutput>>(reader);
 
             if (deserializedObject != null)
             {
@@ -6845,7 +6851,6 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
     {
         // Decompress if needed (CompressionHelper automatically detects compressed data)
         var decompressedData = CompressionHelper.DecompressIfNeeded(data);
-        var jsonString = Encoding.UTF8.GetString(decompressedData);
         var serializer = JsonSerializer.Create(new JsonSerializerSettings
         {
             // Matches serialization and minimizes type info exposure
@@ -6857,7 +6862,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
         });
 
         // Only the metadata: creating the model in the file is what the caller's factory is for.
-        using var reader = new JsonTextReader(new StringReader(jsonString));
+        using var reader = ModelResultReader.Open(decompressedData);
         while (reader.Read())
         {
             if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName

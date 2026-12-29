@@ -281,6 +281,19 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
         if ((dim % 2) != 0) destination.Slice(dim - 1).Clear();
     }
 
+    /// <summary>
+    /// The embeddings of <see cref="WriteDiffusionTimestepEmbedding"/> for several timesteps, one row each:
+    /// <c>[timesteps, DiffusionTimestepEmbeddingDim]</c>.
+    /// </summary>
+    private protected Tensor<T> DiffusionTimestepEmbeddings(IReadOnlyList<int> timesteps)
+    {
+        var rows = new Tensor<T>(new[] { timesteps.Count, DiffusionTimestepEmbeddingDim });
+        var destination = rows.Data.Span;
+        for (int row = 0; row < timesteps.Count; row++)
+            WriteDiffusionTimestepEmbedding(destination.Slice(row * DiffusionTimestepEmbeddingDim, DiffusionTimestepEmbeddingDim), timesteps[row]);
+        return rows;
+    }
+
 
     /// <summary>
     /// Number of (timestep, noise) rows the deterministic denoising objective averages over.

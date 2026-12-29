@@ -372,6 +372,10 @@ internal sealed class MegaTts2CrossAttention<T>
         Key = MegaTts3Ops.Linear(layers, width);
         Value = MegaTts3Ops.Linear(layers, width);
         Output = MegaTts3Ops.Linear(layers, width);
+        // MRTE queries the timbre memory with content states. The two inputs can have different widths.
+        Query.ResolveFromShape(new[] { 1, width });
+        Key.ResolveFromShape(new[] { 1, keyWidth });
+        Value.ResolveFromShape(new[] { 1, keyWidth });
     }
 
     public int Width { get; }
@@ -623,11 +627,13 @@ internal sealed class MegaTts2Network<T>
         Content = new MegaTtsContentEncoder<T>(engine, acoustic, c.PhoneVocabulary, c.Hidden, c.ContentLayers, c.ContentHeads,
             c.ContentKernel, c.ContentFilter, c.ContentDropout);
         ProsodyPrenet = MegaTts3Ops.Linear(acoustic, c.ProsodyHidden);
+        ProsodyPrenet.ResolveFromShape(new[] { 1, c.Mels });
         ProsodyFrames = new MegaTtsConvBlocks<T>(engine, acoustic, c.ProsodyHidden, c.ProsodyHidden, c.ProsodyKernel, c.ProsodyBlocks);
         ProsodyGroups = new MegaTtsConvBlocks<T>(engine, acoustic, c.ProsodyHidden, c.CodeDimension, c.ProsodyKernel, c.ProsodyBlocks);
         Quantizer = new MegaTts2Quantizer<T>(engine, acoustic, c.Codes, c.CodeDimension, c.Distance, c.Anchor, c.CommitmentWeight, c.UsageDecay);
         ProsodyOut = MegaTts3Ops.Linear(acoustic, c.Hidden);
         TimbrePrenet = MegaTts3Ops.Linear(acoustic, c.TimbreHidden);
+        TimbrePrenet.ResolveFromShape(new[] { 1, c.Mels });
         TimbreFrames = new MegaTtsConvBlocks<T>(engine, acoustic, c.TimbreHidden, c.TimbreHidden, c.TimbreKernel, c.TimbreBlocks);
         TimbreGroups = new MegaTtsConvBlocks<T>(engine, acoustic, c.TimbreHidden, c.TimbreHidden, c.TimbreKernel, c.TimbreBlocks);
         TimbreAttention = new MegaTts2CrossAttention<T>(engine, acoustic, c.Hidden, c.TimbreHidden, c.TimbreHeads);

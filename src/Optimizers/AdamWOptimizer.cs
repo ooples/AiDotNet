@@ -142,11 +142,16 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// </summary>
     public bool UseAMSGrad => _options.UseAMSGrad;
 
+    // The float kernels compute 1 - beta after conversion. A valid coefficient sufficiently
+    // close to one can round to one, losing the entire gradient and the bias denominator.
+    private bool RequiresSeparateBetaComplements => typeof(T) == typeof(float)
+        && ((float)_options.Beta1 == 1f || (float)_options.Beta2 == 1f);
+
     /// <inheritdoc/>
     bool Fused.IFusedOptimizerSpec.TryGetFusedOptimizerConfig(out Fused.FusedOptimizerConfig config)
     {
         config = default;
-        if (_options.UseAdaptiveLearningRate) return false;
+        if (_options.UseAdaptiveLearningRate || RequiresSeparateBetaComplements) return false;
         // A masked run cannot be expressed here: the config below carries decay as a single float, so
         // the compiled kernel would decay every parameter including the ones the mask exempts. Decline
         // rather than diverge from the eager path.
@@ -394,15 +399,23 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         T oneMinusBeta1 = NumOps.FromDouble(1 - _options.Beta1);
         T oneMinusBeta2 = NumOps.FromDouble(1 - _options.Beta2);
         T epsilon = NumOps.FromDouble(_options.Epsilon);
-        T biasCorrection1 = NumOps.FromDouble(1 - Math.Pow(_options.Beta1, _tapeStep));
-        T biasCorrection2 = NumOps.FromDouble(1 - Math.Pow(_options.Beta2, _tapeStep));
+        double correction1 = 1 - Math.Pow(_options.Beta1, _tapeStep);
+        double correction2 = 1 - Math.Pow(_options.Beta2, _tapeStep);
+        T biasCorrection1 = NumOps.FromDouble(correction1);
+        T biasCorrection2 = NumOps.FromDouble(correction2);
+        // SIMD accumulates with the stored float betas, including their float complements.
+        // Correct those same moments, retaining double precision for the subtraction near one.
+        bool separateComplements = RequiresSeparateBetaComplements;
+        bool floatKernel = typeof(T) == typeof(float) && !separateComplements;
+        double hostCorrection1 = floatKernel ? 1 - Math.Pow((float)_options.Beta1, _tapeStep) : correction1;
+        double hostCorrection2 = floatKernel ? 1 - Math.Pow((float)_options.Beta2, _tapeStep) : correction2;
         T weightDecay = NumOps.FromDouble(_options.WeightDecay);
 
         // GPU-RESIDENT ADAMW: see AdamOptimizer.Step for the rationale — run the
         // update on the GPU (GpuOptimizer.TryAdamWStep -> backend.AdamWUpdate, decoupled weight decay) so grads
         // never download. Moments are GPU-resident; falls back to the tensor-op path per-param otherwise.
         AiDotNet.Tensors.Engines.DirectGpuTensorEngine? gpuEngine =
-            typeof(T) == typeof(float) && !_options.UseAMSGrad
+            floatKernel && !_options.UseAMSGrad
                 ? AiDotNet.Tensors.Engines.AiDotNetEngine.Current as AiDotNet.Tensors.Engines.DirectGpuTensorEngine
                 : null;
         IDirectGpuBackend? gpuBackend = gpuEngine?.GetBackend();
@@ -574,9 +587,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
             // Host fast path: one fused pass per parameter (m, v and the decayed parameter updated in place),
             // chunked across the pool. Per-tensor uniform masks (e.g. 0 on embeddings/LayerNorm/biases, 1 on 2D weights)
             // fold directly into effectiveLr and effectiveWeightDecay.
-            if (uniformParameterMasks && !_options.UseAMSGrad
-                && TryFusedHostAdamWStep(param, grad, m, v, effectiveLr, effectiveWeightDecay,
-                    1.0 - Math.Pow(_options.Beta1, _tapeStep), 1.0 - Math.Pow(_options.Beta2, _tapeStep)))
+            if (uniformParameterMasks && !_options.UseAMSGrad && !separateComplements
+                && TryFusedHostAdamWStep(param, grad, m, v, effectiveLr, effectiveWeightDecay, hostCorrection1, hostCorrection2))
             {
                 return;
             }

@@ -617,21 +617,20 @@ public partial class SpyNetLayer<T> : LayerBase<T>, IShapeContract
     internal static Tensor<T> IdentityGrid(int height, int width)
     {
         var engine = AiDotNetEngine.Current;
-        double widthNormValue = width > 1 ? 2.0 / (width - 1) : 0.0;
-        double heightNormValue = height > 1 ? 2.0 / (height - 1) : 0.0;
-        var xs = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorArange<double>(0, width, 1), widthNormValue),
-            width > 1 ? -1.0 : 0.0);
-        var ys = engine.TensorAddScalar(
-            engine.TensorMultiplyScalar(engine.TensorArange<double>(0, height, 1), heightNormValue),
-            height > 1 ? -1.0 : 0.0);
+        // Cast only the two shape constants. Casting the full concatenated grid would
+        // materialize a pending graph node and interrupt compilation on every frame.
+        Tensor<T> Axis(int count) => count == 1
+            ? new Tensor<T>(new[] { 1 })
+            : engine.TensorLinspace(-1.0, 1.0, count).Cast<T>();
+        var xs = Axis(width);
+        var ys = Axis(height);
         return engine.TensorConcatenate(
             new[]
             {
                 engine.TensorBroadcastTo(engine.Reshape(xs, new[] { 1, width, 1 }), new[] { height, width, 1 }),
                 engine.TensorBroadcastTo(engine.Reshape(ys, new[] { height, 1, 1 }), new[] { height, width, 1 })
             },
-            2).Cast<T>();
+            2);
     }
 
     private (Tensor<T> warped, Tensor<T> grid) WarpImageWithGrid(Tensor<T> image, Tensor<T> flow, bool hasBatch)

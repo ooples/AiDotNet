@@ -119,7 +119,8 @@ internal sealed class Sam2Runtime<T>
     private readonly int _sizeIndex;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _userOptimizer;
     private readonly Sam2BankSettings? _bank;
-    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private AdamWOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private Sam2Recipe? _maskRecipe;
 
     /// <param name="engine">The engine.</param>
     /// <param name="settings">The model's settings.</param>
@@ -479,6 +480,9 @@ internal sealed class Sam2Runtime<T>
     /// recipe's AdamW unless one was given.</summary>
     private (List<Tensor<T>> Parameters, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> Optimizer) TrainingState()
     {
+        if (_userOptimizer is not null)
+            return (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), _userOptimizer);
+
         var recipe = new Sam2Recipe
         {
             LearningRate = _settings.LearningRate,
@@ -489,11 +493,29 @@ internal sealed class Sam2Runtime<T>
             Steps = _settings.TrainingSteps,
             WarmupSteps = _settings.WarmupSteps,
         };
-        _optimizer ??= _userOptimizer ?? Sam2Optimizer.Create(Network, Layers, recipe).Optimizer;
-        var parameters = _userOptimizer is null && _optimizer is AdamWOptimizer<T, Tensor<T>, Tensor<T>> paper
-            ? Sam2Optimizer.Refresh(paper, Network, Layers, recipe)
-            : Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList();
+        if (_optimizer is null)
+        {
+            var created = Sam2Optimizer.Create(Network, Layers, recipe);
+            _optimizer = created.Optimizer;
+            _maskRecipe = recipe;
+            return (created.Parameters, created.Optimizer);
+        }
+        var parameters = Sam2Optimizer.Refresh(_optimizer, Network, Layers, recipe, _maskRecipe);
+        _maskRecipe = recipe;
         return (parameters, _optimizer);
+    }
+
+    // Correction clicks draw a probability and a bounded pixel index. The memory bank
+    // draws probabilities too. If tracing declines after one of these draws, the
+    // eager retry must consume the same values and leave the generator advanced once.
+    private sealed class PromptDraws(Random source) : Random
+    {
+        public override double NextDouble()
+            => BitConverter.Int64BitsToDouble((long)Training.CompiledStepRandom<T>.StepCounter(
+                () => (ulong)BitConverter.DoubleToInt64Bits(source.NextDouble())));
+
+        public override int Next(int maxValue)
+            => (int)Training.CompiledStepRandom<T>.StepCounter(() => (ulong)source.Next(maxValue));
     }
 
     /// <summary>One training step (the caller sets training mode) on examples (frames and their masks, see
@@ -517,12 +539,28 @@ internal sealed class Sam2Runtime<T>
                 ? TrainingState() : (Training.TapeTrainingStep<T>.CollectParameters(Layers).ToList(), configured);
         }
         Network.TrainingRandom = TrainingRandom;
+        Tensor<T> ExampleLoss(int i, Random random) => trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], random);
+
+        // Each example carries its own prompt corrections and memory bank. The recipe's masked
+        // AdamW step needs the mean of their gradients, never all sets of activations at once.
+        // Draw plans in batch order above and clip, schedule and update only after averaging.
+        if (prepared.Count > 1 && ReferenceEquals(optimizer, _optimizer))
+            return Training.TapeTrainingStepper<T>.EagerAccumulatedObjectiveStep(
+                parameters, prepared.Count, i => ExampleLoss(i, TrainingRandom), optimizer, onGradients);
+
         Tensor<T> Objective()
         {
+            // A shape probe performs all corrective clicks too. It must not advance the
+            // training sequence before the actual update, including when capture declines.
+            var random = TrainingRandom;
+            if (Training.CompiledStepRandom<T>.AreDrawsSkipped)
+                random = new Random(_settings.Seed ?? 42);
+            else if (Training.CompiledStepRandom<T>.IsCapturingOrReplaying)
+                random = new PromptDraws(TrainingRandom);
             Tensor<T>? total = null;
             for (int i = 0; i < prepared.Count; i++)
             {
-                var loss = trainer.Loss(prepared[i].Images, prepared[i].Masks, plans[i], TrainingRandom);
+                var loss = ExampleLoss(i, random);
                 total = total is null ? loss : _engine.TensorAdd(total, loss);
             }
             return _engine.TensorMultiplyScalar(total!, NumOps.FromDouble(1.0 / prepared.Count));

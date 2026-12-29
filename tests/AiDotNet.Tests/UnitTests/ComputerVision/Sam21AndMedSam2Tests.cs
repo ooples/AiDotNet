@@ -4,8 +4,13 @@ using System.Linq;
 using System.Threading.Tasks;
 using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Engines;
 using AiDotNet.Enums;
+using AiDotNet.Models.Options;
+using AiDotNet.Models.Results;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -44,6 +49,80 @@ public class Sam21AndMedSam2Tests
         var image = new Tensor<double>(new[] { channels, height, width });
         for (int i = 0; i < image.Length; i++) image[i] = 0.5 + 0.5 * Math.Sin(0.31 * i + seed);
         return image;
+    }
+
+    private static Task<(Tensor<double>, Tensor<double>)> TrainingExample(int i)
+    {
+        var mask = new Tensor<double>(new[] { 1, 32, 32 });
+        for (int y = 8; y < 24; y++)
+            for (int x = i + 4; x < i + 16; x++) mask[0, y, x] = 1;
+        return Task.FromResult((Image(3, 32, 32, i), mask));
+    }
+
+    [Fact]
+    public Task Sam21_CompilationProbesDoNotConsumeTheNextCorrectiveClicks()
+        => AssertPromptReplay(batchSize: 1, customOptimizer: false);
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public Task Sam21_CustomAdamWRepeatsPromptDrawsOnAnEagerRetry(int batchSize)
+        => AssertPromptReplay(batchSize, customOptimizer: true);
+
+    private static async Task AssertPromptReplay(int batchSize, bool customOptimizer)
+    {
+        async Task<double[]> Fit(CompilationOptions options)
+        {
+            var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+            builder.ConfigureCompilation(options);
+            builder.ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu });
+            builder.ConfigureModel(new SAM21<double>(Architecture(32, 32, 3), options: SmallSam21()));
+            if (customOptimizer)
+                builder.ConfigureOptimizer(new AdamWOptimizer<double, Tensor<double>, Tensor<double>>(null,
+                    new AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>
+                    {
+                        InitialLearningRate = 0.0002, WeightDecay = 0.02, MaxIterations = 2, BatchSize = batchSize
+                    }));
+            var data = new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(2 * batchSize,
+                (i, _) => TrainingExample(i), batchSize: batchSize, numWorkers: 1);
+            builder.ConfigureDataLoader(data, new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+            {
+                Seed = 1, MaxSteps = 2
+            });
+            using var result = await builder.BuildAsync();
+            return result.GetParameters().ToArray();
+        }
+
+        var reference = await Fit(CompilationOptions.Eager);
+        Assert.NotEmpty(reference);
+        Assert.Equal(reference, await Fit(CompilationOptions.Default));
+    }
+
+    [Fact]
+    public async Task Sam21_BuilderTrainsBatchesAndKeepsTheResultIndependentOfItsClone()
+    {
+        var seen = new bool[4];
+        var data = new StreamingDataLoader<double, Tensor<double>, Tensor<double>>(seen.Length, (i, _) =>
+        {
+            seen[i] = true;
+            return TrainingExample(i);
+        }, batchSize: 2, numWorkers: 1);
+
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(new SAM21<double>(Architecture(32, 32, 3), options: SmallSam21()));
+        builder.ConfigureDataLoader(data, new StreamingTrainingOptions<double, Tensor<double>, Tensor<double>>
+        {
+            Seed = 1, MaxSteps = 2
+        });
+        using var result = await builder.BuildAsync();
+        Assert.All(seen, value => Assert.True(value));
+        var held = new Tensor<double>(Image(3, 32, 32, 9).ToArray(), new[] { 1, 3, 32, 32 });
+        var predicted = result.Predict(held).ToArray();
+        Assert.Equal(32 * 32, predicted.Length);
+        Assert.All(predicted, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+        using (var clone = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone()))
+            Assert.Equal(predicted, clone.Predict(held).ToArray());
+        Assert.Equal(predicted, result.Predict(held).ToArray());
     }
 
     [Fact(Timeout = 600000)]
