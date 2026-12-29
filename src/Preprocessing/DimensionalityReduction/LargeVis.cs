@@ -117,7 +117,6 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
-        _nSamples = data.Rows;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -144,6 +143,7 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Step 3: Optimize using negative sampling
         OptimizeWithNegativeSampling(Y, neighbors, weights, n, random);
 
+        _nSamples = data.Rows;
         _embedding = Y;
     }
 
@@ -353,6 +353,8 @@ public class LargeVis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle edges
             for (int e = edges.Count - 1; e > 0; e--)
             {

@@ -121,7 +121,6 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <param name="data">The training data matrix.</param>
     protected override void FitCore(Matrix<T> data)
     {
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -143,7 +142,6 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Whiten the data
         Tensor<T> x1;
@@ -162,11 +160,14 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             ? FastICADeflation(x1, k)
             : FastICAParallel(x1, k);
 
+        // Compute mixing matrix in local state before committing any fitted fields
+        var mixing = ComputeMixingMatrix(unmixing, whitening);
+
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = unmixing.ToMatrix();
         _whitening = whitening?.ToMatrix();
-
-        // Compute mixing matrix
-        ComputeMixingMatrix(unmixing, whitening);
+        _mixing = mixing;
     }
 
     /// <summary>
@@ -214,6 +215,7 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int iter = 0; iter < _maxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var wOld = w;
 
                 // Fixed-point update: w = E[x g(w^T x)] - E[g'(w^T x)] w
@@ -269,6 +271,7 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var wOld = w;
 
             // Fixed-point update for every component at once: W = E[g(W x) x^T] - diag(E[g'(W x)]) W
@@ -342,10 +345,10 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// Mixing matrix A = pinv(W K) (K the whitening matrix, identity without whitening), the matrix that maps
     /// sources back to centered data, as scikit-learn's FastICA.mixing_.
     /// </summary>
-    private void ComputeMixingMatrix(Tensor<T> unmixing, Tensor<T>? whitening)
+    private Matrix<T> ComputeMixingMatrix(Tensor<T> unmixing, Tensor<T>? whitening)
     {
         var fullUnmixing = whitening is null ? unmixing : Engine.TensorMatMul(unmixing, whitening);
-        _mixing = DimensionalityReductionOps.PseudoInverse(fullUnmixing).ToMatrix();
+        return DimensionalityReductionOps.PseudoInverse(fullUnmixing).ToMatrix();
     }
 
     /// <summary>

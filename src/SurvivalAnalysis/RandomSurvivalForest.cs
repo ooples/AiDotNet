@@ -94,11 +94,6 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     public bool Bootstrap => _options.Bootstrap;
 
     /// <summary>
-    /// Random generator for reproducibility.
-    /// </summary>
-    private Random _random = null!;
-
-    /// <summary>
     /// The survival trees.
     /// </summary>
     [FittedParameter]
@@ -152,19 +147,33 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>
     /// Fits the Random Survival Forest.
     /// </summary>
+    public override void FitSurvival(Matrix<T> x, Vector<T> times, Vector<int> events)
+    {
+        int previousFeatures = NumFeatures;
+        try
+        {
+            base.FitSurvival(x, times, events);
+        }
+        catch (OperationCanceledException)
+        {
+            NumFeatures = previousFeatures;
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
     protected override void FitSurvivalCore(Matrix<T> x, Vector<T> times, Vector<int> events)
     {
-        _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
-        UsedSeed = usedSeed;
+        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         var engine = AiDotNetEngine.Current;
         int n = x.Rows;
         int p = x.Columns;
 
         // From the setting, not from an earlier training, whose data may have had another number of features.
-        MaxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : DefaultMaxFeatures(p), p);
+        int maxFeatures = Math.Min(_options.MaxFeatures > 0 ? _options.MaxFeatures : DefaultMaxFeatures(p), p);
 
         // Build trees
-        _trees = new List<SurvivalTree>();
+        var trees = new List<SurvivalTree>();
         var columns = new double[p][];
         for (int column = 0; column < p; column++)
         {
@@ -176,20 +185,26 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         int[] eventFlags = events.ToArray();
         int[] eventRows = Enumerable.Range(0, n).Where(row => eventFlags[row] != 0)
             .GroupBy(row => timeRanks[row]).OrderBy(group => group.Key).Select(group => group.First()).ToArray();
-        TrainedEventTimes = new Vector<T>(Array.ConvertAll(eventRows, row => observedTimes[row]));
+        var trainedEventTimes = new Vector<T>(Array.ConvertAll(eventRows, row => observedTimes[row]));
 
-        var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]));
+        var growing = new Growing(x, columns, timeRanks, eventFlags, Array.ConvertAll(eventRows, row => timeRanks[row]), random, maxFeatures);
         for (int t = 0; t < NumTrees; t++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int[] rows = Enumerable.Range(0, n).ToArray();
             if (Bootstrap)
             {
-                for (int i = 0; i < n; i++) rows[i] = _random.Next(n);
+                for (int i = 0; i < n; i++) rows[i] = random.Next(n);
             }
 
-            _trees.Add(BuildTree(growing, rows));
+            trees.Add(BuildTree(growing, rows));
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        UsedSeed = usedSeed;
+        MaxFeatures = maxFeatures;
+        _trees = trees;
+        TrainedEventTimes = trainedEventTimes;
         _leafCumulativeHazards = null;
         _leafSurvival = null;
         if (TrainedEventTimes.Length > 0)
@@ -249,17 +264,21 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
     /// <summary>The training data in columns and the leaves found so far.</summary>
     private sealed class Growing
     {
-        public Growing(Matrix<T> features, double[][] columns, double[] times, int[] events, double[] eventTimes)
+        public Growing(Matrix<T> features, double[][] columns, double[] times, int[] events, double[] eventTimes, Random random, int maxFeatures)
         {
             Features = features;
             Columns = columns;
             Times = times;
             Events = events;
             EventTimes = eventTimes;
+            Random = random;
+            MaxFeatures = maxFeatures;
         }
 
         /// <summary>The feature values, [rows, features].</summary>
         public Matrix<T> Features { get; }
+        public Random Random { get; }
+        public int MaxFeatures { get; }
 
         /// <summary>The ranks of the values of each feature.</summary>
         public double[][] Columns { get; }
@@ -297,6 +316,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
         waiting.Push((root, rows, 0));
         while (waiting.Count > 0)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var (node, nodeRows, depth) = waiting.Pop();
             if (Split(growing, node, nodeRows, depth) is not { } children) continue;
             node.Left = new SurvivalTree();
@@ -320,7 +340,7 @@ public partial class RandomSurvivalForest<T> : SurvivalModelBase<T>
             return null;
         }
 
-        int[] features = Enumerable.Range(0, growing.Columns.Length).OrderBy(_ => _random.Next()).Take(MaxFeatures).ToArray();
+        int[] features = Enumerable.Range(0, growing.Columns.Length).OrderBy(_ => growing.Random.Next()).Take(growing.MaxFeatures).ToArray();
         LogRankSplit? best = null;
         int bestFeature = -1;
         int[] bestOrder = rows;
