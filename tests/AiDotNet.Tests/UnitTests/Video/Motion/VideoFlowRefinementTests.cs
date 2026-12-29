@@ -108,7 +108,7 @@ public sealed class VideoFlowRefinementTests
             var random = new Random(153);
             var values = Enumerable.Range(0, 6 * 64 * 64).Select(_ => (float)random.Next(256)).ToArray();
             using var input = new Tensor<float>(values.ToArray(), new[] { 1, 6, 64, 64 });
-            using var changed = new Tensor<float>(values.Reverse().ToArray(), new[] { 1, 6, 64, 64 });
+            using var changed = new Tensor<float>(Enumerable.Reverse(values).ToArray(), new[] { 1, 6, 64, 64 });
             using var warm = result.Predict(input);
             using var baseline = result.Predict(input);
             long unrecycled = TensorArena.LastDisposedPeakBackingBytes;

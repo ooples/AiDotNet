@@ -362,8 +362,9 @@ public class VideoArchitectureIssue3092Tests
             // Check every complete two-frame trace, including the exact slot count.
             var calls = observer.Calls.Where(c => ReferenceEquals(c.Layer, norm)).ToArray();
             Assert.NotEmpty(calls);
-            foreach (var trace in calls.Chunk(6))
+            for (int start = 0; start < calls.Length; start += 6)
             {
+                var trace = calls.Skip(start).Take(6).ToArray();
                 Assert.Equal(6, trace.Length);
                 var next = trace.Skip(3).Select(c => c.Input.ToArray()).ToArray();
                 Assert.Equal(3, next.Length);
@@ -453,8 +454,9 @@ public class VideoArchitectureIssue3092Tests
             (15, 0, 0, 0), (0, 8, 62.5, 80.5), (10, 12, 120.5, 133.5),
             (0, 15, 76.5, 0), (15, 15, 0, 0),
         };
-        foreach (var trace in calls.Chunk(9))
+        for (int start = 0; start < calls.Length; start += 9)
         {
+            var trace = calls.Skip(start).Take(9).ToArray();
             Assert.Equal(9, trace.Length);
             var two = trace[7].Input.ToArray();
             var one = trace[8].Input.ToArray();
