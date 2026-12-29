@@ -57,6 +57,10 @@ namespace AiDotNet.AnomalyDetection.TreeBased;
 [ResearchPaper("On Detecting Clustered Anomalies Using SCiForest", "https://doi.org/10.1007/978-3-642-15883-4_18", Year = 2010, Authors = "Fei Tony Liu, Kai Ming Ting, Zhi-Hua Zhou")]
 public partial class SCiForest<T> : AnomalyDetectorBase<T>
 {
+    private const int FullSampleRowLimit = 16;
+    private const double TreeSampleFraction = 0.8;
+    private const int TreeDepthMultiplier = 2;
+
     private readonly int _numTrees;
     private readonly int _maxSamples;
     private readonly int _attributesPerHyperplane;
@@ -136,13 +140,25 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
         ValidateInput(X);
 
         _nFeatures = X.Columns;
-        int nSamples = Math.Min(_maxSamples, X.Rows);
+        int maxTreeRows = X.Rows > FullSampleRowLimit
+            ? Math.Max(2, (int)(X.Rows * TreeSampleFraction))
+            : X.Rows;
+        int nSamples = Math.Min(_maxSamples, maxTreeRows);
         _trainingSampleSize = nSamples;
-        int maxDepth = nSamples > 1 ? (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0)) : 0;
+        // SdGain splits on skewed features are often unbalanced (peeling off extreme points first);
+        // doubling the depth ceiling avoids trapping the remaining normal and moderate-outlier rows
+        // in one large unsplit leaf while keeping exact behaviour on small trees (size <= 2).
+        int maxDepth = nSamples > 1
+            ? TreeDepthMultiplier * (int)Math.Ceiling(Math.Log(nSamples) / Math.Log(2.0))
+            : 0;
         int q = Math.Min(_attributesPerHyperplane, _nFeatures);
         var data = AnomalyTensorOps.ToTensor(X);
 
         _trees = new List<SCiTree>();
+        bool useOobThreshold = X.Rows > FullSampleRowLimit && nSamples < X.Rows;
+        var oobPathSum = useOobThreshold ? new double[X.Rows] : null;
+        var oobTreeCount = useOobThreshold ? new int[X.Rows] : null;
+
         for (int t = 0; t < _numTrees; t++)
         {
             var random = RandomHelper.CreateSeededRandom(_randomSeed + t);
@@ -152,11 +168,75 @@ public partial class SCiForest<T> : AnomalyDetectorBase<T>
             var tree = new SCiTree(_nFeatures, q, _hyperplanesPerNode, random, NumOps);
             tree.Build(AnomalyTensorOps.SelectRows(data, sampleIndices), 0, maxDepth);
             _trees.Add(tree);
+
+            if (useOobThreshold && oobPathSum is not null && oobTreeCount is not null)
+            {
+                var inBag = new bool[X.Rows];
+                for (int k = 0; k < sampleIndices.Length; k++)
+                {
+                    inBag[sampleIndices[k]] = true;
+                }
+
+                var oobRows = new int[X.Rows - sampleIndices.Length];
+                int oobPos = 0;
+                for (int r = 0; r < X.Rows; r++)
+                {
+                    if (!inBag[r])
+                    {
+                        oobRows[oobPos++] = r;
+                    }
+                }
+
+                if (oobPos > 0)
+                {
+                    var oobTensor = Tensor<int>.FromVector(Vector<int>.Wrap(oobRows), new[] { oobPos });
+                    var lengths = tree.PathLengths(data, oobTensor).Cast<double>().ToArray();
+                    for (int k = 0; k < oobPos; k++)
+                    {
+                        int r = oobRows[k];
+                        oobPathSum[r] += lengths[k];
+                        oobTreeCount[r]++;
+                    }
+                }
+            }
         }
 
-        // Calculate scores for training data to set threshold
+        // Calculate scores for training data to set threshold. When sub-sampling leaves out-of-bag rows,
+        // score each training row with its out-of-bag trees so the threshold matches unseen rows' [-v, v]
+        // acceptable-range behavior instead of under-estimating scores from in-bag memorization.
         var trainingScores = ScoreAnomaliesInternal(X);
-        SetThresholdFromContamination(trainingScores);
+        if (useOobThreshold && oobPathSum is not null && oobTreeCount is not null)
+        {
+            double cVal = NumOps.ToDouble(AveragePathLength(_trainingSampleSize, NumOps));
+            if (cVal > 0)
+            {
+                var trainingDouble = Tensor<T>.FromVector(trainingScores).Cast<double>().ToArray();
+                var calibrationDouble = new double[X.Rows];
+                for (int r = 0; r < X.Rows; r++)
+                {
+                    if (oobTreeCount[r] > 0)
+                    {
+                        double avgLen = oobPathSum[r] / oobTreeCount[r];
+                        calibrationDouble[r] = Math.Pow(2.0, -avgLen / cVal);
+                    }
+                    else
+                    {
+                        calibrationDouble[r] = trainingDouble[r];
+                    }
+                }
+
+                var calibrationScores = new Tensor<double>(calibrationDouble, [X.Rows]).Cast<T>().ToVector();
+                SetThresholdFromContamination(calibrationScores);
+            }
+            else
+            {
+                SetThresholdFromContamination(trainingScores);
+            }
+        }
+        else
+        {
+            SetThresholdFromContamination(trainingScores);
+        }
 
         _isFitted = true;
     }

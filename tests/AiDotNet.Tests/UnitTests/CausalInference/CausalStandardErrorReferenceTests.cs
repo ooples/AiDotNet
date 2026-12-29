@@ -80,21 +80,21 @@ public class CausalStandardErrorReferenceTests
     }
 
     /// <summary>
-    /// #2842: the causal forest at its defaults against two reference forests (scripts/reference-fixtures/causal.py
-    /// documents both). Its bootstrap standard errors are checked against econml's causal forest, with every setting
-    /// matched to AiDotNet's defaults and the tree-average prediction that matches AiDotNet's aggregation. Its ATE
-    /// and ATT are checked against the exact-criterion reference forest, because econml grows its trees on a
-    /// gradient approximation of the criterion that lands about 0.1 lower on this data. The forests draw from
-    /// different generators, so each check is the approved band: the median over five AiDotNet seeds must lie
-    /// within the 5th..95th percentile of the reference's 50 seeds. Before the fix the standard error resampled one
-    /// fitted forest's CATE and left out the forest's own estimation error.
+    /// #2842: the causal forest at its defaults against the independent locally-centered reference forest
+    /// (scripts/reference-fixtures/causal.py documents both CausalForestExact and econml's raw-outcome forest).
+    /// Compare ATE, ATT, and their refit-bootstrap standard errors with the independent NumPy forest using clipped
+    /// propensity residuals, partition-specific ridge outcome centering, and subject-level honest partitioning on
+    /// bootstrap resamples (matching FitResample). The locally centered forest has lower median
+    /// bootstrap standard errors on this fixture than the raw-outcome econml forest. The forests draw from different generators, so each check is the
+    /// approved band: the median over five AiDotNet seeds must lie within the 5th..95th percentile of the
+    /// reference's 50 seeds. Before the fix the standard error resampled one fitted forest's CATE and left out the
+    /// forest's own estimation error.
     /// </summary>
     [Fact(Timeout = 3600000)]
     public async Task CausalForest_EstimatesAndStandardErrors_MatchTheReferenceForests()
     {
         await Task.Yield();
         var (x, t, y) = Data();
-        var econml = (JObject)Fixture.Value["cases"]!["CausalForest"]!;
         var exact = (JObject)Fixture.Value["cases"]!["CausalForestExact"]!;
         const int forests = 5;
         var ates = new double[forests];
@@ -111,8 +111,8 @@ public class CausalStandardErrorReferenceTests
 
         AssertWithinReference("CausalForest ATE", ates, (JArray)exact["ates"]!);
         AssertWithinReference("CausalForest ATT", atts, (JArray)exact["atts"]!);
-        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)econml["ateStandardErrors"]!);
-        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)econml["attStandardErrors"]!);
+        AssertWithinReference("CausalForest ATE standard error", ateErrors, (JArray)exact["ateStandardErrors"]!);
+        AssertWithinReference("CausalForest ATT standard error", attErrors, (JArray)exact["attStandardErrors"]!);
     }
 
     /// <summary>

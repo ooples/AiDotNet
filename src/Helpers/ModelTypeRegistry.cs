@@ -255,16 +255,15 @@ internal static class ModelTypeRegistry
             ? openGenericType.MakeGenericType(typeof(T))
             : openGenericType;
         if (!(typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<T>).IsAssignableFrom(type)
-                || typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>).IsAssignableFrom(type))
+                || typeof(AiDotNet.ReinforcementLearning.Agents.ReinforcementLearningAgentBase<T>).IsAssignableFrom(type)
+                || typeof(AiDotNet.Diffusion.DiffusionModelBase<T>).IsAssignableFrom(type))
             || FindFactory(openGenericType) is not null
             || AiDotNet.Models.ModelStateEnvelope.FindEntry(payload, AiDotNet.Models.ModelStateEnvelope.ConstructionEntry) is not { } record)
         {
             return CreateInstance<T>(openGenericType);
         }
 
-        using var buffer = new MemoryStream(record);
-        using var reader = new BinaryReader(buffer);
-        return (IModelSerializer?)AiDotNet.Models.CloneEngine.ReadConstruction(reader, type) ?? CreateInstance<T>(openGenericType);
+        return (IModelSerializer?)AiDotNet.Models.CloneEngine.BuildFromFile(record, type, payload) ?? CreateInstance<T>(openGenericType);
     }
 
     /// <summary>
@@ -416,6 +415,24 @@ internal static class ModelTypeRegistry
         throw new InvalidOperationException(
             $"Type '{closedType.FullName}' does not implement IModelSerializer. " +
             "Ensure the type is a valid AiDotNet model.");
+    }
+
+    /// <summary>
+    /// The error for a file whose model no constructor could make: the file does not hold what its constructor requires.
+    /// </summary>
+    internal static InvalidOperationException NotConstructed(Type type)
+    {
+        var required = type.GetConstructors()
+            .Select(constructor => constructor.GetParameters().Where(parameter => !parameter.IsOptional).Select(parameter => parameter.Name).ToArray())
+            .OrderBy(names => names.Length).FirstOrDefault() ?? Array.Empty<string?>();
+        var optional = type.GetConstructors().SelectMany(constructor => constructor.GetParameters())
+            .Where(parameter => parameter.IsOptional && !parameter.ParameterType.IsValueType && !parameter.ParameterType.IsArray
+                && parameter.ParameterType != typeof(string))
+            .Select(parameter => parameter.Name).Except(required).ToArray();
+        return new InvalidOperationException(
+            $"{type.Name.Split('`')[0]} cannot be loaded from its file alone: its constructor needs {string.Join(", ", required)}, "
+            + "which the file does not hold" + (optional.Length == 0 ? "" : $" (it also takes {string.Join(", ", optional)})") + ". Build the model in code with them, and pass it to AiModelBuilder.ConfigureModel "
+            + "before LoadModel, or return it from the factory given to AiModelResult.LoadModel.");
     }
 
     /// <summary>

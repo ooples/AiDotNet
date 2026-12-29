@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -89,9 +90,9 @@ public partial class GMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
 
         // Algorithm 1 of Hamerly and Elkan: k-means from the present centers over all rows, then a test of each cluster;
         // repeated until no cluster is split.
@@ -99,6 +100,7 @@ public partial class GMeans<T> : ClusteringBase<T>
         var (current, currentLabels) = FitKMeans(x, currentK, null);
         while (currentK < _options.MaxClusters)
         {
+            BuildCancellation.ThrowIfRequested();
             var next = new List<Vector<T>>(currentK + 1);
             for (int c = 0; c < currentK; c++)
             {
@@ -124,6 +126,8 @@ public partial class GMeans<T> : ClusteringBase<T>
         var currentCenters = CenterRows(current, currentK, d);
 
         // Set final results
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
         NumClusters = currentCenters.Count;
         ClusterCenters = NumClusters > 0
             ? Matrix<T>.FromRows(currentCenters.Cast<IEnumerable<T>>().ToArray())
@@ -202,6 +206,7 @@ public partial class GMeans<T> : ClusteringBase<T>
         double variance = 0;
         for (int iteration = 0; iteration < 1000; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var image = Engine.TensorDivideScalar(
                 Engine.TensorMatMul(transposed, Engine.TensorMatMul(centered, component)), NumOps.FromDouble(n));
             T norm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorSquare(image)));

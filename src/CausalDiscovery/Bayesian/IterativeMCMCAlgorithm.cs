@@ -106,6 +106,7 @@ public class IterativeMCMCAlgorithm<T> : BayesianCausalBase<T>
 
             for (int iter = 0; iter < samplesPerRestart; iter++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 int moveType = rng.Next(3);
                 int from = rng.Next(d);
                 int to = rng.Next(d);

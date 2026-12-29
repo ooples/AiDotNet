@@ -240,7 +240,10 @@ public partial class FastABODDetector<T> : AnomalyDetectorBase<T>
 
         var scores = new double[query.Count];
         CpuParallelSettings.ParallelForOrSerial(0, scores.Length, (long)scores.Length * k * k * d, i =>
-            scores[i] = -AngleVariance.Compute(training, neighbors, i * k, k, d, query.Values, i * d, _distanceWeighted));
+        {
+            BuildCancellation.ThrowIfRequested();
+            scores[i] = -AngleVariance.Compute(training, neighbors, i * k, k, d, query.Values, i * d, _distanceWeighted);
+        });
         if (_scoresPilesHighest) scores = Array.ConvertAll(scores, score => double.IsNegativeInfinity(score) ? 0.0 : score);
         return RowDistances.ToVector<T>(scores);
     }

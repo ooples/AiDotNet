@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -113,6 +114,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
@@ -135,12 +137,13 @@ public partial class CLARANS<T> : ClusteringBase<T>
         // Compute max neighbors to explore
         int maxNeighbor = _options.MaxNeighbor ?? Math.Max(250, (int)(0.0125 * k * (n - k)));
 
-        _bestCost = NumOps.MaxValue;
+        T bestCost = NumOps.MaxValue;
         int[]? bestMedoids = null;
 
         // Run numLocal iterations
         for (int iter = 0; iter < _options.NumLocal; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Initialize random medoids
             var currentMedoids = SelectRandomMedoids(n, k, rand);
             T currentCost = ComputeTotalCost(distMatrix, currentMedoids, n);
@@ -149,6 +152,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
             int neighborsExplored = 0;
             while (neighborsExplored < maxNeighbor)
             {
+                BuildCancellation.ThrowIfRequested();
                 // Select random medoid to swap
                 int medoidIdx = rand.Next(k);
 
@@ -178,13 +182,16 @@ public partial class CLARANS<T> : ClusteringBase<T>
             }
 
             // Update best if improved
-            if (IsLower(currentCost, _bestCost))
+            if (IsLower(currentCost, bestCost))
             {
-                _bestCost = currentCost;
+                bestCost = currentCost;
                 bestMedoids = (int[])currentMedoids.Clone();
             }
         }
 
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
+        NumClusters = k;
         _medoidIndices = bestMedoids ?? SelectRandomMedoids(n, k, rand);
 
         // Set cluster centers as medoid points
@@ -195,6 +202,7 @@ public partial class CLARANS<T> : ClusteringBase<T>
             ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, _medoidIndices).ToMatrix()));
 
         // The algorithm's own clusters are kept: no distance rule merges them afterwards (issue #2884).
+        _bestCost = bestCost;
         IsTrained = true;
     }
 

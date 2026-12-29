@@ -163,6 +163,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         int n = X.Rows;
         if (n < 2)
@@ -198,6 +199,7 @@ public partial class LocalOutlierFactor<T> : AnomalyDetectorBase<T>
     {
         EnsureFitted();
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         var kDistances = _neighborhoodRadii ?? throw new InvalidOperationException("Model not properly fitted.");
         var lrd = _lrd ?? throw new InvalidOperationException("Model not properly fitted.");
