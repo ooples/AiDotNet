@@ -175,7 +175,10 @@ public class CustomObjectiveFusedTrainingTests
         {
             LookbackWindow = 8, ForecastHorizon = 2, EncoderChannels = 4, DecoderChannels = 4,
             NumEncoderLayers = 1, NumDecoderLayers = 1, DropoutRate = 0.0,
-        });
+        },
+        // Its own recipe clips each gradient value (GluonTS), which no compiled plan can do. This test is about the objective.
+        optimizer: new AiDotNet.Optimizers.AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> { InitialLearningRate = 1e-3 }));
 
     // The contrastive term is on, so the packed batch carries both negative families. Seed gives the two arms the
     // same training draws.

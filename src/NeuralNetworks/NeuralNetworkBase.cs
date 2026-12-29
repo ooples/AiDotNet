@@ -9026,12 +9026,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 k => DistributedTraining.DistributedTapeCoordinator<T>.CountValidElements(preparedMicroBatches[k].Target, loss));
             // That share is evaluated on the host (its whole-batch normalizers and per-image draws); a compiled plan
             // would replay the first micro-batch's.
+            Training.CompiledStepRandom<T>.CaptureScope? refusedDraws = null;
             if (AccumulatingBatch is null
-                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer))
+                && TryTrainAccumulatedCompiled(preparedMicroBatches, loss, selectedParameters, resolvedOptimizer, out refusedDraws))
             {
                 DropGpuActivationCacheForEagerStep();
                 return;
             }
+
+            using var sameDraws = refusedDraws is null ? null : Training.CompiledStepRandom<T>.ReplayDraws(refusedDraws);
 
             using var eagerStep = Training.EagerTrainingLog.Step(LastCompiledAccumulationMiss);
 
@@ -25087,6 +25090,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
+        using var file = AiDotNet.Models.CloneEngine.SavingToFile();
         WriteNetworkPayloadUnchecked(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -25434,6 +25438,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             DeserializeInternalUnchecked(source, rollback, rebuild?.Prepare);
             _ = ModelStateEnvelope.ReadOwned(DeclaredState, source, restoreAfterParameters: true);
+            if (AiDotNet.Models.CloneEngine.LoadNestedWeights(this, source, undo => rollback.Add(() =>
+                {
+                    undo();
+                    OnNestedWeightsLoaded();
+                })))
+                OnNestedWeightsLoaded();
             rollback.ConfigurationRestoreStarted = true;
             OnMutableConstructorConfigurationRestored();
             InvalidateWeightCachesAfterSuccessfulWeightUpdate();
@@ -25535,6 +25545,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _declaredStateSaved = true;
             var state = model.DeclaredState;
             if (state.Count == 0) return;
+            var (seed, seedIsRestored) = (model._restoredUsedSeed, model._usedSeedIsRestored);
             var saved = Own(new AiDotNet.Helpers.ChunkedMemoryStream());
             using (ModelPersistenceGuard.InternalOperation())
             using (var writer = new BinaryWriter(saved, System.Text.Encoding.UTF8, leaveOpen: true))
@@ -25549,6 +25560,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 using var guard = ModelPersistenceGuard.InternalOperation();
                 using var reader = new BinaryReader(saved, System.Text.Encoding.UTF8, leaveOpen: true);
                 state.ReadAll(reader);
+
+                // Reading the state marks the seed as one that came from a file.
+                model._restoredUsedSeed = seed;
+                model._usedSeedIsRestored = seedIsRestored;
             });
         }
 

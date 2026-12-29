@@ -39,7 +39,42 @@ public static partial class CompiledTapeTrainingStep<T>
     internal static void ThrowIfTraceReadStepValuesOnHost()
     {
         if (GraphMode.Current is { IsProbe: false, TraceKind: GraphTraceKind.Training, HostReadOp: { } read })
-            throw new InvalidOperationException(HostReadGraphBreakReason(read));
+            throw new HostReadGraphBreakException(HostReadGraphBreakReason(read));
+    }
+
+    /// <summary>The refusal behind <paramref name="failure"/> when a trace read a step value on the host, or null.</summary>
+    internal static HostReadGraphBreakException? HostReadRefusal(Exception? failure)
+    {
+        while (failure is not null and not HostReadGraphBreakException) failure = failure.InnerException;
+        return failure as HostReadGraphBreakException;
+    }
+
+    // The batch shapes whose trace the plain step refused, per plan cache: tracing them again would be refused again.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledModelCache<T>, HashSet<string>> s_refusedShapes = new();
+
+    private static string PlainStepShape(Tensor<T> input, Tensor<T> target)
+        => string.Join(",", input._shape) + "|" + string.Join(",", target._shape);
+
+    private static bool PlainStepWasRefused(IReadOnlyList<Interfaces.ITrainableLayer<T>> layers, Tensor<T> input, Tensor<T> target)
+        => _cache is { } cache && s_refusedShapes.TryGetValue(cache, out var refused) && !HasLayerSetChanged(layers)
+            && refused.Contains(PlainStepShape(input, target));
+
+    private static void RememberPlainStepRefusal(Exception failure, Tensor<T> input, Tensor<T> target)
+    {
+        if (_cache is { } cache && HostReadRefusal(failure) is not null)
+            s_refusedShapes.GetOrCreateValue(cache).Add(PlainStepShape(input, target));
+    }
+
+    /// <summary>
+    /// A new batch shape's trace was refused. The plan of the earlier shapes stays configured, because it holds the
+    /// optimizer's state; only the refused shape's buffers are dropped.
+    /// </summary>
+    private static bool KeepsConfiguredPlanAfterRefusal(Exception failure)
+    {
+        if (_configuredPlan is null || _shapeSwitchFrom is null || HostReadRefusal(failure) is null) return false;
+        _shapeSwitchFrom = null;
+        _persistentByShape?.RemoveAll(pair => ReferenceEquals(pair.Input, _persistentInput));
+        return true;
     }
 
     /// <summary>The miss reason of a training trace refused for a host read of <paramref name="op"/>'s output.</summary>
@@ -49,6 +84,9 @@ public static partial class CompiledTapeTrainingStep<T>
             + "the eager tape, which computes it from each batch (compute it with engine ops, or declare it through "
             + "CompiledStepHostValue or CompiledStepRandom, to keep the compiled step)";
 }
+
+/// <summary>A training trace refused because the forward read one of the step's traced values on the host.</summary>
+internal sealed class HostReadGraphBreakException(string message) : InvalidOperationException(message);
 
 /// <summary>
 /// What a training trace advances before its plan is refused: per-step draws and running buffers. The eager step that then
@@ -76,4 +114,46 @@ internal sealed class RefusedTraceUndo<T> : IDisposable
     }
 
     public void Dispose() => _draws.Dispose();
+}
+
+/// <summary>
+/// <see cref="RefusedTraceUndo{T}"/> for an accumulated step, whose micro-batches all run again when one of them is refused.
+/// </summary>
+internal sealed class RefusedGroupUndo<T>
+{
+    private readonly (Tensor<T> Live, Tensor<T> Saved)[] _state;
+    private readonly CompiledStepRandom<T>.CaptureScope _taken;
+
+    internal RefusedGroupUndo(Func<IReadOnlyList<Tensor<T>>> state, Tensor<T>[] trained)
+    {
+        _state = FusedTrainingSession<T>.Capture(
+            FusedTrainingSession<T>.LiveStepState(Array.Empty<Interfaces.ITrainableLayer<T>>(), state, trained));
+        _taken = CompiledStepRandom<T>.CaptureDraws();
+        _taken.Dispose();
+    }
+
+    /// <summary>Keeps what one micro-batch draws until the scope is disposed.</summary>
+    internal IDisposable MicroBatch() => new MicroBatchScope(_taken);
+
+    /// <summary>Puts the running buffers back, and returns the draws of all micro-batches for the eager step to replay.</summary>
+    internal CompiledStepRandom<T>.CaptureScope Undo()
+    {
+        if (_state.Length > 0) FusedTrainingSession<T>.RestoreTrainedTensors(_state);
+        return _taken;
+    }
+
+    private sealed class MicroBatchScope(CompiledStepRandom<T>.CaptureScope taken) : IDisposable
+    {
+        private readonly CompiledStepRandom<T>.CaptureScope _draws = CompiledStepRandom<T>.CaptureDraws();
+
+        public void Dispose()
+        {
+            _draws.Dispose();
+            // Copied now: the next micro-batch refills the same tensors.
+            using var noArena = Tensors.Helpers.TensorArena.Suspend();
+            var copy = _draws.Detached();
+            taken.Draws.AddRange(copy.Draws);
+            taken.Counters.AddRange(copy.Counters);
+        }
+    }
 }

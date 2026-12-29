@@ -903,6 +903,13 @@ public class SegmentationInterfaceContractTests : IDisposable
         if (underlying is not null)
             return TryDistinctValue(underlying, current ?? Activator.CreateInstance(underlying), depth, out value)
                 || (current is not null && SetNull(out value));
+        if (type == typeof((int Width, int Depth)))
+        {
+            // The two divisors of an encoder scale, which must stay positive.
+            var (width, depthDivisor) = current is (int w, int s) ? (w, s) : (0, 0);
+            value = (width + 3, depthDivisor + 5);
+            return true;
+        }
         if (type == typeof(bool)) { value = !(current is true); return true; }
         if (type == typeof(int)) { value = (current is int i ? i : 0) + 3; return true; }
         if (type == typeof(long)) { value = (current is long l ? l : 0L) + 3; return true; }

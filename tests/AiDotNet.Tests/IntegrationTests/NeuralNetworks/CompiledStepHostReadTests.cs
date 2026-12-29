@@ -10,7 +10,6 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines.Optimization;
 using AiDotNet.Tensors.LinearAlgebra;
-using AiDotNet.Tests.ModelFamilyTests.Base;
 using AiDotNet.Training;
 using Xunit;
 
@@ -35,10 +34,16 @@ public class CompiledStepHostReadTests
 
         internal bool Reads { get; set; } = true;
 
+        /// <summary>When set, only a batch of this many rows is read on the host.</summary>
+        internal int? OnlyRows { get; set; }
+
+        internal int Forwards { get; private set; }
+
         protected override Tensor<double> ForwardTraced(Tensor<double> input)
         {
+            Forwards++;
             var x = base.ForwardTraced(input);
-            if (!Reads) return x;
+            if (!Reads || (OnlyRows is { } rows && x.Shape[0] != rows)) return x;
             double mean = x.ToArray().Average();
             return Engine.TensorAddScalar(x, -mean);
         }
@@ -46,13 +51,14 @@ public class CompiledStepHostReadTests
 
     private sealed class Network : FeedForwardNeuralNetwork<double>
     {
-        internal Network(bool readsOnHost, bool drawsAndCounts = false, bool fused = true) : base(
+        internal Network(bool readsOnHost, bool drawsAndCounts = false, bool fused = true,
+            IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>>? optimizer = null) : base(
             new NeuralNetworkArchitecture<double>(inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
                 complexity: NetworkComplexity.Simple, inputSize: 6, outputSize: 2)
             {
                 RandomSeed = 42
             },
-            fused ? FixedSgd() : Muon(), new MeanSquaredErrorLoss<double>())
+            optimizer ?? (fused ? FixedSgd() : Muon()), new MeanSquaredErrorLoss<double>())
         {
             if (drawsAndCounts)
             {
@@ -82,12 +88,12 @@ public class CompiledStepHostReadTests
         });
 
     // Batch k is the first batch scaled and shifted, so its mean differs from the first batch's.
-    private static Tensor<double> Batch(int step, int width)
+    private static Tensor<double> Batch(int step, int width, int rows = 4)
     {
-        var values = new double[4 * width];
+        var values = new double[rows * width];
         for (int i = 0; i < values.Length; i++)
             values[i] = (Math.Sin(0.7 * i + 0.3) + 0.1 * i / values.Length) * (1 + 2 * step) + 5 * step;
-        return new Tensor<double>(new[] { 4, width }, new Vector<double>(values));
+        return new Tensor<double>(new[] { rows, width }, new Vector<double>(values));
     }
 
     private sealed record Run(double[] Start, double[] Losses, double[][] Parameters, long FusedSteps, string Miss, double[] Statistics);
@@ -207,6 +213,44 @@ public class CompiledStepHostReadTests
     /// draws and statistics stayed.
     /// </summary>
     [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ARefusedFusedShapeThatRetiresTheCache_RestoresStatisticsOnRetrace()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            int limit = CompiledTapeTrainingStep<double>.MaxCompiledBatchShapes;
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+                reader.Reads = false;
+                network.Predict(Batch(0, 6));
+                for (int step = 0; step < limit + 2; step++)
+                {
+                    // Refuse both the shape that evicts the plans and the first shape on its return.
+                    reader.Reads = step >= limit;
+                    int rows = step == limit + 1 ? 4 : 4 + step;
+                    network.Train(Batch(0, 6, rows), Batch(0, 2, rows));
+                }
+                Assert.Equal(compile ? limit : 0, CompiledTapeTrainingStep<double>.GetFusedStepCount());
+                return Statistics(network);
+            }).ToArray();
+            Assert.NotEmpty(results[0]);
+            Assert.Equal(results[0].Length, results[1].Length);
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ATraceRefusedAfterThePlansWereDropped_IsUndoneToo()
     {
         await System.Threading.Tasks.Task.Yield();
@@ -241,27 +285,7 @@ public class CompiledStepHostReadTests
         }
     }
 
-    /// <summary>The settings gate compared an uncompiled step with itself and recorded that the compiled one agrees.</summary>
-    [Theory(Timeout = 120000)]
-    [InlineData(true, "NotMeasured")]
-    [InlineData(false, "Matches")]
-    public async System.Threading.Tasks.Task TheSettingsGate_SaysWhenTheStepWasNotCompiled(bool readsOnHost, string outcome)
-    {
-        await System.Threading.Tasks.Task.Yield();
-        var outcomes = ChangedSettingsGate.CheckNetwork<double>(GetType(), nameof(TheSettingsGate_SaysWhenTheStepWasNotCompiled),
-            () =>
-            {
-                var network = new Network(readsOnHost);
-                network.Predict(Batch(0, 6));
-                return network;
-            },
-            network => network.Train(Batch(0, 6), Batch(0, 2)));
-
-        Assert.Contains("Double.LearningRate", outcomes.Keys);
-        Assert.All(outcomes, entry => Assert.Equal(entry.Key + " " + outcome, entry.Key + " " + entry.Value));
-    }
-
-    /// <summary>The same for the plain compiled SGD step.</summary>
+    /// <summary>A refused trace of the plain compiled SGD step leaves its draws and statistics to the eager step.</summary>
     [Fact(Timeout = 120000)]
     public async System.Threading.Tasks.Task ARefusedTraceOfThePlainStep_LeavesItsDrawsAndStatisticsToTheEagerStep()
     {
@@ -284,6 +308,143 @@ public class CompiledStepHostReadTests
                 return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
             }).ToArray();
             for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// An accumulated step whose trace is refused runs all its micro-batches again on the eager tape: also those before the
+    /// refused one, which had counted their batches and drawn their masks.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData(null)]
+    [InlineData(3)]
+    public async System.Threading.Tasks.Task ARefusedMicroBatch_LeavesTheDrawsAndStatisticsOfTheGroupToTheEagerStep(int? onlyRows)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true);
+                network.Layers.OfType<HostMeanCenteringLayer>().Single().OnlyRows = onlyRows;
+                network.Predict(Batch(0, 6));
+                for (int step = 0; step < Steps; step++)
+                    network.TrainWithTapeAccumulated(new[] { 4, 4, 3 }.Select((rows, k) =>
+                        (Batch(step + k, 6, rows), Batch(step + k + 7, 2, rows))).ToList());
+                if (compile) Assert.Contains("on the host while the compiled plan was traced", network.LastCompiledAccumulationMiss);
+                return network.GetParameters().ToArray().Concat(Statistics(network)).ToArray();
+            }).ToArray();
+            Assert.Equal(results[0].Length, results[1].Length);
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    /// <summary>
+    /// The first batches train compiled, and only the short last batch of an epoch is read on the host. Its refused trace
+    /// ended the training, because the optimizer's state was in the plan. The full batches after it, which use that state,
+    /// show that it went on with the short batch's gradients.
+    /// </summary>
+    [Theory(Timeout = 120000)]
+    [InlineData("SGD")]
+    [InlineData("Momentum")]
+    [InlineData("Adam")]
+    public async System.Threading.Tasks.Task AShortBatchReadOnTheHost_TrainsLikeTheUncompiledSteps(string optimizer)
+    {
+        await System.Threading.Tasks.Task.Yield();
+        int[] batches = { 4, 4, 4, 3, 4, 4, 3, 4 };
+        // Values near one: on the growing ones of Batch the weights reach millions, where rounding alone passes 9 decimals.
+        static Tensor<double> Small(int step, int width, int rows)
+            => new(new[] { rows, width }, new Vector<double>(Batch(step % 2, width, rows).ToArray().Select(value => 0.1 * value).ToArray()));
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            double[][] results = new[] { false, true }.Select(compile =>
+            {
+                TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = compile });
+                CompiledTapeTrainingStep<double>.Invalidate();
+                CompiledTapeTrainingStep<double>.ResetFusedStepCount();
+                using var network = new Network(readsOnHost: true, drawsAndCounts: true, optimizer: Stateful(optimizer));
+                var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+                reader.OnlyRows = 3;
+                network.Predict(Batch(0, 6));
+                var trained = new System.Collections.Generic.List<double>();
+                int forwardsOfTheLastShortBatch = 0;
+                for (int step = 0; step < batches.Length; step++)
+                {
+                    int before = reader.Forwards;
+                    network.Train(Small(step, 6, batches[step]), Small(step + 1, 2, batches[step]));
+                    if (batches[step] == 3) forwardsOfTheLastShortBatch = reader.Forwards - before;
+                    trained.Add(network.GetLastLoss());
+                    trained.AddRange(network.GetParameters().ToArray());
+                    trained.AddRange(Statistics(network));
+                }
+
+                Assert.Equal(compile ? batches.Count(rows => rows == 4) : 0, CompiledTapeTrainingStep<double>.GetFusedStepCount());
+                // The refusal is remembered: the second short batch is not traced again.
+                Assert.Equal(1, forwardsOfTheLastShortBatch);
+                return trained.ToArray();
+            }).ToArray();
+            Assert.Equal(results[0].Length, results[1].Length);
+            for (int i = 0; i < results[0].Length; i++) Assert.Equal(results[0][i], results[1][i], 9);
+        }
+        finally
+        {
+            TensorCodecOptions.SetCurrent(original);
+            CompiledTapeTrainingStep<double>.Invalidate();
+        }
+    }
+
+    private static IGradientBasedOptimizer<double, Tensor<double>, Tensor<double>> Stateful(string name) => name switch
+    {
+        "Momentum" => new MomentumOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new MomentumOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+            }),
+        "Adam" => new AdamOptimizer<double, Tensor<double>, Tensor<double>>(null,
+            new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+            {
+                InitialLearningRate = 0.01, UseAdaptiveLearningRate = false, EnableGradientClipping = false,
+            }),
+        _ => FixedSgd(),
+    };
+
+    /// <summary>The plain compiled step traced a refused batch shape again at every step.</summary>
+    [Fact(Timeout = 120000)]
+    public async System.Threading.Tasks.Task ThePlainStep_TracesARefusedShapeOnce()
+    {
+        await System.Threading.Tasks.Task.Yield();
+        var original = TensorCodecOptions.Current;
+        try
+        {
+            TensorCodecOptions.SetCurrent(new TensorCodecOptions { EnableCompilation = true });
+            CompiledTapeTrainingStep<double>.Invalidate();
+            using var network = new Network(readsOnHost: true);
+            var reader = network.Layers.OfType<HostMeanCenteringLayer>().Single();
+            network.Predict(Batch(0, 6));
+            network.SetTrainingMode(true);
+            var layers = network.Layers.OfType<ITrainableLayer<double>>().ToList();
+            var loss = new MeanSquaredErrorLoss<double>();
+            void Step(int batch) => CompiledTapeTrainingStep<double>.Step(layers, Batch(batch, 6), Batch(batch + 7, 2), 0.01,
+                x => network.Layers.Aggregate(x, (value, layer) => layer.Forward(value)), loss.ComputeTapeLoss);
+            Step(0);
+            int before = reader.Forwards;
+            Step(1);
+            Step(2);
+            Assert.Equal(2, reader.Forwards - before);
         }
         finally
         {

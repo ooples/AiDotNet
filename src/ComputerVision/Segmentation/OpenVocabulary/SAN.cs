@@ -248,6 +248,13 @@ public partial class SAN<T> : Common.OpenVocabSegmentationBase<T>, ITrainingObje
             : Engine.Interpolate(images, new[] { c.ImageHeight, c.ImageWidth }, InterpolateMode.Bilinear, false);
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        _prompts = null;
+    }
+
     private Tensor<T> ClassText()
     {
         _prompts ??= new PromptEnsemble<T>(_textEncoder, PromptEnsemble<T>.VildTemplates);

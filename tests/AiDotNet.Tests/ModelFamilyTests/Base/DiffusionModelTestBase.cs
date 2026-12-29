@@ -52,7 +52,7 @@ public abstract class DiffusionModelTestBase : DiffusionModelTestBase<double>
 /// model (via <c>using var model = CreateDeterministicModel()</c>), reclaiming the rented
 /// weight buffers returned to the TensorAllocator pool on Dispose.
 /// </remarks>
-public abstract class DiffusionModelTestBase<TNum> : IAsyncLifetime
+public abstract partial class DiffusionModelTestBase<TNum> : IAsyncLifetime
     where TNum : struct, IEquatable<TNum>, IFormattable
 {
     /// <summary>

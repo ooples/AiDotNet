@@ -3,6 +3,7 @@ using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Tensors.LinearAlgebra;
+using AiDotNet.Tests.ModelFamilyTests.Base;
 using Xunit;
 
 namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
@@ -22,8 +23,18 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 /// <c>TestScaffoldGenerator</c> that would otherwise emit failing
 /// invariant tests under the <c>Generated.</c> namespace.
 /// </summary>
-public class TableGANGeneratorTests
+public class TableGANGeneratorTests : ISavedAnswersFixture
 {
+    Task<string?> ISavedAnswersFixture.CompareSavedAnswersAsync()
+    {
+        var (data, columns) = BuildToyDataset();
+        using var trained = CreateGenerator();
+        trained.Fit(data, columns, epochs: 2);
+        var noise = ModelTestHelpers.CreateSeededRandom();
+        var probe = new Tensor<double>(new[] { 2, 100 }, new Vector<double>(Enumerable.Range(0, 2 * 100).Select(_ => (noise.NextDouble() * 2) - 1).ToArray()));
+        return Task.FromResult(SavedAnswersTests.CompareAnswers(trained, () => CreateGenerator(), new[] { probe }));
+    }
+
     private static TableGANGenerator<double> CreateGenerator(int? seed = 42)
     {
         // Defaults match TableGANOptions: EmbeddingDimension=100,
@@ -110,6 +121,38 @@ public class TableGANGeneratorTests
             Assert.False(double.IsNaN(v) || double.IsInfinity(v),
                 $"Predict output[{i}] is not finite: {v}");
         }
+    }
+
+    /// <summary>
+    /// Rank-1 Predict contract: unbatched noise <c>[EmbeddingDimension]</c>
+    /// must preserve rank-1 output shape <c>[outputWidth]</c> rather than
+    /// leaking the internal <c>[1, outputWidth]</c> batch axis, while
+    /// producing identical values to the batched <c>[1, EmbeddingDimension]</c> call.
+    /// </summary>
+    [Fact]
+    public void Predict_Rank1NoiseInput_PreservesRank1OutputShape()
+    {
+        using var gen = CreateGenerator();
+        var options = new TableGANOptions<double>();
+        var rank1Noise = new Tensor<double>([options.EmbeddingDimension]);
+        var rank2Noise = new Tensor<double>([1, options.EmbeddingDimension]);
+        var rng = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(17);
+        for (int i = 0; i < options.EmbeddingDimension; i++)
+        {
+            double v = rng.NextDouble();
+            rank1Noise[i] = v;
+            rank2Noise[i] = v;
+        }
+
+        var rank1Output = gen.Predict(rank1Noise);
+        var rank2Output = gen.Predict(rank2Noise);
+
+        Assert.Equal(1, rank1Output.Rank);
+        Assert.Equal([options.EmbeddingDimension], rank1Output.Shape.ToArray());
+        Assert.Equal(2, rank2Output.Rank);
+        Assert.Equal([1, options.EmbeddingDimension], rank2Output.Shape.ToArray());
+        for (int i = 0; i < rank1Output.Length; i++)
+            Assert.Equal(rank2Output[i], rank1Output[i], precision: 12);
     }
 
     /// <summary>
