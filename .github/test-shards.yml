@@ -1913,6 +1913,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.DefaultOptimizerRateTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.RuntimeFidelityBaselineTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ModelGateChecksTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.WeightBlocksTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|
