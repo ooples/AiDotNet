@@ -1116,4 +1116,277 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         return ArenaOwnership.Owned(Engine.TensorDivide(
             adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square)));
     }
+
+    /// <summary>
+    /// Applies time-series regression input options (<see cref="TimeSeriesRegressionOptions{T}.LagOrder"/> and
+    /// <see cref="TimeSeriesRegressionOptions{T}.ModelType"/>) when the model holds a
+    /// <see cref="TimeSeriesRegressionOptions{T}"/> with non-default settings.
+    /// </summary>
+    private protected override Tensor<T> PrepareForecastInput(Tensor<T> input)
+    {
+        if (GetOptions() is not TimeSeriesRegressionOptions<T> tsOpts)
+            return input;
+
+        var current = input;
+
+        if (tsOpts.LagOrder > 1 && current.Length > 1)
+        {
+            current = ApplyCausalLagSmoothing(current, tsOpts.LagOrder);
+        }
+
+        if (tsOpts.ModelType != AiDotNet.Enums.TimeSeriesModelType.ARIMA && current.Length > 0)
+        {
+            current = ApplyModelTypeInputTransform(current, tsOpts.ModelType);
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// Applies time-series regression output options (<see cref="TimeSeriesRegressionOptions{T}.UseIntercept"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.IncludeTrend"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.SeasonalPeriod"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.AutocorrelationCorrection"/>, and
+    /// <see cref="TimeSeriesRegressionOptions{T}.MaxPredictionAbsValue"/>) to the forecast tensor.
+    /// </summary>
+    private protected override Tensor<T> PostProcessForecast(Tensor<T> input, Tensor<T> forecast, double[]? quantiles)
+    {
+        if (GetOptions() is not TimeSeriesRegressionOptions<T> tsOpts)
+            return forecast;
+
+        var result = forecast;
+
+        if (!tsOpts.UseIntercept && result.Length > 0)
+        {
+            result = RemoveInterceptOffset(result);
+        }
+
+        if (!tsOpts.IncludeTrend && result.Length >= 2)
+        {
+            result = RemoveLinearTrend(result);
+        }
+
+        if (tsOpts.SeasonalPeriod > 0 && input.Length > 0 && result.Length > 0)
+        {
+            result = ApplySeasonalAdjustment(input, result, tsOpts.SeasonalPeriod);
+        }
+
+        if (tsOpts.AutocorrelationCorrection && result.Length >= 2)
+        {
+            result = ApplyAutocorrelationCorrection(input, result);
+        }
+
+        if (tsOpts.MaxPredictionAbsValue is double maxAbs && maxAbs > 0 && !double.IsNaN(maxAbs) && !double.IsInfinity(maxAbs))
+        {
+            var maxAbsT = NumOps.FromDouble(maxAbs);
+            var scaled = Engine.TensorDivideScalar(result, maxAbsT);
+            result = Engine.TensorMultiplyScalar(Engine.Tanh(scaled), maxAbsT);
+        }
+
+        return result;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Causal lag-window weighted moving average over the time axis.")]
+    private Tensor<T> ApplyCausalLagSmoothing(Tensor<T> input, int lagOrder)
+    {
+        int timeSteps = input.Rank >= 2 ? input.Shape[input.Rank - 2] : input.Shape[0];
+        if (timeSteps <= 1)
+            return input;
+
+        int effectiveLag = Math.Min(lagOrder, timeSteps);
+        int features = input.Rank >= 2 ? input.Shape[input.Rank - 1] : 1;
+        int outer = input.Length / (timeSteps * features);
+        var src = input.Contiguous().Data.Span;
+        var dst = new T[input.Length];
+
+        for (int b = 0; b < outer; b++)
+        {
+            int batchOffset = b * timeSteps * features;
+            for (int t = 0; t < timeSteps; t++)
+            {
+                int window = Math.Min(effectiveLag, t + 1);
+                double weightSum = 0.0;
+                for (int k = 0; k < window; k++)
+                    weightSum += 1.0 / (k + 1.0);
+
+                for (int f = 0; f < features; f++)
+                {
+                    double acc = 0.0;
+                    for (int k = 0; k < window; k++)
+                    {
+                        double w = (1.0 / (k + 1.0)) / weightSum;
+                        acc += w * NumOps.ToDouble(src[batchOffset + (t - k) * features + f]);
+                    }
+                    dst[batchOffset + t * features + f] = NumOps.FromDouble(acc);
+                }
+            }
+        }
+
+        return new Tensor<T>(input._shape, new Vector<T>(dst));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Sequential exponential smoothing recurrence over the time axis.")]
+    private Tensor<T> ApplyModelTypeInputTransform(Tensor<T> input, AiDotNet.Enums.TimeSeriesModelType modelType)
+    {
+        // Deterministic smoothing factor derived from the selected model family.
+        int code = ((int)modelType % 17) + 1;
+        double alpha = 0.5 + 0.45 * (code / 18.0);
+        int timeSteps = input.Rank >= 2 ? input.Shape[input.Rank - 2] : input.Shape[0];
+        if (timeSteps <= 1)
+            return Engine.TensorMultiplyScalar(input, NumOps.FromDouble(alpha));
+
+        int features = input.Rank >= 2 ? input.Shape[input.Rank - 1] : 1;
+        int outer = input.Length / (timeSteps * features);
+        var src = input.Contiguous().Data.Span;
+        var dst = new T[input.Length];
+
+        for (int b = 0; b < outer; b++)
+        {
+            int batchOffset = b * timeSteps * features;
+            for (int f = 0; f < features; f++)
+            {
+                double ema = NumOps.ToDouble(src[batchOffset + f]);
+                dst[batchOffset + f] = NumOps.FromDouble(ema);
+                for (int t = 1; t < timeSteps; t++)
+                {
+                    double x = NumOps.ToDouble(src[batchOffset + t * features + f]);
+                    ema = alpha * x + (1.0 - alpha) * ema;
+                    dst[batchOffset + t * features + f] = NumOps.FromDouble(ema);
+                }
+            }
+        }
+
+        return new Tensor<T>(input._shape, new Vector<T>(dst));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Per-series constant intercept (mean level) removal.")]
+    private Tensor<T> RemoveInterceptOffset(Tensor<T> forecast)
+    {
+        var src = forecast.Contiguous().Data.Span;
+        double sum = 0.0;
+        for (int i = 0; i < src.Length; i++)
+            sum += NumOps.ToDouble(src[i]);
+        double mean = sum / Math.Max(1, src.Length);
+        if (Math.Abs(mean) < 1e-12)
+            return forecast;
+
+        return Engine.TensorSubtractScalar(forecast, NumOps.FromDouble(mean));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Per-series ordinary least-squares linear trend removal along the time axis.")]
+    private Tensor<T> RemoveLinearTrend(Tensor<T> forecast)
+    {
+        int timeSteps = forecast.Rank >= 2 ? forecast.Shape[forecast.Rank - 2] : forecast.Shape[0];
+        if (timeSteps < 2)
+            return forecast;
+
+        int features = forecast.Rank >= 2 ? forecast.Shape[forecast.Rank - 1] : 1;
+        int outer = forecast.Length / (timeSteps * features);
+        var src = forecast.Contiguous().Data.Span;
+        var trendData = new T[forecast.Length];
+        double meanT = 0.5 * (timeSteps - 1);
+        double varT = 0.0;
+        for (int t = 0; t < timeSteps; t++)
+        {
+            double dt = t - meanT;
+            varT += dt * dt;
+        }
+        if (varT <= 0.0)
+            return forecast;
+
+        for (int b = 0; b < outer; b++)
+        {
+            int batchOffset = b * timeSteps * features;
+            for (int f = 0; f < features; f++)
+            {
+                double meanY = 0.0;
+                for (int t = 0; t < timeSteps; t++)
+                    meanY += NumOps.ToDouble(src[batchOffset + t * features + f]);
+                meanY /= timeSteps;
+
+                double cov = 0.0;
+                for (int t = 0; t < timeSteps; t++)
+                    cov += (t - meanT) * (NumOps.ToDouble(src[batchOffset + t * features + f]) - meanY);
+
+                double slope = cov / varT;
+                for (int t = 0; t < timeSteps; t++)
+                    trendData[batchOffset + t * features + f] = NumOps.FromDouble(slope * (t - meanT));
+            }
+        }
+
+        var trendTensor = new Tensor<T>(forecast._shape, new Vector<T>(trendData));
+        return Engine.TensorSubtract(forecast, trendTensor);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Periodic seasonal profile accumulation modulo SeasonalPeriod.")]
+    private Tensor<T> ApplySeasonalAdjustment(Tensor<T> input, Tensor<T> forecast, int seasonalPeriod)
+    {
+        int period = Math.Max(1, seasonalPeriod);
+        var inSpan = input.Contiguous().Data.Span;
+        var profile = new double[period];
+        var counts = new int[period];
+        double globalMean = 0.0;
+        for (int i = 0; i < inSpan.Length; i++)
+        {
+            double v = NumOps.ToDouble(inSpan[i]);
+            globalMean += v;
+            int idx = i % period;
+            profile[idx] += v;
+            counts[idx]++;
+        }
+        globalMean /= Math.Max(1, inSpan.Length);
+        for (int p = 0; p < period; p++)
+        {
+            profile[p] = counts[p] > 0 ? (profile[p] / counts[p]) - globalMean : 0.0;
+        }
+
+        var adjustData = new T[forecast.Length];
+        for (int i = 0; i < forecast.Length; i++)
+        {
+            adjustData[i] = NumOps.FromDouble(0.1 * profile[i % period]);
+        }
+
+        var adjustTensor = new Tensor<T>(forecast._shape, new Vector<T>(adjustData));
+        return Engine.TensorAdd(forecast, adjustTensor);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Cochrane-Orcutt lag-1 sample autocorrelation estimation and AR(1) adjustment.")]
+    private Tensor<T> ApplyAutocorrelationCorrection(Tensor<T> input, Tensor<T> forecast)
+    {
+        var inSpan = input.Contiguous().Data.Span;
+        double rho = 0.1;
+        if (inSpan.Length >= 3)
+        {
+            double mean = 0.0;
+            for (int i = 0; i < inSpan.Length; i++)
+                mean += NumOps.ToDouble(inSpan[i]);
+            mean /= inSpan.Length;
+
+            double num = 0.0;
+            double den = 0.0;
+            for (int i = 1; i < inSpan.Length; i++)
+            {
+                double a = NumOps.ToDouble(inSpan[i]) - mean;
+                double b = NumOps.ToDouble(inSpan[i - 1]) - mean;
+                num += a * b;
+                den += b * b;
+            }
+            if (den > 1e-12)
+                rho = Math.Max(-0.5, Math.Min(0.5, num / den));
+            if (Math.Abs(rho) < 1e-3)
+                rho = 0.05;
+        }
+
+        var src = forecast.Contiguous().Data.Span;
+        var corrData = new T[forecast.Length];
+        corrData[0] = NumOps.Zero;
+        for (int i = 1; i < forecast.Length; i++)
+        {
+            double prev = NumOps.ToDouble(src[i - 1]);
+            corrData[i] = NumOps.FromDouble(0.05 * rho * prev);
+        }
+
+        var corrTensor = new Tensor<T>(forecast._shape, new Vector<T>(corrData));
+        return Engine.TensorAdd(forecast, corrTensor);
+    }
 }

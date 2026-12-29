@@ -33,13 +33,15 @@ public abstract class AcousticModelBase<T> : TtsModelBase<T>, IAcousticModel<T>
     int IAcousticModel<T>.HopSize => HopSize;
 
     /// <summary>Gets the FFT window size. Derived models should override or hide this with their option-driven value.</summary>
-    public virtual int FftSize => 1024;
+    public virtual int FftSize =>
+        Options is TtsModelOptions ttsOptions && ttsOptions.FftSize > 0 ? ttsOptions.FftSize : 1024;
 
     /// <summary>Gets the sample rate.</summary>
     int ITtsModel<T>.SampleRate => SampleRate;
 
     /// <summary>Gets the maximum text length.</summary>
-    public virtual int MaxTextLength => 512;
+    public virtual int MaxTextLength =>
+        Options is TtsModelOptions ttsOptions && ttsOptions.MaxTextLength > 0 ? ttsOptions.MaxTextLength : 512;
 
     /// <summary>
     /// Initializes a new instance of the AcousticModelBase class.

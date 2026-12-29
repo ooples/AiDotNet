@@ -206,7 +206,7 @@ public partial class CoCa<T> : VisionLanguageModelBase<T>, IGenerativeVisionLang
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        var c = input;
+        var c = PreprocessPredictImage(input);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

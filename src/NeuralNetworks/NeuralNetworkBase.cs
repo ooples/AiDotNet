@@ -931,7 +931,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     public virtual double MaxGradNormValue => ResolveClippingNorm(OwnMaxGradNorm);
 
     /// <summary>The model's own norm, before the optimizer or an override replaces it.</summary>
-    private protected virtual double OwnMaxGradNorm => NumOps.ToDouble(MaxGradNorm);
+    private protected virtual double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true } hpOpts
+            ? hpOpts.MaxGradNorm
+            : NumOps.ToDouble(MaxGradNorm);
 
     // Options-backed networks and field-backed networks must apply the same clipping policy.
     internal double ResolveClippingNorm(double own)

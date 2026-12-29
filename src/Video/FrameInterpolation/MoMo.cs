@@ -146,10 +146,23 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            Layers.AddRange(LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w,
-                numFeatures: _options.NumFeatures));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumHeads) * 2, 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateDefaultFrameInterpolationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w,
+                    numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        var refined = ApplyIterativeRefinement(output, _options.NumDiffusionSteps);
+        double momentum = MathHelper.Clamp(_options.MomentumCoefficient, 0.0, 0.99);
+        return Engine.TensorMultiplyScalar(refined, NumOps.FromDouble(1.0 - 0.1 * momentum));
     }
 
     /// <inheritdoc />

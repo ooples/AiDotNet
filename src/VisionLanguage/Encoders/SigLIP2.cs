@@ -861,7 +861,7 @@ public partial class SigLIP2<T> : VisionLanguageModelBase<T>, IContrastiveVision
         if (IsOnnxMode && OnnxImageEncoder is not null)
             return OnnxImageEncoder.Run(input);
 
-        var current = input;
+        var current = PreprocessPredictImage(input);
         for (int i = 0; i < _visionEncoderEnd && i < Layers.Count; i++)
             current = Layers[i].Forward(current);
         return current;

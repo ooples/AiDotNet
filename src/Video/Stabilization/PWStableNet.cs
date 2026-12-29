@@ -119,13 +119,19 @@ public partial class PWStableNet<T> : VideoStabilizationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            // PWStableNet predicts pixel-wise warping maps — a DENSE per-pixel transform whose output
-            // is a stabilized frame of the same dimensions as the input, not a global 6-affine-param
-            // vector. Use the length-preserving conv encoder-decoder (the dense-warp realization).
-            Layers.AddRange(LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.GridSize), 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
     }
+
+    /// <inheritdoc/>
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+        => ApplyIterativeRefinement(output, _options.NumRefinementIters);
 
     /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);

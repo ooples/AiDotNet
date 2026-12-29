@@ -152,6 +152,17 @@ public partial class LinearSARSAAgent<T> : ReinforcementLearningAgentBase<T>
         T currentQ = ComputeQValue(state, actionIndex);
         T target = NumOps.Add(reward, NumOps.Multiply(DiscountFactor, nextQ));
         T tdError = NumOps.Subtract(target, currentQ);
+
+        if (_options.MaxGradientNorm > 0.0)
+        {
+            double stateNormSq = NumOps.ToDouble(state.DotProduct(state));
+            double gradNorm = Math.Abs(NumOps.ToDouble(tdError)) * Math.Sqrt(stateNormSq);
+            if (gradNorm > _options.MaxGradientNorm && gradNorm > 0.0)
+            {
+                tdError = NumOps.Multiply(tdError, NumOps.FromDouble(_options.MaxGradientNorm / gradNorm));
+            }
+        }
+
         RLTensorOps.AddScaledToRow(_weights, actionIndex, state, NumOps.Multiply(LearningRate, tdError));
     }
 

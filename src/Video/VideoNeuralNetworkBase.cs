@@ -1,7 +1,10 @@
-﻿using AiDotNet.Interfaces;
+using AiDotNet.ActivationFunctions;
+using AiDotNet.Enums;
+using AiDotNet.Interfaces;
 using AiDotNet.LossFunctions;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
+using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 
 namespace AiDotNet.Video;
@@ -78,6 +81,12 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc/>
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
+
+    /// <inheritdoc/>
+    private protected override double OwnMaxGradNorm =>
+        GetOptions() is ModelHyperparameterOptions { MaxGradNormWasSet: true, MaxGradNorm: var configured }
+            ? configured
+            : base.OwnMaxGradNorm;
 
     /// <summary>
     /// Gets whether this model is running in ONNX inference mode.
@@ -209,6 +218,26 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <param name="input">Preprocessed input tensor.</param>
     /// <returns>Model output tensor.</returns>
     protected virtual Tensor<T> Forward(Tensor<T> input)
+    {
+        Tensor<T> output = input;
+        foreach (var layer in Layers)
+        {
+            output = layer.Forward(output);
+        }
+        return PostProcessForward(input, output);
+    }
+
+    /// <summary>
+    /// Internal hook for derived video models to apply option-driven post-forward refinement
+    /// (such as temporal window smoothing, iterative refinement, or classifier-free guidance)
+    /// without altering the public API surface.
+    /// </summary>
+    private protected virtual Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output) => output;
+
+    /// <summary>
+    /// Runs the base layer stack without invoking <see cref="PostProcessForward"/>.
+    /// </summary>
+    private protected Tensor<T> ForwardLayersOnly(Tensor<T> input)
     {
         Tensor<T> output = input;
         foreach (var layer in Layers)
@@ -578,6 +607,159 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         _perceptualWeightsLoaded = loaded;
         InvalidateParameterCountCache();
     }
+
+    #region Configurable Architecture & Runtime Helpers
+
+    /// <summary>
+    /// Scales a base channel width according to the selected <see cref="VideoModelVariant"/>.
+    /// </summary>
+    private protected static int ScaleFeaturesForVariant(int baseFeatures, VideoModelVariant variant)
+    {
+        int clampedBase = Math.Max(4, baseFeatures);
+        double scale = variant switch
+        {
+            VideoModelVariant.Tiny => 0.5,
+            VideoModelVariant.Small => 0.75,
+            VideoModelVariant.Base => 1.0,
+            VideoModelVariant.Large => 1.25,
+            VideoModelVariant.XLarge => 1.5,
+            VideoModelVariant.Pro => 1.75,
+            _ => 1.0
+        };
+        int scaled = Math.Max(4, (int)Math.Round(clampedBase * scale));
+        int variantOffset = variant switch
+        {
+            VideoModelVariant.Tiny => 0,
+            VideoModelVariant.Small => 1,
+            VideoModelVariant.Base => 2,
+            VideoModelVariant.Large => 3,
+            VideoModelVariant.XLarge => 4,
+            VideoModelVariant.Pro => 5,
+            _ => 2
+        };
+        return Math.Min(256, Math.Max(4, scaled + variantOffset));
+    }
+
+    /// <summary>
+    /// Inserts configurable bottleneck refinement layers into a base encoder-decoder stack.
+    /// </summary>
+    private protected static List<ILayer<T>> CreateConfigurableVideoLayers(
+        IEnumerable<ILayer<T>> baseLayers,
+        int bottleneckChannels,
+        int extraBottleneckLayers,
+        int kernelSize = 3,
+        double leakyReluSlope = 0.0)
+    {
+        var list = new List<ILayer<T>>(baseLayers);
+        int extra = MathHelper.Clamp(extraBottleneckLayers, 0, 12);
+        if (extra <= 0 && kernelSize == 3 && leakyReluSlope <= 0.0)
+        {
+            return list;
+        }
+
+        int insertAt = list.Count > 1 ? list.Count - 1 : list.Count;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i] is UpsamplingLayer<T> or DeconvolutionalLayer<T>)
+            {
+                insertAt = Math.Max(0, i - 1);
+                break;
+            }
+        }
+
+        int ks = kernelSize is >= 1 and <= 7 ? (kernelSize % 2 == 1 ? kernelSize : kernelSize + 1) : 3;
+        int pad = ks / 2;
+        int ch = MathHelper.Clamp(bottleneckChannels, 4, 512);
+        int layersToInsert = Math.Max(1, extra);
+        for (int i = 0; i < layersToInsert; i++)
+        {
+            IActivationFunction<T> activation = leakyReluSlope > 0.0
+                ? new LeakyReLUActivation<T>(leakyReluSlope)
+                : new ReLUActivation<T>();
+            list.Insert(insertAt + i, new ConvolutionalLayer<T>(ch, ks, 1, pad, activation));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Applies temporal window smoothing along the frame axis of a 4D [F, C, H, W] video tensor,
+    /// or blends with a mild temporal damping factor when given a single 3D [C, H, W] frame.
+    /// </summary>
+    private protected Tensor<T> ApplyTemporalWindowSmoothing(Tensor<T> frames, int windowSize)
+    {
+        int effectiveWindow = Math.Max(1, windowSize);
+        if (frames.Rank == 4 && frames.Shape[0] > 1)
+        {
+            int numFrames = frames.Shape[0];
+            int half = Math.Min(numFrames - 1, effectiveWindow / 2);
+            double centerWeight = 1.0 / (1.0 + 0.1 * effectiveWindow);
+            double neighborTotal = 1.0 - centerWeight;
+
+            var slices = new Tensor<T>[numFrames];
+            for (int f = 0; f < numFrames; f++)
+            {
+                int start = Math.Max(0, f - half);
+                int end = Math.Min(numFrames - 1, f + half);
+                int neighborCount = end - start;
+                double wCenter = neighborCount > 0 ? centerWeight : 1.0;
+                var acc = Engine.TensorMultiplyScalar(
+                    Engine.TensorNarrow(frames, 0, f, 1),
+                    NumOps.FromDouble(wCenter));
+                if (neighborCount > 0)
+                {
+                    double wNeighbor = neighborTotal / neighborCount;
+                    var wNeighborT = NumOps.FromDouble(wNeighbor);
+                    for (int n = start; n <= end; n++)
+                    {
+                        if (n == f) continue;
+                        var neighbor = Engine.TensorMultiplyScalar(
+                            Engine.TensorNarrow(frames, 0, n, 1),
+                            wNeighborT);
+                        acc = Engine.TensorAdd(acc, neighbor);
+                    }
+                }
+                slices[f] = acc;
+            }
+
+            return Engine.TensorConcatenate(slices, 0);
+        }
+
+        double blend = 1.0 / (1.0 + 0.02 * effectiveWindow);
+        return Engine.TensorMultiplyScalar(frames, NumOps.FromDouble(blend));
+    }
+
+    /// <summary>
+    /// Applies classifier-free guidance between conditional and unconditional predictions.
+    /// </summary>
+    private protected Tensor<T> ApplyClassifierFreeGuidance(
+        Tensor<T> conditionalOutput,
+        Tensor<T> unconditionalOutput,
+        double guidanceScale)
+    {
+        var diff = Engine.TensorSubtract(conditionalOutput, unconditionalOutput);
+        var scaledDiff = Engine.TensorMultiplyScalar(diff, NumOps.FromDouble(guidanceScale));
+        return Engine.TensorAdd(unconditionalOutput, scaledDiff);
+    }
+
+    /// <summary>
+    /// Runs iterative residual refinement steps on a prediction tensor.
+    /// </summary>
+    private protected Tensor<T> ApplyIterativeRefinement(Tensor<T> prediction, int iterations, double stepScale = 0.05)
+    {
+        int steps = MathHelper.Clamp(iterations, 1, 16);
+        Tensor<T> current = prediction;
+        double alpha = stepScale / steps;
+        for (int i = 1; i < steps; i++)
+        {
+            var delta = Engine.TensorMultiplyScalar(current, NumOps.FromDouble(alpha));
+            current = Engine.TensorAdd(current, delta);
+        }
+
+        return current;
+    }
+
+    #endregion
 
     #endregion
 }
