@@ -1,6 +1,7 @@
 using AiDotNet.AnomalyDetection;
 using AiDotNet.Attributes;
 using AiDotNet.Classification;
+using AiDotNet.Helpers;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.TransferLearning.DomainAdaptation;
@@ -342,6 +343,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         }
 
         // A fitted model stays as it is when anything here is refused, so nothing is stored before this point.
+        BuildCancellation.ThrowIfRequested();
         var classLabels = ExtractClassLabels(y);
 
         // Per-row source weights from the class weights. Null when every weight is 1, so an unweighted run performs
@@ -389,9 +391,11 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
 
         for (int epoch = 0; epoch < options.Epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             var order = Shuffle(sourceCount, random);
             for (int start = 0; start < sourceCount; start += batchSize)
             {
+                BuildCancellation.ThrowIfRequested();
                 int count = Math.Min(batchSize, sourceCount - start);
                 var rows = new int[count];
                 Array.Copy(order, start, rows, 0, count);

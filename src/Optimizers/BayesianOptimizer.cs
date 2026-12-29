@@ -121,6 +121,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
         _sampledValues = new Vector<T>(_options.InitialSamples);
 
         // Evaluate the first solution we already created
+        BuildCancellation.ThrowIfRequested();
         var firstStepData = EvaluateSolution(firstSolution, inputData);
         UpdateBestSolution(firstStepData, ref bestStepData);
         var firstParams = InterfaceGuard.Parameterizable(firstSolution).GetParameters();
@@ -133,6 +134,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
         // Continue with remaining initial samples
         for (int i = 1; i < _options.InitialSamples; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var randomSolution = SpawnIndividual(inputData.XTrain);
             var stepData = EvaluateSolution(randomSolution, inputData);
             UpdateBestSolution(stepData, ref bestStepData);
@@ -149,6 +151,7 @@ public partial class BayesianOptimizer<T, TInput, TOutput> : OptimizerBase<T, TI
 
         for (int iteration = _options.InitialSamples; iteration < _options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Fit Gaussian Process to observed data
             _gaussianProcess.Fit(_sampledPoints, _sampledValues);
 

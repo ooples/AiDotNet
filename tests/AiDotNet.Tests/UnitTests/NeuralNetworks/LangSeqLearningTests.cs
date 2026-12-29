@@ -114,7 +114,10 @@ public class LangSeqLearningTests
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new GatedDeltaNetOptions
         {
             VocabSize = vocabSize,
@@ -164,7 +167,10 @@ public class LangSeqLearningTests
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new MambaOptions
         {
             VocabSize = vocabSize,
@@ -214,7 +220,10 @@ public class LangSeqLearningTests
 
         var arch = new NeuralNetworkArchitecture<float>(
             InputType.OneDimensional, NeuralNetworkTaskType.TextGeneration,
-            inputSize: vocabSize, outputSize: vocabSize);
+            inputSize: vocabSize, outputSize: vocabSize)
+        {
+            RandomSeed = 42
+        };
         var opts = new XLSTMOptions
         {
             VocabSize = vocabSize,

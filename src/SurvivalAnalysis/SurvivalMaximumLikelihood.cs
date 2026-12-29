@@ -57,6 +57,7 @@ internal static class SurvivalMaximumLikelihood
         var candidate = new double[k];
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var direction = NewtonDirection(gradient, hessian);
             if (direction is null)
             {
@@ -131,6 +132,7 @@ internal static class SurvivalMaximumLikelihood
         long budget = Math.Max(1L, 10L * maxIterations);
         for (long iteration = 0; iteration < budget; iteration++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Two-loop recursion for an ascent direction d = H * gradient (H approximates the inverse of -Hessian).
             var direction = (double[])gradient.Clone();
             for (int m = steps.Count - 1; m >= 0; m--)

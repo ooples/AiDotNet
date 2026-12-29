@@ -113,7 +113,6 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -128,7 +127,6 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Compute sample covariance matrix
         var s = engine.TensorDivideScalar(DimensionalityReductionOps.TransposeMatMul(centered, centered), NumOps.FromDouble(n - 1));
@@ -151,6 +149,7 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // EM algorithm
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldLoadings = loadings;
 
             // E-step: W^T Psi^-1, M = I + W^T Psi^-1 W, E[F] = Xc (M^-1 W^T Psi^-1)^T
@@ -182,14 +181,16 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        // Apply rotation in local state before committing so cancellation leaves any prior fit intact
+        Matrix<T>? rotatedComponents = _rotation != FactorRotation.None
+            ? ApplyRotation(loadings).ToMatrix()
+            : null;
+
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = loadings.ToMatrix();
         _noiseVariance = noiseVariance.ToVector();
-
-        // Apply rotation if requested
-        if (_rotation != FactorRotation.None)
-        {
-            _rotatedComponents = ApplyRotation(loadings).ToMatrix();
-        }
+        _rotatedComponents = rotatedComponents;
     }
 
     private Tensor<T> ApplyRotation(Tensor<T> loadings)
@@ -225,6 +226,7 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iter = 0; iter < 100; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < k - 1; i++)
             {
                 for (int j = i + 1; j < k; j++)

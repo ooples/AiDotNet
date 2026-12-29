@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Partitioning;
@@ -111,6 +112,7 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
         int n = x.Rows;
+        BuildCancellation.ThrowIfRequested();
         if (n < 2)
         {
             throw new ArgumentException("Need at least 2 samples.");
@@ -149,6 +151,8 @@ public partial class AffinityPropagation<T> : ClusteringBase<T>
         bool[] isExemplar = new bool[n];
         for (int iter = 0; iter < _options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Update responsibilities
             responsibility = UpdateResponsibilities(similarity, availability, responsibility, damping, oneMinusDamping);
 

@@ -97,6 +97,27 @@ public static class ModelStateEnvelope
         }
     }
 
+    /// <summary>Where the declared-state block of a payload begins, or null when it has none. The stream keeps its position.</summary>
+    internal static long? BlockStart(Stream payload)
+    {
+        long length = payload.Length;
+        if (length < TrailerLength) return null;
+        long resumeAt = payload.Position;
+        try
+        {
+            var trailer = new byte[TrailerLength];
+            payload.Position = length - TrailerLength;
+            ReadExactly(payload, trailer);
+            int blockLength = BitConverter.ToInt32(trailer, 0);
+            long start = length - TrailerLength - blockLength;
+            return BitConverter.ToInt32(trailer, sizeof(int)) == Magic && blockLength >= 0 && start >= 0 ? start : null;
+        }
+        finally
+        {
+            payload.Position = resumeAt;
+        }
+    }
+
     /// <summary>Whether a payload ends with a declared-state block.</summary>
     /// <param name="payload">The whole payload.</param>
     internal static bool HasState(byte[] payload)
@@ -174,6 +195,7 @@ public static class ModelStateEnvelope
         if (destination is null) throw new ArgumentNullException(nameof(destination));
         if (state is null || state.Count == 0) return;
 
+        int pending = CloneEngine.PendingSegments;
         using var block = new AiDotNet.Helpers.ChunkedMemoryStream(int.MaxValue, length => new NotSupportedException(
             $"The declared-state block would be {length:N0} bytes; its trailer records the length as a 32-bit value."));
         using (AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation())
@@ -183,6 +205,8 @@ public static class ModelStateEnvelope
             writer.Flush();
         }
 
+        // Networks the block names by number: they may be larger than the block can be.
+        NestedNetworkSegments.Write(destination, CloneEngine.TakeSegments(pending));
         block.Position = 0;
         block.CopyTo(destination);
         using var trailer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -219,10 +243,10 @@ public static class ModelStateEnvelope
             long candidateInner = length - TrailerLength - blockLength;
             if (magic == Magic && blockLength >= 0 && candidateInner >= 0)
             {
-                innerLength = candidateInner;
+                innerLength = NestedNetworkSegments.Read(payload, candidateInner)?.Start ?? candidateInner;
                 if (state is not null && state.Count > 0)
                 {
-                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, innerLength, blockLength);
+                    using var block = new AiDotNet.Helpers.PayloadWindowStream(payload, candidateInner, blockLength);
                     using var reader = new BinaryReader(block, System.Text.Encoding.UTF8, leaveOpen: true);
                     using var memberScope = AiDotNet.Helpers.ModelPersistenceGuard.InternalOperation();
                     if (!restoreAfterParameters.HasValue) state.ReadAll(reader);
@@ -416,6 +440,21 @@ public sealed class ModelStateRegistry<T>
     // A child-list payload used to begin directly with its count. A negative marker keeps old
     // payloads readable while allowing new payloads to record each child's concrete runtime type.
     private const int TypedChildListMarker = unchecked((int)0xA1D0C11D);
+    private const int OwnedChildListMarker = unchecked((int)0xA1D0C11E);
+    private Dictionary<string, object>? _childCodecs;
+
+    // Some children require the owner's fitted-model factory. Bind their codec after
+    // generated registration so the same list is still saved and restored exactly once.
+    internal void BindChildListCodec<TChild>(string name, Func<TChild, byte[]> write,
+        Func<byte[], bool, TChild> read) where TChild : class, IModelSerializer
+    {
+        if (!_names.Contains(name)) throw new InvalidOperationException($"Unknown child list '{name}'.");
+        (_childCodecs ??= new(StringComparer.Ordinal)).Add(name, (write, read));
+    }
+
+    private (Func<TChild, byte[]> Write, Func<byte[], bool, TChild> Read)? ChildCodec<TChild>(string name)
+        => _childCodecs is not null && _childCodecs.TryGetValue(name, out var codec)
+            ? ((Func<TChild, byte[]>, Func<byte[], bool, TChild>))codec : null;
     private const int TypedChildMarker = unchecked((int)0xA1D0C11C);
 
 
@@ -2663,7 +2702,8 @@ public sealed class ModelStateRegistry<T>
             w =>
             {
                 var children = get();
-                w.Write(TypedChildListMarker);
+                var codec = ChildCodec<TChild>(name);
+                w.Write(codec.HasValue ? OwnedChildListMarker : TypedChildListMarker);
                 if (children is null) { w.Write(-1); return; }
                 w.Write(children.Count);
                 foreach (var child in children)
@@ -2671,7 +2711,8 @@ public sealed class ModelStateRegistry<T>
                     // The declared element may be an interface or abstract base. A fresh clone has
                     // no fitted children to inspect, so the concrete type must travel with its bytes.
                     w.Write(child?.GetType().AssemblyQualifiedName ?? string.Empty);
-                    var bytes = child?.Serialize() ?? Array.Empty<byte>();
+                    var bytes = child is null ? Array.Empty<byte>() :
+                        codec.HasValue ? codec.Value.Write(child) : child.Serialize();
                     w.Write(bytes.Length);
                     w.Write(bytes);
                 }
@@ -2679,7 +2720,11 @@ public sealed class ModelStateRegistry<T>
             Deferred(r =>
             {
                 int header = r.ReadInt32();
-                bool carriesTypes = header == TypedChildListMarker;
+                var codec = ChildCodec<TChild>(name);
+                bool owned = header == OwnedChildListMarker;
+                if (owned && !codec.HasValue)
+                    throw new InvalidDataException($"State '{name}' requires its owning model's child codec.");
+                bool carriesTypes = header == TypedChildListMarker || owned;
                 int count = carriesTypes ? r.ReadInt32() : header;
                 if (count < 0) return;
                 var children = get();
@@ -2705,7 +2750,13 @@ public sealed class ModelStateRegistry<T>
                     if (children is not null && (typeName.Length > 0 || length > 0))
                     {
                         var present = i < children.Count ? children[i] : null;
-                        if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
+                        if (codec.HasValue)
+                        {
+                            member = codec.Value.Read(bytes, owned);
+                            if (typeName.Length > 0 && !IsOfRecordedType(member.GetType(), typeName))
+                                throw new InvalidDataException($"State '{name}' has a different child type than its owner expects.");
+                        }
+                        else if (present is null || (typeName.Length > 0 && !IsOfRecordedType(present.GetType(), typeName)))
                         {
                             member = CreateChild<TChild>(name, typeName);
                             if (length > 0) member.Deserialize(bytes);

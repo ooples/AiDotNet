@@ -98,6 +98,7 @@ public class PartitionMCMCAlgorithm<T> : BayesianCausalBase<T>
 
         for (int iter = 0; iter < NumSamples + _burnIn; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var proposed = ProposeMove(partition, d, rng);
             double proposedScore = ComputePartitionScore(data, proposed, d);
 

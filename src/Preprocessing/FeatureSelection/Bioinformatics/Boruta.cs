@@ -89,7 +89,6 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -101,6 +100,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             FitCpuFast(data, target, n, p);
+            _nInputFeatures = p;
             return;
         }
 
@@ -120,6 +120,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Create shadow features: column j shuffled by its own random permutation
             for (int j = 0; j < p; j++)
             {
@@ -143,6 +144,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
 
         // Average importances
         var importances = engine.TensorDivideScalar(importanceSum, (double)_maxIterations).Cast<T>();
+        _nInputFeatures = data.Columns;
         _importances = importances.ToVector();
         var hits = hitCounts.AsSpan().ToArray();
 
@@ -404,6 +406,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
 
             for (int iter = 0; iter < _maxIterations; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double maxShadow = double.NegativeInfinity;
                 for (int j = 0; j < p; j++)
                 {

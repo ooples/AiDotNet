@@ -139,6 +139,7 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var processSet = new HashSet<int>(GetColumnsToProcess(numColumns));
         for (int col = 0; col < numColumns; col++)
         {
+            BuildCancellation.ThrowIfRequested();
             var column = PreprocessingTensorOps.ColumnVector(x, col);
             var receivers = processSet.Contains(col)
                 ? PreprocessingTensorOps.MaskPositions(PreprocessingTensorOps.ColumnVector(missing, col))
@@ -208,6 +209,7 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int r = 0; r < numRows; r++)
             {
+                BuildCancellation.ThrowIfRequested();
                 int rowOff = r * numCols;
                 bool hasMissing = false;
                 for (int c = 0; c < numCols; c++)
@@ -431,6 +433,7 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int r = 0; r < numRows; r++)
             {
+                BuildCancellation.ThrowIfRequested();
                 int rowOff = r * numCols;
                 bool hasMissing = false;
                 for (int c = 0; c < numCols; c++)
@@ -650,6 +653,7 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var values = new Tensor<T>[receivers.Length];
         for (int r = 0; r < receivers.Length; r++)
         {
+            BuildCancellation.ThrowIfRequested();
             values[r] = ImputeValue(PreprocessingTensorOps.RowVector(donorDistances, r), donorValues, columnMean);
         }
 
@@ -695,6 +699,7 @@ public class KNNImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var sumSq = new Tensor<double>(pairShape);
         for (int c = 0; c < p; c++)
         {
+            BuildCancellation.ThrowIfRequested();
             var a = Engine.TensorBroadcastTo(Engine.TensorSlice(x0, new[] { 0, c }, new[] { queries, 1 }), pairShape);
             var b = Engine.TensorBroadcastTo(
                 Engine.Reshape(Engine.TensorSlice(f0, new[] { 0, c }, new[] { trainRows, 1 }), new[] { 1, trainRows }), pairShape);

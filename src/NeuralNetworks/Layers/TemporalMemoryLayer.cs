@@ -365,6 +365,8 @@ public partial class TemporalMemoryLayer<T> : LayerBase<T>, IShapeContract
         // also replaces the non-canonical sum-to-1 normalization that produced NaN.
         T burstFloor = NumOps.FromDouble(1.0 / CellsPerColumn);
         CellStates = Engine.TensorClamp(CellStates, burstFloor, NumOps.One);
+        // Learning replaced the tensor; save, copy and the engine follow the registered one.
+        RegisterBuffer(CellStates, nameof(CellStates), PersistentTensorRole.Weights);
     }
 
     /// <summary>

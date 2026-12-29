@@ -121,6 +121,7 @@ public class AVICIAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < MaxEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             (Wq, Wk, Wv, Wo) = AttentionStep(byTarget, Wq, Wk, Wv, Wo, absCorr, offDiagonal, rho, d, headDim);
 
             // Apply only a BOUNDED acyclicity penalty in the second half of training (warm-up; see the rho

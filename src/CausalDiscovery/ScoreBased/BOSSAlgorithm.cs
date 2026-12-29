@@ -75,6 +75,7 @@ public class BOSSAlgorithm<T> : ScoreBasedBase<T>
 
         while (changed && iteration < MaxIterations)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             changed = false;
             iteration++;
 
