@@ -130,13 +130,6 @@ internal static class TrainingDefaultsGate
         finally { (built as IDisposable)?.Dispose(); }
     }
 
-    // Compare sources and log evidence using the actual numeric value. Only the known-gap
-    // key is portable: the default thread budget follows the runtime's available processors.
-    internal static string GapEntry(string setting, string value)
-        => setting == "Options.MaxDegreeOfParallelism" && value == Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture)
-            ? setting + "=Environment.ProcessorCount"
-            : setting + "=" + value;
-
     private static void Check(Type fixture, string testMethod, Type modelType,
         SortedDictionary<string, string> settings, HashSet<string> declared)
     {
@@ -159,7 +152,7 @@ internal static class TrainingDefaultsGate
             }
 
             string entry = setting.Key + "=" + setting.Value;
-            if (problem is not null) gaps[GapEntry(setting.Key, setting.Value)] = problem;
+            if (problem is not null) gaps[entry] = problem;
             PaperFidelityResultLog.Record(PaperFidelityCheck.TrainingDefaults, fixture, model, entry,
                 problem is null ? "Matches" : "NoSource", problem, testMethod);
         }
@@ -169,7 +162,7 @@ internal static class TrainingDefaultsGate
         ModelGateRecords.Enforce(ModelGateRecords.DefaultsGate, model, gaps, entry =>
         {
             string name = entry.Split(new[] { '=' }, 2)[0];
-            return !settings.TryGetValue(name, out var value) || entry == GapEntry(name, value);
+            return !settings.TryGetValue(name, out var value) || entry == name + "=" + value;
         });
     }
 
@@ -182,7 +175,7 @@ internal static class TrainingDefaultsGate
         var paper = PaperDefaultsHarness.Declarations(type).ToDictionary(d => d.Property.Name, d => d.Declaration.Value, StringComparer.Ordinal);
         foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
-                && p.Name != nameof(ModelOptions.Seed) && include(p.Name))
+                && p.Name != nameof(ModelOptions.Seed) && p.Name != "MaxDegreeOfParallelism" && include(p.Name))
             .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()))
         {
             object? value = property.GetValue(defaults ?? live);

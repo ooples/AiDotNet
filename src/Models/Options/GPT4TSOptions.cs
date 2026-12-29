@@ -169,7 +169,6 @@ public class GPT4TSOptions<T> : TimeSeriesFoundationModelOptions
     /// <para><b>For Beginners:</b> Set this to the number of categories: 2 for "up or down", 3 for "buy, hold or
     /// sell".</para>
     /// </remarks>
-    [AiDotNet.Attributes.OptionBehaviourExempt("Applies only when Task is TimeSeriesFoundationModelTask.Classification; the default fixture runs Forecasting.")]
     public int? NumClasses { get; set; }
 
     /// <inheritdoc/>

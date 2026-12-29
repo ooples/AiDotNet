@@ -18,17 +18,6 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 public sealed class ModelGateChecksTests
 {
     [Fact]
-    public void ParallelismGapTracksTheHostWithoutAcceptingAnotherThreadBudget()
-    {
-        const string setting = "Options.MaxDegreeOfParallelism";
-        string count = Environment.ProcessorCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal(setting + "=Environment.ProcessorCount", TrainingDefaultsGate.GapEntry(setting, count));
-        string other = count == "2" ? "4" : "2";
-        Assert.Equal(setting + "=" + other, TrainingDefaultsGate.GapEntry(setting, other));
-        Assert.Equal("Options.BatchSize=" + count, TrainingDefaultsGate.GapEntry("Options.BatchSize", count));
-    }
-
-    [Fact]
     public void DefaultsReadTheFittedScheduleWithoutReplacingTheCallersSchedule()
     {
         using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
