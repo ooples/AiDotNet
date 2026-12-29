@@ -106,6 +106,7 @@ public class DiBSAlgorithm<T> : BayesianCausalBase<T>
 
         for (int t = 1; t <= NumSamples; t++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Linear schedules, with slope 1 for beta (Appendix E.3).
             double alpha = alphaSlope * t, beta = t;
             Parallel.For(0, _numParticles, m =>

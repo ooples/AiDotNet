@@ -172,6 +172,7 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         if (X.Rows < _nClusters)
         {
@@ -183,6 +184,7 @@ public partial class CBLOFDetector<T> : AnomalyDetectorBase<T>
         var rows = AnomalyTensorOps.ToFiniteDoubles(AnomalyTensorOps.ToTensor(X), nameof(X));
         var (centers, _, sizes) = ClusterCenters.Fit(rows, X.Rows, X.Columns, _nClusters, _nInit, 100,
             RandomHelper.CreateSeededRandom(_randomSeed));
+        _isFitted = false;
         _centroids = ClusterCenters.ToMatrix<T>(centers, Enumerable.Range(0, _nClusters).ToArray(), X.Columns);
         _clusterSizes = sizes;
         _isLargeCluster = ClusterCenters.Large(sizes, _alpha, _beta, _firstBoundary);

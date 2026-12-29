@@ -199,6 +199,7 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Flatten [A; B] into a single parameter vector
             var initialParams = FlattenABToVector(A, B, d, rank);
 
@@ -209,7 +210,11 @@ public class NOTEARSLowRank<T> : ContinuousOptimizationBase<T>
             // Define the objective + gradient function for L-BFGS
             var optimized = optimizer.Minimize(
                 initialParams,
-                (Vector<T> p) => EvaluateAugmentedLagrangian(p, X, d, rank, currentAlpha, currentRho),
+                (Vector<T> p) =>
+                {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                    return EvaluateAugmentedLagrangian(p, X, d, rank, currentAlpha, currentRho);
+                },
                 _innerIterations,
                 innerTolerance);
 

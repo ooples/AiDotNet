@@ -5,6 +5,7 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Tensors.Helpers;
 
@@ -99,9 +100,9 @@ public partial class XMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
-        NumFeatures = d;
         int maxClusters = Math.Max(1, _options.MaxClusters);
         var rand = Options.Seed.HasValue ? RandomHelper.CreateSeededRandom(Options.Seed.Value) : RandomHelper.CreateSecureRandom();
 
@@ -121,6 +122,7 @@ public partial class XMeans<T> : ClusteringBase<T>
         int[] labels;
         while (true)
         {
+            BuildCancellation.ThrowIfRequested();
             (labels, centers) = RefineCenters(x, centers);
             int k = centers.Rows;
             if (k > maxClusters) break;
@@ -173,6 +175,8 @@ public partial class XMeans<T> : ClusteringBase<T>
         }
 
         (labels, centers) = RefineCenters(x, centers);
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
         NumClusters = centers.Rows;
         ClusterCenters = centers;
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
@@ -188,6 +192,7 @@ public partial class XMeans<T> : ClusteringBase<T>
         double tolerance = Options.Tolerance;
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var means = ClusteringTensorOps.ClusterMeans(Tensor<T>.FromMatrix(x), labels, k, out var counts);
             var updated = ClusteringTensorOps.RowsWherePositive(counts, means, centers);
             double shift = NumOps.ToDouble(ClusteringTensorOps.MaxOrZero(

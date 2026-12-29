@@ -128,6 +128,7 @@ public class NeuralGrangerAlgorithm<T> : TimeSeriesCausalBase<T>
 
             for (int epoch = 0; epoch < _maxEpochs; epoch++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 // Forward over all samples: hidden = sigmoid(x * W1 + b1), saturated to exactly 1 above 20
                 // and 0 below -20.
                 var preActivation = Engine.TensorAdd(Engine.TensorMatMul(x, W1), Engine.TensorBroadcastTo(b1, new[] { effectiveN, h }));

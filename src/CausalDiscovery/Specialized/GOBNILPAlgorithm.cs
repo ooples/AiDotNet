@@ -237,6 +237,7 @@ public class GOBNILPAlgorithm<T> : CausalDiscoveryBase<T>
 
         while (changed && iterations < _maxBranchIterations)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             changed = false;
             iterations++;
 

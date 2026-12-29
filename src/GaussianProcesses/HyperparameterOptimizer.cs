@@ -1,3 +1,5 @@
+using AiDotNet.Helpers;
+
 namespace AiDotNet.GaussianProcesses;
 
 /// <summary>
@@ -165,6 +167,7 @@ public class HyperparameterOptimizer<T>
 
         foreach (var combination in combinations)
         {
+            BuildCancellation.ThrowIfRequested();
             try
             {
                 double lml = evaluateFunction(combination);
@@ -181,6 +184,10 @@ public class HyperparameterOptimizer<T>
                 {
                     bestResult = result;
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch
             {
@@ -284,6 +291,7 @@ public class HyperparameterOptimizer<T>
 
         for (int i = 0; i < numSamples && successfulEvals < _maxIterations; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Sample random parameters
             var parameters = new Dictionary<string, double>();
             foreach (var (name, (min, max)) in parameterRanges)
@@ -317,6 +325,10 @@ public class HyperparameterOptimizer<T>
                         LogMarginalLikelihood = lml
                     };
                 }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
             }
             catch
             {
@@ -384,6 +396,7 @@ public class HyperparameterOptimizer<T>
         // objective and its gradient are negated on the way in.
         (double objective, Vector<double> gradient) ObjectiveAndGradient(Vector<double> point)
         {
+            BuildCancellation.ThrowIfRequested();
             evaluations++;
             var current = ToParameterDictionary(point);
             var gradientVector = new Vector<double>(names.Count);
@@ -404,7 +417,7 @@ public class HyperparameterOptimizer<T>
 
                 return (-lml, gradientVector);
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+            catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException and not OperationCanceledException)
             {
                 // A Gaussian Process log marginal likelihood is undefined wherever the covariance
                 // matrix is not positive definite, which happens for hyperparameter combinations

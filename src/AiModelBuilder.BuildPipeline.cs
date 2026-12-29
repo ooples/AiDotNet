@@ -7050,6 +7050,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             var causalGraph = algorithm.DiscoverStructure(
                 convertedX, convertedY, _causalDiscoveryOptions.FeatureNames);
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             cdStopwatch.Stop();
 
             var category = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.GetCategory(algorithmType);

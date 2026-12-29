@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -213,9 +214,11 @@ public partial class BayesianGPLVM<T>
     public void Fit(Matrix<T> data)
     {
         if (data is null) throw new ArgumentNullException(nameof(data));
+        BuildCancellation.ThrowIfRequested();
         if (data.Rows < _numInducingPoints)
             throw new ArgumentException($"Data must have at least {_numInducingPoints} points.", nameof(data));
 
+        _isFitted = false;
         _observedData = data;
         int n = data.Rows;
         int d = data.Columns;
@@ -229,6 +232,7 @@ public partial class BayesianGPLVM<T>
         // Optimize ELBO using gradient descent
         OptimizeELBO();
 
+        BuildCancellation.ThrowIfRequested();
         _isFitted = true;
     }
 
@@ -283,6 +287,7 @@ public partial class BayesianGPLVM<T>
             // Power iteration
             for (int iter = 0; iter < 100; iter++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var vNew = engine.MatrixVectorMultiply(workMatrix, v);
 
                 // Normalize
@@ -421,6 +426,7 @@ public partial class BayesianGPLVM<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Compute gradients and update parameters
             UpdateLatentPoints();
             UpdateInducingPoints();
@@ -456,6 +462,7 @@ public partial class BayesianGPLVM<T>
         // latent positions of points 0..i-1.
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Get latent point
             var xi = GetLatentPoint(i);
             var point = Tensor<T>.FromVector(xi).Reshape(new[] { 1, _latentDimensions });

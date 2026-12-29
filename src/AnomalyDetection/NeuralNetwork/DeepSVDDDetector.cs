@@ -165,6 +165,8 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
     {
         ValidateInput(X);
 
+        BuildCancellation.ThrowIfRequested();
+        _isFitted = false;
         _inputDim = X.Columns;
         _leakySlope = LeakySlope;
 
@@ -281,10 +283,12 @@ public partial class DeepSVDDDetector<T> : AnomalyDetectorBase<T>
         int batchSize = Math.Min(200, n);
         for (int epoch = 0; epoch < epochs; epoch++)
         {
+            BuildCancellation.ThrowIfRequested();
             double learningRate = epoch < milestone ? _learningRate : _learningRate * 0.1;
             var indices = Enumerable.Range(0, n).OrderBy(_ => _random.NextDouble()).ToArray();
             for (int batch = 0; batch < n; batch += batchSize)
             {
+                BuildCancellation.ThrowIfRequested();
                 int actualBatchSize = Math.Min(batchSize, n - batch);
                 var batchRows = new int[actualBatchSize];
                 Array.Copy(indices, batch, batchRows, 0, actualBatchSize);

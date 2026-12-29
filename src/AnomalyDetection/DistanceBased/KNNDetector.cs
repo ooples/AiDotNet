@@ -136,6 +136,7 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
     public override void Fit(Matrix<T> X)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         if (X.Rows <= _k)
         {
@@ -145,6 +146,7 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
         }
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
+        _isFitted = false;
         _trainingData = X.Clone();
         _nFeatures = X.Columns;
 
@@ -172,6 +174,7 @@ public partial class KNNDetector<T> : AnomalyDetectorBase<T>
     private Vector<T> ScoreAnomaliesInternal(Matrix<T> X, bool excludeSelf)
     {
         ValidateInput(X);
+        BuildCancellation.ThrowIfRequested();
 
         if (X.Columns != _nFeatures)
         {

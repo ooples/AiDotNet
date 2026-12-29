@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -302,6 +303,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         bool converged = false;
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldPrecision = _sitePrecisions.Clone();
             var oldNaturalMean = _siteNaturalMeans.Clone();
             var oldMean = _posteriorMean!.Clone();
@@ -353,6 +355,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
 
     private (double Precision, double NaturalMean) UpdateAcceptedSite(int i)
     {
+        BuildCancellation.ThrowIfRequested();
         var proposal = UpdateSite(i);
         double oldPrecision = _numOps.ToDouble(_sitePrecisions![i]);
         double oldNaturalMean = _numOps.ToDouble(_siteNaturalMeans![i]);
@@ -370,6 +373,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         double fraction = 1;
         while (true)
         {
+            BuildCancellation.ThrowIfRequested();
             double step = fraction * _damping;
             var nextSite = Engine.TensorAdd(oldSite, Engine.TensorMultiplyScalar(siteChange, step)).Cast<T>();
             // The accepted site is stored in T, so the rank-one update must
@@ -540,6 +544,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
             double total = 0;
             for (int k = 1; k < points.Length; k++)
             {
+                BuildCancellation.ThrowIfRequested();
                 double left = points[k - 1], right = points[k], middle = left + (right - left) / 2;
                 double fl = Integrand(left, moment), fm = Integrand(middle, moment), fr = Integrand(right, moment);
                 double estimate = (right - left) * (fl + 4 * fm + fr) / 6;
@@ -592,6 +597,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
     private void UpdatePosterior()
     {
         if (_K is null || _sitePrecisions is null || _siteNaturalMeans is null) return;
+        BuildCancellation.ThrowIfRequested();
         var engine = Engine;
         int n = _K.Rows;
         var prior = Tensor<T>.FromMatrix(GaussianProcessEngineOps.AddToDiagonal(_K, _numOps.FromDouble(_jitter)));
@@ -718,6 +724,7 @@ public partial class StudentTGaussianProcess<T> : GaussianProcessBase<T>
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             var xi = GetRow(X1, i);
             for (int j = 0; j < X2.Rows; j++)
             {

@@ -114,8 +114,10 @@ public class MCSLAlgorithm<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int innerIter = 0; innerIter < _innerIterations; innerIter++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 adamT++;
                 (W, M) = McslAdamStep(X, W, M, state, offDiagonal, alpha, rho, tau, adamT);
             }
