@@ -343,6 +343,7 @@ public abstract partial class DomainAdaptationClassifierBase<T> : ProbabilisticC
         }
 
         // A fitted model stays as it is when anything here is refused, so nothing is stored before this point.
+        BuildCancellation.ThrowIfRequested();
         var classLabels = ExtractClassLabels(y);
 
         // Per-row source weights from the class weights. Null when every weight is 1, so an unweighted run performs

@@ -151,7 +151,6 @@ public partial class GradientDescentOptimizer<T, TInput, TOutput> : GradientBase
 
         for (int epoch = 0; epoch < _gdOptions.MaxIterations; epoch++)
         {
-            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _gdOptions.BatchSize, epoch);
 

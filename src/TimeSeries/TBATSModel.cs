@@ -808,10 +808,20 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         // The smoothing weights and the ARMA coefficients are estimated together: the likelihood of equation 9 is, for a given
         // Box-Cox parameter, the sum of squared innovations. (The ARMA part was fitted afterwards to errors the weights had
         // already been chosen to make small, and did not reach the level and the season it forecast.)
+        double bestObjective = double.PositiveInfinity;
+        double[]? bestCheckpoint = null;
         double InnovationSquares(double[] weights)
         {
             double total = Filter(series, periods, harmonics, phi, weights, (double[])seed.Clone(), new double[2 * order], null);
-            return double.IsInfinity(total) || !IsAdmissible(periods, harmonics, phi, weights, order) ? double.PositiveInfinity : total;
+            double score = double.IsInfinity(total) || double.IsNaN(total) || !IsAdmissible(periods, harmonics, phi, weights, order)
+                ? double.PositiveInfinity
+                : total;
+            if (score < bestObjective)
+            {
+                bestObjective = score;
+                bestCheckpoint = (double[])weights.Clone();
+            }
+            return score;
         }
 
         // The objective has several basins (on the airline series one start stopped 5.5% above the minimum, with
@@ -849,8 +859,8 @@ public partial class TBATSModel<T> : TimeSeriesModelBase<T>
         }
         catch (OperationCanceledException) when (AiDotNet.Helpers.BuildCancellation.Token.IsCancellationRequested)
         {
-            // The regression seed and its initial weights already define a complete forecast.
-            best = starts[0];
+            // Keep the lowest finite InnovationSquares checkpoint evaluated before cancellation without re-evaluating.
+            best = bestCheckpoint ?? starts[0];
         }
 
         _smoothing = best.Take(smoothing).ToArray();

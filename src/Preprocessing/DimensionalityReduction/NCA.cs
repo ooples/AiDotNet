@@ -131,7 +131,6 @@ public class NCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // Apply column selection if specified
         var columnsToProcess = GetColumnsToProcess(data.Columns);
         int p = columnsToProcess.Length;
-        _nFeatures = p;
 
         var random = _randomState.HasValue
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
@@ -206,6 +205,7 @@ public class NCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        _nFeatures = p;
         _transformationMatrix = a.ToMatrix();
 
         // The supervised fit does not go through TransformerBase.Fit, so it has to mark the transformer fitted
@@ -267,6 +267,7 @@ public class NCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             ? rows
             : engine.TensorConcatenate(new[] { rows, new Tensor<T>(new[] { _nComponents - available, p }) }, 0);
 
+        _nFeatures = p;
         _transformationMatrix = a.ToMatrix();
     }
 

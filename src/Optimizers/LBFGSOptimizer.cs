@@ -242,7 +242,6 @@ public partial class LBFGSOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
-            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             _iteration++;
 

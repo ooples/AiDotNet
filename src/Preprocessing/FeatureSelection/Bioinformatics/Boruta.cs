@@ -100,6 +100,7 @@ public class Boruta<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFe
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
         {
             FitCpuFast(data, target, n, p);
+            _nInputFeatures = p;
             return;
         }
 

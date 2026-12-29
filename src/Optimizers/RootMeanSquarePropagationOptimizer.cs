@@ -221,7 +221,6 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
-            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
             var batcher = CreateBatcher(inputData, _options.BatchSize, epoch);
 

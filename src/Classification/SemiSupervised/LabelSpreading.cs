@@ -266,22 +266,26 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// </remarks>
     protected override void TrainSemiSupervisedCore(Matrix<T> labeledX, Vector<T> labeledY, Matrix<T> unlabeledX)
     {
-        _numLabeled = labeledX.Rows;
+        int numLabeled = labeledX.Rows;
         int totalSamples = labeledX.Rows + unlabeledX.Rows;
 
-        // Combine labeled and unlabeled data
-        _allFeatures = CombineData(labeledX, unlabeledX);
+        // Combine labeled and unlabeled data locally until spreading completes
+        var allFeatures = CombineData(labeledX, unlabeledX);
 
         // Build and normalize affinity matrix using symmetric normalization
-        var affinity = BuildAffinityMatrix(_allFeatures);
+        var affinity = BuildAffinityMatrix(allFeatures);
         var normalizedAffinity = SymmetricNormalize(affinity);
 
         // Initialize label distributions
         var initialDistributions = InitializeLabelDistributions(labeledY, totalSamples);
-        _labelDistributions = initialDistributions.Clone();
 
-        // Spread labels
-        SpreadLabels(normalizedAffinity, initialDistributions);
+        // Spread labels into local result so cancellation leaves any prior fit intact
+        var convergedDistributions = SpreadLabels(normalizedAffinity, initialDistributions);
+
+        // Commit fitted state only after spreading succeeds
+        _numLabeled = numLabeled;
+        _allFeatures = allFeatures;
+        _labelDistributions = convergedDistributions;
 
         // Extract pseudo-labels for unlabeled data
         ExtractPseudoLabels();
@@ -300,16 +304,18 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// </remarks>
     protected override void TrainSupervisedCore(Matrix<T> x, Vector<T> y)
     {
-        _numLabeled = x.Rows;
-        _allFeatures = x;
         var affinity = BuildAffinityMatrix(x);
         var normalizedAffinity = SymmetricNormalize(affinity);
         var initialDistributions = InitializeLabelDistributions(y, x.Rows);
-        _labelDistributions = initialDistributions.Clone();
 
         // Label spreading does not clamp labelled points (Zhou et al. 2004): with every point labelled the labels
         // still spread over the graph, as scikit-learn's LabelSpreading.fit does (issue #2831)
-        SpreadLabels(normalizedAffinity, initialDistributions);
+        var convergedDistributions = SpreadLabels(normalizedAffinity, initialDistributions);
+
+        // Commit fitted state only after spreading succeeds
+        _numLabeled = x.Rows;
+        _allFeatures = x;
+        _labelDistributions = convergedDistributions;
     }
 
     #endregion
@@ -441,23 +447,24 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
     /// labels, while still allowing information to flow through the graph.
     /// </para>
     /// </remarks>
-    private void SpreadLabels(Matrix<T> normalizedAffinity, Matrix<T> initialDistributions)
+    private Matrix<T> SpreadLabels(Matrix<T> normalizedAffinity, Matrix<T> initialDistributions)
     {
         var engine = Engine;
         T oneMinusAlpha = NumOps.Subtract(NumOps.One, _alpha);
         var affinity = Tensor<T>.FromMatrix(normalizedAffinity);
+        var current = Tensor<T>.FromMatrix(initialDistributions);
         // Zhou et al. (2004): F <- alpha S F + (1 - alpha) Y, alpha the share taken from the neighbours.
-        var clamped = engine.TensorMultiplyScalar(Tensor<T>.FromMatrix(initialDistributions), oneMinusAlpha);
+        var clamped = engine.TensorMultiplyScalar(current, oneMinusAlpha);
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
             BuildCancellation.ThrowIfRequested();
-            var previous = Tensor<T>.FromMatrix(_labelDistributions);
+            var previous = current;
 
             // Spread: F = alpha * S @ F + (1 - alpha) * Y_0
             var spread = engine.TensorMatMul(affinity, previous);
             var updated = engine.TensorAdd(clamped, engine.TensorMultiplyScalar(spread, _alpha));
-            _labelDistributions = updated.ToMatrix();
+            current = updated;
 
             // Stop when the total change of every distribution entry falls below the tolerance
             if (NumOps.Compare(TotalAbsoluteChange(updated, previous), _tolerance) < 0)
@@ -467,7 +474,7 @@ public partial class LabelSpreading<T> : SemiSupervisedClassifierBase<T>, IProba
         }
 
         // The iteration tends to (1 - alpha)(I - alpha S)^-1 Y; each row is then read as a distribution
-        _labelDistributions = NormalizeRowSums(Tensor<T>.FromMatrix(_labelDistributions), false).ToMatrix();
+        return NormalizeRowSums(current, false).ToMatrix();
     }
 
     /// <summary>

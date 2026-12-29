@@ -160,13 +160,14 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             ? FastICADeflation(x1, k)
             : FastICAParallel(x1, k);
 
+        // Compute mixing matrix in local state before committing any fitted fields
+        var mixing = ComputeMixingMatrix(unmixing, whitening);
+
         _nFeaturesIn = data.Columns;
         _mean = mean.ToVector();
         _components = unmixing.ToMatrix();
         _whitening = whitening?.ToMatrix();
-
-        // Compute mixing matrix
-        ComputeMixingMatrix(unmixing, whitening);
+        _mixing = mixing;
     }
 
     /// <summary>
@@ -344,10 +345,10 @@ public class FastICA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// Mixing matrix A = pinv(W K) (K the whitening matrix, identity without whitening), the matrix that maps
     /// sources back to centered data, as scikit-learn's FastICA.mixing_.
     /// </summary>
-    private void ComputeMixingMatrix(Tensor<T> unmixing, Tensor<T>? whitening)
+    private Matrix<T> ComputeMixingMatrix(Tensor<T> unmixing, Tensor<T>? whitening)
     {
         var fullUnmixing = whitening is null ? unmixing : Engine.TensorMatMul(unmixing, whitening);
-        _mixing = DimensionalityReductionOps.PseudoInverse(fullUnmixing).ToMatrix();
+        return DimensionalityReductionOps.PseudoInverse(fullUnmixing).ToMatrix();
     }
 
     /// <summary>

@@ -83,7 +83,6 @@ public class RFECV<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFea
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -176,6 +175,7 @@ public class RFECV<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervisedFea
             .Select(x => x.Index)
             .ToArray();
 
+        _nInputFeatures = p;
         IsFitted = true;
     }
 

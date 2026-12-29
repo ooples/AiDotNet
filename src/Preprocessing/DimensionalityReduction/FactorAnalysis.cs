@@ -181,16 +181,16 @@ public class FactorAnalysis<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        // Apply rotation in local state before committing so cancellation leaves any prior fit intact
+        Matrix<T>? rotatedComponents = _rotation != FactorRotation.None
+            ? ApplyRotation(loadings).ToMatrix()
+            : null;
+
         _nFeaturesIn = data.Columns;
         _mean = mean.ToVector();
         _components = loadings.ToMatrix();
         _noiseVariance = noiseVariance.ToVector();
-
-        // Apply rotation if requested
-        if (_rotation != FactorRotation.None)
-        {
-            _rotatedComponents = ApplyRotation(loadings).ToMatrix();
-        }
+        _rotatedComponents = rotatedComponents;
     }
 
     private Tensor<T> ApplyRotation(Tensor<T> loadings)

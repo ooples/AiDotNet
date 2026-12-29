@@ -126,12 +126,14 @@ public class Isomap<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 "The neighborhood graph is disconnected. Try increasing n_neighbors.");
         }
 
+        // Step 4: Apply classical MDS to geodesic distance matrix before committing any fitted fields
+        var geodesicMatrix = geodesic.ToMatrix();
+        var embedding = DimensionalityReductionOps.ClassicalMds(geodesic, _nComponents).ToMatrix();
+
         _nSamples = data.Rows;
         _nFeaturesIn = data.Columns;
-        _geodesicDistances = geodesic.ToMatrix();
-
-        // Step 4: Apply classical MDS to geodesic distance matrix
-        _embedding = DimensionalityReductionOps.ClassicalMds(geodesic, _nComponents).ToMatrix();
+        _geodesicDistances = geodesicMatrix;
+        _embedding = embedding;
     }
 
     /// <summary>

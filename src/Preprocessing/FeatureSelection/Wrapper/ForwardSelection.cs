@@ -65,7 +65,6 @@ public class ForwardSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int p = data.Columns;
         int nToSelect = Math.Min(_nFeaturesToSelect, p);
 
@@ -104,6 +103,7 @@ public class ForwardSelection<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISu
             }
         }
 
+        _nInputFeatures = p;
         _featureScores = WrapperScoringOps.ScoresVector(p, NumOps.Zero, scores);
         _selectedIndices = selected.OrderBy(x => x).ToArray();
         IsFitted = true;

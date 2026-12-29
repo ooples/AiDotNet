@@ -219,7 +219,6 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
-            BuildCancellation.ThrowIfRequested();
             // Notify sampler of new epoch (for curriculum/self-paced learning)
             NotifyEpochStart(epoch);
 

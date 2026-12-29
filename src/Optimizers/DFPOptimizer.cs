@@ -185,7 +185,6 @@ public partial class DFPOptimizer<T, TInput, TOutput> : GradientBasedOptimizerBa
 
         for (int epoch = 0; epoch < _options.MaxIterations; epoch++)
         {
-            BuildCancellation.ThrowIfRequested();
             NotifyEpochStart(epoch);
 
             var gradient = CalculateGradient(currentSolution, inputData.XTrain, inputData.YTrain);
