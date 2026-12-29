@@ -913,19 +913,25 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
         if (rank == 1)
         {
-            // 1D input [total] -> treat as single batch, single sequence step
+            // 1D input [total] -> treat as single batch, single sequence step.
+            // Keep the reshape/slice/pad on the engine so compiled plans read
+            // each step's live input rather than baking the first traced values.
             batchSize = 1;
             sequenceLength = 1;
             int totalSize = input.Shape[0];
-            int inferredInputSize = Math.Min(totalSize, _inputSize);
-
-            // Reshape to [1, 1, inputSize], padding if needed
-            var data = new T[_inputSize];
-            for (int i = 0; i < inferredInputSize && i < input.Length; i++)
+            if (totalSize == _inputSize)
             {
-                data[i] = input.Data.Span[i];
+                input3D = Engine.Reshape(input, [1, 1, _inputSize]);
             }
-            input3D = new Tensor<T>(new[] { 1, 1, _inputSize }, new Vector<T>(data));
+            else if (totalSize > _inputSize)
+            {
+                input3D = Engine.Reshape(Engine.TensorSlice(input, [0], [_inputSize]), [1, 1, _inputSize]);
+            }
+            else
+            {
+                var pad = new Tensor<T>([_inputSize - totalSize]);
+                input3D = Engine.Reshape(Engine.TensorConcatenate(new[] { input, pad }, axis: 0), [1, 1, _inputSize]);
+            }
         }
         else if (rank == 2)
         {

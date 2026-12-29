@@ -565,7 +565,8 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     }
 
     /// <summary>FFT and window size used to derive targets from a recording (Tacotron 2: 1024).</summary>
-    protected virtual int TargetFftSize => 1024;
+    protected virtual int TargetFftSize =>
+        Options is TtsModelOptions ttsOptions && ttsOptions.FftSize > 0 ? ttsOptions.FftSize : 1024;
 
     private Tensor<T> AlignToFrames(Tensor<T> values, int frames)
     {

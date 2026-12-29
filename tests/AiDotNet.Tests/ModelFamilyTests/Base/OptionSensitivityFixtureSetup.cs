@@ -100,6 +100,8 @@ internal static class OptionSensitivityFixtureSetup
             : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
                 && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
+            : network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option) ? "instantngp-" + option
+            : network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option) ? "gaussiansplatting-" + option
             : TtsMelOptionFixture.Handles(network, option) ? "tts-mel-" + option
             : network is AiDotNet.TextToSpeech.Classic.ProDiff<T> && option == "CosineScheduleOffset" ? "prodiff-cosine"
             : network is AiDotNet.Video.Segmentation.XMem<T> && option == "MemoryTopK" ? "xmem-memory-readout"
@@ -301,6 +303,10 @@ internal static class OptionSensitivityFixtureSetup
         var task = ObserveTask(network, input, option, observe);
         if (network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> deva && DevaOptionFixture.Handles(option))
             task = OptionSensitivityHarness.Combine(task, DevaOptionFixture.Observe(deva, option));
+        if (network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> ngp && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option))
+            task = OptionSensitivityHarness.Combine(task, NeuralRadianceFieldsOptionFixture.ObserveInstantNGP(ngp, option));
+        if (network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> gs && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option))
+            task = OptionSensitivityHarness.Combine(task, NeuralRadianceFieldsOptionFixture.ObserveGaussianSplatting(gs, option));
 
         // The convolutions take any image size; these two set the size the model declares as its input.
         if (network is AiDotNet.NeuralNetworks.Pix2Pix<T> pix2Pix && option is "ImageHeight" or "ImageWidth")

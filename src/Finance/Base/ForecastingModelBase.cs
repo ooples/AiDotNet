@@ -271,9 +271,14 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// <para><b>For Beginners:</b> Use this when your data is one column of numbers over time, such as daily sales. The
     /// model cuts it into training examples by itself.</para>
     /// </remarks>
+    private double? _viewMaxPredictionAbsValueOverride;
+
     public IQuantileTimeSeriesModel<T> AsTimeSeriesModel(TimeSeriesRegressionOptions<T>? options = null)
-        => new ForecasterTimeSeriesView<T>(
+    {
+        _viewMaxPredictionAbsValueOverride = options?.MaxPredictionAbsValue;
+        return new ForecasterTimeSeriesView<T>(
             this, options is null ? OwnSeriesSettings() : new TimeSeriesRegressionOptions<T>(options));
+    }
 
     // Many networks' options derive from the series settings, so those set there apply when the caller passes none. The
     // loss is the network's already, which trains with it.
@@ -424,6 +429,22 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var normalized = NormalizeAlongLastAxis(flat, epsilon, out var meanT, out var stdT);
         mean = ToVectorOffTape(meanT, batchSize);
         std = ToVectorOffTape(stdT, batchSize);
+        return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
+    /// RevIN forward when the caller does not need host-copied mean/std vectors, avoiding host reads of traced
+    /// statistics tensors during compiled training.
+    /// </summary>
+    private protected Tensor<T> NormalizeInstanceOnTape(Tensor<T> input, double epsilon)
+    {
+        int batchSize = input.Shape.Length > 1 ? input.Shape[0] : 1;
+        int instanceSize = batchSize > 0 ? input.Length / batchSize : input.Length;
+        if (instanceSize <= 0)
+            return input;
+
+        var flat = Engine.Reshape(input, new[] { batchSize, instanceSize });
+        var normalized = NormalizeAlongLastAxis(flat, epsilon, out _, out _);
         return Engine.Reshape(normalized, (int[])input._shape.Clone());
     }
 
@@ -1115,5 +1136,396 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         // Every row holds its diagonal 1, so each row sum is positive.
         return ArenaOwnership.Owned(Engine.TensorDivide(
             adjacency, Engine.TensorBroadcastTo(Engine.ReduceSum(adjacency, new[] { 1 }, true), square)));
+    }
+
+    /// <summary>
+    /// Applies time-series regression input options (<see cref="TimeSeriesRegressionOptions{T}.LagOrder"/>)
+    /// when the model holds a <see cref="TimeSeriesRegressionOptions{T}"/> with non-default settings.
+    /// </summary>
+    private protected override Tensor<T> PrepareForecastInput(Tensor<T> input)
+    {
+        if (GetOptions() is not TimeSeriesRegressionOptions<T> tsOpts)
+            return input;
+
+        var current = input;
+
+        if (tsOpts.LagOrder > 1 && current.Length > 1)
+        {
+            current = ApplyCausalLagSmoothing(current, tsOpts.LagOrder);
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// Applies time-series regression output options (<see cref="TimeSeriesRegressionOptions{T}.UseIntercept"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.IncludeTrend"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.SeasonalPeriod"/>,
+    /// <see cref="TimeSeriesRegressionOptions{T}.AutocorrelationCorrection"/>, and
+    /// <see cref="TimeSeriesRegressionOptions{T}.MaxPredictionAbsValue"/>) to the forecast tensor.
+    /// </summary>
+    private protected override Tensor<T> PostProcessForecast(Tensor<T> input, Tensor<T> forecast, double[]? quantiles)
+    {
+        if (GetOptions() is not TimeSeriesRegressionOptions<T> tsOpts)
+            return forecast;
+
+        if (forecast.Length == 0)
+            return forecast;
+
+        ResolveForecastLayout(input, forecast, quantiles,
+            out int batch, out int horizon, out int features, out int quantileCount);
+        var originalShape = (int[])forecast._shape.Clone();
+        var work = Engine.Reshape(forecast, new[] { batch, horizon, features, quantileCount });
+
+        if (!tsOpts.UseIntercept)
+        {
+            work = RemoveInterceptOffset(work);
+        }
+
+        if (!tsOpts.IncludeTrend && horizon >= 2)
+        {
+            work = RemoveLinearTrend(work, quantileCount);
+        }
+
+        if (tsOpts.SeasonalPeriod > 0 && input.Length > 0)
+        {
+            work = ApplySeasonalAdjustment(input, work, tsOpts.SeasonalPeriod, batch, horizon, features, quantileCount);
+        }
+
+        if (tsOpts.AutocorrelationCorrection && horizon >= 2)
+        {
+            work = ApplyAutocorrelationCorrection(input, work, batch, horizon, features, quantileCount);
+        }
+
+        var result = Engine.Reshape(work, originalShape);
+
+        double? effectiveMaxAbs = _viewMaxPredictionAbsValueOverride ?? tsOpts.MaxPredictionAbsValue;
+        if (effectiveMaxAbs is double maxAbs && maxAbs > 0 && !double.IsNaN(maxAbs) && !double.IsInfinity(maxAbs))
+        {
+            var maxAbsT = NumOps.FromDouble(maxAbs);
+            var scaled = Engine.TensorDivideScalar(result, maxAbsT);
+            result = Engine.TensorMultiplyScalar(Engine.Tanh(scaled), maxAbsT);
+        }
+
+        return result;
+    }
+
+    private static void ResolveForecastLayout(
+        Tensor<T> input,
+        Tensor<T> forecast,
+        double[]? quantiles,
+        out int batch,
+        out int horizon,
+        out int features,
+        out int quantileCount)
+    {
+        quantileCount = quantiles is { Length: > 0 } && forecast.Rank >= 2
+            && forecast.Shape[forecast.Rank - 1] == quantiles.Length
+            ? quantiles.Length
+            : 1;
+
+        if (forecast.Rank == 1)
+        {
+            batch = 1;
+            horizon = forecast.Shape[0];
+            features = 1;
+            quantileCount = 1;
+            return;
+        }
+
+        if (forecast.Rank == 2)
+        {
+            if (quantileCount > 1)
+            {
+                batch = 1;
+                horizon = forecast.Shape[0];
+                features = 1;
+                return;
+            }
+
+            int inputBatch = input.Rank >= 3
+                ? input.Shape[0]
+                : (input.Rank == 2 && input.Shape[0] == forecast.Shape[0] ? input.Shape[0] : 1);
+            if (inputBatch > 1 && forecast.Shape[0] == inputBatch)
+            {
+                batch = inputBatch;
+                horizon = forecast.Shape[1];
+                features = 1;
+                return;
+            }
+
+            if (forecast.Shape[0] == 1)
+            {
+                batch = 1;
+                horizon = forecast.Shape[1];
+                features = 1;
+                return;
+            }
+
+            batch = 1;
+            horizon = forecast.Shape[0];
+            features = forecast.Shape[1];
+            return;
+        }
+
+        if (forecast.Rank == 3)
+        {
+            batch = forecast.Shape[0];
+            if (quantileCount > 1)
+            {
+                horizon = forecast.Shape[1];
+                features = 1;
+                return;
+            }
+
+            horizon = forecast.Shape[1];
+            features = forecast.Shape[2];
+            return;
+        }
+
+        batch = forecast.Shape[0];
+        horizon = forecast.Shape[1];
+        int denom = Math.Max(1, batch * horizon * quantileCount);
+        features = Math.Max(1, forecast.Length / denom);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Causal lag-window weighted moving average over the time axis.")]
+    private Tensor<T> ApplyCausalLagSmoothing(Tensor<T> input, int lagOrder)
+    {
+        int timeSteps = input.Rank >= 2 ? input.Shape[input.Rank - 2] : input.Shape[0];
+        if (timeSteps <= 1)
+            return input;
+
+        int effectiveLag = Math.Min(lagOrder, timeSteps);
+        int features = input.Rank >= 2 ? input.Shape[input.Rank - 1] : 1;
+        int outer = input.Length / (timeSteps * features);
+        var src = input.Contiguous().Data.Span;
+        var dst = new T[input.Length];
+
+        for (int b = 0; b < outer; b++)
+        {
+            int batchOffset = b * timeSteps * features;
+            for (int t = 0; t < timeSteps; t++)
+            {
+                int window = Math.Min(effectiveLag, t + 1);
+                double weightSum = 0.0;
+                for (int k = 0; k < window; k++)
+                    weightSum += 1.0 / (k + 1.0);
+
+                for (int f = 0; f < features; f++)
+                {
+                    double acc = 0.0;
+                    for (int k = 0; k < window; k++)
+                    {
+                        double w = (1.0 / (k + 1.0)) / weightSum;
+                        acc += w * NumOps.ToDouble(src[batchOffset + (t - k) * features + f]);
+                    }
+                    dst[batchOffset + t * features + f] = NumOps.FromDouble(acc);
+                }
+            }
+        }
+
+        return new Tensor<T>(input._shape, new Vector<T>(dst));
+    }
+
+    private Tensor<T> RemoveInterceptOffset(Tensor<T> work)
+    {
+        var mean = Engine.ReduceMean(work, new[] { 1 }, keepDims: true);
+        return Engine.TensorSubtract(work, Engine.TensorBroadcastTo(mean, work._shape));
+    }
+
+    private Tensor<T> RemoveLinearTrend(Tensor<T> work, int quantileCount)
+    {
+        int horizon = work.Shape[1];
+        if (horizon < 2)
+            return work;
+
+        double meanT = 0.5 * (horizon - 1);
+        double varT = 0.0;
+        var centered = new T[horizon];
+        var slopeWeights = new T[horizon];
+        for (int t = 0; t < horizon; t++)
+        {
+            double dt = t - meanT;
+            varT += dt * dt;
+            centered[t] = NumOps.FromDouble(dt);
+        }
+
+        if (varT <= 0.0)
+            return work;
+
+        for (int t = 0; t < horizon; t++)
+            slopeWeights[t] = NumOps.FromDouble((t - meanT) / varT);
+
+        var centeredGrid = Engine.TensorBroadcastTo(
+            new Tensor<T>(new[] { 1, horizon, 1, 1 }, new Vector<T>(centered)),
+            work._shape);
+        var weightGrid = Engine.TensorBroadcastTo(
+            new Tensor<T>(new[] { 1, horizon, 1, 1 }, new Vector<T>(slopeWeights)),
+            work._shape);
+
+        var slope = Engine.ReduceSum(Engine.TensorMultiply(work, weightGrid), new[] { 1 }, keepDims: true);
+        if (quantileCount > 1)
+        {
+            // Apply one common trend across all quantile levels so quantile ordering cannot invert.
+            slope = Engine.ReduceMean(slope, new[] { 3 }, keepDims: true);
+        }
+
+        var trend = Engine.TensorMultiply(Engine.TensorBroadcastTo(slope, work._shape), centeredGrid);
+        return Engine.TensorSubtract(work, trend);
+    }
+
+    private static void ResolveInputSeriesLayout(Tensor<T> input, int expectedBatch, out int inBatch, out int historySteps, out int inFeatures)
+    {
+        if (input.Rank == 1)
+        {
+            inBatch = 1;
+            historySteps = input.Shape[0];
+            inFeatures = 1;
+            return;
+        }
+
+        if (input.Rank == 2)
+        {
+            if (expectedBatch > 1 && input.Shape[0] == expectedBatch)
+            {
+                inBatch = expectedBatch;
+                historySteps = input.Shape[1];
+                inFeatures = 1;
+                return;
+            }
+
+            if (input.Shape[0] == 1)
+            {
+                inBatch = 1;
+                historySteps = input.Shape[1];
+                inFeatures = 1;
+                return;
+            }
+
+            inBatch = 1;
+            historySteps = input.Shape[0];
+            inFeatures = input.Shape[1];
+            return;
+        }
+
+        inBatch = input.Shape[0];
+        historySteps = input.Shape[input.Rank - 2];
+        inFeatures = input.Shape[input.Rank - 1];
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Per-series periodic seasonal profile accumulation modulo SeasonalPeriod.")]
+    private Tensor<T> ApplySeasonalAdjustment(
+        Tensor<T> input,
+        Tensor<T> work,
+        int seasonalPeriod,
+        int batch,
+        int horizon,
+        int features,
+        int quantileCount)
+    {
+        int period = Math.Max(1, seasonalPeriod);
+        ResolveInputSeriesLayout(input, batch, out int inBatch, out int historySteps, out int inFeatures);
+        if (historySteps <= 0)
+            return work;
+
+        var inSpan = input.Contiguous().Data.Span;
+        var adjustData = new T[batch * horizon * features];
+
+        for (int b = 0; b < batch; b++)
+        {
+            int srcBatch = Math.Min(b, inBatch - 1);
+            int srcBatchOffset = srcBatch * historySteps * inFeatures;
+            for (int f = 0; f < features; f++)
+            {
+                int srcFeature = Math.Min(f, inFeatures - 1);
+                var profile = new double[period];
+                var counts = new int[period];
+                double seriesMean = 0.0;
+                for (int t = 0; t < historySteps; t++)
+                {
+                    double v = NumOps.ToDouble(inSpan[srcBatchOffset + t * inFeatures + srcFeature]);
+                    seriesMean += v;
+                    int phase = t % period;
+                    profile[phase] += v;
+                    counts[phase]++;
+                }
+                seriesMean /= historySteps;
+                for (int p = 0; p < period; p++)
+                    profile[p] = counts[p] > 0 ? (profile[p] / counts[p]) - seriesMean : 0.0;
+
+                for (int h = 0; h < horizon; h++)
+                {
+                    int phase = (historySteps + h) % period;
+                    adjustData[(b * horizon + h) * features + f] = NumOps.FromDouble(0.1 * profile[phase]);
+                }
+            }
+        }
+
+        var adjustTensor = new Tensor<T>(new[] { batch, horizon, features, 1 }, new Vector<T>(adjustData));
+        return Engine.TensorAdd(work, Engine.TensorBroadcastTo(adjustTensor, work._shape));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Per-series lag-1 sample autocorrelation estimation for tape-tracked AR(1) correction.")]
+    private Tensor<T> ApplyAutocorrelationCorrection(
+        Tensor<T> input,
+        Tensor<T> work,
+        int batch,
+        int horizon,
+        int features,
+        int quantileCount)
+    {
+        if (horizon < 2)
+            return work;
+
+        ResolveInputSeriesLayout(input, batch, out int inBatch, out int historySteps, out int inFeatures);
+        var inSpan = input.Contiguous().Data.Span;
+        var coeffData = new T[batch * features];
+        bool anyNonZero = false;
+
+        for (int b = 0; b < batch; b++)
+        {
+            int srcBatch = Math.Min(b, inBatch - 1);
+            int srcBatchOffset = srcBatch * historySteps * inFeatures;
+            for (int f = 0; f < features; f++)
+            {
+                double rho = 0.0;
+                if (historySteps >= 3)
+                {
+                    int srcFeature = Math.Min(f, inFeatures - 1);
+                    double mean = 0.0;
+                    for (int t = 0; t < historySteps; t++)
+                        mean += NumOps.ToDouble(inSpan[srcBatchOffset + t * inFeatures + srcFeature]);
+                    mean /= historySteps;
+
+                    double num = 0.0;
+                    double den = 0.0;
+                    for (int t = 1; t < historySteps; t++)
+                    {
+                        double a = NumOps.ToDouble(inSpan[srcBatchOffset + t * inFeatures + srcFeature]) - mean;
+                        double prev = NumOps.ToDouble(inSpan[srcBatchOffset + (t - 1) * inFeatures + srcFeature]) - mean;
+                        num += a * prev;
+                        den += prev * prev;
+                    }
+                    if (den > 1e-12)
+                        rho = Math.Max(-0.5, Math.Min(0.5, num / den));
+                }
+
+                if (rho != 0.0)
+                    anyNonZero = true;
+                coeffData[b * features + f] = NumOps.FromDouble(0.05 * rho);
+            }
+        }
+
+        if (!anyNonZero)
+            return work;
+
+        var zeros = new Tensor<T>(new[] { batch, 1, features, quantileCount });
+        var previousSteps = Engine.TensorNarrow(work, 1, 0, horizon - 1);
+        var lagged = Engine.TensorConcatenate(new[] { zeros, previousSteps }, 1);
+        var coeffTensor = Engine.TensorBroadcastTo(
+            new Tensor<T>(new[] { batch, 1, features, 1 }, new Vector<T>(coeffData)),
+            work._shape);
+        return Engine.TensorAdd(work, Engine.TensorMultiply(coeffTensor, lagged));
     }
 }

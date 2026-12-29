@@ -435,6 +435,11 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected abstract Tensor<T> PreprocessImage(Tensor<T> image);
 
     /// <summary>
+    /// Applies <see cref="PreprocessImage"/> during prediction.
+    /// </summary>
+    private protected Tensor<T> PreprocessPredictImage(Tensor<T> image) => PreprocessImage(image);
+
+    /// <summary>
     /// Postprocesses model output into the final result format.
     /// </summary>
     /// <param name="modelOutput">Raw output from the model.</param>

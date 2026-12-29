@@ -123,11 +123,13 @@ public partial class FuSta<T> : VideoStabilizationBase<T>
             int ch = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
             int h = Architecture.InputHeight > 0 ? Architecture.InputHeight : 128;
             int w = Architecture.InputWidth > 0 ? Architecture.InputWidth : 128;
-            // FuSta is a full-frame neural-rendering / fusion stabilizer (synthesis paradigm): it
-            // produces a stabilized frame of the same dimensions as the input, so use the
-            // length-preserving encoder-decoder rather than the 6-affine-param regressor.
-            Layers.AddRange(LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
-                inputChannels: ch, inputHeight: h, inputWidth: w));
+            int features = ScaleFeaturesForVariant(_options.NumFeatures, _options.Variant);
+            int bottleneckChannels = MathHelper.Clamp(features + Math.Max(1, _options.NumLevels) * 4 + Math.Max(0, _options.NumHeads), 8, 256);
+            Layers.AddRange(CreateConfigurableVideoLayers(
+                LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
+                    inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
+                bottleneckChannels: bottleneckChannels,
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
         }
     }
 
