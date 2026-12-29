@@ -466,6 +466,9 @@ public partial class SDXLModel<T> : LatentDiffusionModelBase<T>
     }
 
     /// <inheritdoc />
+    private protected override void OnNestedWeightsLoaded() => InvalidateAllStageCompiledPlans();
+
+    /// <inheritdoc />
     protected override IEnumerable<IDisposable> EnumerateDisposableComponents()
     {
         yield return _stageChain;

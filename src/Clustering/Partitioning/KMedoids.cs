@@ -4,6 +4,7 @@ using AiDotNet.Clustering.DistanceMetrics;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 
 namespace AiDotNet.Clustering.Partitioning;
@@ -93,6 +94,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         int n = x.Rows;
         int d = x.Columns;
@@ -113,6 +115,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
         var distMatrix = ComputeDistanceMatrix(x, n, metric);
 
         // Initialize medoids
+        BuildCancellation.ThrowIfRequested();
         int[] medoids;
         switch (_options.Init)
         {
@@ -128,6 +131,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
         }
 
         // Run selected algorithm
+        BuildCancellation.ThrowIfRequested();
         switch (_options.Algorithm)
         {
             case KMedoidsAlgorithm.FastPAM:
@@ -141,6 +145,9 @@ public partial class KMedoids<T> : ClusteringBase<T>
                 break;
         }
 
+        BuildCancellation.ThrowIfRequested();
+        NumFeatures = d;
+        NumClusters = k;
         _medoidIndices = medoids;
 
         // Assign labels and compute inertia
@@ -236,6 +243,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             bool improved = false;
 
             // Try swaps medoid by medoid; the first candidate (in index order) that lowers the cost is taken
@@ -287,6 +295,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Nearest and second-nearest medoid of every point
             UpdateNearestMedoids(distMatrix, currentMedoids, n, k, out var nearest, out var nearestDist, out var secondDist);
 
@@ -338,6 +347,7 @@ public partial class KMedoids<T> : ClusteringBase<T>
 
         for (int iter = 0; iter < Options.MaxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Assign step
             var nearest = ClusteringTensorOps.ArgMinRows(ClusteringTensorOps.SelectColumns(distMatrix, currentMedoids).ToMatrix());
             bool changed = !nearest.SequenceEqual(labels);

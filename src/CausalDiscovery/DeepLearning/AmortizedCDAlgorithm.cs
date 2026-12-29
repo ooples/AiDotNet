@@ -131,6 +131,7 @@ public class AmortizedCDAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < steps; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             (W1, W2) = EncoderStep(features, W1, W2, absCorr, offDiagonal, rho, d);
 
             // Apply only a BOUNDED acyclicity penalty in the second half of training (warm-up; see the rho

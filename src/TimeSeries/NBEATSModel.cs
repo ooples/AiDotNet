@@ -847,20 +847,17 @@ public partial class NBEATSModel<T> : TimeSeriesModelBase<T>, ISupportsLossFunct
                 { "InputDimension", _options.LookbackWindow },
                 { "OutputDimension", _options.ForecastHorizon },
                 { "TrainingMetrics", LastEvaluationMetrics ?? new Dictionary<string, T>() },
-                { "Hyperparameters", new Dictionary<string, string>
-                    {
-                        { "NumStacks", _options.NumStacks.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "NumBlocksPerStack", _options.NumBlocksPerStack.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "PolynomialDegree", _options.PolynomialDegree.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "Harmonics", _options.Harmonics.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "ShareWeightsInStack", _options.ShareWeightsInStack.ToString() },
-                        { "LookbackWindow", _options.LookbackWindow.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "ForecastHorizon", _options.ForecastHorizon.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "HiddenLayerSize", _options.HiddenLayerSize.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "NumHiddenLayers", _options.NumHiddenLayers.ToString(System.Globalization.CultureInfo.InvariantCulture) },
-                        { "UseInterpretableBasis", _options.UseInterpretableBasis.ToString() }
-                    }
-                }
+                // Flat on purpose: a dictionary inside this one is refused when a saved model is read back.
+                { "NumStacks", _options.NumStacks },
+                { "NumBlocksPerStack", _options.NumBlocksPerStack },
+                { "PolynomialDegree", _options.PolynomialDegree },
+                { "Harmonics", _options.Harmonics },
+                { "ShareWeightsInStack", _options.ShareWeightsInStack },
+                { "LookbackWindow", _options.LookbackWindow },
+                { "ForecastHorizon", _options.ForecastHorizon },
+                { "HiddenLayerSize", _options.HiddenLayerSize },
+                { "NumHiddenLayers", _options.NumHiddenLayers },
+                { "UseInterpretableBasis", _options.UseInterpretableBasis }
             }
         };
         return metadata;

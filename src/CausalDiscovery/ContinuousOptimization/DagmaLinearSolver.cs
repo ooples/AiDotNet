@@ -88,11 +88,13 @@ internal sealed class DagmaLinearSolver
         double mu = 1;
         for (int stage = 0; stage < Stages; stage++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int iterations = stage < Stages - 1 ? WarmIterations : FinalIterations;
             if (MaxIterations is { } cap) iterations = Math.Min(iterations, cap);
             double s = 1 - (0.1 * stage), rate = LearningRate;
             while (true)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var candidate = (double[])weights.Clone();
                 if (Minimize(candidate, penalty, fixedToZero, mu, s, rate, iterations))
                 {
@@ -132,8 +134,10 @@ internal sealed class DagmaLinearSolver
         double power1 = 1, power2 = 1;
         for (int iteration = 1; iteration <= iterations; iteration++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             while (!InsideDomain(w, s))
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 if (iteration == 1 || s <= 0.9) return false;
                 for (int k = 0; k < w.Length; k++) w[k] += rate * step[k];
                 rate *= 0.5;

@@ -122,6 +122,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             var baseClusterings = new List<int[]>();
             for (int b = 0; b < _options.NumBaseClusterings; b++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 baseClusterings.Add(GenerateBaseClustering(x, n, k, rand));
             }
 
@@ -134,6 +135,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
             var baseClusterings = new List<int[]>();
             for (int b = 0; b < _options.NumBaseClusterings; b++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 int k = rand.Next(2, Math.Max(3, (int)Math.Sqrt(n)));
                 baseClusterings.Add(GenerateBaseClustering(x, n, k, rand));
             }
@@ -175,6 +177,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         var together = Tensor<T>.CreateZeros(new[] { n, n });
         foreach (var clustering in clusterings)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (n == 0) break;
 
             var members = ClusteringTensorOps.OneHotMask(ClusteringTensorOps.FromIntArray<T>(clustering), clustering.Max() + 1);
@@ -367,6 +370,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         // Merge until we have the desired number of clusters
         while (activeClusters.Count > numClusters)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Find closest pair
             if (!TryFindClosestPair(clusterDist, active, out int merge1, out int merge2)) break;
 

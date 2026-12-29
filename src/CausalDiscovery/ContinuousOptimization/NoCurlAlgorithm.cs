@@ -82,6 +82,7 @@ public class NoCurlAlgorithm<T> : ContinuousOptimizationBase<T>
         // Iteratively improve ordering via adjacent swaps
         for (int iter = 0; iter < MaxIterations; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             bool improved = false;
 
             for (int pos = 0; pos < d - 1; pos++)
