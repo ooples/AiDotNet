@@ -81,7 +81,10 @@ internal static class ModelLifecycleGate
         }
 
         Func<int, Matrix<T>>? singleRow = rowsAreIndependent ? Row : null;
-        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, loader, probe, probe.Rows, singleRow, checkSeed: true);
+        Task<AiModelResult<T, Matrix<T>, TOutput>> Build(IFullModel<T, Matrix<T>, TOutput> model)
+            => new AiModelBuilder<T, Matrix<T>, TOutput>().ConfigureDataLoader(loader).ConfigureModel(model).BuildAsync();
+
+        return CheckThroughBuilderAsync(fixture, testMethod, string.Empty, create, Build, probe, probe.Rows, singleRow, checkSeed: true);
     }
 
     /// <summary>Checks a network through AiModelBuilder and AiModelResult, trained with its own optimizer for a few passes.</summary>
@@ -103,17 +106,76 @@ internal static class ModelLifecycleGate
             return network;
         }
 
-        return CheckThroughBuilderAsync(fixture, testMethod, "Builder.", Create, DataLoaders.FromTensors(inputs, targets), inputs,
+        var loader = DataLoaders.FromTensors(inputs, targets);
+        Task<AiModelResult<T, Tensor<T>, Tensor<T>>> Build(IFullModel<T, Tensor<T>, Tensor<T>> model)
+            => new AiModelBuilder<T, Tensor<T>, Tensor<T>>().ConfigureDataLoader(loader).ConfigureModel(model).BuildAsync();
+
+        return CheckThroughBuilderAsync(fixture, testMethod, "Builder.", Create, Build, inputs,
             inputs.Shape[0], singleRow: null, LimitTraining);
     }
 
+    /// <summary>Checks a sample-objective network through AiModelBuilder.BuildAsync(samples) and AiModelResult.</summary>
+    internal static Task CheckSampleObjectiveModelThroughBuilderAsync<T, TSample>(Type fixture, string testMethod,
+        Func<NeuralNetworkBase<T>> create, IReadOnlyList<TSample> samples, Tensor<T> probe)
+    {
+        var options = new SampleObjectiveTrainingOptions
+        {
+            Epochs = 2,
+            EarlyStoppingPatience = 0,
+        };
+
+        Task<AiModelResult<T, Tensor<T>, Tensor<T>>> Build(IFullModel<T, Tensor<T>, Tensor<T>> model)
+            => new AiModelBuilder<T, Tensor<T>, Tensor<T>>()
+                .ConfigureModel(model)
+                .ConfigureSampleObjectiveTraining(options)
+                .BuildAsync(samples);
+
+        return CheckThroughBuilderAsync(fixture, testMethod, "Builder.",
+            () => (IFullModel<T, Tensor<T>, Tensor<T>>)create(), Build, probe, rows: 1, singleRow: null);
+    }
+
     private static async Task CheckThroughBuilderAsync<T, TInput, TOutput>(Type fixture, string testMethod, string prefix,
-        Func<IFullModel<T, TInput, TOutput>> create, IDataLoader<T> loader, TInput probe, int rows, Func<int, TInput>? singleRow,
+        Func<IFullModel<T, TInput, TOutput>> create,
+        Func<IFullModel<T, TInput, TOutput>, Task<AiModelResult<T, TInput, TOutput>>> build,
+        TInput probe, int rows, Func<int, TInput>? singleRow,
         Action<IFullModel<T, TInput, TOutput>>? beforeTraining = null, bool checkSeed = false)
     {
-        using var first = create();
-        var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
-        if (LoadOnly)
+        Run run;
+        AiModelResult<T, TInput, TOutput>? result = null;
+        var answers = Array.Empty<double>();
+        byte[]? untrained = null;
+        double[]? startWeights = null;
+        IFullModel<T, TInput, TOutput>? configured = null;
+        bool loadOnly = LoadOnly;
+        try
+        {
+            // Preserve the independent baseline and creation order. After the
+            // first fit only its weight and serialized snapshots are compared.
+            using var first = create();
+            run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
+            if (!loadOnly)
+            {
+                configured = create();
+                await run.AttemptAsync("Train", async () =>
+                {
+                    startWeights = Weights(first);
+                    try { untrained = first.Serialize(); }
+                    catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
+
+                    result = await build(configured);
+                    answers = Values<T, TOutput>(result.Predict(probe));
+                    return answers.Length == 0 ? NoAnswers : null;
+                });
+            }
+        }
+        catch
+        {
+            result?.Dispose();
+            configured?.Dispose();
+            throw;
+        }
+        using var trainingModel = configured;
+        if (loadOnly)
         {
             run.CompareWithSavedAnswers<T>(path =>
             {
@@ -124,21 +186,6 @@ internal static class ModelLifecycleGate
             return;
         }
 
-        AiModelResult<T, TInput, TOutput>? result = null;
-        var answers = Array.Empty<double>();
-        byte[]? untrained = null;
-        double[]? startWeights = null;
-        using var configured = create();
-        await run.AttemptAsync("Train", async () =>
-        {
-            startWeights = Weights(first);
-            try { untrained = first.Serialize(); }
-            catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
-
-            result = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(configured).BuildAsync();
-            answers = Values<T, TOutput>(result.Predict(probe));
-            return answers.Length == 0 ? NoAnswers : null;
-        });
         using var trained = result;
         if (trained is null || run.HasFailed)
         {
@@ -155,6 +202,9 @@ internal static class ModelLifecycleGate
             var state = model.Serialize();
             return untrained is not null && state.SequenceEqual(untrained) ? "the trained model is byte for byte the untrained one" : null;
         });
+        // The comparison captured these snapshots. Release both before saving and reloading.
+        startWeights = null;
+        untrained = null;
         run.Attempt("Reload", () => run.InSavedFile(path =>
         {
             trained.SaveModel(path);
@@ -203,7 +253,7 @@ internal static class ModelLifecycleGate
                 // Without a seed every fit draws a new one, so two models trained again differ whatever was loaded.
                 // Whether a configured seed survives is the step above.
                 if (checkSeed && OptionsOf(start) is { Seed: null } unseeded) unseeded.Seed = seed;
-                using var again = await new AiModelBuilder<T, TInput, TOutput>().ConfigureDataLoader(loader).ConfigureModel(start).BuildAsync();
+                using var again = await build(start);
                 return Values<T, TOutput>(again.Predict(probe));
             }
 

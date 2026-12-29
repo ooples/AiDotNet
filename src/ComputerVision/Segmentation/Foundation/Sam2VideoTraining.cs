@@ -8,6 +8,8 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// </summary>
 internal sealed record Sam2TrainingSettings
 {
+    public bool AutomaticMaskTraining { get; init; }
+
     /// <summary>The chance the first prompts are clicks or boxes rather than the ground-truth mask (paper: mask 50%).</summary>
     public double PointProbability { get; init; } = 0.5;
 
@@ -86,6 +88,12 @@ internal sealed class Sam2VideoTraining<T>
     {
         var s = _settings;
         int frames = masks.Count;
+        if (s.AutomaticMaskTraining)
+        {
+            if (frames != 1)
+                throw new ArgumentException("Automatic mask training accepts one image per example.", nameof(masks));
+            return new Plan(new[] { 0 }, new(), new(), new(), false);
+        }
         bool reverse = frames > 1 && random.NextDouble() < s.ReverseProbability;
         var order = Enumerable.Range(0, frames).ToArray();
         if (reverse) Array.Reverse(order);
@@ -180,6 +188,17 @@ internal sealed class Sam2VideoTraining<T>
         return Points(new[] { (bx0, by0, 2), (bx1, by1, 3) });
     }
 
+    // Correction clicks and memory resampling depend on intermediate masks and embeddings.
+    // Shape probes must not advance their stream. If a trace falls back to the eager tape,
+    // replay the same uniform draw against the current candidates, just as dropout replays its mask.
+    internal static double DrawProbability(Random random)
+    {
+        if (!Training.CompiledStepRandom<T>.AreDrawsSkipped && !Training.CompiledStepRandom<T>.IsCapturingOrReplaying)
+            return random.NextDouble();
+        return Training.CompiledStepRandom<T>.DrawData<double>(new[] { 1 },
+            value => value.AsWritableSpan()[0] = random.NextDouble())[0];
+    }
+
     /// <summary>The official <c>sample_random_points_from_errors</c>: a pixel drawn uniformly from the error region (a
     /// positive click where the prediction misses the mask, a negative one where it spills over); with no error, a negative
     /// click from the background (the image corner, labelled negative, when there is none).</summary>
@@ -196,7 +215,7 @@ internal sealed class Sam2VideoTraining<T>
             if (truth != pred || (allCorrect && !truth)) candidates.Add(i);
         }
         if (candidates.Count == 0) return (0, 0, 0);
-        int pick = candidates[random.Next(candidates.Count)];
+        int pick = candidates[(int)(DrawProbability(random) * candidates.Count)];
         bool positive = gt[pick] > 0.5 && !(predicted?[pick] ?? false);
         int row = Math.DivRem(pick, size, out int column);
         return (column, row, positive ? 1 : 0);
@@ -211,7 +230,16 @@ internal sealed class Sam2VideoTraining<T>
         Func<int, int, (double X, double Y, int Label)>? clicks = null)
     {
         int frames = images.Count;
-        var tracker = new Sam2VideoTracker<T>(_engine, _net) { Frames = frames };
+        var tracker = new Sam2VideoTracker<T>(_engine, _net) { Frames = frames, AutomaticForeground = _settings.AutomaticMaskTraining };
+        if (_settings.AutomaticMaskTraining)
+        {
+            // Use the same image embedding and primary logits as an unprompted prediction.
+            // No ground-truth point, box or mask enters the forward computation.
+            var encoded = _net.EncodeImage(images[0]);
+            var foreground = tracker.Heads(encoded.Embedding, encoded.HighRes0, encoded.HighRes1,
+                null, null, null, multimask: false);
+            return PredictionLoss(foreground, MaskTensor(masks[0]));
+        }
         if (_settings.Bank is { } bank)
         {
             tracker.Bank = new Sam2SortedMemoryBank<T>(bank);
@@ -241,7 +269,7 @@ internal sealed class Sam2VideoTraining<T>
                     }
                     else
                     {
-                        bool fromTruth = random.NextDouble() < _settings.GroundTruthClickProbability;
+                        bool fromTruth = DrawProbability(random) < _settings.GroundTruthClickProbability;
                         bool[]? predicted = fromTruth ? null : heads.High.ToArray().Select(v => NumOps.ToDouble(v) > 0).ToArray();
                         click = ErrorPoint(gt, predicted, random);
                     }
@@ -341,7 +369,7 @@ internal sealed class Sam2VideoTraining<T>
         var occlusion = Focal(_engine.Reshape(heads.ObjectScore, new[] { 1, 1 }), _engine.Reshape(objectTarget, new[] { 1, 1 }), -1, 0);
 
         var total = _engine.TensorMultiplyScalar(occlusion, NumOps.FromDouble(s.OcclusionWeight));
-        if (present)
+        if (present || s.AutomaticMaskTraining)
         {
             total = _engine.TensorAdd(total, _engine.TensorMultiplyScalar(focal[best], NumOps.FromDouble(s.FocalWeight)));
             total = _engine.TensorAdd(total, _engine.TensorMultiplyScalar(dice[best], NumOps.FromDouble(s.DiceWeight)));
@@ -354,22 +382,33 @@ internal sealed class Sam2VideoTraining<T>
     /// cross-entropy) averaged over the n values, with the cross-entropy computed stably from the logits.</summary>
     private Tensor<T> Focal(Tensor<T> logits, Tensor<T> target, double alpha, double gamma)
     {
-        // softplus(x) − x·t, softplus(x) = max(x, 0) + log(1 + exp(−|x|)).
-        var softplus = _engine.TensorAdd(_engine.ReLU(logits),
-            _engine.TensorLog(_engine.TensorAddScalar(_engine.TensorExp(_engine.TensorMultiplyScalar(_engine.TensorAbs(logits), NumOps.FromDouble(-1.0))), NumOps.One)));
-        var loss = _engine.TensorSubtract(softplus, _engine.TensorMultiply(logits, target));
+        // Orient the logit toward the non-positive half-line. Here r is the
+        // target weight on the less likely class, so BCE = log1p(exp(z)) - r*z.
+        // Select the signed branch even at zero to keep dBCE/dx = 0.5 - target.
+        var negative = _engine.TensorLessThan(logits, NumOps.Zero);
+        var z = _engine.TensorWhere(negative, logits, _engine.TensorNegate(logits));
+        var complement = _engine.ScalarMinusTensor(NumOps.One, target);
+        var r = _engine.TensorWhere(negative, target, complement);
+        var tail = _engine.TensorExp(z);
+        var correction = _engine.TensorLog1p(tail);
+        var loss = _engine.TensorSubtract(correction, _engine.TensorMultiply(r, z));
         if (gamma != 0)
         {
-            var p = _engine.Sigmoid(logits);
-            // 1 − p_t = p + t − 2·p·t.
-            var miss = _engine.TensorSubtract(_engine.TensorAdd(p, target), _engine.TensorMultiplyScalar(_engine.TensorMultiply(p, target), NumOps.FromDouble(2.0)));
-            var modulation = gamma == 2.0 ? _engine.TensorMultiply(miss, miss) : _engine.TensorPower(miss, NumOps.FromDouble(gamma));
+            // For soft and hard targets alike, 1 - p_t = (r + (1-r) exp(z)) / (1 + exp(z)).
+            // When r is zero the log numerator is exactly z. Avoid log(0) in the
+            // other branch too, since its backward pass runs even on masked values.
+            var exact = _engine.TensorEquals(r, NumOps.Zero);
+            var numerator = _engine.TensorAdd(r, _engine.TensorMultiply(_engine.ScalarMinusTensor(NumOps.One, r), tail));
+            var safe = _engine.TensorWhere(exact, _engine.TensorFullLike(r, NumOps.One), numerator);
+            var logMiss = _engine.TensorSubtract(_engine.TensorWhere(exact, z, _engine.TensorLog(safe)), correction);
+            var modulation = _engine.TensorExp(_engine.TensorMultiplyScalar(logMiss, NumOps.FromDouble(gamma)));
             loss = _engine.TensorMultiply(loss, modulation);
         }
         if (alpha >= 0)
         {
             // α·t + (1 − α)·(1 − t).
-            var weight = _engine.TensorAddScalar(_engine.TensorMultiplyScalar(target, NumOps.FromDouble(2 * alpha - 1)), NumOps.FromDouble(1 - alpha));
+            var weight = _engine.TensorAdd(_engine.TensorMultiplyScalar(target, NumOps.FromDouble(alpha)),
+                _engine.TensorMultiplyScalar(complement, NumOps.FromDouble(1 - alpha)));
             loss = _engine.TensorMultiply(loss, weight);
         }
         return _engine.Reshape(_engine.ReduceMean(loss, new[] { 1 }, keepDims: false), new[] { 1 });

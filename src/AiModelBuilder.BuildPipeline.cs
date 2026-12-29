@@ -8297,6 +8297,19 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 yTrain);
         }
 
+        // Optimizers record every time step of a non-flat input as selected. For a
+        // variable-history forecaster this identity would become a prefix selection
+        // on a longer first prediction, discarding the newest observations. Resolve
+        // it here while the original training width is still known.
+        if (XTrain is Tensor<T> { Rank: 3 } historyWindow && historyWindow.Shape[2] == 1 &&
+            optimizationResult.BestSolution is Finance.Base.ForecastingModelBase<T> forecaster &&
+            forecaster.GetInputShapeConstraint() is { ExactAxisSizes: [0, 0, 1], MinimumAxisSizes: [_, > 0, _] } &&
+            optimizationResult.SelectedFeatureIndices is { Count: > 0 } timeIndices &&
+            timeIndices.Count == historyWindow.Shape[1] && timeIndices.SequenceEqual(Enumerable.Range(0, timeIndices.Count)))
+        {
+            optimizationResult.SelectedFeatureIndices = new List<int>();
+        }
+
         optimizationResult.BestSolution = WrapInMemoryModel(optimizationResult.BestSolution);
 
         // Return AiModelResult with CV results, agent data, JIT compilation, reasoning config, and training infrastructure

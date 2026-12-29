@@ -7547,7 +7547,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool enclosedByObserver = Graph.LayerForwardObserver<T>.Current is not null;
         try
         {
-            trace = new Graph.LayerForwardObserver<T>();
+            trace = new Graph.LayerForwardObserver<T>(runsOnly: true);
         }
         catch
         {
@@ -8564,7 +8564,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
     private Tensor<T> PredictInInferenceMode(Tensor<T> input)
     {
-        BindInputContract(input.Shape.ToArray()).Validate(input);
+        // Route the network input through the same validation node as layer inputs. A
+        // custom domain (e.g. finite video pixels) must check every new set of values
+        // at replay time, without tracing its boolean masks as floating-point features.
+        input = BindInputContract(input.Shape.ToArray()).ValidateForGraph(input);
 
         // ONE-SHOT chain validation, on the first real forward rather than at construction.
         //
@@ -16892,6 +16895,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         FusedSession.ContinueOnCurrentEngine(_baseTrainOptimizer);
+    }
+
+    // A large recurrent forward can keep hundreds of MiB of otherwise idle activation
+    // buffers while a fitted result serves predictions or a second result resumes training.
+    internal virtual bool ReleaseCpuTrainingWorkspaceAfterFit => false;
+
+    internal void FinishCompiledFit()
+    {
+        if (!ReleaseCpuTrainingWorkspaceAfterFit || Engine.SupportsGpu || _objectiveSessions is { Count: > 0 }
+            || _fusedSession is not { IsCommitted: true, IsCommittedToAnotherEngine: false } session
+            || _baseTrainOptimizer is not AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer
+            || optimizer.GetType() != typeof(AdamWOptimizer<T, Tensor<T>, Tensor<T>>)) return;
+
+        // Stay committed. A resumed step must still run compiled, import the moments
+        // and recheck the fresh plan against the model's live parameters.
+        if (Training.CompiledTapeTrainingStep<T>.TryReleaseFinishedPlan(this, optimizer)) session.Rearm();
     }
 
     // Re-enables (or keeps off) the fused path of the model's session and every declared objective's.
@@ -30094,6 +30113,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return GuardedTrainingForward(trainingInput);
     }
 
+    // Opt in for a single deterministic, differentiable objective whose output differs
+    // from Predict (for example, a distribution fit with a point forecast). Stochastic
+    // objectives can have their own evaluation protocol and must not consume draws here.
+    private protected virtual bool DifferentiatesDeclaredObjective => false;
+
+    private Tensor<T> DeclaredDiagnosticLoss(Tensor<T> input, Tensor<T> target)
+    {
+        var objective = DeclaredMicroBatchObjective(input, target)
+            ?? throw new InvalidOperationException("The model did not supply its declared training objective.");
+        return objective();
+    }
+
     /// <summary>
     /// Builds the exact scalar objective differentiated by every tape-based training path.
     /// </summary>
@@ -30112,6 +30143,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         Tensor<T> target,
         ILossFunction<T>? lossFunction = null)
     {
+        if (lossFunction is null && DifferentiatesDeclaredObjective)
+        {
+            SetTrainingMode(true);
+            return DeclaredDiagnosticLoss(input, target);
+        }
+
         // This is the common entry point for every analytical-gradient and numerical
         // conformance path, including callers that do not enter through Train(). Establish the
         // training contract here so trainable layers, autodiff, and streaming storage all see a
@@ -30172,6 +30209,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         using var _ = new NoGradScope<T>();
         using var notAStep = BeginObjectiveEvaluation();
+        if (lossFunction is null && DifferentiatesDeclaredObjective && this is ITrainingObjectiveProvider<T> provider)
+            return provider.EvaluateTrainingObjective(input, provider.ResolveTrainingTarget(input, target));
+
         var pair = PrepareTrainingPair(input, target, _trainingPairDraws);
         var pairedTarget = pair.Target ?? target;
         var trainingInput = ForwardForTrainingOwnsPublicInputPreparation()
@@ -30260,7 +30300,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         var resolved = lossFunction ?? LossFunction;
         bool usesCompositeObjective = this is ICompositeLoss<T> && _compositeTargetsAreReal;
-        if (resolved is LossFunctions.MeanSquaredErrorLoss<T> && !usesCompositeObjective)
+        if (resolved is LossFunctions.MeanSquaredErrorLoss<T> && !usesCompositeObjective
+            && (lossFunction is not null || !DifferentiatesDeclaredObjective))
         {
             // The same pair BuildTrainingObjective differentiates (the current draw, not a new one), so the finite
             // difference measures the objective the analytic gradient is taken of.
@@ -30287,7 +30328,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             return (sum + compensation) / prediction.Length;
         }
 
-        var objective = BuildTrainingObjective(input, target, resolved);
+        var objective = BuildTrainingObjective(input, target, lossFunction);
         return objective.Length > 0 ? NumOps.ToDouble(objective[0]) : 0.0;
     }
 

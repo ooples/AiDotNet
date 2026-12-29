@@ -159,7 +159,16 @@ internal sealed partial class Sam2Network<T>
 {
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
     private readonly IEngine _constructionEngine;
-    private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
+    private IEngine _engine => Sam2Network<T>.ResolveEngine(_constructionEngine);
+
+    // The program recorder wraps the active device only for the duration of a trace.
+    // Bypassing it turns intermediate features into constants from the first image.
+    internal static IEngine ResolveEngine(IEngine constructionEngine)
+    {
+        var bound = AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? constructionEngine;
+        return AiDotNet.Tensors.Engines.AiDotNetEngine.Current is AiDotNet.Tensors.Engines.Export.TracingEngine trace
+            && ReferenceEquals(trace.Inner, bound) ? trace : bound;
+    }
 
     internal sealed record Block(LayerNormalizationLayer<T> Norm1, DenseLayer<T> Qkv, DenseLayer<T> Projection, DenseLayer<T>? Shortcut,
         LayerNormalizationLayer<T> Norm2, DenseLayer<T> Mlp1, DenseLayer<T> Mlp2, int Dim, int DimOut, int Heads, int Window, bool PoolQuery);
@@ -572,7 +581,7 @@ internal sealed partial class Sam2Network<T>
         int b = x.Shape[0], h = x.Shape[1], w = x.Shape[2], d = x.Shape[3];
         if (h % 2 != 0 || w % 2 != 0) x = _engine.TensorSlice(x, new[] { 0, 0, 0, 0 }, new[] { b, h / 2 * 2, w / 2 * 2, d });   // ceil_mode false
         var split = _engine.Reshape(x, new[] { b, h / 2, 2, w / 2, 2, d });
-        return _engine.ReduceMax(_engine.ReduceMax(split, new[] { 4 }, keepDims: false, out _), new[] { 2 }, keepDims: false, out _);
+        return _engine.ReduceMax(_engine.ReduceMax(split, new[] { 4 }, keepDims: false), new[] { 2 }, keepDims: false);
     }
 
     /// <summary>Hiera's multi-scale attention on <c>[N, h, w, Dim]</c>: fused qkv, the queries max-pooled 2x2 on a pooling

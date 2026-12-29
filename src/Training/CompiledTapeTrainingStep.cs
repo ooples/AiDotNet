@@ -9,11 +9,6 @@ using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Training;
 
-internal static class FirstCompiledStepAllocationGate
-{
-    internal static readonly object Instance = new();
-}
-
 /// <summary>
 /// Compiled training step — auto-compiles the forward + backward pass on the first step,
 /// then replays the compiled plan on subsequent steps for near-zero overhead training.
@@ -42,53 +37,12 @@ public static partial class CompiledTapeTrainingStep<T>
     /// buffers across later replays, so allowing an uninitialized pooled buffer into that first
     /// lifecycle can preserve unwritten values and poison every subsequent optimizer step.
     /// </summary>
-    private readonly struct FirstCompiledStepAllocationScope : IDisposable
-    {
-        private readonly bool _entered;
-        private readonly bool _previousForceFresh;
-
-        private FirstCompiledStepAllocationScope(bool entered, bool previousForceFresh)
-        {
-            _entered = entered;
-            _previousForceFresh = previousForceFresh;
-        }
-
-        /// <summary>
-        /// The same fresh, exact-size allocations for the calling thread only, without the process-wide gate. A
-        /// data-parallel step runs collectives inside the scope (the vote that engages the in-plan update, the plan's
-        /// gradient exchange), and ranks that are threads of one process (an in-memory backend) then deadlock on the
-        /// gate: the rank holding it waits in a collective for its peer, which waits for the gate, until the collective
-        /// times out. The thread-scoped policy needs no gate, as no other thread's pooling changes.
-        /// </summary>
-        public static IDisposable? EnterOnThisThread(bool required)
-            => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
-
-        public static FirstCompiledStepAllocationScope Enter(bool required)
-        {
-            if (!required)
-                return default;
-
-            System.Threading.Monitor.Enter(FirstCompiledStepAllocationGate.Instance);
-            bool previousForceFresh = TensorPool.ForceFreshAllocations;
-            TensorPool.ForceFreshAllocations = true;
-            return new FirstCompiledStepAllocationScope(true, previousForceFresh);
-        }
-
-        public void Dispose()
-        {
-            if (!_entered)
-                return;
-
-            try
-            {
-                TensorPool.ForceFreshAllocations = _previousForceFresh;
-            }
-            finally
-            {
-                System.Threading.Monitor.Exit(FirstCompiledStepAllocationGate.Instance);
-            }
-        }
-    }
+    /// <remarks>
+    /// The tensor pool propagates this scope to its intra-op workers. A process-wide override
+    /// also bypasses unrelated predictions' arenas and can strand a second rank in a collective.
+    /// </remarks>
+    internal static IDisposable? EnterFirstCompiledStepAllocation(bool required)
+        => required ? TensorPool.ForceFreshAllocationsScope(true) : null;
 
     /// <summary>
     /// The compiled-training state of ONE model: its traced plan, the fused optimizer's configuration and
@@ -125,6 +79,7 @@ public static partial class CompiledTapeTrainingStep<T>
         internal string? mixedPrecisionSignature;
         internal object? lossScaledPlan;
         internal long fusedStepCount;
+        internal bool workspaceRetired;
         // The configured plan's optimizer step (1-based after its first Step), counted from configuration; -1 when it
         // is unknown (an imported checkpoint set it, or the last fused step ran a different plan).
         internal int planOptimizerStep = -1;
@@ -288,6 +243,53 @@ public static partial class CompiledTapeTrainingStep<T>
         }
 
         return plans;
+    }
+
+    /// <summary>The fused audit across all slots, including those with retired workspaces.</summary>
+    internal static long FusedStepsOf(object owner) => SnapshotStates(owner).Sum(state => state.fusedStepCount);
+
+    /// <summary>
+    /// At the end of a fit, retire one CPU workspace while keeping the actual AdamW state. Other
+    /// runs, composite objectives and distributed or loss-scaled plans retain their normal lifetime.
+    /// </summary>
+    internal static bool TryReleaseFinishedPlan(object owner, Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> optimizer)
+    {
+        if (!States.TryGetValue(owner, out var slots)) return false;
+        TrainingState state;
+        lock (slots.Sync)
+        {
+            if (slots.BusyThread != 0 || slots.ByLayerSet.Count != 1) return false;
+            state = slots.ByLayerSet.Values.Single();
+            if (state.configuredPlan is not CompiledTrainingPlan<T>
+                || !ReferenceEquals(state.optimizerContract?.Optimizer, optimizer)
+                // lossScaledPlan also caches a plan whose scaling is disabled. Only an
+                // empty signature confirms the step used no mixed-precision configuration.
+                || state.distributedCompiledUpdate is not null || state.mixedPrecisionSignature != string.Empty
+                || state.closureState is not null || optimizer.PeekPendingFusedOptimizerState() is not null) return false;
+            slots.BusyThread = Environment.CurrentManagedThreadId;
+            slots.Depth++;
+        }
+
+        var previous = _currentState;
+        try
+        {
+            // Export before invalidating. A plan without an export must remain authoritative.
+            optimizer.CarryLiveFusedStateToNextPlan();
+            if (optimizer.PeekPendingFusedOptimizerState() is null) return false;
+            _currentState = state;
+            long steps = state.fusedStepCount;
+            Invalidate();
+            // A workspace release is not a new training history. The optimizer keeps its own
+            // step and schedule in the pending state, this count is the caller's fused audit.
+            state.fusedStepCount = steps;
+            state.workspaceRetired = true;
+            return true;
+        }
+        finally
+        {
+            _currentState = previous;
+            ExitState(slots);
+        }
     }
 
     /// <summary>Drops every compiled plan, optimizer moment and step counter of <paramref name="owner"/>.</summary>
@@ -845,7 +847,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var checkpoint = previous.CaptureFusedOptimizerCheckpoint()
                 ?? throw new NotSupportedException("The configured optimizer has no checkpoint for a layer-slot replacement.");
             var schedules = previous.LearningRateSchedules.ToArray();
-            using var fresh = FirstCompiledStepAllocationScope.Enter(true);
+            using var fresh = EnterFirstCompiledStepAllocation(true);
             using var noArena = TensorArena.Suspend();
             var persistentInput = new Tensor<T>(input._shape);
             var persistentTarget = new Tensor<T>(target._shape);
@@ -1745,6 +1747,7 @@ public static partial class CompiledTapeTrainingStep<T>
         // assertion about "fused ran at least N times" should reflect the
         // new lifecycle.
         _fusedStepCount = 0;
+        CurrentState.workspaceRetired = false;
         // AiDotNet#1469 review: a fresh lifecycle must be able to re-enable fused execution. The
         // unavailable-type latch records capability gaps seen during the PREVIOUS lifecycle; clear
         // it here so a re-traced plan (e.g. the same model with new layers) retries the fused path
@@ -2255,7 +2258,7 @@ public static partial class CompiledTapeTrainingStep<T>
         out string? reason)
     {
         // A compiled plan keeps its traced buffers: they must be fresh and outside any per-step arena.
-        using var freshAllocations = FirstCompiledStepAllocationScope.Enter(true);
+        using var freshAllocations = EnterFirstCompiledStepAllocation(true);
         using var closureRecording = ClosureObjectiveGuard<T>.BeginRecording();
         using var stepRandom = CompiledStepRandom<T>.BeginRecording();
         CompiledTrainingPlan<T> plan;
@@ -2542,7 +2545,10 @@ public static partial class CompiledTapeTrainingStep<T>
                 }
                 else
                 {
-                    Invalidate();
+                    // A completed fit may already have retired the cache and its input leaves.
+                    // Invalidating a second time here would clear that run's fused step audit.
+                    if (!CurrentState.workspaceRetired) Invalidate();
+                    CurrentState.workspaceRetired = false;
                     _persistentInput = new Tensor<T>(input._shape);
                     _persistentTarget = new Tensor<T>(target._shape);
                     _persistentByShape = new List<(Tensor<T>, Tensor<T>)> { (_persistentInput, _persistentTarget) };
@@ -2556,7 +2562,7 @@ public static partial class CompiledTapeTrainingStep<T>
             // shape. Deciding this before the shape check let the switch path - the short last batch of every
             // epoch - trace its new plan on pooled, unwritten scratch, which the compiled actions then keep.
             using var firstCompiledStepAllocations =
-                FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || _shapeSwitchFrom is not null);
+                EnterFirstCompiledStepAllocation(_configuredPlan is null || _shapeSwitchFrom is not null);
 
             // Copy the caller's fresh per-call data into the persistent
             // tensors BEFORE compilation or replay. The compiled plan's
@@ -3438,7 +3444,7 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            using (FirstCompiledStepAllocationScope.Enter(_configuredPlan is null || shapeChanged))
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
@@ -3657,8 +3663,8 @@ public static partial class CompiledTapeTrainingStep<T>
             var compositeKey = GetOrBuildCompositeShapeKey(input._shape, target._shape, shapeChanged);
             ICompiledTrainingPlan<T> plan;
             Tensor<T> lossOutput;
-            // Thread-scoped: this block runs collectives (see EnterOnThisThread).
-            using (FirstCompiledStepAllocationScope.EnterOnThisThread(_configuredPlan is null || shapeChanged))
+            // This block runs collectives, so ranks must be able to enter independently.
+            using (EnterFirstCompiledStepAllocation(_configuredPlan is null || shapeChanged))
             {
                 bool compiledNow = false;
                 LossFunctions.MeanReductionRecord<T>? tracedReduction = null;
