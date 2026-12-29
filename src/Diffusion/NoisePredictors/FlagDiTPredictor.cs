@@ -185,6 +185,20 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
     /// <inheritdoc />
     public override Tensor<T> PredictNoise(Tensor<T> noisySample, int timestep, Tensor<T>? conditioning = null)
     {
+        int batch = noisySample.Rank == 3 ? 1 : noisySample.Shape[0];
+        var timeEmbed = GetTimestepEmbedding(timestep, batch);
+        return PredictNoiseCore(noisySample, timeEmbed, conditioning);
+    }
+
+    /// <inheritdoc />
+    public override bool SupportsBatchedTimeEmbedding => true;
+
+    /// <inheritdoc />
+    public override Tensor<T> PredictNoiseWithEmbedding(Tensor<T> noisySample, Tensor<T> timeEmbedding, Tensor<T>? conditioning = null)
+        => PredictNoiseCore(noisySample, timeEmbedding, conditioning);
+
+    private Tensor<T> PredictNoiseCore(Tensor<T> noisySample, Tensor<T> timeEmbedding, Tensor<T>? conditioning)
+    {
         // Page weights through the streaming pool for the duration of this forward (master's #1610
         // weight-streaming wiring), preserved here across this model's paper-faithful Flag-DiT rewrite.
         using var streaming = BeginWeightStreamingForward();
@@ -198,7 +212,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         int width = x.Shape[3];
 
         // Combined conditioning: time embedding (+ pooled text embedding when present).
-        var cond = ProjectTimeEmbedding(GetTimestepEmbedding(timestep, x.Shape[0]));
+        var cond = ProjectTimeEmbedding(timeEmbedding);
         if (conditioning is not null)
         {
             cond = Engine.TensorAdd(cond, PoolContext(conditioning));
@@ -219,15 +233,6 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
             ? Engine.Reshape(output, new[] { _inputChannels, height, width })
             : output);
     }
-
-    /// <inheritdoc />
-    public override bool SupportsBatchedTimeEmbedding => true;
-
-    /// <inheritdoc />
-    public override Tensor<T> PredictNoiseWithEmbedding(Tensor<T> noisySample, Tensor<T> timeEmbedding, Tensor<T>? conditioning = null)
-        // The flow-matching loop calls PredictNoise(sample, t); this overload is provided for
-        // callers that precompute the embedding. Re-derive from the same path for consistency.
-        => PredictNoise(noisySample, 0, conditioning);
 
     /// <summary>One Flag-DiT block: sandwich-normed GQA(+RoPE) and FFN with zero-init adaLN conditioning.</summary>
     private Tensor<T> ForwardBlock(Tensor<T> x, Tensor<T> cond, int i)
@@ -299,7 +304,7 @@ public partial class FlagDiTPredictor<T> : NoisePredictorBase<T>
         // are computed in double (Half cannot resolve t f_j to a useful fraction of a radian)
         var engine = AiDotNetEngine.Current;
         var row = DiffusionVectorOps.SinusoidalTimestepEmbedding<T>(timestep, _hiddenSize);
-        return engine.TensorBroadcastTo(engine.Reshape(row, new[] { 1, _hiddenSize }), new[] { batch, _hiddenSize }).Clone();
+        return engine.TensorBroadcastTo(engine.Reshape(row, new[] { 1, _hiddenSize }), new[] { batch, _hiddenSize });
     }
 
     /// <summary>[B,C,H,W] -> [B, (H/p)(W/p), C·p·p] via reshape + permute + reshape (tape-tracked).</summary>

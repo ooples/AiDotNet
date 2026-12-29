@@ -53,6 +53,10 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
 {
     /// <inheritdoc />
+    internal override string? CompiledTrainingGraphBreakReason =>
+        "SpatialPoolerLayer updates non-parameter Hebbian connection state outside the compiled training tape.";
+
+    /// <inheritdoc />
     /// <remarks>
     /// <para>
     /// One relation at every accepted rank: <c>Fixed(ColumnCount)</c>, the constructor's column count,

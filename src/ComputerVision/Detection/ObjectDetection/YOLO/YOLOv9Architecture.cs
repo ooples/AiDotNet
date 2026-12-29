@@ -217,6 +217,7 @@ public partial class YOLOv9Backbone<T> : NeuralNetworkBase<T>, IDetectionBackbon
               new MeanSquaredErrorLoss<T>())
     {
         var resolved = YoloBackboneOptions.OrDefault(options);
+        Options = resolved;
         resolved.Validate();
         _config = YoloV9Config.For(resolved.Size);
         Name = $"YOLOv9Backbone-{resolved.Size}";

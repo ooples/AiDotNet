@@ -24,6 +24,99 @@ public class Sam2VideoReferenceTests
 {
     private const int Size = 64;
 
+    [Fact]
+    public void FractionalFocalLossHasFiniteAccurateGradientsAtConfidentPredictions()
+    {
+        VerifyFocalLoss<float>(17, 4e-6);
+        VerifyFocalLoss<double>(40, 5e-13);
+    }
+
+    private static void VerifyFocalLoss<T>(double tail, double relativeTolerance)
+    {
+        var engine = AiDotNetEngine.Current;
+        var network = new Sam2Network<T>(engine, new List<LayerBase<T>>(), SmallConfiguration(true));
+        var numbers = AiDotNet.Tensors.Helpers.MathHelper.GetNumericOperations<T>();
+        foreach (var gamma in new[] { 0.0, 0.5, 2.0 })
+        foreach (var alpha in new[] { -1.0, 0.0, 0.25, 1.0 })
+        {
+            var objective = new Sam2VideoTraining<T>(engine, network, new Sam2TrainingSettings
+            {
+                AutomaticMaskTraining = true, FocalAlpha = alpha, FocalGamma = gamma,
+                FocalWeight = 1, DiceWeight = 0, IouWeight = 0, OcclusionWeight = 0,
+            });
+            foreach (var (x, y) in new[]
+            {
+                (tail, 1.0), (-tail, 0.0), (1000.0, 1.0), (-1000.0, 1.0),
+                (1000.0, 0.0), (-1000.0, 0.0), (2.0, 0.25), (-2.0, 0.75), (0.0, 0.25)
+            })
+            {
+                var logits = new Tensor<T>(new[] { 1, 1, 1, 1 });
+                logits[0] = numbers.FromDouble(x);
+                var truth = new Tensor<T>(new[] { 1, 1, 1, 1 });
+                truth[0] = numbers.FromDouble(y);
+                var scores = new Tensor<T>(new[] { 1, 1 });
+                var heads = new Sam2Heads<T>(logits, logits, scores, logits, logits, scores, scores);
+                using var tape = new GradientTape<T>();
+                var loss = objective.PredictionLoss(heads, truth);
+                var gradient = tape.ComputeGradients(loss, new[] { logits })[logits];
+
+                // Evaluate each sigmoid independently so that a rounded 1 does
+                // not erase the small probability of its complement.
+                double p = 1 / (1 + Math.Exp(-x)), q = 1 / (1 + Math.Exp(x));
+                double miss = (1 - y) * p + y * q;
+                double weight = alpha < 0 ? 1 : alpha * y + (1 - alpha) * (1 - y);
+                double ce = (1 - y) * Softplus(x) + y * Softplus(-x);
+                double scale = weight * Math.Pow(miss, gamma);
+                double dx = (1 - y) * p - y * q;
+                double dLogMiss = miss == 0 ? 0 : (1 - 2 * y) * p * q / miss;
+                Check(scale * ce, numbers.ToDouble(loss[0]));
+                Check(scale * (dx + gamma * ce * dLogMiss), numbers.ToDouble(gradient[0]));
+            }
+        }
+
+        static double Softplus(double x) =>
+            x < -16 ? Math.Exp(x) * (1 - 0.5 * Math.Exp(x)) : x > 40 ? x : Math.Log(1 + Math.Exp(x));
+
+        void Check(double expected, double actual) =>
+            Assert.True(Math.Abs(actual - expected) <= Math.Abs(expected) * relativeTolerance,
+                $"{typeof(T).Name}: expected {expected:R}, received {actual:R}.");
+    }
+
+    [Theory]
+    [InlineData(-1.0, 0.0, false)]
+    [InlineData(0.25, 2.0, false)]
+    [InlineData(-1.0, 0.0, true)]
+    [InlineData(0.25, 2.0, true)]
+    public void NeutralLogitsGiveTheAnalyticMaskAndPresenceGradients(double alpha, double gamma, bool empty)
+    {
+        var engine = AiDotNetEngine.Current;
+        var network = new Sam2Network<double>(engine, new List<LayerBase<double>>(), SmallConfiguration(true));
+        var objective = new Sam2VideoTraining<double>(engine, network, new Sam2TrainingSettings
+        {
+            AutomaticMaskTraining = empty, FocalAlpha = alpha, FocalGamma = gamma,
+            FocalWeight = 1, DiceWeight = 0, IouWeight = 0, OcclusionWeight = 1,
+        });
+        var logits = new Tensor<double>(new[] { 1, 1, 2, 2 });
+        var truth = new Tensor<double>(logits.Shape.ToArray());
+        if (!empty) truth[0] = truth[2] = 1;
+        var presence = new Tensor<double>(new[] { 1, 1 });
+        var scores = new Tensor<double>(new[] { 1, 1 });
+        var heads = new Sam2Heads<double>(logits, logits, scores, logits, logits, scores, presence);
+        using var tape = new GradientTape<double>();
+        var loss = objective.PredictionLoss(heads, truth);
+        var gradients = tape.ComputeGradients(loss, new[] { logits, presence });
+
+        // At p = 1/2, d(focal)/dx = alpha_t (1/2 - y) 2^(-gamma) (1 + gamma log 2).
+        double multiplier = Math.Pow(0.5, gamma) * (1 + gamma * Math.Log(2));
+        for (int i = 0; i < truth.Length; i++)
+        {
+            double weight = alpha < 0 ? 1 : truth[i] == 1 ? alpha : 1 - alpha;
+            double expected = weight * (0.5 - truth[i]) * multiplier / truth.Length;
+            Assert.Equal(expected, gradients[logits][i], 12);
+        }
+        Assert.Equal(empty ? 0.5 : -0.5, gradients[presence][0], 12);
+    }
+
     private static readonly Lazy<JsonElement> Data = new(() =>
     {
         const string name = "sam2_video_reference.json";

@@ -18,6 +18,7 @@ namespace AiDotNet.Models.Options;
 /// focuses solely on the relationship between current values and previous values, without considering prediction errors 
 /// or trends.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(Trend), AiDotNet.Enums.AutoRegressiveTrend.Constant, Source = "Box, Jenkins & Reinsel (2015), Ch. 3: stationary AR fits around a constant mean")]
 public class ARModelOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

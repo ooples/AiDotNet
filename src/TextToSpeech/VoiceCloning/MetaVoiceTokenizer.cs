@@ -16,8 +16,8 @@ internal sealed class MetaVoiceTokenizer
 
     internal MetaVoiceTokenizer(IReadOnlyDictionary<byte[], int> ranks, int offset)
     {
-        if (ranks.Count != 512 || (offset != 2049 && offset != 1025))
-            throw new ArgumentException("Released MetaVoice requires 512 BPE ranks and the stage's actual token offset.");
+        if (ranks.Count != 512 || offset < 3 || offset > int.MaxValue - 512)
+            throw new ArgumentException("MetaVoice requires 512 BPE ranks after the audio codes and their terminator.");
         _encoding = new TiktokenEncoding(ranks, new[] { End }, TiktokenPattern.Gpt2); Offset = offset;
         _byteRanks = ranks.ToDictionary(pair => Convert.ToBase64String(pair.Key), pair => pair.Value, StringComparer.Ordinal);
     }

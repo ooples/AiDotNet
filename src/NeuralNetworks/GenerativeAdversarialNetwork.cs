@@ -1017,7 +1017,7 @@ public partial class GenerativeAdversarialNetwork<T> : ImageGeneratorModelLayout
         LastLoss = generatorLoss;
     }
 
-    private bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
+    internal bool HasAuxiliaryTerm => UseAuxiliaryLoss && (_useGradientPenalty || UseFeatureMatching);
 
     internal string? GradientPenaltyEagerReason => UseAuxiliaryLoss && _useGradientPenalty
         ? "Gradient penalty differentiates a nested tape (createGraph: true)." : null;

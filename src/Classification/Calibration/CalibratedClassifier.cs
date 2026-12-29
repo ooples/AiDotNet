@@ -157,7 +157,9 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         : base(options ??= new CalibratedClassifierOptions<T>(), regularization, new CrossEntropyWithLogitsLoss<T>())
     {
         _baseClassifier = baseClassifier;
-        _options = options;
+        // Keep the fitted inference snapshot distinct from ClassifierBase.Options so declared-state restore
+        // of CalibratedClassifier._options cannot overwrite changes made to GetOptions() (such as Seed).
+        _options = SnapshotOptions(options);
         _isTrained = false;
         _plattA = NumOps.One;
         _plattB = NumOps.Zero;
@@ -166,6 +168,18 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         _betaC = NumOps.Zero;
         _temperature = NumOps.One;
     }
+
+    private static CalibratedClassifierOptions<T> SnapshotOptions(CalibratedClassifierOptions<T> source)
+        => new()
+        {
+            Seed = source.Seed,
+            TaskType = source.TaskType,
+            DecisionThreshold = source.DecisionThreshold,
+            CalibrationMethod = source.CalibrationMethod,
+            CrossValidationFolds = source.CrossValidationFolds,
+            CalibrationSetFraction = source.CalibrationSetFraction,
+            Ensemble = source.Ensemble,
+        };
 
     /// <summary>
     /// Gets the base classifier. With <c>Ensemble</c> it stays untrained: every fold trains a copy of it.
@@ -205,16 +219,7 @@ public partial class CalibratedClassifier<T> : ProbabilisticClassifierBase<T>,
         // Keep the accepted fit intact while each fold, calibrator and final base fit can still fail.
         // The caller can change Options for a refit. Inference uses the last successful snapshot.
         var requested = Options as CalibratedClassifierOptions<T> ?? _options;
-        var settings = new CalibratedClassifierOptions<T>
-        {
-            Seed = requested.Seed,
-            TaskType = requested.TaskType,
-            DecisionThreshold = requested.DecisionThreshold,
-            CalibrationMethod = requested.CalibrationMethod,
-            CrossValidationFolds = requested.CrossValidationFolds,
-            CalibrationSetFraction = requested.CalibrationSetFraction,
-            Ensemble = requested.Ensemble,
-        };
+        var settings = SnapshotOptions(requested);
         var candidate = new CalibratedClassifier<T>(
             _isTrained ? (IClassifier<T>)_baseClassifier.Clone() : _baseClassifier, settings, Regularization);
         candidate.Fit(x, y, sampleWeights);

@@ -10,34 +10,32 @@ namespace AiDotNet.Video.Options;
 public class BasicVSRPlusPlusOptions : VideoHyperparameterOptions
 {
     /// <summary>
-    /// Initializes a new instance of the <see cref="BasicVSRPlusPlusOptions"/> class carrying
-    /// this model's shipped defaults.
+    /// Initializes BasicVSR++ with the authors' REDS configuration.
     /// </summary>
     /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> You do not need to set any of these. They are the values this
-    /// model has always used, moved here from its constructor so they can be seen and
-    /// changed in one place.
-    /// </para>
-    /// <para>
-    /// Carried over unchanged. Whether each matches the published paper is verified, and
-    /// corrected where it does not, in a later phase of issue #2090.
-    /// </para>
+    /// Native RGB 4x models use the paper's grid. The 2x extension, other channel
+    /// counts and existing checkpoints retain their own reconstruction graphs.
     /// </remarks>
     public BasicVSRPlusPlusOptions()
     {
         ScaleFactor = 4;
         NumFeatures = 64;
-        NumResidualBlocks = 15;
         NumPropagations = 2;
         LearningRate = 0.0001;
     }
 
 
+    private int? _numResidualBlocks;
+
     /// <summary>
-    /// Gets or sets the num residual blocks.
+    /// Residual blocks per propagation trunk in the 4x graph (seven), or reconstruction
+    /// blocks in the 2x extension (fifteen). An explicit value takes precedence.
     /// </summary>
-    public int NumResidualBlocks { get; set; }
+    public int NumResidualBlocks
+    {
+        get => _numResidualBlocks ?? (ScaleFactor == 2 ? 15 : 7);
+        set => _numResidualBlocks = value;
+    }
 
     /// <summary>
     /// Gets or sets the num propagations.

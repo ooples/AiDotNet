@@ -25,6 +25,7 @@ namespace AiDotNet.Models.Options;
 /// - Unusual patterns over time (collective anomalies)
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(SeasonalPeriod), 24, Source = "Liu et al. (2008) / hourly time-series anomaly default: 24-hour seasonal period")]
 public class TimeSeriesIsolationForestOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

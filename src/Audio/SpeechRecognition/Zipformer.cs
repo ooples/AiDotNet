@@ -116,6 +116,8 @@ public partial class Zipformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer
                 EnableGradientClipping = true,
                 MaxGradientNorm = 1.0
             });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         SupportedLanguages = new[] { _options.Language };
         InitializeLayers();

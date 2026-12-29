@@ -81,6 +81,7 @@ public partial class CSPDarknet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new CSPDarknetOptions()).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
+        Options = options;
         _depthOriginal = options.Depth;
         _depth = Math.Max(1, (int)Math.Round(options.Depth));
         _widthMultiplier = options.WidthMultiplier;

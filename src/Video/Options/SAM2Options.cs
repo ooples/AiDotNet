@@ -87,8 +87,18 @@ public class SAM2Options : VideoHyperparameterOptions, AiDotNet.ComputerVision.S
     /// <summary>AdamW's decoupled weight decay (paper: 0.1).</summary>
     public double WeightDecay { get; set; } = 0.1;
 
-    /// <summary>The gradient-norm clip (paper: 0.1).</summary>
-    public double MaxGradientNorm { get; set; } = 0.1;
+    private double? _maxGradientNorm;
+
+    /// <summary>
+    /// The built-in AdamW recipe's gradient-norm limit. An explicit value here takes precedence
+    /// over <see cref="ModelHyperparameterOptions.MaxGradNorm"/>. With neither set, the paper's
+    /// limit is 0.1. Zero disables clipping. A supplied optimizer keeps its own settings.
+    /// </summary>
+    public double MaxGradientNorm
+    {
+        get => _maxGradientNorm ?? (MaxGradNormWasSet ? Math.Max(0.0, MaxGradNorm) : 0.1);
+        set => _maxGradientNorm = value;
+    }
 
     /// <summary>The training steps the cosine schedule spans (paper: about 150k).</summary>
     public int TrainingSteps { get; set; } = 150_000;

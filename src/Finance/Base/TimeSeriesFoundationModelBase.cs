@@ -281,6 +281,19 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
         if ((dim % 2) != 0) destination.Slice(dim - 1).Clear();
     }
 
+    /// <summary>
+    /// The embeddings of <see cref="WriteDiffusionTimestepEmbedding"/> for several timesteps, one row each:
+    /// <c>[timesteps, DiffusionTimestepEmbeddingDim]</c>.
+    /// </summary>
+    private protected Tensor<T> DiffusionTimestepEmbeddings(IReadOnlyList<int> timesteps)
+    {
+        var rows = new Tensor<T>(new[] { timesteps.Count, DiffusionTimestepEmbeddingDim });
+        var destination = rows.Data.Span;
+        for (int row = 0; row < timesteps.Count; row++)
+            WriteDiffusionTimestepEmbedding(destination.Slice(row * DiffusionTimestepEmbeddingDim, DiffusionTimestepEmbeddingDim), timesteps[row]);
+        return rows;
+    }
+
 
     /// <summary>
     /// Number of (timestep, noise) rows the deterministic denoising objective averages over.
@@ -367,10 +380,20 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
             new[] { rows, 1 });
 
         // The clean signal is the target's first outputLength values, zero-padded when the target is shorter.
-        var clean = new Tensor<T>(new[] { 1, outputLength });
         int cleanCount = Math.Min(outputLength, target.Length);
-        if (cleanCount > 0)
-            target.Contiguous().AsSpan().Slice(0, cleanCount).CopyTo(clean.Data.Span);
+        Tensor<T> clean;
+        if (cleanCount <= 0)
+        {
+            clean = new Tensor<T>(new[] { 1, outputLength });
+        }
+        else
+        {
+            var flatTarget = Engine.Reshape(target.IsContiguous ? target : target.Contiguous(), new[] { target.Length });
+            var sliced = cleanCount == target.Length ? flatTarget : Engine.TensorNarrow(flatTarget, 0, 0, cleanCount);
+            if (cleanCount < outputLength)
+                sliced = Engine.TensorConcatenate(new[] { sliced, new Tensor<T>(new[] { outputLength - cleanCount }) }, 0);
+            clean = Engine.Reshape(sliced, new[] { 1, outputLength });
+        }
 
         var noisy = Engine.TensorAdd(
             Engine.TensorMultiply(rowAlpha, clean),
@@ -394,6 +417,25 @@ public abstract class TimeSeriesFoundationModelBase<T> : ForecastingModelBase<T>
         => task == TimeSeriesFoundationModelTask.Classification
             ? new CrossEntropyWithLogitsLoss<T>()
             : new MeanSquaredErrorLoss<T>();
+
+    /// <summary>
+    /// Bind the two-dimensional form of univariate window batches for models that explicitly
+    /// support it. The denoiser expands this layout only after the graph validates the input.
+    /// The default contract still publishes the full sequence and feature axes.
+    /// </summary>
+    private protected InputContractManifest WindowBatchContract(int[]? inputShape, bool native)
+    {
+        var contract = base.GetInputContract(inputShape);
+        if (!native || NumFeatures != 1 || SequenceLength < 1 || inputShape is not { Length: 2 })
+            return contract;
+
+        var windows = contract.ShapeConstraint with
+        {
+            ExactRank = 2,
+            ExactAxisSizes = new[] { 0, SequenceLength }
+        };
+        return new InputContractManifest(contract.OwnerName, contract.InputPorts, contract.OutputPorts, windows);
+    }
 
     /// <summary>
     /// Views a series as [batch, steps, features]. Accepts [batch, steps, features], one window as [steps, features],

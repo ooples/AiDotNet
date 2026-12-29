@@ -39,16 +39,55 @@ public class LXMERTOptions : FoundationalVLMOptions
         OnnxOptions = other.OnnxOptions;
         LearningRate = other.LearningRate;
         WeightDecay = other.WeightDecay;
-        NumRelationshipLayers = other.NumRelationshipLayers;
-        NumCrossModalityLayers = other.NumCrossModalityLayers;
         MaxVisualObjects = other.MaxVisualObjects;
     }
 
-    /// <summary>Gets or sets the number of object relationship encoder layers.</summary>
-    public int NumRelationshipLayers { get; set; } = 5;
+    private bool _readingOptions;
+    private int? _savedRelationshipLayers;
+    private int? _savedCrossModalityLayers;
 
-    /// <summary>Gets or sets the number of cross-modality encoder layers.</summary>
-    public int NumCrossModalityLayers { get; set; } = 5;
+    /// <summary>Depth of the visual relationship encoder, also set by <see cref="FoundationalVLMOptions.NumVisionLayers"/>.</summary>
+    /// <remarks>Both names refer to the same stack. In code the most recent assignment wins.</remarks>
+    public int NumRelationshipLayers
+    {
+        get => NumVisionLayers;
+        set
+        {
+            NumVisionLayers = value;
+            if (_readingOptions) _savedRelationshipLayers = value;
+        }
+    }
+
+    /// <summary>Depth of the cross-modality encoder, also set by <see cref="FoundationalVLMOptions.NumFusionLayers"/>.</summary>
+    /// <remarks>Both names refer to the same stack. In code the most recent assignment wins.</remarks>
+    public int NumCrossModalityLayers
+    {
+        get => NumFusionLayers;
+        set
+        {
+            NumFusionLayers = value;
+            if (_readingOptions) _savedCrossModalityLayers = value;
+        }
+    }
+
+    // Older files contain four independent fields, including the inherited vision
+    // default of 12. Only the two LXMERT-specific names sized the saved weights.
+    // Honor those values regardless of JSON field order, including explicit zeros.
+    [System.Runtime.Serialization.OnDeserializing]
+    private void BeginRead(System.Runtime.Serialization.StreamingContext context)
+    {
+        _readingOptions = true;
+        _savedRelationshipLayers = _savedCrossModalityLayers = null;
+    }
+
+    [System.Runtime.Serialization.OnDeserialized]
+    private void FinishRead(System.Runtime.Serialization.StreamingContext context)
+    {
+        _readingOptions = false;
+        if (_savedRelationshipLayers.HasValue) NumVisionLayers = _savedRelationshipLayers.Value;
+        if (_savedCrossModalityLayers.HasValue) NumFusionLayers = _savedCrossModalityLayers.Value;
+        _savedRelationshipLayers = _savedCrossModalityLayers = null;
+    }
 
     /// <summary>Gets or sets the maximum number of visual objects.</summary>
     public int MaxVisualObjects { get; set; } = 36;
@@ -61,6 +100,7 @@ public class LXMERTOptions : FoundationalVLMOptions
         VisionDim = 2048;
         TextDim = 768;
         FusionDim = 768;
+        NumVisionLayers = 5;
         NumTextLayers = 9;
         NumFusionLayers = 5;
     }

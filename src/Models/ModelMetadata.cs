@@ -349,6 +349,15 @@ public class ModelMetadata<T>
         }
     }
 
+    /// <summary>Recognize an already materialized snapshot without evaluating a deferred model serializer.</summary>
+    internal bool OwnsMaterializedData(byte[] value)
+    {
+        lock (_modelDataSync)
+        {
+            return _modelDataProvider is null && ReferenceEquals(value, _modelData);
+        }
+    }
+
     private readonly object _modelDataSync = new object();
     private byte[]? _modelData = Array.Empty<byte>();
     private Func<byte[]>? _modelDataProvider;

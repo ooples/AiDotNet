@@ -5,6 +5,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <summary>
 /// Configuration options for the OctonionNeuralNetwork.
 /// </summary>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), double.MaxValue, Source = "Gaudet & Maida 2018 (Deep Octonion Networks): unbounded gradient norm (no clipping)")]
 public class OctonionNeuralNetworkOptions : ModelHyperparameterOptions
 {
     /// <summary>Initial learning rate used for the paper's ten-epoch ramp-in phase.</summary>

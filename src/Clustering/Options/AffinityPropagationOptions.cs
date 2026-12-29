@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -28,6 +29,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Lower preference: Fewer clusters (fewer people volunteer)
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 200, Source = "scikit-learn AffinityPropagation default (max_iter=200)")]
 public class AffinityPropagationOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

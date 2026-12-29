@@ -74,9 +74,11 @@ public class MetaAndCausalBuildCancellationTests
     [Fact]
     public void MetaLearner_Train_CancelsPromptlyMidRun()
     {
+        var task1 = CreateMetaTask(1);
         var baseModel = new MultipleRegression<double>();
+        baseModel.Train(task1.SupportInput, task1.SupportOutput);
         var dataLoader = new TestEpisodicDataLoader<double, Matrix<double>, Vector<double>>(
-            new[] { CreateMetaTask(1), CreateMetaTask(2) }, 2, 2, 2, 2);
+            new[] { task1, CreateMetaTask(2) }, 2, 2, 2, 2);
         var options = new MAMLOptions<double, Matrix<double>, Vector<double>>(baseModel)
         {
             DataLoader = dataLoader,
