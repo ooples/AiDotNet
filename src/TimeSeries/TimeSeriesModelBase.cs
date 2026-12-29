@@ -1727,6 +1727,11 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
             throw new InvalidOperationException("The model must be trained before making predictions.");
         }
 
+        if (TryForecastFromLookback(lookback, horizon) is Vector<T> customForecast)
+        {
+            return customForecast;
+        }
+
         if (LookbackPredictIsForecast)
         {
             return Forecast(lookback, horizon);
@@ -1746,6 +1751,13 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
 
         return new Vector<T>(forecast.ToArray());
     }
+
+    /// <summary>
+    /// Optional internal override for subclasses (such as reconstruction-error anomaly detectors) whose
+    /// <see cref="PredictSingle"/> returns a score rather than a data-unit next value and therefore cannot
+    /// be fed back recursively into the lookback window.
+    /// </summary>
+    internal virtual Vector<T>? TryForecastFromLookback(Vector<T> lookback, int horizon) => null;
 
     /// <summary>
     /// The number of first training rows the fitted model cannot predict from what came before them, because the level they
@@ -3272,6 +3284,11 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         if (steps <= 0)
         {
             throw new ArgumentException("Number of forecast steps must be positive.", nameof(steps));
+        }
+
+        if (TryForecastFromLookback(history, steps) is Vector<T> customForecast)
+        {
+            return customForecast;
         }
 
         int directLookback = DirectForecastLookback;

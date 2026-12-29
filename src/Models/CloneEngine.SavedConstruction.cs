@@ -777,12 +777,13 @@ public static partial class CloneEngine
     /// <summary>A saved optimizer whose masks have an entry for every weight, so only the network's own can be the same.</summary>
     private sealed class MaskedOptimizer
     {
-        public MaskedOptimizer(string member, SavedReference saved, Type target, string path)
+        public MaskedOptimizer(string member, SavedReference saved, Type target, string path, bool scheduleOnly = false)
         {
             Member = member;
             Saved = saved;
             Target = target;
             Path = path;
+            ScheduleOnly = scheduleOnly;
         }
 
         public string Member { get; }
@@ -792,6 +793,8 @@ public static partial class CloneEngine
         public Type Target { get; }
 
         public string Path { get; }
+
+        public bool ScheduleOnly { get; }
     }
 
     // Networks built from a file whose optimizers are still to be compared, until their weights are loaded.
@@ -801,6 +804,44 @@ public static partial class CloneEngine
     {
         if (masked.Count > 0) s_awaitingWeights.Add(built, masked);
         return built;
+    }
+
+    /// <summary>
+    /// Stages any masked optimizers recorded in <see cref="ModelStateEnvelope.ConstructionEntry"/> so that a network
+    /// deserialized directly into a factory-built instance (such as <see cref="AiDotNet.Models.Results.AiModelResult{T,TInput,TOutput}.LoadModel"/>)
+    /// restores its saved learning-rate schedule just like <see cref="ReadConstruction"/> does.
+    /// </summary>
+    internal static Action StageMaskedOptimizers(object model, BinaryReader reader)
+    {
+        if (t_restoredModels > 0 || !IsNetwork(model.GetType()) || s_awaitingWeights.TryGetValue(model, out _))
+            return () => { };
+
+        if (reader.BaseStream.Position >= reader.BaseStream.Length) return () => { };
+        byte format = reader.ReadByte();
+        if (format != ConstructionFormat || reader.BaseStream.Length - reader.BaseStream.Position < sizeof(int))
+            return () => { };
+
+        int count = reader.ReadInt32();
+        if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 3)
+            return () => { };
+
+        var masked = new List<MaskedOptimizer>();
+        string typeShort = model.GetType().Name.Split('`')[0];
+        for (int i = 0; i < count; i++)
+        {
+            string name = reader.ReadString();
+            string member = reader.ReadString();
+            object? saved = ReadSavedValue(reader);
+            if (saved is SavedReference component && NamesWeights(component))
+                masked.Add(new MaskedOptimizer(member, component, typeof(object), $"{typeShort}'s {name}", scheduleOnly: true));
+        }
+
+        if (masked.Count == 0) return () => { };
+        return () =>
+        {
+            if (!s_awaitingWeights.TryGetValue(model, out _))
+                s_awaitingWeights.Add(model, masked);
+        };
     }
 
     private static bool IsNetwork(Type type)
@@ -838,6 +879,13 @@ public static partial class CloneEngine
         {
             TryReadMember(model.GetType(), part.Member, model, out object? optimizer);
             optimizer ??= createOptimizer();
+            if (part.ScheduleOnly)
+            {
+                if (optimizer is not null && string.Equals(SavedTypeName(optimizer.GetType()), part.Saved.TypeName, StringComparison.Ordinal))
+                    RestoreSchedule(part, optimizer, onUndo);
+                continue;
+            }
+
             if (optimizer is null || !MatchesOptimizer(part.Saved, optimizer, exceptSchedule: true))
             {
                 // Names the setting that a file cannot hold.

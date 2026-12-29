@@ -358,6 +358,32 @@ public partial class LSTMVAE<T> : TimeSeriesModelBase<T>
     }
 
     /// <summary>
+    /// Scores <paramref name="horizon"/> future steps from <paramref name="lookback"/> without feeding
+    /// reconstruction error back into the data window: at each step the window is scored via the posterior
+    /// mean and advanced by the decoder's reconstructed value (data units, not squared error).
+    /// </summary>
+    internal override Vector<T>? TryForecastFromLookback(Vector<T> lookback, int horizon)
+    {
+        int observed = Math.Min(lookback.Length, _windowSize);
+        var window = lookback.Length > _windowSize
+            ? lookback.GetSubVector(lookback.Length - _windowSize, _windowSize)
+            : lookback.Clone();
+        var scores = new T[horizon];
+        for (int h = 0; h < horizon; h++)
+        {
+            var windows = ToWindows(Engine.Reshape(Tensor<T>.FromVector(window), new[] { 1, window.Length }));
+            var (_, _, _, _, reconstruction, error, _, _) = Forward(windows, null, observed);
+            scores[h] = error.Data.Span[0];
+            T nextValue = reconstruction.Data.Span[observed - 1];
+            window = window.Length > 1
+                ? Vector<T>.Concatenate(window.GetSubVector(1, window.Length - 1), new Vector<T>(new[] { nextValue }))
+                : new Vector<T>(new[] { nextValue });
+        }
+
+        return new Vector<T>(scores);
+    }
+
+    /// <summary>
     /// The anomaly score of one window: the mean squared error of its reconstruction from the posterior mean
     /// (z = μ, no sampling, so the score is deterministic).
     /// </summary>

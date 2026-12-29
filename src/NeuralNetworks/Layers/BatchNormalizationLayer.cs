@@ -113,6 +113,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
     /// </remarks>
     [Buffer(Name = "running_variance", Role = PersistentTensorRole.Constant)]
     private Tensor<T> _runningVariance;
+    private bool _runningStatsUpdatedInPlace;
 
     /// <summary>
     /// The input from the last forward pass.
@@ -1065,6 +1066,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 _runningVariance.IncrementVersion();
                 Engine.InvalidatePersistentTensor(_runningMean);
                 Engine.InvalidatePersistentTensor(_runningVariance);
+                _runningStatsUpdatedInPlace = true;
             }
 
             // Restore pre-flatten rank if we collapsed leading axes for the
@@ -1346,6 +1348,7 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         meanVec.AsSpan().CopyTo(_runningMean.AsWritableSpan());
         _runningVariance = TensorAllocator.RentPinned<T>([featureSize]);
         varVec.AsSpan().CopyTo(_runningVariance.AsWritableSpan());
+        _runningStatsUpdatedInPlace = false;
         RegisterRunningStatisticBuffers();
     }
 
@@ -1364,6 +1367,17 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
     public override void SetTrainingMode(bool isTraining)
     {
         base.SetTrainingMode(isTraining);
+        if (!isTraining && _runningStatsUpdatedInPlace && _runningMean.Length > 0 && _runningVariance.Length > 0)
+        {
+            _runningStatsUpdatedInPlace = false;
+            var freshMean = TensorAllocator.RentPinned<T>([_runningMean.Length]);
+            _runningMean.Data.Span.CopyTo(freshMean.AsWritableSpan());
+            var freshVar = TensorAllocator.RentPinned<T>([_runningVariance.Length]);
+            _runningVariance.Data.Span.CopyTo(freshVar.AsWritableSpan());
+            _runningMean = freshMean;
+            _runningVariance = freshVar;
+            RegisterRunningStatisticBuffers();
+        }
     }
 
     [AiDotNet.Attributes.Buffer]

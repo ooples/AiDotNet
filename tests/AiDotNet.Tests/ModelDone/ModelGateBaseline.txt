@@ -6077,9 +6077,6 @@
 1	Lifecycle|AiDotNet.Finance.Graph.TemporalGCN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.CapsuleNetwork`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Builder.Single.Reload.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.NeuralNetworks.DenseNetNetwork`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.HTMNetwork`1|Single.Reload.Different
