@@ -634,10 +634,42 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
     {
         SurvivalOptions.Validate();
         ValidateSurvivalData(x, times, events);
-        _suppliedRows.Clear();
-        NumFeatures = x.Columns;
 
-        FitSurvivalCore(x, times, events);
+        int prevFeatures = NumFeatures;
+        bool prevIsFitted = IsFitted;
+        var prevEventTimes = TrainedEventTimes;
+        var prevBaseline = BaselineSurvivalFunction;
+        var prevSuppliedFeatures = _suppliedRows.Features;
+        var prevSuppliedTimes = _suppliedRows.Times;
+        var prevSuppliedEvents = _suppliedRows.Events;
+        byte[]? priorState = IsFitted ? Serialize() : null;
+
+        NumFeatures = x.Columns;
+        try
+        {
+            FitSurvivalCore(x, times, events);
+        }
+        catch
+        {
+            if (priorState is not null)
+            {
+                Deserialize(priorState);
+            }
+            else
+            {
+                NumFeatures = prevFeatures;
+                IsFitted = prevIsFitted;
+                TrainedEventTimes = prevEventTimes;
+                BaselineSurvivalFunction = prevBaseline;
+            }
+
+            _suppliedRows.Features = prevSuppliedFeatures;
+            _suppliedRows.Times = prevSuppliedTimes;
+            _suppliedRows.Events = prevSuppliedEvents;
+            throw;
+        }
+
+        _suppliedRows.Clear();
         _covariateSpread = LinearCoefficients is null ? null : ColumnSpread(x);
         KeepImportanceSample(x, times, events);
 
@@ -1083,7 +1115,6 @@ public abstract partial class SurvivalModelBase<T> : IRowIndicatorModel, IRecord
         // covariates, and whether the event occurred is the thing being predicted, so a design matrix
         // is not something a caller can produce at predict time.
         var supplied = System.Threading.Interlocked.Exchange(ref _suppliedEvents, null);
-        _suppliedRows.Clear();
         if (supplied is not null && supplied.Length == y.Length && x.Rows == y.Length)
         {
             FitSurvival(x, y, supplied);
