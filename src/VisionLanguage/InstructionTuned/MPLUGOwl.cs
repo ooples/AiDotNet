@@ -244,7 +244,7 @@ public partial class MPLUGOwl<T> : VisionLanguageModelBase<T>, IInstructionTuned
         SetTrainingMode(false);
         // The native stack opens with attention over VisionDim, so it reads post-patch-embedding
         // tokens [batch, tokens, VisionDim]; pixel normalization applies to images, not to them.
-        var c = NormalizeImage(input, _options.ImageMean, _options.ImageStd);
+        var c = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

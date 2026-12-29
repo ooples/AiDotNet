@@ -221,13 +221,8 @@ public partial class DocPedia<T> : VisionLanguageModelBase<T>, IDocumentUndersta
     }
 
     /// <inheritdoc />
-    public override Tensor<T> ForwardForTraining(Tensor<T> input)
-    {
-        var c = PreprocessPredictImage(input);
-        foreach (var l in Layers)
-            c = l.Forward(c);
-        return c;
-    }
+    private protected override Tensor<T> PreprocessForwardForTrainingInput(Tensor<T> input)
+        => PreprocessPredictImage(input);
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the

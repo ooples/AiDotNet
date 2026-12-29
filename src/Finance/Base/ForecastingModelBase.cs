@@ -1428,20 +1428,23 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
         double meanT = 0.5 * (horizon - 1);
         double varT = 0.0;
-        var centered = new T[horizon];
-        var slopeWeights = new T[horizon];
+        var centeredDoubles = new double[horizon];
+        var slopeWeightDoubles = new double[horizon];
         for (int t = 0; t < horizon; t++)
         {
             double dt = t - meanT;
             varT += dt * dt;
-            centered[t] = NumOps.FromDouble(dt);
+            centeredDoubles[t] = dt;
         }
 
         if (varT <= 0.0)
             return work;
 
         for (int t = 0; t < horizon; t++)
-            slopeWeights[t] = NumOps.FromDouble((t - meanT) / varT);
+            slopeWeightDoubles[t] = centeredDoubles[t] / varT;
+
+        var centered = ConversionsHelper.FromDoubles<T>(centeredDoubles);
+        var slopeWeights = ConversionsHelper.FromDoubles<T>(slopeWeightDoubles);
 
         var centeredGrid = Engine.TensorBroadcastTo(
             new Tensor<T>(new[] { 1, horizon, 1, 1 }, new Vector<T>(centered)),
