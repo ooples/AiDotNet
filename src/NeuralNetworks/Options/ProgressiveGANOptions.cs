@@ -14,6 +14,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 [PaperDefault(nameof(LatentSize), 512, Source = "Karras et al. 2018, Table 2: latent vector 512x1x1")]
 [PaperDefault(nameof(GradientPenaltyWeight), 10.0, Source = "Karras et al. 2018, Appendix A.1: WGAN-GP loss with lambda = 10 (Gulrajani et al. 2017)")]
 [PaperDefault(nameof(DriftPenalty), 0.001, Source = "Karras et al. 2018, Appendix A.1: epsilon_drift = 0.001")]
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Karras et al. 2018 (ProGAN): authors' recipe does not apply global gradient norm clipping")]
 public class ProgressiveGANOptions : GanOptions
 {
     /// <summary>Initializes the options with the paper's settings.</summary>

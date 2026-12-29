@@ -144,9 +144,13 @@ public partial class HtsatFusionPatchEmbeddingLayer<T> : LayerBase<T>, IShapeCon
             if (longerMask.Length != batch)
                 throw new ArgumentException($"The longer mask has {longerMask.Length} entries for a batch of {batch}.", nameof(longerMask));
             longer = Engine.TensorGreaterThan(Engine.Reshape(longerMask, new[] { batch }), NumOps.FromDouble(0.5));
-            var read = new Tensor<T>(longerMask.ToArray(), new[] { batch });
+            // longerCount fixes the fusion branch's batch size and is guarded on every replay by the NaN check below
+            // (matches / matches), so reading the count at trace time must not trigger a host-read graph break.
             using (AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording())
+            {
+                var read = new Tensor<T>(longerMask.ToArray(), new[] { batch });
                 longerCount = Engine.TensorCountNonzero(Engine.TensorGreaterThan(read, NumOps.FromDouble(0.5)));
+            }
         }
 
         var global = _projection.Forward(Engine.TensorSlice(images, new[] { 0, 0, 0, 0 }, new[] { batch, 1, height, width }));

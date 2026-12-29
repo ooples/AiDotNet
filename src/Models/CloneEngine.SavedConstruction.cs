@@ -906,6 +906,9 @@ public static partial class CloneEngine
         }
     }
 
+    /// <summary>Whether <paramref name="model"/> has staged masked optimizers awaiting weight restoration.</summary>
+    internal static bool HasAwaitingMaskedOptimizers(object model) => s_awaitingWeights.TryGetValue(model, out _);
+
     /// <summary>Ends the wait that <see cref="RestoreMaskedOptimizers"/> served, once the whole load has succeeded.</summary>
     internal static void AcceptMaskedOptimizers(object model) => s_awaitingWeights.Remove(model);
 

@@ -26,6 +26,7 @@ namespace AiDotNet.Models.Options;
 /// an artefact of the migration.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 5.0, Source = "Synthetic tabular generator base default: gradient norm clipping at 5.0")]
 public class SyntheticDataGeneratorOptions<T> : RiskModelOptions<T>
 {
     /// <summary>

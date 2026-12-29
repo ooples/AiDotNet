@@ -14,6 +14,7 @@ namespace AiDotNet.Models.Options;
 /// <see cref="NumStages"/> first, then <see cref="DropoutRate"/> when the network fits the training data too closely.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Joseph & Raj 2022 (GANDALF): authors' recipe does not apply global gradient norm clipping")]
 public class GANDALFOptions<T> : TabularNetworkOptions
 {
     /// <summary>Initializes the settings with the authors' defaults.</summary>

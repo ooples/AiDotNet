@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -29,6 +30,7 @@ namespace AiDotNet.Clustering.Options;
 /// - Finding natural groupings in data
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 1000, Source = "Kohonen 1990 (SOM): standard training epochs")]
 public class SOMOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

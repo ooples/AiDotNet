@@ -36,6 +36,7 @@ namespace AiDotNet.Models.Options;
 /// Reference: "TabNet: Attentive Interpretable Tabular Learning" (Arik &amp; Pfister, AAAI 2021)
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 2.0, Source = "Arik & Pfister 2021 (TabNet), Sec. 4: gradient clipping at 2.0")]
 public class TabNetOptions<T> : RiskModelOptions<T>
 {
     /// <summary>

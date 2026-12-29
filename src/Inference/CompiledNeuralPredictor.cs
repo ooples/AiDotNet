@@ -28,8 +28,8 @@ namespace AiDotNet.Inference;
 /// <item>The eager forward.</item>
 /// </list>
 /// <para>A model that chooses its next step from computed values (<see cref="NeuralNetworkBase{T}.ChoosesNextStepWhilePredicting"/>)
-/// always takes the eager forward. On a new input, compare against the eager forward and drop a plan that disagrees.
-/// Only an exact repeat of the last checked input can reuse its validation.</para>
+/// always takes the eager forward. For every other model, the first input that differs from the traced one and its
+/// reversed copy is also run eagerly, once per program or captured shape, and a plan that disagrees is dropped.</para>
 /// </remarks>
 internal sealed class CompiledNeuralPredictor<T> : IDisposable
 {
@@ -40,8 +40,10 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     private bool _programDisabled;
     private Tensor<T>? _example;
 
-    // A program loaded with a model has no checked input until the first comparison.
-    private ComparedInput? _programInput;
+    // The input the program was traced on, until an input the trace did not check has confirmed the program. A program
+    // loaded with a model has no traced input, so its first input confirms it.
+    private bool _programConfirmed;
+    private T[]? _programTracedValues;
     // Set when a program disagreed with the eager forward: no plan of this model is trusted again.
     private volatile bool _planDisagreed;
     private int _uncompiledReported;
@@ -67,8 +69,52 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         internal readonly object Gate = new();
         internal readonly JitValueStability<T> Stability = new();
         internal Tensor<T>? StagedInput;
-        internal ComparedInput? LastCompared;
+        internal T[]? TracedValues;
+        internal volatile bool Confirmed;
+
+        // For a plan the reversed input could not check (the model refuses it): the positions at which one input that was
+        // compared with the network differed from the traced one. Positions compared in different inputs are not joined:
+        // the plan may hold a value that depends on several of them together.
+        internal bool[]? CheckedPositions;
+        internal T[]? CheckedValues;
         internal bool ProbeRefused;
+
+        /// <summary>Whether every coordinate of <paramref name="input"/> matches either the traced value or a previously verified value.</summary>
+        internal bool Covers(Tensor<T> input)
+        {
+            if (CheckedPositions is not { } seen || CheckedValues is not { } checkedVals || TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var current = input.Contiguous().AsSpan();
+            var cmp = EqualityComparer<T>.Default;
+            for (int i = 0; i < traced.Length; i++)
+            {
+                if (cmp.Equals(traced[i], current[i])) continue;
+                if (seen[i] && cmp.Equals(checkedVals[i], current[i])) continue;
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>Records that the plan agreed with the network on <paramref name="input"/>.</summary>
+        /// <returns>Whether this input differs from the traced one at every position.</returns>
+        internal bool MarkChecked(Tensor<T> input)
+        {
+            if (TracedValues is not { } traced || input.Length != traced.Length) return false;
+            var differs = new bool[traced.Length];
+            var current = input.Contiguous().AsSpan();
+            int count = 0;
+            for (int i = 0; i < traced.Length; i++)
+            {
+                differs[i] = !EqualityComparer<T>.Default.Equals(traced[i], current[i]);
+                if (differs[i]) count++;
+            }
+
+            if (CheckedPositions is null || count > CheckedPositions.Count(position => position))
+            {
+                CheckedPositions = differs;
+                CheckedValues = current.ToArray();
+            }
+            return count == traced.Length;
+        }
     }
 
     private sealed class ParameterMutationStamp
@@ -161,7 +207,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     {
         var package = _package;
         _package = null;
-        _programInput = null;
+        _programConfirmed = false;
+        _programTracedValues = null;
         package?.ClearTargets();
     }
 
@@ -346,7 +393,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             {
                 using var noGrad = new NoGradScope<T>();
                 if (!package.TryExecuteCompiled(AiDotNetEngine.Current, new[] { input }, out output)) return false;
-                if (_programInput?.Matches(input) == true)
+                if (_programConfirmed || (_programTracedValues is { } traced && IsTracedOrReversed(input, traced)))
                 {
                     System.Threading.Interlocked.Increment(ref _compiledPredictions);
                     return true;
@@ -355,7 +402,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 var reference = CaptureCompatiblePredict(_model, input);
                 if (Agrees(output[0], reference))
                 {
-                    _programInput = new ComparedInput(input);
+                    _programConfirmed = true;
+                    _programTracedValues = null;
                     System.Threading.Interlocked.Increment(ref _compiledPredictions);
                     return true;
                 }
@@ -420,7 +468,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             if (_package is not { } package) return false;
             if (package.Program.InputDimensions[0].Count != input.Rank) return false;
             // The owned path compares the program with the eager forward first.
-            if (_programInput?.Matches(input) != true) return false;
+            if (!_programConfirmed) return false;
             bool consumerEntered = false;
             try
             {
@@ -600,7 +648,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 throw new InvalidOperationException("the traced program names parameters the model does not have.");
             }
             _package = package;
-            _programInput = new ComparedInput(example);
+            _programConfirmed = false;
+            _programTracedValues = example.Contiguous().AsSpan().ToArray();
             _programDerivedStamp = derivedScope.HadCacheHits ? new ParameterMutationStamp(_model) : null;
             RecordBinding(traced);
             return true;
@@ -776,14 +825,15 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 }
                 if (stability.IsVerified)
                 {
-                    if (slot.LastCompared?.Matches(input) == true)
+                    if (slot.Confirmed || (slot.TracedValues is { } traced && IsTracedOrReversed(input, traced)))
                         return Compiled(ClonePlanOutput(plan.Execute()));
 
                     var answer = ClonePlanOutput(plan.Execute());
                     var expected = CaptureCompatiblePredict(_model, input);
                     if (Agrees(answer, expected))
                     {
-                        slot.LastCompared = new ComparedInput(input);
+                        slot.Confirmed = true;
+                        slot.TracedValues = null;
                         return Compiled(answer);
                     }
 
@@ -797,6 +847,8 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     return new[] { expected };
                 }
 
+                if (slot.Covers(input)) return Compiled(ClonePlanOutput(plan.Execute()));
+
                 Tensor<T>? probeReference = null;
                 if (!slot.ProbeRefused && TryCreateReversedProbe(input, out var probe) && !(slot.ProbeRefused = !TryPredictProbe(probe, out probeReference)))
                 {
@@ -806,17 +858,22 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                     if (probeDiscrepancy <= ValueStabilityTolerance)
                     {
                         AiDotNetEngine.Current.TensorCopy(input.Contiguous(), staged);
-                        var original = ClonePlanOutput(plan.Execute());
-                        var eager = CaptureCompatiblePredict(_model, input);
-                        if (!Agrees(original, eager))
+                        var originalReplayed = ClonePlanOutput(plan.Execute());
+                        var originalExpected = CaptureCompatiblePredict(_model, input);
+                        if (Agrees(originalReplayed, originalExpected))
                         {
-                            stability.TryMarkPermanentlyDisabled();
-                            _planDisagreed = true;
-                            return new[] { eager };
+                            slot.TracedValues = input.Contiguous().AsSpan().ToArray();
+                            stability.MarkVerified();
+                            return Compiled(originalReplayed);
                         }
-                        slot.LastCompared = new ComparedInput(input);
-                        stability.MarkVerified();
-                        return Compiled(original);
+                        if (stability.TryMarkPermanentlyDisabled())
+                        {
+                            _planDisagreed = true;
+                            System.Diagnostics.Trace.TraceWarning(
+                                $"JIT disabled for {_model.GetType().FullName}: compiled plan disagreed on the original input " +
+                                $"at shape [{string.Join(", ", input.Shape)}]. Falling back to eager inference.");
+                        }
+                        return new[] { originalExpected };
                     }
                     if (stability.TryMarkPermanentlyDisabled())
                     {
@@ -832,15 +889,21 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 // At the traced input a broken plan and a correct one agree, so wait for an input that differs.
                 if (!stability.RecordAndCheckDiffers(input))
                 {
+                    slot.TracedValues ??= input.Contiguous().AsSpan().ToArray();
                     return new[] { reference };
                 }
 
                 replayed = ClonePlanOutput(plan.Execute());
                 double discrepancy = MaxAbsoluteDifference(replayed, reference);
-                if (Agrees(replayed, reference))
+                if (discrepancy <= ValueStabilityTolerance)
                 {
-                    slot.LastCompared = new ComparedInput(input);
-                    stability.MarkVerified();
+                    if (slot.MarkChecked(input))
+                    {
+                        slot.Confirmed = true;
+                        slot.TracedValues = null;
+                        slot.CheckedPositions = null;
+                        stability.MarkVerified();
+                    }
                     return Compiled(replayed);
                 }
                 if (stability.TryMarkPermanentlyDisabled())
@@ -885,26 +948,17 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         return true;
     }
 
-    // Matching changed positions is insufficient: a captured scalar may agree at
-    // two inputs and disagree at a third even when just one position varies.
-    private sealed class ComparedInput
+    private static bool IsTracedOrReversed(Tensor<T> input, T[] traced)
     {
-        private readonly int[] _shape;
-        private readonly T[] _values;
-
-        internal ComparedInput(Tensor<T> input)
-        {
-            _shape = input.Shape.ToArray();
-            _values = input.Contiguous().AsSpan().ToArray();
-        }
-
-        internal bool Matches(Tensor<T> input) =>
-            input.Shape.ToArray().SequenceEqual(_shape)
-            && AllElementsEqual(input.Contiguous().AsSpan().ToArray(), _values);
+        if (input.Length != traced.Length) return false;
+        var current = input.Contiguous().AsSpan().ToArray();
+        if (AllElementsEqual(current, traced)) return true;
+        Array.Reverse(current);
+        return AllElementsEqual(current, traced);
     }
 
-    // Compare each output on its own scale, as for saved and reloaded answers.
-    internal static bool Agrees(Tensor<T> answer, Tensor<T> expected)
+    // Bound each output coordinate against its own expected magnitude so one large entry cannot mask errors in another.
+    private static bool Agrees(Tensor<T> answer, Tensor<T> expected)
     {
         if (!answer.Shape.ToArray().SequenceEqual(expected.Shape.ToArray())) return false;
         var left = ConversionsHelper.ToDoubles<T>(answer.Contiguous().AsSpan());
@@ -912,10 +966,12 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         for (int i = 0; i < left.Length; i++)
         {
             double a = left[i], b = right[i];
-            if (double.IsNaN(a) || double.IsNaN(b)) return false;
-            if (a == b) continue;
+            if (a.Equals(b)) continue;
+
             double distance = Math.Abs(a - b);
-            if (double.IsInfinity(distance) || distance > 1e-5 * Math.Abs(b)) return false;
+            if (double.IsNaN(distance) || double.IsInfinity(distance)) return false;
+            double coordScale = Math.Max(1.0, Math.Abs(b));
+            if (distance > ValueStabilityTolerance * coordScale) return false;
         }
         return true;
     }
@@ -959,7 +1015,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
 
     private bool TryGraphCaptureBorrowed(Tensor<T> input, Action<Tensor<T>> consumer)
     {
-        if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
+        if (!_graphSlotsByShape.TryGetValue(input.Shape, out var slot) || !slot.Confirmed || !slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled)
             return false;
 
         if (!IsBorrowedSlotCurrent(input.Shape, slot))
@@ -970,8 +1026,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
         {
             lock (slot.Gate)
             {
-                if (!slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled || slot.StagedInput is not { } staged
-                    || slot.LastCompared?.Matches(input) != true)
+                if (!slot.Stability.IsVerified || slot.Stability.IsPermanentlyDisabled || slot.StagedInput is not { } staged)
                     return false;
                 // Invalidation can retire this slot between the check above and taking slot.Gate; replaying a retired
                 // slot would compile a plan whose value stability was never verified for the current epoch.

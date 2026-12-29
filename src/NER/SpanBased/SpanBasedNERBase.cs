@@ -47,6 +47,8 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
     private readonly SpanBasedNEROptions _options;
     private bool _useNativeMode;
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
+    private readonly bool _optimizerExplicitlyConfigured;
+    private double _optimizerLearningRate;
     private bool _disposed;
     private readonly string _modelName;
     private readonly string _paperCitation;
@@ -118,7 +120,33 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         // biaffine tensor's large fan-in that decay drove the parameters to NaN in a single step
         // (measured: L2 42.2154 -> NaN), which is what OptimizerStep_ParamL2_DoesNotExplode reports
         // and its message predicted: "weight decay too aggressive".
-        _optimizer = optimizer ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
+        _optimizerExplicitlyConfigured = optimizer is not null;
+        _optimizerLearningRate = _options.LearningRate;
+        _optimizer = optimizer ?? CreateDefaultOptimizer();
+
+        InitializeLayers();
+    }
+
+    #endregion
+
+    #region Properties
+
+    private void EnsureDefaultOptimizerMatchesLearningRate()
+    {
+        if (_optimizerExplicitlyConfigured || !_useNativeMode)
+            return;
+
+        if (_optimizer is not null && _optimizerLearningRate == _options.LearningRate)
+            return;
+
+        var created = CreateDefaultOptimizer();
+        _optimizer = created;
+        _optimizerLearningRate = _options.LearningRate;
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+    {
+        return new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = _options.LearningRate,
@@ -130,13 +158,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
                     _options.LearningRate, _options.DecayFrequency, _options.DecayRate),
                 SchedulerStepMode = SchedulerStepMode.StepPerBatch
             });
-
-        InitializeLayers();
     }
-
-    #endregion
-
-    #region Properties
 
     /// <summary>
     /// Gets the options for this span-based NER model.
@@ -264,6 +286,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         CancellationToken cancellationToken)
     {
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
+        EnsureDefaultOptimizerMatchesLearningRate();
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
 
         await Task.Run(() =>
@@ -383,6 +406,7 @@ public abstract partial class SpanBasedNERBase<T> : SequenceLabeling.SequenceLab
         // A model of this family that declares its own objective or learning rule takes its step through it.
         if (TryTrainDeclaredObjectives(input, expected)) return;
         if (IsOnnxMode) throw new NotSupportedException("Training is not supported in ONNX mode.");
+        EnsureDefaultOptimizerMatchesLearningRate();
         if (_optimizer is null) throw new InvalidOperationException("Optimizer is not initialized.");
         SetTrainingMode(true);
         try
