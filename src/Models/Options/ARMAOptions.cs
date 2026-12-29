@@ -16,6 +16,7 @@ namespace AiDotNet.Models.Options;
 /// today's weather (AR component) and how accurate previous forecasts have been (MA component). Unlike ARIMA, 
 /// ARMA assumes your data doesn't have strong upward or downward trends that need to be removed first.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(Trend), AiDotNet.Enums.AutoRegressiveTrend.Constant, Source = "Box, Jenkins & Reinsel (2015), Ch. 3: stationary ARMA fits around a constant mean")]
 public class ARMAOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

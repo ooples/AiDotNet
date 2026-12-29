@@ -306,16 +306,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         int height = frames.Shape[2];
         int width = frames.Shape[3];
 
-        var frame = new Tensor<T>([channels, height, width]);
-        int frameSize = channels * height * width;
-        int srcOffset = frameIndex * frameSize;
-
-        for (int i = 0; i < frameSize; i++)
-        {
-            frame.Data.Span[i] = frames.Data.Span[srcOffset + i];
-        }
-
-        return frame;
+        return Engine.Reshape(Engine.TensorNarrow(frames, 0, frameIndex, 1), [channels, height, width]);
     }
 
     /// <summary>

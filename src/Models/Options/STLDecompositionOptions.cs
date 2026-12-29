@@ -39,6 +39,7 @@ namespace AiDotNet.Models.Options;
 /// This class lets you configure exactly how the decomposition works to best match your data.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(SeasonalPeriod), 12, Source = "Cleveland et al. (1990), STL: monthly seasonal cycle (period 12) default")]
 public class STLDecompositionOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>Initializes a new instance with the STLDecomposition defaults.</summary>

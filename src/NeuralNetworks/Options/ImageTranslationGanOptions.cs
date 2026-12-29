@@ -14,6 +14,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// <para><b>For Beginners:</b> An image-translation GAN has a generator, which repaints an image, and a discriminator,
 /// which judges whether a painted image looks real. You can train with the defaults and only set the image size.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Isola et al. 2017 (Pix2Pix) / Zhu et al. 2017 (CycleGAN): no global gradient norm clipping")]
 public abstract class ImageTranslationGanOptions : ModelHyperparameterOptions
 {
     /// <summary>Initializes the settings both models have in common.</summary>

@@ -323,6 +323,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PlainSgd());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -387,6 +388,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
         _numResidualBlocks = _options.NumResidualBlocks;
         _numPropagations = _options.NumPropagations;
         _learningRate = _options.LearningRate;
+        SetBaseTrainOptimizer(PlainSgd());
 
         _residualBlocks = [];
         _backwardAlignments = [];
@@ -544,7 +546,7 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>
                 new[] { input, expectedOutput },
                 data => loss.ComputeTapeLoss(EnhanceNormalized(PreprocessFrames(data[0])), NormalizeFrames(data[1])))
             {
-                Optimizer = PlainSgd(),
+                Optimizer = TrainingOptimizer ?? PlainSgd(),
                 Parameters = () => TapeTrainingStep<T>.CollectParameters(Layers),
             },
         };

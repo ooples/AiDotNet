@@ -221,16 +221,16 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
         int height = frame0.Shape[1];
         int width = frame0.Shape[2];
 
-        var result = new Tensor<T>([numIntermediate, channels, height, width]);
+        var outputFrames = new List<Tensor<T>>(numIntermediate);
 
         for (int i = 0; i < numIntermediate; i++)
         {
             double t = (i + 1.0) / (numIntermediate + 1.0);
             var interpolated = Interpolate(frame0, frame1, t);
-            StoreFrame(result, interpolated, i);
+            outputFrames.Add(Engine.Reshape(interpolated, [1, channels, height, width]));
         }
 
-        return result;
+        return Engine.TensorConcatenate(outputFrames.ToArray(), axis: 0);
     }
 
     /// <summary>
@@ -252,14 +252,14 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
         int width = frames.Shape[3];
 
         int numIntermediate = TemporalScaleFactor - 1;
-        int outputFrames = (numFrames - 1) * TemporalScaleFactor + 1;
+        int totalOutputFrames = (numFrames - 1) * TemporalScaleFactor + 1;
 
-        var result = new Tensor<T>([outputFrames, channels, height, width]);
+        var outputFrames = new List<Tensor<T>>(totalOutputFrames);
 
         for (int i = 0; i < numFrames; i++)
         {
             var frame = ExtractFrame(frames, i);
-            StoreFrame(result, frame, i * TemporalScaleFactor);
+            outputFrames.Add(Engine.Reshape(frame, [1, channels, height, width]));
 
             if (i < numFrames - 1)
             {
@@ -268,12 +268,12 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
                 {
                     double t = (double)j / TemporalScaleFactor;
                     var interpolated = Interpolate(frame, nextFrame, t);
-                    StoreFrame(result, interpolated, i * TemporalScaleFactor + j);
+                    outputFrames.Add(Engine.Reshape(interpolated, [1, channels, height, width]));
                 }
             }
         }
 
-        return result;
+        return Engine.TensorConcatenate(outputFrames.ToArray(), axis: 0);
     }
 
     /// <inheritdoc />
@@ -339,13 +339,9 @@ public abstract partial class FrameInterpolationBase<T> : VideoNeuralNetworkBase
         int channels = pair.Shape[0] / 2;
         int height = pair.Shape[1];
         int width = pair.Shape[2];
-        int frameStride = channels * height * width;
-        var src = pair.AsSpan();
 
-        var frame0 = new Tensor<T>([channels, height, width]);
-        var frame1 = new Tensor<T>([channels, height, width]);
-        src.Slice(0, frameStride).CopyTo(frame0.AsWritableSpan());
-        src.Slice(frameStride, frameStride).CopyTo(frame1.AsWritableSpan());
+        var frame0 = Engine.TensorSlice(pair, [0, 0, 0], [channels, height, width]);
+        var frame1 = Engine.TensorSlice(pair, [channels, 0, 0], [channels, height, width]);
         return Interpolate(frame0, frame1, t: 0.5);
     }
 }

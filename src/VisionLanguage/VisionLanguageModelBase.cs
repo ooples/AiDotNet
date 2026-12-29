@@ -388,6 +388,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected override string? TrainingUnavailableReason =>
         IsOnnxMode ? OnnxTrainingUnavailableReason : base.TrainingUnavailableReason;
 
+    /// <inheritdoc/>
+    private protected override double? DefaultBaseOptimizerLearningRate =>
+        Options is AiDotNet.Optimizers.IModelTrainingDefaults defaults ? defaults.LearningRate : null;
+
     /// <summary>
     /// Gets whether this model is running in ONNX inference mode.
     /// </summary>
@@ -473,20 +477,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
                 throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
         }
 
-        int batches = image.Rank == 4 ? image.Shape[0] : 1;
-        int spatialSize = image.Length / batches / channels;
-        var values = ConversionsHelper.ToDoubles<T>(image.ToArray());
-        for (int batch = 0; batch < batches; batch++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                int offset = (batch * channels + c) * spatialSize;
-                for (int i = 0; i < spatialSize; i++)
-                    values[offset + i] = (values[offset + i] - mean[c]) / std[c];
-            }
-        }
-
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), image._shape);
+        int[] channelShape = image.Rank == 4 ? [1, channels, 1, 1] : [channels, 1, 1];
+        var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(mean), channelShape), image._shape);
+        var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(std), channelShape), image._shape);
+        return Engine.TensorDivide(Engine.TensorSubtract(image, meanTensor), stdTensor);
     }
 
     /// <summary>

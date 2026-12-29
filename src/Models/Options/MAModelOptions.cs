@@ -28,6 +28,7 @@ namespace AiDotNet.Models.Options;
 /// This class allows you to configure how the MA model will be built and optimized.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(Trend), AiDotNet.Enums.AutoRegressiveTrend.Constant, Source = "Box, Jenkins & Reinsel (2015), Ch. 3: stationary MA fits around a constant mean")]
 public class MAModelOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -25,6 +26,7 @@ namespace AiDotNet.Clustering.Options;
 /// This is "semi-supervised" because you have some labels but not all.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "Wagstaff et al. 2001 (COP-KMeans): iteration cap")]
 public class COPKMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
@@ -87,6 +89,7 @@ public class COPKMeansOptions<T> : ClusteringOptions<T>
 /// This often produces better results than random initialization.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "Basu et al. 2002 (Seeded-KMeans): iteration cap")]
 public class SeededKMeansOptions<T> : ClusteringOptions<T>
 {
     /// <summary>

@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Clustering.Interfaces;
 
 namespace AiDotNet.Clustering.Options;
@@ -28,6 +29,8 @@ namespace AiDotNet.Clustering.Options;
 /// - Data might have overlapping clusters
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxIterations), 100, Source = "scikit-learn GaussianMixture default (max_iter=100)")]
+[PaperDefault(nameof(Tolerance), 1e-3, Source = "scikit-learn GaussianMixture default (tol=1e-3)")]
 public class GMMOptions<T> : ClusteringOptions<T>
 {
     /// <summary>
