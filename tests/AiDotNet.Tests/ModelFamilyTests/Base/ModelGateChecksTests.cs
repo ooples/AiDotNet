@@ -1,0 +1,110 @@
+using System;
+using System.Threading.Tasks;
+using AiDotNet.Attributes;
+using AiDotNet.Data.Loaders;
+using AiDotNet.Enums;
+using AiDotNet.LearningRateSchedulers;
+using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks;
+using AiDotNet.Optimizers;
+using AiDotNet.Preprocessing.Scalers;
+using AiDotNet.Regression;
+using AiDotNet.Tensors.LinearAlgebra;
+using Xunit;
+
+namespace AiDotNet.Tests.ModelFamilyTests.Base;
+
+/// <summary>What the model gates accept and how they describe a value.</summary>
+public sealed class ModelGateChecksTests
+{
+    [Fact]
+    public void DefaultsReadTheFittedScheduleWithoutReplacingTheCallersSchedule()
+    {
+        using var network = new NeuralNetwork<double>(new NeuralNetworkArchitecture<double>(
+            InputType.OneDimensional, NeuralNetworkTaskType.Regression, NetworkComplexity.Simple, inputSize: 4, outputSize: 1));
+        var recipe = new PaperOptimizerAttribute(OptimizerKind.Adam)
+        {
+            LearningRate = 0.001, Schedule = LearningRateSchedulerType.MultiStep,
+            MilestoneFractions = new[] { 0.75, 0.90 }, DecayRate = 0.1
+        };
+        var optimizer = Assert.IsAssignableFrom<GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(
+            PaperOptimizerFactory.CreateFromRecipe<double, Tensor<double>, Tensor<double>>(network, recipe));
+        Assert.IsType<ConstantLRScheduler>(optimizer.LearningRateScheduler);
+        TrainingDefaultsGate.PrepareSchedule(optimizer);
+        Assert.IsType<MultiStepLRScheduler>(optimizer.LearningRateScheduler);
+
+        var custom = new ConstantLRScheduler(0.002);
+        optimizer.SetLearningRateScheduler(custom);
+        TrainingDefaultsGate.PrepareSchedule(optimizer);
+        Assert.Same(custom, optimizer.LearningRateScheduler);
+    }
+
+    [Fact]
+    public async Task ResultCloneChecksTheFittedTransformsAndRejectsEvenOneBitOfDrift()
+    {
+        var x = new Matrix<double>(new double[,] { { 1 }, { 2 }, { 3 }, { 4 }, { 5 }, { 6 }, { 7 }, { 8 }, { 9 }, { 10 } });
+        var y = new Vector<double>(new double[] { 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000, 14000, 15000 });
+        using var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new MultipleRegression<double>())
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .ConfigurePreprocessing(new StandardScaler<double>())
+            .ConfigureTargetScaling()
+            .BuildAsync();
+
+        var probe = new Matrix<double>(new double[,] { { 3.25 }, { 8.75 } });
+        var expected = result.Predict(probe).ToArray();
+        Assert.True(expected[0] > 5000 && expected[1] > expected[0]);
+        Assert.Null(ModelLifecycleGate.CheckResultClone(result, probe, expected));
+        Assert.Equal(expected, result.Predict(probe).ToArray());
+
+        var changed = (double[])expected.Clone();
+        changed[0] = BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(changed[0]) + 1);
+        Assert.Contains("the cloned result differs", ModelLifecycleGate.CheckResultClone(result, probe, changed));
+        Assert.Equal(expected, result.Predict(probe).ToArray());
+    }
+
+    [Theory]
+    [InlineData(double.NaN, false)]
+    [InlineData(double.NaN, true)]
+    [InlineData(double.PositiveInfinity, false)]
+    public void EqualAnswersThatAreNotFinite_AreNoAgreement(double answer, bool infinityIsAnAnswer)
+        => Assert.Contains("not finite",
+            ModelLifecycleGate.Difference<double>(new[] { 1, answer }, new[] { 1, answer }, 0, infinityIsAnAnswer));
+
+    [Fact]
+    public void AnInfiniteSurvivalTime_IsAnAnswer()
+    {
+        double[] times = { 1, double.PositiveInfinity };
+        Assert.Null(ModelLifecycleGate.Difference<double>(times, new[] { 1, double.PositiveInfinity }, 0, infinityIsAnAnswer: true));
+        // The infinite time is no measure of how much the other one may round.
+        string? difference = ModelLifecycleGate.Difference<double>(times, new[] { 2, double.PositiveInfinity }, 0, infinityIsAnAnswer: true);
+        Assert.Contains("other answers:", difference);
+        Assert.NotNull(ModelLifecycleGate.Difference<double>(times, new double[] { 1, 5 }, 0, infinityIsAnAnswer: true));
+    }
+
+    [Theory]
+    [InlineData(double.PositiveInfinity, 5)]
+    [InlineData(5, double.PositiveInfinity)]
+    [InlineData(double.PositiveInfinity, double.NegativeInfinity)]
+    public void AnInfiniteTimeThatChanges_IsADifference_WhateverTheTolerance(double before, double after)
+    {
+        Assert.NotNull(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { after }, 1e-3, infinityIsAnAnswer: true));
+        Assert.Null(ModelLifecycleGate.Difference<double>(new[] { before }, new[] { before }, 1e-3, infinityIsAnAnswer: true));
+    }
+
+    /// <summary>After a failed program the other compiled plan still answers; after a wrong one nothing compiled does.</summary>
+    [Theory]
+    [InlineData("InvalidOperationException: no kernel.", false)]
+    [InlineData("the compiled program answers differently from the network on a new input. Predictions run uncompiled.", true)]
+    public void AFailedProgram_IsNoUncompiledPrediction(string reason, bool uncompiled)
+    {
+        using var listener = new ModelLifecycleGate.FallbackListener(typeof(ModelGateChecksTests));
+        listener.WriteLine($"Program tier disabled for {typeof(ModelGateChecksTests).FullName}: {reason}");
+        Assert.Equal(uncompiled, listener.First is not null);
+    }
+
+    /// <summary>The name of the array type stayed the same when a value changed, so the list did not see the change.</summary>
+    [Fact]
+    public void AnArrayOfOwnEnumValues_IsDescribedByItsValues()
+        => Assert.Equal("[MaxPool, AvgPool]", TrainingDefaultsGate.Describe(new[] { NHiTSPoolingMode.MaxPool, NHiTSPoolingMode.AvgPool }));
+}

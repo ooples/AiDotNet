@@ -88,7 +88,6 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
         if (data.Rows != target.Length)
             throw new ArgumentException("Target length must match rows in data.");
 
-        _nInputFeatures = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
 
@@ -96,25 +95,23 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
             ? RandomHelper.CreateSeededRandom(_randomState.Value)
             : RandomHelper.CreateSecureRandom();
 
-        _featureScores = new double[p];
+        var featureScores = new double[p];
         var scorer = _scorer ?? DefaultScorer;
 
-        if (_direction == SelectionDirection.Forward)
-        {
-            _selectedIndices = ForwardSelection(data, target, p, scorer);
-        }
-        else
-        {
-            _selectedIndices = BackwardSelection(data, target, p, scorer);
-        }
+        var selectedIndices = _direction == SelectionDirection.Forward
+            ? ForwardSelection(data, target, p, scorer, featureScores)
+            : BackwardSelection(data, target, p, scorer, featureScores);
 
+        BuildCancellation.ThrowIfRequested();
+        _nInputFeatures = p;
+        _featureScores = featureScores;
+        _selectedIndices = selectedIndices;
         IsFitted = true;
     }
 
     private int[] ForwardSelection(Matrix<T> data, Vector<T> target, int p,
-        Func<Matrix<T>, Vector<T>, int[], double> scorer)
+        Func<Matrix<T>, Vector<T>, int[], double> scorer, double[] featureScores)
     {
-        var featureScores = _featureScores ?? throw new InvalidOperationException("Feature scores have not been initialized.");
         var selected = new List<int>();
         var remaining = Enumerable.Range(0, p).ToHashSet();
 
@@ -122,11 +119,13 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
 
         while (selected.Count < numToSelect && remaining.Count > 0)
         {
+            BuildCancellation.ThrowIfRequested();
             double bestScore = double.NegativeInfinity;
             int bestFeature = -1;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = selected.Concat([candidate]).ToArray();
                 double score = scorer(data, target, testSet);
 
@@ -153,19 +152,20 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
     }
 
     private int[] BackwardSelection(Matrix<T> data, Vector<T> target, int p,
-        Func<Matrix<T>, Vector<T>, int[], double> scorer)
+        Func<Matrix<T>, Vector<T>, int[], double> scorer, double[] featureScores)
     {
-        var featureScores = _featureScores ?? throw new InvalidOperationException("Feature scores have not been initialized.");
         var remaining = Enumerable.Range(0, p).ToList();
         int numToRemove = p - Math.Min(_nFeaturesToSelect, p);
 
         for (int iteration = 0; iteration < numToRemove && remaining.Count > 1; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             double bestScore = double.NegativeInfinity;
             int worstFeature = -1;
 
             foreach (int candidate in remaining)
             {
+                BuildCancellation.ThrowIfRequested();
                 var testSet = remaining.Where(f => f != candidate).ToArray();
                 double score = scorer(data, target, testSet);
 
@@ -188,6 +188,7 @@ public class SequentialFeatureSelector<T> : TransformerBase<T, Matrix<T>, Matrix
         }
 
         // Set positive scores for remaining features
+        BuildCancellation.ThrowIfRequested();
         double finalScore = DefaultScorer(data, target, remaining.ToArray());
         foreach (int idx in remaining)
             featureScores[idx] = finalScore;

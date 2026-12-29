@@ -995,10 +995,14 @@ public abstract partial class TimeSeriesModelBase<T> : IRecordsUsedSeed, ITimeSe
         }
         catch (OperationCanceledException)
         {
-            // Training was cancelled by MaxTrainingTimeSeconds timeout.
-            // The model may have partial training — mark as trained with whatever
-            // state was achieved. This is industry standard: early stopping produces
-            // a usable (if suboptimal) model rather than failing completely.
+            // If cancellation occurred before any usable fitted state was produced, do not mark the model trained;
+            // propagate cancellation so Forecast cannot operate on unfitted matrices.
+            if (MissingFittedState() is not null)
+            {
+                IsTrained = false;
+                throw;
+            }
+            // Otherwise, the model holds the best fit completed before cancellation.
         }
         finally
         {

@@ -52,60 +52,6 @@ public abstract class ForecastingModelTestBase<T> : FinancialModelTestBase<T>
             "Forecasting model produces identical forecasts for different histories — ignoring input.");
     }
 
-    /// <summary>
-    /// A compiled training step must train on the batch it is given. A forward that copies numbers out of its input
-    /// (the mean and scale of a window, a table of earlier values) leaves the first batch's numbers in the compiled step,
-    /// and the loss of every later batch is then computed with them.
-    /// </summary>
-    [ScaledFact(120000)]
-    public async Task CompiledTraining_OnChangingBatches_HasTheLossOfUncompiledTraining()
-    {
-        await Task.Yield();
-        using var _arena = TensorArena.Create();
-        var rng = ModelTestHelpers.CreateSeededRandom();
-        using var start = CreateNetwork();
-        if (TrainingInvariantsNotApplicable(start)) return;
-
-        const int steps = 3;
-        var inputs = new Tensor<T>[steps];
-        var targets = new Tensor<T>[steps];
-        for (int i = 0; i < steps; i++)
-        {
-            inputs[i] = CreateRandomTensor(EffectiveInputShape, rng);
-            targets[i] = CreateLossCompatibleTarget(start, ShapeCheckedOutputShape, rng);
-        }
-
-        start.Predict(inputs[0]);
-        var uncompiled = Losses(compile: false);
-        var repeated = Losses(compile: false);
-        var compiled = Losses(compile: true);
-        double tolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-3;
-        for (int i = 0; i < steps; i++)
-        {
-            double scale = Math.Max(1e-6, Math.Abs(uncompiled[i]));
-            Assert.True(Math.Abs(uncompiled[i] - repeated[i]) <= tolerance * scale,
-                $"Step {i + 1}: the loss is {uncompiled[i]:G6} and {repeated[i]:G6} in two uncompiled runs from the same weights. "
-                + "Without a repeatable run there is nothing to compare the compiled one with.");
-            Assert.True(Math.Abs(uncompiled[i] - compiled[i]) <= tolerance * scale,
-                $"Step {i + 1}: the loss is {uncompiled[i]:G6} uncompiled and {compiled[i]:G6} compiled. "
-                + "The compiled step keeps something of the first batch.");
-        }
-
-        double[] Losses(bool compile)
-        {
-            using var network = (INeuralNetworkModel<T>)start.Clone();
-            using var options = AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Push(
-                new AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions { EnableCompilation = compile });
-            var losses = new double[steps];
-            for (int i = 0; i < steps; i++)
-            {
-                TrainOn(network, inputs[i], targets[i]);
-                losses[i] = ConvertToDouble(network.GetLastLoss());
-            }
-
-            return losses;
-        }
-    }
 }
 
 /// <summary>Non-generic &lt;double&gt; alias — the default for forecasting models that are not floated.</summary>

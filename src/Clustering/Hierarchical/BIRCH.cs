@@ -103,6 +103,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         int d = x.Columns;
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.BranchingFactor < 2)
         {
             throw new ArgumentOutOfRangeException(nameof(x), "BIRCH BranchingFactor must be at least 2.");
@@ -118,12 +119,14 @@ public partial class BIRCH<T> : ClusteringBase<T>
         var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
         {
+            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var point = new double[d];
             Array.Copy(rows, i * d, point, 0, d);
             tree.Insert(point);
         }
 
         // Leaf subclusters, leaf by leaf from the left
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var leaves = tree.LeafSubclusters();
         int count = leaves.Count;
         var linearSums = new Tensor<double>(leaves.SelectMany(s => s.LinearSum).ToArray(), new[] { count, d }).Cast<T>().ToMatrix();
@@ -160,6 +163,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
         ClusterCenters = ClusteringTensorOps.RowsWherePositive(
             counts, ClusteringTensorOps.DivideRows(sums, counts), new Matrix<T>(NumClusters, d));
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         IsTrained = true;
         Labels = _options.ComputeLabels ? Predict(x) : new Vector<T>(n);
     }

@@ -245,9 +245,11 @@ public class NTSNOTEARSAlgorithm<T> : TimeSeriesCausalBase<T>
 
         for (int outer = 0; outer < _maxOuterIterations; outer++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Inner gradient descent
             for (int step = 0; step < _maxInnerSteps; step++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 // Residual R = Xt - Xt*W - Z*A; gradients -1/n * Xt' R and -1/n * Z' R
                 var residual = Engine.TensorSubtract(Engine.TensorSubtract(Xt, Engine.TensorMatMul(Xt, W)), Engine.TensorMatMul(Z, A));
                 var gradW = Engine.TensorMultiplyScalar(Engine.TensorMatMul(XtT, residual), negInvN);

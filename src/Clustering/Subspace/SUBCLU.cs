@@ -112,6 +112,8 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         int n = x.Rows;
         int d = x.Columns;
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        IsTrained = false;
         NumFeatures = d;
 
         // Normalize features to zero-mean unit-variance for scale-invariant epsilon.
@@ -135,6 +137,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int dim = 0; dim < d; dim++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var within = WithinEpsilon(x, new[] { dim });
             var clusters = RunDBSCAN1D(x, dim, within);
             if (clusters.Count > 0)
@@ -183,6 +186,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
             {
                 for (int j = i + 1; j < subspaces.Count; j++)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     var merged = new HashSet<int>(subspaces[i]);
                     merged.UnionWith(subspaces[j]);
 
@@ -232,6 +236,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
         }
 
         // Assign labels based on highest-dimensional cluster membership
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         var labelIds = AssignLabels(n, _subspaceClusterInfos);
         Labels = ClusteringTensorOps.FromIntArray<T>(labelIds);
 
@@ -316,6 +321,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         foreach (int idx in order)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[idx]) continue;
 
             // Find neighbors within epsilon
@@ -335,6 +341,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var currentNeighbors = GetNeighbors(within, n, current);
 
@@ -373,6 +380,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[i]) continue;
 
             var neighbors = GetNeighbors(within, n, i);
@@ -395,6 +403,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
                 while (queue.Count > 0)
                 {
+                    AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                     int current = queue.Dequeue();
                     var currentNeighbors = GetNeighbors(within, n, current);
 

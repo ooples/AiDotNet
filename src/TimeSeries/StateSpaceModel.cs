@@ -290,7 +290,7 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
     /// <exception cref="NotSupportedException">The model observes several series; a single history is not one of its observations.</exception>
     public override Vector<T> Forecast(Vector<T> history, int steps)
     {
-        if (!IsTrained)
+        if (!IsTrained || _smoothedStates.Count == 0)
         {
             throw new InvalidOperationException("The model must be trained before forecasting.");
         }
@@ -494,9 +494,20 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
         // log-likelihood by no more than Tolerance x (|log-likelihood| + 1). (The M-step used to leave out the
         // lag-one covariances and the transition out of x_0, so its fixed point was not the likelihood's maximum.)
         _observations = observations.Clone();
-        var fit = LinearGaussianStateSpaceEm.Estimate(
-            ObservationRows(), ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
-            ToArray(_processNoise), ToArray(_observationNoise), _maxIterations, _tolerance);
+        LinearGaussianStateSpaceEm.Fit fit;
+        try
+        {
+            fit = LinearGaussianStateSpaceEm.Estimate(
+                ObservationRows(), ArimaEstimation.ToDoubles(_initialState), ToArray(_transitionMatrix), ToArray(_observationMatrix),
+                ToArray(_processNoise), ToArray(_observationNoise), _maxIterations, _tolerance);
+        }
+        catch (OperationCanceledException)
+        {
+            // Clear stale smoothed states so an aborted refit with no completed pass cannot serve stale forecasts.
+            _smoothedStates.Clear();
+            _observations = new Matrix<T>(0, 0);
+            throw;
+        }
         _transitionMatrix = FromArray(fit.A);
         _observationMatrix = FromArray(fit.H);
         _processNoise = FromArray(fit.Q);
@@ -531,6 +542,10 @@ public partial class StateSpaceModel<T> : TimeSeriesModelBase<T>
             ? new List<Vector<T>>()
             : states.Select(state => ArimaEstimation.ToVector<T>(state)).ToList();
     }
+
+    /// <inheritdoc/>
+    private protected override string? MissingFittedState()
+        => _smoothedStates.Count == 0 ? "smoothed states" : null;
 
     /// <inheritdoc/>
     private protected override void ClearStateBeforeRestore()

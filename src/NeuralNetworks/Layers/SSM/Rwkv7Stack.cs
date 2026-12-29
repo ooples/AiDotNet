@@ -100,6 +100,7 @@ public partial class Rwkv7Stack<T> : LayerBase<T>, IShapeContract
             var block = new RWKV7Block<T>(
                 sequenceLength, modelDimension, numHeads, ffnMultiplier,
                 globalIclrMultiplier: globalIclrMultiplier);
+            block.SetStackPosition(i, numLayers);
             _blocks.Add(block);
             // Equivalent to PyTorch's nn.Module child registration, and NOT optional: the tape
             // training step discovers parameters by walking GetSubLayers() recursively from the

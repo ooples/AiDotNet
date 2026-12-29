@@ -308,6 +308,7 @@ public partial class NelderMeadOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             _iteration++;
 
             // Converged when every vertex agrees on the objective to within tolerance. The test is

@@ -96,6 +96,16 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
     {
         ValidateSemiSupervisedInput(labeledX, labeledY, unlabeledX);
 
+        int prevLabeled = NumLabeledSamples;
+        int prevUnlabeled = NumUnlabeledSamples;
+        int prevFeatures = NumFeatures;
+        var prevUnlabeledData = UnlabeledData;
+        var prevClassLabels = ClassLabels;
+        int prevNumClasses = NumClasses;
+        var prevTaskType = TaskType;
+        var prevPseudoLabels = PseudoLabels;
+        var prevPseudoConfidences = PseudoLabelConfidences;
+
         NumLabeledSamples = labeledX.Rows;
         NumUnlabeledSamples = unlabeledX.Rows;
         NumFeatures = labeledX.Columns;
@@ -106,8 +116,24 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(labeledY);
 
-        // Call the derived class implementation
-        TrainSemiSupervisedCore(labeledX, labeledY, unlabeledX);
+        try
+        {
+            // Call the derived class implementation
+            TrainSemiSupervisedCore(labeledX, labeledY, unlabeledX);
+        }
+        catch
+        {
+            NumLabeledSamples = prevLabeled;
+            NumUnlabeledSamples = prevUnlabeled;
+            NumFeatures = prevFeatures;
+            UnlabeledData = prevUnlabeledData;
+            ClassLabels = prevClassLabels;
+            NumClasses = prevNumClasses;
+            TaskType = prevTaskType;
+            PseudoLabels = prevPseudoLabels;
+            PseudoLabelConfidences = prevPseudoConfidences;
+            throw;
+        }
     }
 
     /// <summary>
@@ -205,6 +231,13 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
     /// </remarks>
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        int prevLabeled = NumLabeledSamples;
+        int prevUnlabeled = NumUnlabeledSamples;
+        int prevFeatures = NumFeatures;
+        var prevClassLabels = ClassLabels;
+        int prevNumClasses = NumClasses;
+        var prevTaskType = TaskType;
+
         // For standard training, we can either:
         // 1. Train as a regular classifier (if the derived class supports it)
         // 2. Create an empty unlabeled set and use semi-supervised training
@@ -216,7 +249,20 @@ public abstract partial class SemiSupervisedClassifierBase<T> : ClassifierBase<T
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
-        TrainSupervisedCore(x, y);
+        try
+        {
+            TrainSupervisedCore(x, y);
+        }
+        catch
+        {
+            NumLabeledSamples = prevLabeled;
+            NumUnlabeledSamples = prevUnlabeled;
+            NumFeatures = prevFeatures;
+            ClassLabels = prevClassLabels;
+            NumClasses = prevNumClasses;
+            TaskType = prevTaskType;
+            throw;
+        }
     }
 
     /// <summary>

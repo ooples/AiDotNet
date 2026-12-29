@@ -366,7 +366,20 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
         Engine.TensorCopy(Engine.TensorLog(Engine.TensorArange<T>(1, _numHeads + 1, 1)), _aLog);
 
         InitializeTensor(_dtProjectionWeights);
-        _dtProjectionBias.Fill(NumOps.FromDouble(0.01));
+        // dt_init (Dao & Gu 2024, mamba_ssm/modules/mamba2.py): draw dt log-uniformly from [0.001, 0.1]
+        // and store its inverse softplus, since ForwardTraced applies Softplus to this bias. Storing 0.01
+        // directly gave softplus(0.01) = 0.698 (70x too large), making exp(dt * A) as small as 0.0037 and
+        // erasing state memory within 1-2 tokens.
+        var dtRandom = Random;
+        double logDeltaMin = Math.Log(0.001);
+        double logDeltaMax = Math.Log(0.1);
+        var dtBiasValues = new double[_dtProjectionBias.Length];
+        for (int h = 0; h < dtBiasValues.Length; h++)
+        {
+            double dt = Math.Exp(logDeltaMin + (dtRandom.NextDouble() * (logDeltaMax - logDeltaMin)));
+            dtBiasValues[h] = dt < 1e-3 ? Math.Log(dt) + (dt / 2.0) : Math.Log(Math.Exp(dt) - 1.0);
+        }
+        Engine.TensorCopy(new Tensor<double>(dtBiasValues, [_dtProjectionBias.Length]).Cast<T>(), _dtProjectionBias);
 
         _dParam.Fill(NumOps.One);
 

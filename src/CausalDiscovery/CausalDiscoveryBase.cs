@@ -72,6 +72,7 @@ public abstract class CausalDiscoveryBase<T> : IRecordsUsedSeed, ICausalDiscover
     /// <inheritdoc/>
     public CausalGraph<T> DiscoverStructure(Matrix<T> data, string[]? featureNames = null)
     {
+        BuildCancellation.ThrowIfRequested();
         ValidateInput(data);
         string[] names = featureNames ?? GenerateDefaultNames(data.Columns);
 

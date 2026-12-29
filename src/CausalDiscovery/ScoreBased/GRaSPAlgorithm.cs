@@ -79,6 +79,7 @@ public class GRaSPAlgorithm<T> : ScoreBasedBase<T>
 
         while (improved && iteration < MaxIterations)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             improved = false;
             iteration++;
 

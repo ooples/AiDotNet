@@ -127,7 +127,6 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nVocab = data.Columns; // Vocabulary size
         int n = data.Rows; // Number of documents
         int k = _nComponents;
 
@@ -138,10 +137,8 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
         // Document-term counts
         var x = Tensor<T>.FromMatrix(data);
 
-        // Random initial topic-word weights u + beta (row-major draws); normalized they are the initial components
-        var initial = engine.TensorAddScalar(DimensionalityReductionOps.Uniform<T>(random, k, _nVocab), NumOps.FromDouble(_topicWordPrior));
-        _components = DimensionalityReductionOps.ScaleRows(
-            initial, engine.TensorReciprocal(DimensionalityReductionOps.RowSums(initial))).ToMatrix();
+        // Random initial topic-word weights u + beta (row-major draws)
+        var initial = engine.TensorAddScalar(DimensionalityReductionOps.Uniform<T>(random, k, x.Shape[1]), NumOps.FromDouble(_topicWordPrior));
 
         var lambda = _learningMethod == LdaLearningMethod.Batch
             ? FitBatch(x, initial)
@@ -149,6 +146,7 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
 
         // Normalize lambda to components; keep the row sums for inference
         var lambdaSums = DimensionalityReductionOps.RowSums(lambda);
+        _nVocab = data.Columns;
         _lambdaSums = lambdaSums.ToVector();
         _components = DimensionalityReductionOps.ScaleRows(lambda, engine.TensorReciprocal(lambdaSums)).ToMatrix();
     }
@@ -166,6 +164,7 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             var oldLambda = lambda;
 
             // E-step over all documents, then reset lambda to prior + sufficient statistics
@@ -191,7 +190,7 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
         var engine = Engine;
 
         // Initialize lambda
-        var lambda = engine.TensorAddScalar(DimensionalityReductionOps.Uniform<T>(random, k, _nVocab), NumOps.FromDouble(_topicWordPrior));
+        var lambda = engine.TensorAddScalar(DimensionalityReductionOps.Uniform<T>(random, k, x.Shape[1]), NumOps.FromDouble(_topicWordPrior));
 
         int updateCount = 0;
         double tau0 = 64.0;
@@ -200,6 +199,8 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
 
         for (int iter = 0; iter < _maxIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle document indices
             var indices = Enumerable.Range(0, n).OrderBy(_ => random.Next()).ToArray();
 
@@ -243,7 +244,7 @@ public class LatentDirichletAllocation<T> : TransformerBase<T, Matrix<T>, Matrix
         int k = _nComponents;
 
         var expElogBeta = engine.TensorExp(DirichletExpectation(lambda));                 // [k, vocab]
-        var gamma = DimensionalityReductionOps.Full(new[] { docs, k }, NumOps.FromDouble(_docTopicPrior + (double)_nVocab / k));
+        var gamma = DimensionalityReductionOps.Full(new[] { docs, k }, NumOps.FromDouble(_docTopicPrior + (double)lambda.Shape[1] / k));
         var phiTheta = new Tensor<T>(new[] { docs, k });
         var active = DimensionalityReductionOps.Full(new[] { docs, 1 }, NumOps.One);
         var activeOnes = DimensionalityReductionOps.Full(new[] { docs, k }, NumOps.One);
