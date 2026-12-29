@@ -63,6 +63,10 @@ public static partial class CloneEngine
         Tensor = 15,
         Model = 16,
         Digest = 17,
+        ModelWithWeights = 18,
+        SameModel = 20,
+        PartWithWeights = 21,
+        Tokenizer = 22,
     }
 
     /// <summary>A value decoded from a record that has no plain .NET counterpart.</summary>
@@ -87,6 +91,12 @@ public static partial class CloneEngine
         public int[] Dimensions { get; set; } = Array.Empty<int>();
 
         public double[] Values { get; set; } = Array.Empty<double>();
+
+        /// <summary>Which of the file's nested networks this is, or -1.</summary>
+        public int Segment { get; set; } = -1;
+
+        /// <summary>The network built from <see cref="Segment"/>, for another argument that was the same one.</summary>
+        public object? Restored { get; set; }
     }
 
     /// <summary>Writes how <paramref name="source"/> was constructed.</summary>
@@ -97,6 +107,7 @@ public static partial class CloneEngine
     internal static void WriteConstruction(BinaryWriter writer, object source)
     {
         using var buffer = new MemoryStream();
+        int segments = PendingSegments;
         try
         {
             using var record = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -105,6 +116,7 @@ public static partial class CloneEngine
         catch (Exception ex) when (ex is TargetInvocationException or InvalidOperationException or NotSupportedException)
         {
             buffer.SetLength(0);
+            if (t_fileSave is { } save) save.Segments.RemoveRange(segments, save.Segments.Count - segments);
             using var record = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
             record.Write(ConstructionFormat);
             record.Write(-1);
@@ -114,6 +126,20 @@ public static partial class CloneEngine
     }
 
     private static void WriteConstructionRecord(BinaryWriter writer, object source)
+    {
+        var outer = t_record;
+        t_record = new RecordScope(source);
+        try
+        {
+            WriteArguments(writer, source);
+        }
+        finally
+        {
+            t_record = outer;
+        }
+    }
+
+    private static void WriteArguments(BinaryWriter writer, object source)
     {
         var type = source.GetType();
         var plan = CloneRegistry.GetPlan(type);
@@ -194,7 +220,7 @@ public static partial class CloneEngine
     /// <summary>
     /// Finds the constructor a recorded candidate stands for, or null when <paramref name="arguments"/> do not fit it.
     /// </summary>
-    private static ConstructorInfo? MatchConstructor(Type type, IReadOnlyList<string> candidate, object?[] arguments)
+    internal static ConstructorInfo? MatchConstructor(Type type, IReadOnlyList<string> candidate, object?[] arguments)
     {
         // ARITY FIRST, NAMES ONLY TO BREAK A TIE. The plan records members in constructor-parameter
         // ORDER, so position already carries the mapping. Re-deriving it from names here could not
@@ -228,7 +254,13 @@ public static partial class CloneEngine
             // built that way. An optional one is fine: its default is what it would have got.
             // A constructor-built optimizer left unsupplied needs a parameter that can default.
             bool absent = arguments[i] is null || ReferenceEquals(arguments[i], Type.Missing);
-            if (absent && !parameterInfos[i].HasDefaultValue) return null;
+            // A loss or optimizer the caller left out is not such a sign where the constructor takes null for it: passing over
+            // that constructor chose one without the text encoder, and the copy or the file lost the encoder.
+            if (absent && !parameterInfos[i].HasDefaultValue)
+            {
+                if (!IsOptionalTrainingPart(parameterInfos[i])) return null;
+                arguments[i] = null;
+            }
 
             // A member may hold the argument MORE GENERALLY than the constructor takes it: a
             // time series model keeps its ARModelOptions in the base's Options property, and its
@@ -240,6 +272,27 @@ public static partial class CloneEngine
         }
 
         return constructor;
+    }
+
+    private static bool IsOptionalTrainingPart(ParameterInfo parameter)
+        => (IsOptimizer(parameter.ParameterType) || Implements(parameter.ParameterType, typeof(ILossFunction<>))) && AcceptsNull(parameter);
+
+    /// <summary>Whether the parameter is declared with a question mark, read from what the compiler wrote for it.</summary>
+    private static bool AcceptsNull(ParameterInfo parameter)
+    {
+        if (Flag(parameter.GetCustomAttributesData(), "System.Runtime.CompilerServices.NullableAttribute") is { } own) return own == 2;
+        for (MemberInfo? scope = parameter.Member; scope is not null; scope = scope.DeclaringType)
+            if (Flag(scope.GetCustomAttributesData(), "System.Runtime.CompilerServices.NullableContextAttribute") is { } common) return common == 2;
+        return false;
+
+        static byte? Flag(IList<CustomAttributeData> attributes, string name)
+            => attributes.FirstOrDefault(attribute => attribute.AttributeType.FullName == name)?.ConstructorArguments[0].Value switch
+            {
+                byte flag => flag,
+                // One flag per type argument; the first is the parameter's own.
+                IList<CustomAttributeTypedArgument> { Count: > 0 } flags => (byte?)flags[0].Value,
+                _ => null,
+            };
     }
 
     private static void WriteSavedValue(BinaryWriter writer, object? value)
@@ -291,6 +344,18 @@ public static partial class CloneEngine
             return;
         }
 
+        // Token ids mean nothing without the vocabulary they came from. A tokenizer of the user's own stays a component.
+        if (value is AiDotNet.Tokenization.Interfaces.ITokenizer tokenizer
+            && AiDotNet.Tokenization.TokenizerState.Record(tokenizer) is { IsCustom: false } vocabulary)
+        {
+            byte[] state = vocabulary.ToBytes();
+            writer.Write((byte)SavedValueKind.Tokenizer);
+            writer.Write(SavedTypeName(tokenizer.GetType()));
+            writer.Write(state.Length);
+            writer.Write(state);
+            return;
+        }
+
         var type = value.GetType();
         if (value is IList list && SequenceElement(type) is { } element
             && (IsSavedElement(element)
@@ -339,14 +404,8 @@ public static partial class CloneEngine
             return;
         }
 
-        if (value is IModelSerializer && !IsOptimizer(type) && NestedConstruction(value) is { } construction)
-        {
-            writer.Write((byte)SavedValueKind.Model);
-            writer.Write(SavedTypeName(type));
-            writer.Write(construction.Length);
-            writer.Write(construction);
-            return;
-        }
+        if (value is IModelSerializer or INestedWeightOwner && !IsOptimizer(type) && TryWriteNestedModel(writer, value)) return;
+        if (value is ISavedWithOwner part && TryWritePart(writer, part)) return;
 
         if (value is AiDotNet.NeuralNetworks.IArchitectureDescriptor architecture)
         {
@@ -605,25 +664,8 @@ public static partial class CloneEngine
     /// <exception cref="InvalidOperationException">The network was built with something a file cannot hold.</exception>
     internal static object? ReadConstruction(BinaryReader reader, Type type)
     {
-        byte format = reader.ReadByte();
-        if (format != ConstructionFormat)
-            throw new InvalidDataException($"The construction record of {type.Name} has unknown format {format}.");
-        int count = reader.ReadInt32();
-        if (count == -1) return null;
-        // Every argument has two length-prefixed strings and a saved-value kind, even when both strings are empty.
-        if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 3)
-            throw new InvalidDataException($"A construction record declares an invalid argument count {count}.");
-
-        var names = new string[count];
-        var members = new string[count];
-        var saved = new object?[count];
-        for (int i = 0; i < count; i++)
-        {
-            names[i] = reader.ReadString();
-            members[i] = reader.ReadString();
-            saved[i] = ReadSavedValue(reader);
-        }
-
+        if (ReadArguments(reader, type) is not var (names, members, saved)) return null;
+        int count = names.Length;
         var constructor = type.GetConstructors(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
             .FirstOrDefault(c => c.GetParameters().Select(p => p.Name ?? string.Empty).SequenceEqual(names, StringComparer.Ordinal))
             ?? throw new InvalidOperationException(
@@ -634,10 +676,9 @@ public static partial class CloneEngine
         {
             string path = $"{type.Name.Split('`')[0]}'s {names[i]}";
             // An optional component is left to the constructor first: it usually built the saved one itself.
-            arguments[i] = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
-                && parameters[i].HasDefaultValue
-                    ? Type.Missing
-                    : Restore(saved[i], parameters[i].ParameterType, path);
+            bool left = saved[i] is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest or SavedValueKind.Optimizer or SavedValueKind.Model }
+                || HoldsParts(saved[i]);
+            arguments[i] = left && (parameters[i].HasDefaultValue || IsOptionalTrainingPart(parameters[i])) ? Type.Missing : Restore(saved[i], parameters[i].ParameterType, path);
         }
 
         // Reflection can replace Type.Missing with the optional parameter's default in the supplied array.
@@ -652,8 +693,9 @@ public static partial class CloneEngine
             // The constructor needs one of the parts left to it: put them back, or name the one the file does not hold.
             for (int i = 0; i < count; i++)
             {
-                if (ReferenceEquals(arguments[i], Type.Missing) && saved[i] is SavedReference part)
-                    arguments[i] = Restore(part, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                if (ReferenceEquals(arguments[i], Type.Missing) && saved[i] is SavedReference part
+                    && TryRestorePart(part, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}", out object? restored))
+                    arguments[i] = restored;
             }
 
             built = Invoke(constructor, (object?[])arguments.Clone());
@@ -665,8 +707,19 @@ public static partial class CloneEngine
         {
             for (int i = 0; i < count; i++)
             {
-                if (!ReferenceEquals(arguments[i], Type.Missing) || saved[i] is not SavedReference component) continue;
+                if (!ReferenceEquals(arguments[i], Type.Missing)) continue;
                 string path = $"{type.Name.Split('`')[0]}'s {names[i]}";
+                object? current;
+                if (HoldsParts(saved[i]))
+                {
+                    TryReadMember(type, members[i], built, out current);
+                    if (Matches(saved[i], current)) continue;
+                    arguments[i] = Restore(saved[i], parameters[i].ParameterType, path);
+                    rebuild = true;
+                    continue;
+                }
+
+                if (saved[i] is not SavedReference component) continue;
                 // Checked once the weights are loaded. A network inside another one has no load of its own to wait for.
                 if (t_restoredModels == 0 && NamesWeights(component) && IsNetwork(type))
                 {
@@ -674,9 +727,10 @@ public static partial class CloneEngine
                     continue;
                 }
 
-                TryReadMember(type, members[i], built, out object? current);
+                TryReadMember(type, members[i], built, out current);
                 if (Matches(component, current)) continue;
-                arguments[i] = Restore(component, parameters[i].ParameterType, $"{type.Name.Split('`')[0]}'s {names[i]}");
+                if (!TryRestorePart(component, parameters[i].ParameterType, path, out object? restored)) continue;
+                arguments[i] = restored;
                 rebuild = true;
             }
         }
@@ -689,25 +743,47 @@ public static partial class CloneEngine
         if (!rebuild) return AwaitWeights(built, masked);
         (built as IDisposable)?.Dispose();
         // The first instance owns the objects it was given, so the second is given its own.
+        foreach (var value in saved) ClearRestored(value);
+
         for (int i = 0; i < count; i++)
         {
-            if (saved[i] is SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer or SavedValueKind.Model }
-                && !ReferenceEquals(arguments[i], Type.Missing) || saved[i] is List<object?>)
+            if (!ReferenceEquals(arguments[i], Type.Missing)
+                && saved[i] is List<object?> or List<KeyValuePair<string, object?>> or SavedReference { Kind: SavedValueKind.Options or SavedValueKind.Architecture or SavedValueKind.Optimizer
+                    or SavedValueKind.Model or SavedValueKind.ModelWithWeights or SavedValueKind.PartWithWeights })
                 arguments[i] = Restore(saved[i], parameters[i].ParameterType, names[i]);
         }
 
         return AwaitWeights(Invoke(constructor, arguments), masked);
     }
 
+    private static void ClearRestored(object? value)
+    {
+        switch (value)
+        {
+            case SavedReference reference:
+                reference.Restored = null;
+                foreach (var pair in reference.Properties) ClearRestored(pair.Value);
+                foreach (var pair in reference.Hidden) ClearRestored(pair.Value);
+                break;
+            case List<object?> values:
+                foreach (var item in values) ClearRestored(item);
+                break;
+            case List<KeyValuePair<string, object?>> pairs:
+                foreach (var pair in pairs) ClearRestored(pair.Value);
+                break;
+        }
+    }
+
     /// <summary>A saved optimizer whose masks have an entry for every weight, so only the network's own can be the same.</summary>
     private sealed class MaskedOptimizer
     {
-        public MaskedOptimizer(string member, SavedReference saved, Type target, string path)
+        public MaskedOptimizer(string member, SavedReference saved, Type target, string path, bool scheduleOnly = false)
         {
             Member = member;
             Saved = saved;
             Target = target;
             Path = path;
+            ScheduleOnly = scheduleOnly;
         }
 
         public string Member { get; }
@@ -717,6 +793,8 @@ public static partial class CloneEngine
         public Type Target { get; }
 
         public string Path { get; }
+
+        public bool ScheduleOnly { get; }
     }
 
     // Networks built from a file whose optimizers are still to be compared, until their weights are loaded.
@@ -726,6 +804,53 @@ public static partial class CloneEngine
     {
         if (masked.Count > 0) s_awaitingWeights.Add(built, masked);
         return built;
+    }
+
+    /// <summary>
+    /// Stages any masked optimizers recorded in <see cref="ModelStateEnvelope.ConstructionEntry"/> so that a network
+    /// deserialized directly into a factory-built instance (such as <see cref="AiDotNet.Models.Results.AiModelResult{T,TInput,TOutput}.LoadModel"/>)
+    /// restores its saved learning-rate schedule just like <see cref="ReadConstruction"/> does.
+    /// </summary>
+    internal static Action StageMaskedOptimizers(object model, BinaryReader reader)
+    {
+        if (t_restoredModels > 0 || !IsNetwork(model.GetType()) || s_awaitingWeights.TryGetValue(model, out _))
+            return () => { };
+
+        if (reader.BaseStream.Position >= reader.BaseStream.Length) return () => { };
+        byte format = reader.ReadByte();
+        if (format != ConstructionFormat || reader.BaseStream.Length - reader.BaseStream.Position < sizeof(int))
+            return () => { };
+
+        int count = reader.ReadInt32();
+        if (count <= 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 3)
+            return () => { };
+
+        var masked = new List<MaskedOptimizer>();
+        string typeShort = model.GetType().Name.Split('`')[0];
+        var outer = t_readNetworks;
+        t_readNetworks = null;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                string name = reader.ReadString();
+                string member = reader.ReadString();
+                object? saved = ReadSavedValue(reader);
+                if (saved is SavedReference component && NamesWeights(component))
+                    masked.Add(new MaskedOptimizer(member, component, typeof(object), $"{typeShort}'s {name}", scheduleOnly: true));
+            }
+        }
+        finally
+        {
+            t_readNetworks = outer;
+        }
+
+        if (masked.Count == 0) return () => { };
+        return () =>
+        {
+            if (!s_awaitingWeights.TryGetValue(model, out _))
+                s_awaitingWeights.Add(model, masked);
+        };
     }
 
     private static bool IsNetwork(Type type)
@@ -763,6 +888,13 @@ public static partial class CloneEngine
         {
             TryReadMember(model.GetType(), part.Member, model, out object? optimizer);
             optimizer ??= createOptimizer();
+            if (part.ScheduleOnly)
+            {
+                if (optimizer is not null && string.Equals(SavedTypeName(optimizer.GetType()), part.Saved.TypeName, StringComparison.Ordinal))
+                    RestoreSchedule(part, optimizer, onUndo);
+                continue;
+            }
+
             if (optimizer is null || !MatchesOptimizer(part.Saved, optimizer, exceptSchedule: true))
             {
                 // Names the setting that a file cannot hold.
@@ -776,6 +908,16 @@ public static partial class CloneEngine
 
     /// <summary>Ends the wait that <see cref="RestoreMaskedOptimizers"/> served, once the whole load has succeeded.</summary>
     internal static void AcceptMaskedOptimizers(object model) => s_awaitingWeights.Remove(model);
+
+    /// <summary>
+    /// Removes a schedule-only wait staged during a load that was subsequently rejected, while preserving
+    /// full construction waits recorded by <see cref="ReadConstruction"/> so a refused file stays refused.
+    /// </summary>
+    internal static void RejectStagedMaskedOptimizers(object model)
+    {
+        if (s_awaitingWeights.TryGetValue(model, out var waiting) && waiting.All(part => part.ScheduleOnly))
+            s_awaitingWeights.Remove(model);
+    }
 
     private const string ScheduleSetting = "LearningRateScheduler";
 
@@ -794,6 +936,44 @@ public static partial class CloneEngine
         receiver.ReceiveSavedSchedule(schedule as AiDotNet.LearningRateSchedulers.ILearningRateScheduler, onUndo);
     }
 
+    /// <summary>Whether a saved list has parts, such as transformer blocks, that the constructor usually makes itself.</summary>
+    private static bool HoldsParts(object? saved)
+        => saved is List<object?> items && items.Exists(item => item is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved });
+
+    /// <summary>Reads what a construction record says of every argument, or returns null when it names no constructor.</summary>
+    private static (string[] Names, string[] Members, object?[] Saved)? ReadArguments(BinaryReader reader, Type type)
+    {
+        byte format = reader.ReadByte();
+        if (format != ConstructionFormat)
+            throw new InvalidDataException($"The construction record of {type.Name} has unknown format {format}.");
+        int count = reader.ReadInt32();
+        if (count == -1) return null;
+        // Every argument has two length-prefixed strings and a saved-value kind, even when both strings are empty.
+        if (count < 0 || count > (reader.BaseStream.Length - reader.BaseStream.Position) / 3)
+            throw new InvalidDataException($"A construction record declares an invalid argument count {count}.");
+
+        var names = new string[count];
+        var members = new string[count];
+        var saved = new object?[count];
+        var outer = t_readNetworks;
+        t_readNetworks = null;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                names[i] = reader.ReadString();
+                members[i] = reader.ReadString();
+                saved[i] = ReadSavedValue(reader);
+            }
+        }
+        finally
+        {
+            t_readNetworks = outer;
+        }
+
+        return (names, members, saved);
+    }
+
     private static object Invoke(ConstructorInfo constructor, object?[] arguments)
     {
         // The saved state supplies the weights, so the constructor must not read published ones.
@@ -801,8 +981,11 @@ public static partial class CloneEngine
         s_isRebuildingModel = true;
         try
         {
-            // Invoke writes the default values over Type.Missing, and the caller still has to know which were left out.
-            return constructor.Invoke(BindingFlags.OptionalParamBinding, binder: null, (object?[])arguments.Clone(), culture: null);
+            // Invoke writes the default values over Type.Missing, and the caller still has to know which were left out. A loss or
+            // an optimizer without a default value is left out as null.
+            var given = constructor.GetParameters().Select((parameter, i) =>
+                ReferenceEquals(arguments[i], Type.Missing) && !parameter.HasDefaultValue ? null : arguments[i]).ToArray();
+            return constructor.Invoke(BindingFlags.OptionalParamBinding, binder: null, given, culture: null);
         }
         catch (TargetInvocationException ex) when (ex.InnerException is { } inner)
         {
@@ -882,6 +1065,10 @@ public static partial class CloneEngine
                 model.Descriptor = reader.ReadBytes(length);
                 return model.Descriptor.Length == length ? model : throw new InvalidDataException("A construction record ends inside a network.");
             }
+            case SavedValueKind.ModelWithWeights: return ReadModelWithWeights(reader);
+            case SavedValueKind.SameModel: return ReadSameModel(reader);
+            case SavedValueKind.PartWithWeights: return ReadPartWithWeights(reader);
+            case SavedValueKind.Tokenizer: return new SavedReference(kind, reader.ReadString()) { Descriptor = ReadBlock(reader) };
             case SavedValueKind.Options:
             {
                 var options = new SavedReference(kind, reader.ReadString());
@@ -966,6 +1153,12 @@ public static partial class CloneEngine
                 return RestoreTensor(tensor, bare, path);
             case SavedReference { Kind: SavedValueKind.Model } model:
                 return RestoreModel(model, bare, path);
+            case SavedReference { Kind: SavedValueKind.ModelWithWeights } network:
+                return RestoreModelWithWeights(network, bare, path);
+            case SavedReference { Kind: SavedValueKind.PartWithWeights } part:
+                return RestorePart(part, bare, path);
+            case SavedReference { Kind: SavedValueKind.Tokenizer } tokenizer:
+                return AiDotNet.Tokenization.TokenizerState.FromBytes(tokenizer.Descriptor).ToTokenizer();
             case SavedReference component:
                 return CreateComponent(component, bare, path);
             default:
@@ -1073,7 +1266,7 @@ public static partial class CloneEngine
             if (value is SavedReference { Kind: SavedValueKind.Component or SavedValueKind.Unsaved or SavedValueKind.Digest } component)
             {
                 if (Matches(component, entry.Property.GetValue(options))) continue;
-                value = CreateComponent(component, entry.Property.PropertyType, propertyPath);
+                if (!TryRestorePart(component, entry.Property.PropertyType, propertyPath, out value)) continue;
             }
             else
             {
@@ -1102,7 +1295,8 @@ public static partial class CloneEngine
         var type = current.GetType();
         switch (saved)
         {
-            case SavedReference { Kind: SavedValueKind.Unsaved }:
+            case SavedReference { Kind: SavedValueKind.Unsaved or SavedValueKind.ModelWithWeights
+                or SavedValueKind.PartWithWeights }:
                 return false;
             case SavedReference { Kind: SavedValueKind.Architecture }:
                 return true;
@@ -1110,6 +1304,9 @@ public static partial class CloneEngine
                 if (!string.Equals(SavedTypeName(type), reference.TypeName, StringComparison.Ordinal)) return false;
                 if (reference.Kind == SavedValueKind.Tensor)
                     return TensorValues(current) is { } tensor && tensor.Dimensions.SequenceEqual(reference.Dimensions) && tensor.Values.SequenceEqual(reference.Values);
+                if (reference.Kind == SavedValueKind.Tokenizer)
+                    return AiDotNet.Tokenization.TokenizerState.Record((AiDotNet.Tokenization.Interfaces.ITokenizer)current).ToBytes()
+                        .SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Digest)
                     return Digest(current) is { } digest && digest.SequenceEqual(reference.Descriptor);
                 if (reference.Kind == SavedValueKind.Model)
@@ -1133,6 +1330,15 @@ public static partial class CloneEngine
                 var changing = settingsOnly
                     ? new HashSet<string>(ScalarFields(type).Where(field => !field.IsInitOnly).Select(field => field.Name), StringComparer.Ordinal)
                     : new HashSet<string>(StringComparer.Ordinal);
+                if (t_diffusionFile && IsWeightSource(type))
+                {
+                    // The weights are in the payload, which checks how many there are. A seed, or a field that changes while the
+                    // part runs, says nothing about what it computes.
+                    changing.UnionWith(InstanceFields(type).Where(field => !field.IsInitOnly
+                        || field.Name.IndexOf("seed", StringComparison.OrdinalIgnoreCase) >= 0).Select(field => field.Name));
+                    changing.Add("ParameterCount");
+                }
+
                 var values = ComponentValues(current);
                 var held = SavedSettings(reference, type);
                 return values.Count == held.Count && values.Zip(held, (value, saving) =>

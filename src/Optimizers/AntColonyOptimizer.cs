@@ -178,6 +178,7 @@ public partial class AntColonyOptimizer<T, TInput, TOutput> : OptimizerBase<T, T
 
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var solutions = new List<IFullModel<T, TInput, TOutput>>();
             var scores = new List<T>();
 

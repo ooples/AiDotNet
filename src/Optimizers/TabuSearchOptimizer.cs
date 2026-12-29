@@ -137,6 +137,7 @@ public partial class TabuSearchOptimizer<T, TInput, TOutput> : OptimizerBase<T, 
 
         for (int iteration = 0; iteration < Options.MaxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var neighbors = GenerateNeighbors(currentSolution, inputData);
 
             // Find the best non-tabu neighbor

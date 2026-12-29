@@ -142,11 +142,13 @@ public class NOTEARSNonlinear<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             _lastIterations = outerIter + 1;
 
             // Inner loop: Adam optimization of augmented Lagrangian
             for (int inner = 0; inner < INNER_MAX_ITERATIONS; inner++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 adamStep++;
                 var (_, totalGradW1, totalGradB1, totalGradW2, totalGradB2) =
                     ComputeAugLagGradient(data, n, d, h, alpha, rho);

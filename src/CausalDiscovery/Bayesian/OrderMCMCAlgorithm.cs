@@ -102,6 +102,7 @@ public class OrderMCMCAlgorithm<T> : BayesianCausalBase<T>
 
         for (int iter = 0; iter < NumSamples + _burnIn; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Propose: swap two adjacent elements
             int pos = rng.Next(d - 1);
             (ordering[pos], ordering[pos + 1]) = (ordering[pos + 1], ordering[pos]);

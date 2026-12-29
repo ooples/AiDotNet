@@ -166,11 +166,28 @@ public class DeclaredObjectiveFacadeTests
         return data;
     }
 
-    private static AdamOptimizer<double, Tensor<double>, Tensor<double>> Optimizer(NeuralNetworkBase<double> model)
-        => new(model, new AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>
+    private static AdamOptimizerOptions<double, Tensor<double>, Tensor<double>> StepOptions()
+        => new()
         {
             MaxIterations = 1, BatchSize = 1, UseEarlyStopping = false, InitialLearningRate = 1e-3, Seed = 5,
-        });
+        };
+
+    private static AdamOptimizer<double, Tensor<double>, Tensor<double>> Optimizer(NeuralNetworkBase<double> model)
+        => new(model, StepOptions());
+
+    // Adam clears the per-fit counter when the builder starts over on all rows.
+    // Record completed work at the reset boundary without changing optimizer state.
+    private sealed class ObservedAdam(NeuralNetworkBase<double> model)
+        : AdamOptimizer<double, Tensor<double>, Tensor<double>>(model, StepOptions())
+    {
+        public int StepsBeforeReset { get; private set; }
+
+        public override void Reset()
+        {
+            StepsBeforeReset += ModelOwnStepCount;
+            base.Reset();
+        }
+    }
 
     /// <summary>
     /// Finds every model that declares its own objective. One whose <c>Train</c> is the shared step needs no entry above:
@@ -229,7 +246,7 @@ public class DeclaredObjectiveFacadeTests
             var start = built.GetParameters();
             direct.SetParameters(start);
 
-            var optimizer = Optimizer(built);
+            var optimizer = new ObservedAdam(built);
             await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(built)
                 .ConfigureOptimizer(optimizer)
@@ -251,11 +268,12 @@ public class DeclaredObjectiveFacadeTests
 
     // A forecaster starts over after the first fit and learns from every row, so only the steps of that second fit count.
     private static int StepsBehind(
-        NeuralNetworkBase<double> built, AdamOptimizer<double, Tensor<double>, Tensor<double>> optimizer, int rows)
+        NeuralNetworkBase<double> built, ObservedAdam optimizer, int rows)
     {
         if (built is not ForecastingModelBase<double>) return optimizer.ModelOwnStepCount;
-        Assert.True(optimizer.ModelOwnStepCount > rows, $"{optimizer.ModelOwnStepCount} steps leave no second fit on all {rows} rows");
-        return rows;
+        Assert.True(optimizer.StepsBeforeReset > 0, "The initial fit took no model steps before the final refit.");
+        Assert.Equal(rows, optimizer.ModelOwnStepCount);
+        return optimizer.ModelOwnStepCount;
     }
 
     private static void AssertSameTraining(Vector<double> start, NeuralNetworkBase<double> direct, NeuralNetworkBase<double> built)
@@ -367,7 +385,7 @@ public class DeclaredObjectiveFacadeTests
             var start = built.GetParameters();
             direct.SetParameters(start);
 
-            var optimizer = Optimizer(built);
+            var optimizer = new ObservedAdam(built);
             await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
                 .ConfigureModel(built)
                 .ConfigureOptimizer(optimizer)

@@ -184,6 +184,7 @@ public partial class INFLODetector<T> : AnomalyDetectorBase<T>
         var kDistances = new double[n];
         for (int i = 0; i < n; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = i * _k; j < (i + 1) * _k; j++) kDistances[i] = Math.Max(kDistances[i], nearest[j]);
         }
 

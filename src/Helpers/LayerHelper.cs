@@ -11178,9 +11178,15 @@ public static partial class LayerHelper<T>
         yield return new DenseLayer<T>(textDim, reluActivation);
         yield return new DenseLayer<T>(textDim, reluActivation);
 
-        // Graph reasoning module
+        // Multimodal context block (Zhang et al. 2020, Sec. 3.2): project into graphDim,
+        // then run multi-head self-attention + residual FFN across all fused visual and text nodes
+        // so text node scores attend to visual context (and vice versa).
         yield return new DenseLayer<T>(graphDim, reluActivation);
-        yield return new DenseLayer<T>(graphDim, reluActivation);
+        int numHeads = graphDim >= 8 && graphDim % 8 == 0 ? 8
+            : graphDim >= 4 && graphDim % 4 == 0 ? 4
+            : graphDim >= 2 && graphDim % 2 == 0 ? 2
+            : 1;
+        yield return new TransformerEncoderBlock<T>(graphDim, numHeads, graphDim * 2, dropoutRate: 0.0);
 
         // Multi-task extraction heads
         yield return new DenseLayer<T>(numEntityTypes, identityActivation);
@@ -16901,25 +16907,25 @@ public static partial class LayerHelper<T>
     {
         // --- Feature extractor: observable market data -> latent stock features e ---
         // Span consumed by FactorVAE<T> as FeatureExtractorLayerCount.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new BatchNormalizationLayer<T>();
+        yield return new FullyConnectedLayer<T>(numFeatures, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new BatchNormalizationLayer<T>(hiddenDimension);
         yield return new DropoutLayer<T>(dropoutRate: dropoutRate);
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new BatchNormalizationLayer<T>();
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new BatchNormalizationLayer<T>(hiddenDimension);
 
         // --- Factor PREDICTOR (the prior p(z | x)): features only, no future returns ---
         // This is the head used at prediction time, when the future is unknown. Emits mean and
         // log-variance over the factors, so it must be LINEAR: log-variance is signed (negative for
         // sub-unit variance) and the mean is unbounded. DenseLayer(n, null) falls back to ReLU, which
         // would clip both to >= 0 and corrupt the distribution — hence the explicit IdentityActivation.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // --- Factor ENCODER (the posterior q(z | y, x)): features CONCATENATED with future returns ---
         // Training-only: it is allowed to see the realized returns, which is what lets it identify the
         // factors that actually explained them. The KL term then pulls the prior towards this.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension + numAssets, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numFactors * 2, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // --- Factor DECODER: the paper's LINEAR factor structure, y = alpha + beta * z (eq 18-19) ---
         // Not an MLP over [factors, features]. This is the "dynamic factor model" half of the paper:
@@ -16933,13 +16939,13 @@ public static partial class LayerHelper<T>
         // signed, and DenseLayer(n, null) would fall back to ReLU and clip them.
         //
         // Alpha head (FactorVAEAlphaLayerCount layers): features -> per-stock idiosyncratic return.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(numAssets, (IActivationFunction<T>)new IdentityActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension, numAssets, (IActivationFunction<T>)new IdentityActivation<T>());
 
         // Beta head (FactorVAEBetaLayerCount layers): features -> numAssets x numFactors exposures,
         // emitted flat and reshaped by the model.
-        yield return new DenseLayer<T>(hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
-        yield return new DenseLayer<T>(
+        yield return new FullyConnectedLayer<T>(hiddenDimension, hiddenDimension, (IActivationFunction<T>)new ReLUActivation<T>());
+        yield return new FullyConnectedLayer<T>(hiddenDimension,
             numAssets * numFactors, (IActivationFunction<T>)new IdentityActivation<T>());
     }
 
@@ -30681,6 +30687,11 @@ public static partial class LayerHelper<T>
     {
         // Embeddings dropout (paper: 0.5) applied before the contextual encoder.
         if (embeddingsDropout > 0) yield return new DropoutLayer<T>(embeddingsDropout);
+
+        // Project incoming token embeddings into hiddenDimension so the lazy transformer encoder
+        // stack operates at the configured HiddenDimension rather than adopting the raw input
+        // feature width unchanged.
+        yield return new DenseLayer<T>(hiddenDimension);
 
         // Stacked contextual encoder. Kept LAZY (no embeddingSize) for the same reason the
         // shared span-NER factory does: the eager constructor materializes every block up front,

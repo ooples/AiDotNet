@@ -151,8 +151,10 @@ public class NOTEARSSobolev<T> : ContinuousOptimizationBase<T>
 
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int inner = 0; inner < INNER_MAX_ITERATIONS; inner++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 adamStep++;
                 var (_, gradW1, gradB1, gradW2, gradB2) =
                     ComputeAugLagGradientWithSobolev(data, n, d, h, alpha, rho);

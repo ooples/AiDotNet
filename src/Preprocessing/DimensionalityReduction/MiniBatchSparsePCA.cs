@@ -140,7 +140,6 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         var engine = Engine;
-        _nFeaturesIn = data.Columns;
         int n = data.Rows;
         int p = data.Columns;
         int k = Math.Min(_nComponents, Math.Min(n, p));
@@ -153,7 +152,6 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var x = Tensor<T>.FromMatrix(data);
         var mean = DimensionalityReductionOps.ColumnMeans(x);
         var centered = DimensionalityReductionOps.SubtractRow(x, mean);
-        _mean = mean.ToVector();
 
         // Initialize components randomly (uniform in [-0.5, 0.5), unit rows)
         var components = DimensionalityReductionOps.NormalizeRows(
@@ -165,13 +163,15 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         T ridge = NumOps.FromDouble(_ridge);
         T tol = DimensionalityReductionOps.Tolerance<T>(_tol);
 
-        _nSamplesSeen = 0;
+        int samplesSeen = 0;
 
         // Create index array for shuffling
         var indices = Enumerable.Range(0, n).ToArray();
 
         for (int iter = 0; iter < _nIter; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
+
             // Shuffle indices if requested
             if (_shuffle)
             {
@@ -195,7 +195,7 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 var batchCodes = ComputeCodes(batchData, components);
 
                 // Running averages A = (1 - w) A + w codes^T codes, B = (1 - w) B + w codes^T X
-                double weight = 1.0 / (_nSamplesSeen + actualBatchSize);
+                double weight = 1.0 / (samplesSeen + actualBatchSize);
                 T keep = DimensionalityReductionOps.Constant<T>(1 - weight);
                 T add = DimensionalityReductionOps.Constant<T>(weight);
                 a = engine.TensorAdd(
@@ -207,7 +207,7 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     engine.TensorMultiplyScalar(b, keep),
                     engine.TensorMultiplyScalar(DimensionalityReductionOps.TransposeMatMul(batchCodes, batchData), add));
 
-                _nSamplesSeen += actualBatchSize;
+                samplesSeen += actualBatchSize;
 
                 // Update dictionary using block coordinate descent
                 components = UpdateDictionaryFromAccumulators(a, b, components);
@@ -220,6 +220,9 @@ public class MiniBatchSparsePCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
         }
 
+        _nSamplesSeen = samplesSeen;
+        _nFeaturesIn = data.Columns;
+        _mean = mean.ToVector();
         _components = components.ToMatrix();
     }
 

@@ -200,6 +200,7 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
         // Augmented Lagrangian outer loop
         for (int outerIter = 0; outerIter < MaxIterations; outerIter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             _lastIterations = outerIter + 1;
 
             // Inner loop: minimize augmented Lagrangian via L-BFGS
@@ -275,6 +276,7 @@ public class NOTEARSLinear<T> : ContinuousOptimizationBase<T>
 
         for (int iter = 0; iter < INNER_MAX_ITERATIONS; iter++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             for (int i = 0; i < vecLen; i++) wBuf[i] = x[i] - x[vecLen + i];
             var currentW = UnflattenMatrix(wBuf, d);
             var (gradMat, smoothObj) = ComputeAugmentedLagrangianGradient(X, currentW, alpha, rho, d);

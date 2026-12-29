@@ -143,6 +143,7 @@ public class GAEAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < effectiveEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // KL weight schedule: ramp from DefaultKlWeight to MaxKlWeight over warmUpEpochs
             var klWeight = UseKlWarmUp && warmUpEpochs > 0 && epoch < warmUpEpochs
                 ? Engine.TensorAddScalar(Engine.TensorDivideScalar(Engine.TensorMultiplyScalar(epochNumber, klSpan), klWarmUpLength), klStart)

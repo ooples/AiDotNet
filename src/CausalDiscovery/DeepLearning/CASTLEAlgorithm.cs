@@ -177,6 +177,7 @@ public class CASTLEAlgorithm<T> : DeepCausalBase<T>
 
         for (int step = 0; step < steps; step++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             bool constrain = step >= warmupSteps;
 
             // 1) Reconstruction forward/backward for every f_j.

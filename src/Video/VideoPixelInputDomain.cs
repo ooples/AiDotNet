@@ -109,16 +109,18 @@ internal static class VideoPixelInputDomain
     private static class PixelRange
     {
         /// <summary>Index of the first element that is not a finite value in [0, <paramref name="high"/>], or -1.</summary>
+        [AiDotNet.Attributes.ScalarKernel("Input domain validation runs outside the compiled inference graph and must not emit heterogeneous Engine.TensorWhere ops into JIT graph capture.")]
         public static int FirstOutOfRange<T>(Tensor<T> input, double high)
         {
-            var engine = AiDotNetEngine.Current;
             var operations = MathHelper.GetNumericOperations<T>();
-            var flat = engine.Reshape(input, new[] { input.Length });
-            var outside = engine.TensorAdd(
-                engine.TensorLessThan(flat, operations.Zero), engine.TensorGreaterThan(flat, operations.FromDouble(high)));
-            var bad = engine.TensorWhere(engine.TensorIsFinite(flat), outside, engine.TensorOnesLike(flat));
-            var coordinates = engine.TensorNonzero(bad);
-            return coordinates.Length == 0 ? -1 : coordinates[0, 0];
+            int length = input.Length;
+            for (int i = 0; i < length; i++)
+            {
+                double value = operations.ToDouble(input.GetFlat(i));
+                if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0 || value > high)
+                    return i;
+            }
+            return -1;
         }
 
         /// <summary>One uniform draw per element, in element order, scaled to [0, <paramref name="high"/>).</summary>

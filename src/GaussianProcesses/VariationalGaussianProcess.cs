@@ -1,5 +1,6 @@
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Helpers;
 
 namespace AiDotNet.GaussianProcesses;
 
@@ -322,6 +323,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var KKplusNoiseInv = new Matrix<T>(n, n);
         for (int j = 0; j < n; j++)
         {
+            BuildCancellation.ThrowIfRequested();
             var col = _K.GetColumn(j);
             var solved = MatrixSolutionHelper.SolveLinearSystem(KPlusNoise, col, _decompositionType);
             KKplusNoiseInv.SetColumn(j, solved);
@@ -367,6 +369,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
 
         for (int iter = 0; iter < _maxIterations; iter++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Compute gradient of expected log-likelihood
             var gradLogLik = ComputeLikelihoodGradient();
 
@@ -485,6 +488,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var KInv = new Matrix<T>(n, n);
         for (int j = 0; j < n; j++)
         {
+            BuildCancellation.ThrowIfRequested();
             var col = eye.GetColumn(j);
             var solved = MatrixSolutionHelper.SolveLinearSystem(_K, col, _decompositionType);
             KInv.SetColumn(j, solved);
@@ -502,6 +506,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
             var S = new Matrix<T>(n, n);
             for (int j = 0; j < n; j++)
             {
+                BuildCancellation.ThrowIfRequested();
                 var col = eye.GetColumn(j);
                 var solved = choleskySInv.Solve(col);
                 S.SetColumn(j, solved);
@@ -697,6 +702,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X1.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             for (int j = 0; j < X2.Rows; j++)
             {
                 K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
@@ -714,6 +720,7 @@ public partial class VariationalGaussianProcess<T> : GaussianProcessBase<T>
         var selectedKernel = OnSelection(_kernel);
         for (int i = 0; i < X.Rows; i++)
         {
+            BuildCancellation.ThrowIfRequested();
             k[i] = selectedKernel.Calculate(X.GetRow(i), x);
         }
         return k;

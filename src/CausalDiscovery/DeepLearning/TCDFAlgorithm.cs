@@ -159,6 +159,7 @@ public class TCDFAlgorithm<T> : DeepCausalBase<T>
 
         for (int epoch = 0; epoch < MaxEpochs; epoch++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Compute attention weights via softmax of sigmoid(logits)
             var attn = AttentionWeights(attnLogits, eps);
             var attnT = Engine.TensorTranspose(attn);                                         // [j, i]

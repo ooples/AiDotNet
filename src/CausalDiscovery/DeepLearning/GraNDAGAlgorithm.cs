@@ -147,6 +147,7 @@ public class GraNDAGAlgorithm<T> : DeepCausalBase<T>
 
         for (int outer = 0; outer < MaxEpochs; outer++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             bool acyclicityActive = outer >= warmStartEpochs;
             for (int inner = 0; inner < 20; inner++)
             {

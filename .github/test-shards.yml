@@ -328,6 +328,11 @@ shard:
     filter: >-
       FullyQualifiedName~ModelFamilyTests.NeuralNetworks&
       (FullyQualifiedName~NeuralNetworks.U|FullyQualifiedName~NeuralNetworks.V|FullyQualifiedName~NeuralNetworks.W|FullyQualifiedName~NeuralNetworks.X|FullyQualifiedName~NeuralNetworks.Y|FullyQualifiedName~NeuralNetworks.Z)
+  # What a model answers after it was saved and loaded, over whole families, and every model that takes another network.
+  - name: ModelFamily - Saved Answers
+    project: tests/AiDotNet.Tests/AiDotNetTests.csproj
+    framework: net10.0
+    filter: '(FullyQualifiedName~ModelFamilyTests.Base.SavedAnswersTests|FullyQualifiedName~ModelFamilyTests.Base.NestedNetworkTests)'
   # Holds the time-series reference oracle (#2809): every TimeSeries model class's
   # Reference_MatchesAStandardEstimator_OnARealSeries and the coverage gate
   # TimeSeriesReferenceCoverageTests. The exact-answer classes the gate's exemptions name live in
@@ -1569,6 +1574,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.GateTests.Phase4GateTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ActivationCacheGuardAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.ElementWiseAnalyzerTests.|
+      FullyQualifiedName~AiDotNet.Tests.Generators.TestJustifiedDefaultAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.InternalRuleScopeTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.CloneAutomationAnalyzerTests.|
       FullyQualifiedName~AiDotNet.Tests.Generators.GeneratedHeavyFixtureRuntimeTests.|
@@ -1909,6 +1915,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ModelGateChecksTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.WeightBlocksTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.MetaLearning.AdaptedMetaModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.MetaLearning.MbPAAdaptedModelTests.|
@@ -2060,6 +2068,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.Elementwise03bNumericalRegressionTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.WordEmbeddingObjectiveTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LangSeqLearningTests.|
+      FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.LanguageModelDecayInitTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.NeuralNetworkCancellationTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.SequenceModelOptimizerWiringTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.MemoryNetworkSentenceEncodingTests.|
@@ -2085,6 +2094,7 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ModelOwnedParameterTrainingTests.|
       FullyQualifiedName~AiDotNet.Tests.UnitTests.NeuralNetworks.ModelGradientClipScopeTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CustomObjectiveFusedRoutingTests.|
+      FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.CompiledStepHostReadTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.NeuralNetworks.PreActivationCacheTraceTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedLrScheduleEverySchedulerTests.|
       FullyQualifiedName~AiDotNetTests.IntegrationTests.Optimizers.FusedScheduledMomentumParityTests.|
