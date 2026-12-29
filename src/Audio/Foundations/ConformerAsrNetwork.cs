@@ -667,6 +667,7 @@ internal sealed class ConformerAsrNetwork<T> : ILayerAliasOwner<T>
         var tokens = new List<int> { StartToken };
         for (int step = 0; step < maxLength; step++)
         {
+            BuildCancellation.ThrowIfRequested();
             var logits = DecoderLogits(tokens, encoded);
             int last = tokens.Count - 1;
             var next = _engine.TensorSlice(logits, new[] { last, 0 }, new[] { 1, _o.VocabSize });
