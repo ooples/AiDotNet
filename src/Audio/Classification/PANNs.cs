@@ -116,6 +116,8 @@ public partial class PANNs<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
                     UseAdaptiveLearningRate = false,
                     EnableGradientClipping = false,
                 }));
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate; base.NumMels = _options.NumMels;
         ClassLabels = _options.CustomLabels ?? AudioSetLabels;
         _logMelFrontEnd = new SlaneyLogMelFrontEnd<T>(_options.SampleRate, _options.FftSize, _options.HopLength, _options.NumMels, _options.FMin, _options.FMax);

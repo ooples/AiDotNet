@@ -249,69 +249,25 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
     /// </remarks>
     protected Tensor<T> ArgmaxDecode(Tensor<T> emissionScores)
     {
-        // Handle batched 3D input [batch, seqLen, numLabels]
-        if (emissionScores.Rank == 3)
-        {
-            int batchSize = emissionScores.Shape[0];
-            int seqLen = emissionScores.Shape[1];
-            int numLabels = emissionScores.Shape[2];
-            var batchLabels = new Tensor<T>([batchSize, seqLen]);
-            var batchScores = ConversionsHelper.ToDoubles<T>(emissionScores.Data.Span);
-            var batchBest = new double[batchSize * seqLen];
-
-            for (int b = 0; b < batchSize; b++)
-            {
-                for (int s = 0; s < seqLen; s++)
-                {
-                    int bestLabel = 0;
-                    double bestScore = double.NegativeInfinity;
-                    int baseIdx = (b * seqLen + s) * numLabels;
-
-                    for (int l = 0; l < numLabels; l++)
-                    {
-                        double score = batchScores[baseIdx + l];
-                        if (score > bestScore)
-                        {
-                            bestScore = score;
-                            bestLabel = l;
-                        }
-                    }
-
-                    batchBest[b * seqLen + s] = bestLabel;
-                }
-            }
-
-            ConversionsHelper.FromDoubles<T>(batchBest, batchLabels.Data.Span);
-            return batchLabels;
-        }
-
-        // Handle single-sequence 2D input [seqLen, numLabels]
-        int seq = emissionScores.Shape[0];
-        int labels2d = emissionScores.Shape[1];
-        var result = new Tensor<T>([seq]);
-        var scores = ConversionsHelper.ToDoubles<T>(emissionScores.Data.Span);
-        var best = new double[seq];
-
-        for (int s = 0; s < seq; s++)
-        {
-            int bestLabel = 0;
-            double bestScore = double.NegativeInfinity;
-
-            for (int l = 0; l < labels2d; l++)
-            {
-                double score = scores[s * labels2d + l];
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestLabel = l;
-                }
-            }
-
-            best[s] = bestLabel;
-        }
-
-        ConversionsHelper.FromDoubles<T>(best, result.Data.Span);
-        return result;
+        int axis = emissionScores.Rank - 1;
+        int numLabels = emissionScores.Shape[axis];
+        var rowMax = Engine.TensorBroadcastTo(
+            Engine.ReduceMax(emissionScores, new[] { axis }, keepDims: true),
+            emissionScores._shape);
+        var isMax = Engine.TensorEquals(emissionScores, rowMax);
+        var ramp = Engine.TensorArange<T>(0, numLabels, 1);
+        int[] rampShape = emissionScores.Rank == 3
+            ? new[] { 1, 1, numLabels }
+            : new[] { 1, numLabels };
+        var indices = Engine.TensorBroadcastTo(Engine.Reshape(ramp, rampShape), emissionScores._shape);
+        T sentinel = NumOps.FromDouble(numLabels);
+        var masked = Engine.TensorAdd(
+            Engine.TensorMultiply(isMax, indices),
+            Engine.TensorMultiplyScalar(Engine.ScalarMinusTensor(NumOps.One, isMax), sentinel));
+        var firstIdx = Engine.TensorNegate(
+            Engine.ReduceMax(Engine.TensorNegate(masked), new[] { axis }, keepDims: false));
+        // When every score in a row is NaN, firstIdx equals sentinel; return 0 to match the scalar scan.
+        return Engine.TensorMultiply(firstIdx, Engine.TensorLessThan(firstIdx, sentinel));
     }
 
     /// <summary>
