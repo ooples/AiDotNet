@@ -96,7 +96,7 @@ public sealed class ForecasterScaleAndBatchRegressionTests
         var input = Rows(1, 32, i => Series(128 + i));
         var expected = result.Predict(input).ToArray();
         Assert.Equal(8, expected.Length);
-        Assert.All(expected, value => Assert.True(double.IsFinite(value)));
+        Assert.All(expected, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
         using var copy = Assert.IsType<AiModelResult<double, Tensor<double>, Tensor<double>>>(result.Clone());
         Assert.Equal(expected, copy.Predict(input).ToArray());
         var bytes = result.Serialize();

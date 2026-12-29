@@ -51,7 +51,7 @@ public sealed class LatentRecipeTests
             using var query = new Tensor<float>(Sample(3, 1).ToArray(), [1, 4, 4, 4]);
             var before = result.Predict(query).ToArray();
             Assert.NotEmpty(before);
-            Assert.All(before, value => Assert.True(float.IsFinite(value)));
+            Assert.All(before, value => Assert.True(!float.IsNaN(value) && !float.IsInfinity(value)));
 
             using var loaded = new Builder(file).DeserializeModel(result.Serialize());
             var after = loaded.Predict(query).ToArray();

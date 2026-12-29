@@ -85,7 +85,7 @@ public sealed class ForecastYamlTests
         using var result = await builder.BuildAsync(Input(16, 0), labels, CancellationToken.None);
         var values = result.Predict(Input(3, 17)).ToArray();
         Assert.Equal(3, values.Length);
-        Assert.All(values, value => Assert.True(double.IsFinite(value)));
+        Assert.All(values, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
         using var clone = (Result)result.Clone();
         Assert.Equal(values, clone.Predict(Input(3, 17)).ToArray());
         var shifted = result.Predict(Input(3, 18)).ToArray();
@@ -119,7 +119,7 @@ public sealed class ForecastYamlTests
             var history = new Vector<double>(values.Skip(36).ToArray());
             var forecast = result.Forecast(history, 3).ToArray();
             Assert.Equal(3, forecast.Length);
-            Assert.All(forecast, y => Assert.True(double.IsFinite(y)));
+            Assert.All(forecast, y => Assert.True(!double.IsNaN(y) && !double.IsInfinity(y)));
             Assert.NotEqual(forecast, result.Forecast(new Vector<double>(values.Take(12).ToArray()), 3).ToArray());
             using var copy = (AiDotNet.Models.Results.AiModelResult<double, Matrix<double>, Vector<double>>)result.Clone();
             Assert.Equal(forecast, copy.Forecast(history, 3).ToArray());
@@ -162,7 +162,7 @@ public sealed class ForecastYamlTests
             var history = new Vector<double>(values.Skip(37).ToArray());
             var expected = result.Forecast(history, 1).ToArray();
             Assert.Single(expected);
-            Assert.True(double.IsFinite(expected[0]));
+            Assert.True(!double.IsNaN(expected[0]) && !double.IsInfinity(expected[0]));
             var fresh = new AiModelBuilder<double, Matrix<double>, Vector<double>>();
             using var restored = fresh.DeserializeModel(result.Serialize());
             Assert.Equal(expected, restored.Forecast(history, 1).ToArray());
@@ -197,7 +197,7 @@ public sealed class ForecastYamlTests
         var input = Input(1, 3);
         var prediction = result.Predict(input).ToArray();
         Assert.Single(prediction);
-        Assert.True(double.IsFinite(prediction[0]));
+        Assert.True(!double.IsNaN(prediction[0]) && !double.IsInfinity(prediction[0]));
         using var clone = (Result)result.Clone();
         Assert.Equal(prediction, clone.Predict(input).ToArray());
         Assert.ThrowsAny<ArgumentException>(() => FromFile(config.Replace("0.000001", "-1")));
@@ -211,7 +211,7 @@ public sealed class ForecastYamlTests
         using var result = await FromFile(Recipe).BuildAsync(Input(8, 0), labels, CancellationToken.None);
         var prediction = result.Predict(Input(1, 9)).ToArray();
         Assert.Single(prediction);
-        Assert.True(double.IsFinite(prediction[0]));
+        Assert.True(!double.IsNaN(prediction[0]) && !double.IsInfinity(prediction[0]));
         using var clone = (Result)result.Clone();
         Assert.Equal(prediction, clone.Predict(Input(1, 9)).ToArray());
         Assert.NotEqual(prediction[0], clone.Predict(Input(1, 14)).ToArray()[0]);

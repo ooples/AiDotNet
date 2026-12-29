@@ -63,7 +63,7 @@ public sealed class TSDiffBatchTests
         int epochs = 0;
         builder.ConfigureTrainingCallback(progress =>
         {
-            Assert.True(double.IsFinite(progress.Loss));
+            Assert.True(!double.IsNaN(progress.Loss) && !double.IsInfinity(progress.Loss));
             return ++epochs < 2;
         });
         var training = Enumerable.Range(0, 84).ToArray();
@@ -73,7 +73,7 @@ public sealed class TSDiffBatchTests
         var first = result.Predict(Windows(84)).ToArray();
         var second = result.Predict(Windows(85)).ToArray();
         var expected = first.Concat(second).ToArray();
-        Assert.All(expected, value => Assert.True(double.IsFinite(value)));
+        Assert.All(expected, value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
         Assert.NotEqual(first[0], second[0]);
         var pair = Windows(84, 85);
         Assert.Equal(expected, result.Predict(pair).ToArray());
@@ -87,7 +87,7 @@ public sealed class TSDiffBatchTests
         var scoring = Assert.IsAssignableFrom<ITrainingObjectiveProvider<double>>(result.Model);
         double a = scoring.EvaluateTrainingObjective(Windows(84), Targets(84));
         double b = scoring.EvaluateTrainingObjective(Windows(85), Targets(85));
-        Assert.True(double.IsFinite(a) && double.IsFinite(b));
+        Assert.True(!double.IsNaN(a) && !double.IsInfinity(a) && !double.IsNaN(b) && !double.IsInfinity(b));
         Assert.NotEqual(a, b);
         Assert.Equal((a + b) / 2, scoring.EvaluateTrainingObjective(pair, Targets(84, 85)));
         Assert.Equal((a + b) / 2, scoring.EvaluateTrainingObjective(Windows(85, 84), Targets(85, 84)));

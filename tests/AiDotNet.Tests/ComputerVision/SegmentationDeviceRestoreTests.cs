@@ -62,7 +62,7 @@ public sealed class SegmentationDeviceRestoreTests
                 using var image = input();
                 var values = result.Predict(image).ToArray();
                 Assert.Equal(2 * 32 * 32, values.Length);
-                Assert.All(values, value => Assert.True(double.IsFinite(Convert.ToDouble(value))));
+                Assert.All(values, value => Assert.True(!double.IsNaN(Convert.ToDouble(value)) && !double.IsInfinity(Convert.ToDouble(value))));
                 Assert.Same(caller, AiDotNetEngine.Current);
                 return values;
             }

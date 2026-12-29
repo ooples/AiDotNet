@@ -74,7 +74,7 @@ public sealed class UMambaFacadeTests
         var expected = trained.Predict(image).ToArray();
         Assert.NotEqual(initial, expected);
         Assert.Equal(2 * Area, expected.Length);
-        Assert.All(expected, score => Assert.True(float.IsFinite(score)));
+        Assert.All(expected, score => Assert.True(!float.IsNaN(score) && !float.IsInfinity(score)));
         var scores = trained.Predict(batch).ToArray();
         Assert.Equal(4 * Area, scores.Length);
         for (int i = 0; i < expected.Length; i++)
@@ -124,7 +124,7 @@ public sealed class UMambaDeviceTests
             using var trained = await UMambaFacadeTests.Train(builder);
             using var image = UMambaFacadeTests.Images(3);
             var expected = trained.Predict(image).ToArray();
-            Assert.All(expected, score => Assert.True(float.IsFinite(score)));
+            Assert.All(expected, score => Assert.True(!float.IsNaN(score) && !float.IsInfinity(score)));
             using var clone = Assert.IsType<AiModelResult<float, Tensor<float>, Tensor<float>>>(trained.Clone());
             var loader = new AiModelBuilder<float, Tensor<float>, Tensor<float>>();
             loader.ConfigureGpuAcceleration(device);

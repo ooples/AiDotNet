@@ -164,7 +164,7 @@ public sealed class LagLlamaLikelihoodTests
         {
             Assert.Equal(prediction, model.Predict(Input()).ToArray());
             var gradient = model.ComputeGradients(Input(), Target()).ToArray();
-            Assert.All(gradient, v => Assert.True(double.IsFinite(v)));
+            Assert.All(gradient, v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
             Assert.NotEqual(0, gradient[^3]);
             Assert.Equal(point, gradient[^2] == 0);
             Assert.Equal(point, gradient[^1] == 0);

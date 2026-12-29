@@ -153,7 +153,7 @@ public class ConvolutionalLayerInitAllocationTests
             var weights = result.GetParameters().ToArray();
             Assert.Equal(original.Length, weights.Length);
             Assert.False(original.SequenceEqual(weights));
-            Assert.All(output.ToArray(), value => Assert.True(double.IsFinite(value)));
+            Assert.All(output.ToArray(), value => Assert.True(!double.IsNaN(value) && !double.IsInfinity(value)));
             return (weights, output.ToArray());
         }
 

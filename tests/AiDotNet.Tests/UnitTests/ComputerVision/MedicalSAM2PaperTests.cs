@@ -160,7 +160,7 @@ public class MedicalSAM2PaperTests
             Assert.Equal(2, optimizer.CurrentStep);
             var after = result.Predict(images).ToArray();
             Assert.NotEqual(before, after);
-            Assert.All(after, score => Assert.True(double.IsFinite(score)));
+            Assert.All(after, score => Assert.True(!double.IsNaN(score) && !double.IsInfinity(score)));
             return after;
         }
 
