@@ -455,6 +455,16 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
+            // Guard against rank-3 token batches [3, tokens, features] whose leading batch axis
+            // happens to equal ImageChannels when the first layer expects token feature vectors.
+            if (input.Rank == 3 && Layers.Count > 0 && Layers[0] is DenseLayer<T> firstDense
+                && firstDense.GetInputShape() is { Length: > 0 } expectedShape
+                && expectedShape[0] == input.Shape[2]
+                && input.Shape[1] != input.Shape[2])
+            {
+                return input;
+            }
+
             return NormalizeImage(input, mean, std);
         }
 
