@@ -218,7 +218,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference
         return term;
     }
 
-    private bool _lazyShapesProbed;
+    // Recursive parameter reads during a probe must not start a second probe.
     private bool _lazyShapesProbing;
 
     /// <inheritdoc />
@@ -230,7 +230,7 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference
     protected override void ResolveLazyLayerShapes()
     {
         if (IsOnnxMode || _network is null) return;
-        if (_lazyShapesProbed || _lazyShapesProbing) return;
+        if (LayerShapesResolved || _lazyShapesProbing) return;
         _lazyShapesProbing = true;
 
         int channels = Architecture.InputDepth > 0 ? Architecture.InputDepth : 3;
@@ -239,9 +239,8 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference
         if (wasTraining) SetTrainingMode(false);
         try
         {
-            _ = ForwardNative(new Tensor<T>(new[] { 1, 2, channels, side, side }), training: false);
-            // Only a probe that completed has resolved the shapes; a failed one is retried next time.
-            _lazyShapesProbed = true;
+            using var clip = new Tensor<T>(new[] { 1, 2, channels, side, side });
+            using var output = ForwardNative(clip, training: false);
         }
         finally
         {
@@ -274,6 +273,13 @@ public partial class MIAVSR<T> : VideoSuperResolutionBase<T>, AiDotNet.Inference
         _pendingMaskLoss = maskTerm is not null && flowTerm is not null
             ? Engine.TensorAdd(maskTerm, flowTerm)
             : maskTerm ?? flowTerm;
+
+        // A completed clip already ran every propagation branch. The first frame in
+        // each direction always uses dense attention and the feed-forward block.
+        // The second also exercises SPyNet and the mask head. A rank-four image,
+        // or a single-frame clip, cannot resolve those temporal paths.
+        if (input.Rank == 5 && input.Shape[0] > 0 && input.Shape[1] >= 2)
+            MarkLayerShapesResolved();
 
         return result;
     }

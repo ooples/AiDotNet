@@ -188,6 +188,17 @@ internal sealed class Sam2VideoTraining<T>
         return Points(new[] { (bx0, by0, 2), (bx1, by1, 3) });
     }
 
+    // Correction clicks and memory resampling depend on intermediate masks and embeddings.
+    // Shape probes must not advance their stream. If a trace falls back to the eager tape,
+    // replay the same uniform draw against the current candidates, just as dropout replays its mask.
+    internal static double DrawProbability(Random random)
+    {
+        if (!Training.CompiledStepRandom<T>.AreDrawsSkipped && !Training.CompiledStepRandom<T>.IsCapturingOrReplaying)
+            return random.NextDouble();
+        return Training.CompiledStepRandom<T>.DrawData<double>(new[] { 1 },
+            value => value.AsWritableSpan()[0] = random.NextDouble())[0];
+    }
+
     /// <summary>The official <c>sample_random_points_from_errors</c>: a pixel drawn uniformly from the error region (a
     /// positive click where the prediction misses the mask, a negative one where it spills over); with no error, a negative
     /// click from the background (the image corner, labelled negative, when there is none).</summary>
@@ -204,7 +215,7 @@ internal sealed class Sam2VideoTraining<T>
             if (truth != pred || (allCorrect && !truth)) candidates.Add(i);
         }
         if (candidates.Count == 0) return (0, 0, 0);
-        int pick = candidates[random.Next(candidates.Count)];
+        int pick = candidates[(int)(DrawProbability(random) * candidates.Count)];
         bool positive = gt[pick] > 0.5 && !(predicted?[pick] ?? false);
         int row = Math.DivRem(pick, size, out int column);
         return (column, row, positive ? 1 : 0);
@@ -258,7 +269,7 @@ internal sealed class Sam2VideoTraining<T>
                     }
                     else
                     {
-                        bool fromTruth = random.NextDouble() < _settings.GroundTruthClickProbability;
+                        bool fromTruth = DrawProbability(random) < _settings.GroundTruthClickProbability;
                         bool[]? predicted = fromTruth ? null : heads.High.ToArray().Select(v => NumOps.ToDouble(v) > 0).ToArray();
                         click = ErrorPoint(gt, predicted, random);
                     }

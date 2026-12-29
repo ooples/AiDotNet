@@ -469,6 +469,10 @@ public class VideoArchitectureIssue3092Tests
                     $"Two hops ({x},{y}): {255 * two[row * 8]} vs {earlier}");
             }
         }
+        // A compiled predictor can inspect parameters after the real forward. That
+        // must not inject a second, blank clip into the temporal trace or affect replay.
+        using var replay = model.Predict(clip);
+        Assert.Equal(output.ToArray(), replay.ToArray());
     }
 
     [Fact(Timeout = 120000)]

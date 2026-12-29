@@ -176,33 +176,27 @@ internal sealed partial class Sam2Network<T>
 
         // Dynamic multimask via stability: keep the single-mask output where its stability (the area above +δ over the
         // area above −δ) reaches the threshold, else the multimask output with the highest predicted IoU.
-        var chosenMasks = new Tensor<T>[n];
-        var chosenIou = new Tensor<T>[n];
-        var all = masks.ToArray();
-        for (int i = 0; i < n; i++)
+        // A captured program must choose again on every invocation. Keep the comparisons,
+        // the strict IoU tie break and the per-image choices in the tensor graph.
+        var (primary, primaryScore, _) = PrimaryMask(masks, iou);
+        if (m < 2) return (primary, primaryScore, 0);
+        var axes = new[] { 2, 3 };
+        var above = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(c.StabilityDelta)), axes, false);
+        var within = _engine.ReduceSum(_engine.TensorGreaterThan(primary, NumOps.FromDouble(-c.StabilityDelta)), axes, false);
+        // Zero area is stable. Compare areas directly to avoid division by zero.
+        var unstable = _engine.TensorLessThan(above, _engine.TensorMultiplyScalar(within, NumOps.FromDouble(c.StabilityThreshold)));
+        var chosen = primary;
+        var score = primaryScore;
+        for (int k = 1; k < m; k++)
         {
-            int index = 0;
-            double above = 0, within = 0;
-            for (int j = 0; j < side * side; j++)
-            {
-                double v = NumOps.ToDouble(all[i * m * side * side + j]);
-                if (v > c.StabilityDelta) above++;
-                if (v > -c.StabilityDelta) within++;
-            }
-            double stability = within > 0 ? above / within : 1.0;
-            if (stability < c.StabilityThreshold)
-            {
-                double best = double.NegativeInfinity;
-                for (int k = 1; k < m; k++)
-                {
-                    double score = NumOps.ToDouble(iou[i, k]);
-                    if (score > best) { best = score; index = k; }
-                }
-            }
-            chosenMasks[i] = _engine.TensorSlice(masks, new[] { i, index, 0, 0 }, new[] { 1, 1, side, side });
-            chosenIou[i] = _engine.TensorSlice(iou, new[] { i, index }, new[] { 1, 1 });
+            var candidate = _engine.TensorSlice(iou, new[] { 0, k }, new[] { n, 1 });
+            var use = k == 1 ? unstable : _engine.TensorMultiply(unstable, _engine.TensorGreaterThan(candidate, score));
+            var logits = _engine.TensorSlice(masks, new[] { 0, k, 0, 0 }, new[] { n, 1, side, side });
+            chosen = _engine.TensorWhere(_engine.TensorBroadcastTo(_engine.Reshape(use, new[] { n, 1, 1, 1 }),
+                primary.Shape.ToArray()), logits, chosen);
+            score = _engine.TensorWhere(use, candidate, score);
         }
-        return (n == 1 ? chosenMasks[0] : _engine.TensorConcatenate(chosenMasks, 0), n == 1 ? chosenIou[0] : _engine.TensorConcatenate(chosenIou, 0), 0);
+        return (chosen, score, 0);
     }
 
     /// <summary>

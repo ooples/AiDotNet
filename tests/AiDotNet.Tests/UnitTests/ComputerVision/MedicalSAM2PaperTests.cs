@@ -6,6 +6,7 @@ using AiDotNet.ComputerVision.Segmentation.Foundation;
 using AiDotNet.ComputerVision.Segmentation.Medical;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
@@ -128,6 +129,44 @@ public class MedicalSAM2PaperTests
         var result = model.SegmentVolume(volume, new Dictionary<int, Tensor<double>> { [3] = axial }, new Dictionary<int, Tensor<double>> { [12] = coronal });
         Assert.Equal(new[] { 6, 32, 32 }, result.Labels.Shape.ToArray());
         Assert.All(result.Probabilities.ToArray(), v => Assert.InRange(v, 0.0, 1.0));
+    }
+
+    [Fact]
+    public void FacadeUpdatesUseTheReportedSamOptimizerAndPreservePromptDraws()
+    {
+        using var images = new Tensor<double>(new[] { 3, 3, 32, 32 });
+        for (int i = 0; i < images.Length; i++) images[i] = 0.5 + 0.5 * Math.Sin(0.29 * i);
+        using var masks = new Tensor<double>(new[] { 3, 32, 32 });
+        for (int t = 0; t < 3; t++)
+        for (int y = 8; y < 20; y++)
+        for (int x = 10 + t; x < 22 + t; x++) masks[t, y, x] = 1;
+
+        double[] Fit(CompilationOptions compilation, double rate)
+        {
+            var options = Small();
+            options.LearningRate = rate;
+            var architecture = Architecture(3);
+            architecture.RandomSeed = 5;
+            using var result = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+                .ConfigureModel(new MedicalSAM2<double>(architecture, options: options))
+                .ConfigureCompilation(compilation)
+                .BuildForInference();
+            var fitted = Assert.IsType<MedicalSAM2<double>>(result.Model);
+            var optimizer = Assert.IsType<AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>>(
+                fitted.ResolveTrainingOptimizer());
+            Assert.Equal(rate, optimizer.GetCurrentLearningRate());
+            var before = result.Predict(images).ToArray();
+            result.FineTune(images, masks, epochs: 2);
+            Assert.Equal(2, optimizer.CurrentStep);
+            var after = result.Predict(images).ToArray();
+            Assert.NotEqual(before, after);
+            Assert.All(after, score => Assert.True(double.IsFinite(score)));
+            return after;
+        }
+
+        var eager = Fit(CompilationOptions.Eager, 0.001);
+        Assert.Equal(eager, Fit(CompilationOptions.Default, 0.001));
+        Assert.NotEqual(eager, Fit(CompilationOptions.Default, 0.0005));
     }
 
     [Fact(Timeout = 600000)]
