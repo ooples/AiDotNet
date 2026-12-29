@@ -650,32 +650,13 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         int height = frames[0].Shape[2];
         int width = frames[0].Shape[3];
 
-        var video = new Tensor<T>(new[] { batch, channels, numFrames, height, width });
-        var videoSpan = video.AsWritableSpan();
-        int spatialSize = height * width;
-
+        var expanded = new Tensor<T>[numFrames];
         for (int f = 0; f < numFrames; f++)
         {
-            var frameSpan = frames[f].AsSpan();
-
-            for (int b = 0; b < batch; b++)
-            {
-                for (int c = 0; c < channels; c++)
-                {
-                    int srcOffset = b * channels * spatialSize + c * spatialSize;
-                    int dstOffset = b * channels * numFrames * spatialSize +
-                                    c * numFrames * spatialSize +
-                                    f * spatialSize;
-
-                    for (int i = 0; i < spatialSize; i++)
-                    {
-                        videoSpan[dstOffset + i] = frameSpan[srcOffset + i];
-                    }
-                }
-            }
+            expanded[f] = Engine.Reshape(frames[f], [batch, channels, 1, height, width]);
         }
 
-        return video;
+        return Engine.TensorConcatenate(expanded, axis: 2);
     }
 
     /// <summary>
@@ -683,37 +664,10 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
     /// </summary>
     private List<Tensor<T>> UnstackVideoToFrames(Tensor<T> video, int numFrames)
     {
-        int batch = video.Shape[0];
-        int channels = video.Shape[1];
-        int height = video.Shape[3];
-        int width = video.Shape[4];
-
-        var frames = new List<Tensor<T>>();
-        var videoSpan = video.AsSpan();
-        int spatialSize = height * width;
-
+        var frames = new List<Tensor<T>>(numFrames);
         for (int f = 0; f < numFrames; f++)
         {
-            var frame = new Tensor<T>(new[] { batch, channels, height, width });
-            var frameSpan = frame.AsWritableSpan();
-
-            for (int b = 0; b < batch; b++)
-            {
-                for (int c = 0; c < channels; c++)
-                {
-                    int srcOffset = b * channels * numFrames * spatialSize +
-                                    c * numFrames * spatialSize +
-                                    f * spatialSize;
-                    int dstOffset = b * channels * spatialSize + c * spatialSize;
-
-                    for (int i = 0; i < spatialSize; i++)
-                    {
-                        frameSpan[dstOffset + i] = videoSpan[srcOffset + i];
-                    }
-                }
-            }
-
-            frames.Add(frame);
+            frames.Add(ExtractFrame(video, f));
         }
 
         return frames;
@@ -729,84 +683,14 @@ public partial class TemporalVAE<T> : VAEModelBase<T>, IVideoVAEModel<T>
         int height = video.Shape[3];
         int width = video.Shape[4];
 
-        var frame = new Tensor<T>([batch, channels, height, width]);
-        var frameSpan = frame.AsWritableSpan();
-        var videoSpan = video.AsSpan();
-
-        int spatialSize = height * width;
-
-        for (int b = 0; b < batch; b++)
-        {
-            for (int c = 0; c < channels; c++)
-            {
-                for (int h = 0; h < height; h++)
-                {
-                    for (int w = 0; w < width; w++)
-                    {
-                        int videoIdx = b * channels * video.Shape[2] * spatialSize +
-                                       c * video.Shape[2] * spatialSize +
-                                       frameIndex * spatialSize +
-                                       h * width + w;
-                        int frameIdx = b * channels * spatialSize +
-                                       c * spatialSize +
-                                       h * width + w;
-                        frameSpan[frameIdx] = videoSpan[videoIdx];
-                    }
-                }
-            }
-        }
-
-        return frame;
+        var sliced = Engine.TensorSlice(video, [0, 0, frameIndex, 0, 0], [batch, channels, 1, height, width]);
+        return Engine.Reshape(sliced, [batch, channels, height, width]);
     }
 
     /// <summary>
     /// Stacks frames into a video tensor.
     /// </summary>
-    private Tensor<T> StackFrames(List<Tensor<T>> frames)
-    {
-        if (frames.Count == 0)
-        {
-            throw new ArgumentException("No frames to stack.");
-        }
-
-        int batch = frames[0].Shape[0];
-        int channels = frames[0].Shape[1];
-        int numFrames = frames.Count;
-        int height = frames[0].Shape[2];
-        int width = frames[0].Shape[3];
-
-        var video = new Tensor<T>([batch, channels, numFrames, height, width]);
-        var videoSpan = video.AsWritableSpan();
-        int spatialSize = height * width;
-
-        for (int f = 0; f < numFrames; f++)
-        {
-            var frameSpan = frames[f].AsSpan();
-
-            for (int b = 0; b < batch; b++)
-            {
-                for (int c = 0; c < channels; c++)
-                {
-                    for (int h = 0; h < height; h++)
-                    {
-                        for (int w = 0; w < width; w++)
-                        {
-                            int frameIdx = b * channels * spatialSize +
-                                           c * spatialSize +
-                                           h * width + w;
-                            int videoIdx = b * channels * numFrames * spatialSize +
-                                           c * numFrames * spatialSize +
-                                           f * spatialSize +
-                                           h * width + w;
-                            videoSpan[videoIdx] = frameSpan[frameIdx];
-                        }
-                    }
-                }
-            }
-        }
-
-        return video;
-    }
+    private Tensor<T> StackFrames(List<Tensor<T>> frames) => StackFramesToVideo(frames);
 
     #endregion
 

@@ -27,7 +27,7 @@ public class NBEATSModelTests : TimeSeriesModelTestBase
             ForecastHorizon = 5,
             HiddenLayerSize = 16,
             NumHiddenLayers = 1,
-            MaxTrainingTimeSeconds = 5
+            Epochs = 150
         });
 
     public override ReferenceExemption? ReferenceExemption => new(
