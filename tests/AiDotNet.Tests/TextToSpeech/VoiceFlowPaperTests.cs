@@ -56,7 +56,12 @@ public class VoiceFlowPaperTests
 
         var saved = original.GetParameters().ToArray();
         Assert.Equal(saved, reopened.GetParameters().ToArray());
+        var projections = PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", original);
+        Assert.NotEmpty(projections);
         Assert.Equal(original.Predict(sample.Tokens).ToArray(), reopened.Predict(sample.Tokens).ToArray());
+        // The weights that were saved are the ones both models run with.
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", original));
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(VoiceFlow<double>), "_estimator", reopened));
         original.Train(sample);
         reopened.Train(sample);
         Assert.Equal(original.GetParameters().ToArray(), reopened.GetParameters().ToArray());

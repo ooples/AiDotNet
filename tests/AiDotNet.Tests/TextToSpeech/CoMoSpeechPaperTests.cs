@@ -55,7 +55,12 @@ public class CoMoSpeechPaperTests
 
         var saved = original.GetParameters().ToArray();
         Assert.Equal(saved, reopened.GetParameters().ToArray());
+        var projections = PrivateState.TimeProjections(typeof(CoMoSpeech<double>), "_denoiser", original);
+        Assert.NotEmpty(projections);
         Assert.Equal(original.Predict(tokens).ToArray(), reopened.Predict(tokens).ToArray());
+        // The weights that were saved are the ones both models run with.
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(CoMoSpeech<double>), "_denoiser", original));
+        Assert.Equal(projections, PrivateState.TimeProjections(typeof(CoMoSpeech<double>), "_denoiser", reopened));
         original.Train(tokens, mel);
         reopened.Train(tokens, mel);
         Assert.Equal(original.GetParameters().ToArray(), reopened.GetParameters().ToArray());
