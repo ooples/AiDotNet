@@ -88,6 +88,30 @@ internal sealed class LayerForwardObserver<T> : IDisposable
     public static LayerForwardObserver<T>? Current => s_active == 0 ? null : s_current.Value;
 
     /// <summary>
+    /// Isolate synthetic size probes from the caller's dataflow. A nested observer created by
+    /// the probe still sees its own calls. The caller remains active on other async contexts.
+    /// </summary>
+    internal static IDisposable? SuspendForSizeProbe()
+    {
+        if (Current is not { } previous) return null;
+        var restore = new RestoreObserver(previous);
+        s_current.Value = null;
+        return restore;
+    }
+
+    private sealed class RestoreObserver(LayerForwardObserver<T> previous) : IDisposable
+    {
+        private LayerForwardObserver<T>? _previous = previous;
+
+        public void Dispose()
+        {
+            if (_previous is not { } prior) return;
+            _previous = null;
+            s_current.Value = prior;
+        }
+    }
+
+    /// <summary>
     /// How many observers exist process-wide. Read INSTEAD of the AsyncLocal on the common path.
     /// </summary>
     /// <remarks>

@@ -32,6 +32,34 @@ public class TracedChainValidationTests
     private readonly ITestOutputHelper _out;
     public TracedChainValidationTests(ITestOutputHelper output) => _out = output;
 
+    [Fact]
+    public void SyntheticProbeRestoresNestedObserversEvenWhenItsShapeIsRejected()
+    {
+        using var outer = new LayerForwardObserver<double>();
+        var layer = new DenseLayer<double>(2);
+        using var input = new Tensor<double>([1, 3]);
+        using (var inner = new LayerForwardObserver<double>())
+        {
+            void Probe()
+            {
+                using var scope = LayerForwardObserver<double>.SuspendForSizeProbe();
+                Assert.Null(LayerForwardObserver<double>.Current);
+                using var local = new LayerForwardObserver<double>();
+                using var synthetic = layer.Forward(input);
+                Assert.Single(local.Calls);
+                throw new InvalidOperationException("Rejected synthetic shape.");
+            }
+            Assert.Throws<InvalidOperationException>(Probe);
+            Assert.Same(inner, LayerForwardObserver<double>.Current);
+            Assert.Empty(inner.Calls);
+            Assert.Empty(outer.Calls);
+            using var real = layer.Forward(input);
+            Assert.Single(inner.Calls);
+            Assert.Single(outer.Calls);
+        }
+        Assert.Same(outer, LayerForwardObserver<double>.Current);
+    }
+
     [Theory]
     [InlineData("ABCNet")]
     [InlineData("SAM2")]

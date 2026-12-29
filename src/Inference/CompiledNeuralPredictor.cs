@@ -506,6 +506,9 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             {
                 bool otherSize = !x.Shape.ToArray().SequenceEqual(size);
                 if (otherSize && replaced) throw new InvalidOperationException("the network replaces its weights for another input size.");
+                // Alternate sizes discover dynamic axes. They are not examples supplied by
+                // the caller, and their temporary buffers may be recycled after capture.
+                using var isolated = otherSize ? NeuralNetworks.Graph.LayerForwardObserver<T>.SuspendForSizeProbe() : null;
                 try
                 {
                     return CaptureCompatiblePredict(_model, x);
