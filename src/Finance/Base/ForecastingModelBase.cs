@@ -433,6 +433,22 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     }
 
     /// <summary>
+    /// RevIN forward when the caller does not need host-copied mean/std vectors, avoiding host reads of traced
+    /// statistics tensors during compiled training.
+    /// </summary>
+    private protected Tensor<T> NormalizeInstanceOnTape(Tensor<T> input, double epsilon)
+    {
+        int batchSize = input.Shape.Length > 1 ? input.Shape[0] : 1;
+        int instanceSize = batchSize > 0 ? input.Length / batchSize : input.Length;
+        if (instanceSize <= 0)
+            return input;
+
+        var flat = Engine.Reshape(input, new[] { batchSize, instanceSize });
+        var normalized = NormalizeAlongLastAxis(flat, epsilon, out _, out _);
+        return Engine.Reshape(normalized, (int[])input._shape.Clone());
+    }
+
+    /// <summary>
     /// RevIN forward per FEATURE: the trailing dimension is treated as the feature axis and each
     /// feature is normalized over the leading time axis, giving one mean/std per feature.
     /// </summary>
