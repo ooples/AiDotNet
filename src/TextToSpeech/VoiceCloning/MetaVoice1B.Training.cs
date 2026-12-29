@@ -17,7 +17,7 @@ public partial class MetaVoice1B<T>
     /// <inheritdoc/>
     public override int CodecTokenCodebooks => 8;
     /// <inheritdoc/>
-    public override int CodecTokenVocabulary => 1024;
+    public override int CodecTokenVocabulary => _options.CodebookSize;
 
     /// <inheritdoc/>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> parameters)
@@ -68,16 +68,16 @@ public partial class MetaVoice1B<T>
     {
         var model = _first ?? throw new NotSupportedException("The native causal GPT is unavailable.");
         int[] text = sample.Text is { } rawText ? EncodeText(rawText) : IntegerIds(sample.Tokens);
-        if (text.Length == 0 || text.Any(token => token < 2049 || token > 2561))
+        if (text.Length == 0 || text.Any(token => token < FirstTextOffset || token >= FirstTextOffset + TextVocabulary))
             throw new ArgumentException("Supply the first-stage byte-BPE text IDs or the original Text.", nameof(sample));
         var codes = TrainingCodes(sample);
         var sequence = new List<int>(text);
         for (int frame = 0; frame < codes.GetLength(1); frame++)
         {
-            sequence.Add(codes[0, frame]); sequence.Add(codes[1, frame] + 1024);
+            sequence.Add(codes[0, frame]); sequence.Add(codes[1, frame] + _options.CodebookSize);
         }
-        // Original combine_tokens_flattened_interleaved -> pad_tokens(ctx+1,2048) -> shift.
-        while (sequence.Count < _options.FirstStageContext + 1) sequence.Add(2048);
+        // Pad with the end-of-audio token before shifting the prediction targets.
+        while (sequence.Count < _options.FirstStageContext + 1) sequence.Add(FirstTextOffset - 1);
         var input = sequence.Take(_options.FirstStageContext).ToArray();
         var target = sequence.Skip(1).Take(_options.FirstStageContext).ToArray();
         Tensor<T> speaker;
@@ -123,7 +123,8 @@ public partial class MetaVoice1B<T>
         else if (tensor.Rank == 1 && values.Length % 8 == 0)
         { rows = 8; frames = values.Length / 8; }
         else throw new ArgumentException("Codec tokens must be [frames,8], unambiguous [codebook,frames], or frame-major eight-codebook values.", nameof(sample));
-        if (frames == 0 || values.Any(value => value >= 1024)) throw new ArgumentException("Codec IDs must be in0..1023 and nonempty.", nameof(sample));
+        if (frames == 0 || values.Any(value => value < 0 || value >= _options.CodebookSize))
+            throw new ArgumentException($"Codec IDs must be nonempty and lie in [0, {_options.CodebookSize}).", nameof(sample));
         var codes = new int[rows, frames];
         for (int q = 0; q < rows; q++) for (int frame = 0; frame < frames; frame++)
             codes[q, frame] = values[frameMajor || tensor.Rank == 1 ? frame * rows + q : q * frames + frame];

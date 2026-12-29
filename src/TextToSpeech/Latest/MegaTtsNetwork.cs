@@ -223,11 +223,14 @@ internal sealed class MegaTtsNetwork<T>
         Content = new MegaTtsContentEncoder<T>(engine, acoustic, c.PhoneVocabulary, c.Hidden, c.ContentLayers, c.ContentHeads,
             c.ContentKernel, dropout: c.ContentDropout);
         ProsodyPrenet = MegaTts3Ops.Linear(acoustic, c.Hidden);
+        // These projections read the mel spectrogram, independently of the preceding text stack.
+        ProsodyPrenet.ResolveFromShape(new[] { 1, c.ProsodyBins });
         ProsodyFrames = new MegaTtsConvBlocks<T>(engine, acoustic, c.Hidden, c.Hidden, c.ProsodyKernel, c.ProsodyBlocks);
         ProsodyPhones = new MegaTtsConvBlocks<T>(engine, acoustic, c.Hidden, c.CodeDimension, c.ProsodyKernel, c.ProsodyBlocks);
         Quantizer = new MegaTtsVectorQuantizer<T>(engine, acoustic, c.Codes, c.CodeDimension);
         ProsodyOut = MegaTts3Ops.Linear(acoustic, c.Hidden);
         TimbrePrenet = MegaTts3Ops.Linear(acoustic, c.Hidden);
+        TimbrePrenet.ResolveFromShape(new[] { 1, c.Mels });
         Timbre = new MegaTtsConvBlocks<T>(engine, acoustic, c.Hidden, c.Hidden, c.TimbreKernel, c.TimbreBlocks);
         Duration = new MegaTtsDurationPredictor<T>(engine, acoustic, c.Hidden, c.Hidden, c.DurationLayers, c.DurationKernel);
         Decoder = new MegaTtsConvBlocks<T>(engine, acoustic, c.Hidden, c.Mels, c.DecoderKernel, c.DecoderBlocks);

@@ -8,7 +8,6 @@
 1	ChangedSettings|AiDotNet.Audio.Classification.GenreClassifier`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Effects.DAC`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Effects.DAC`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Audio.Effects.RoomImpulseResponse`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Enhancement.BandSplitRNNEnhancer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Enhancement.MPSENet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Fingerprinting.ASTModel`1|Single.LearningRate
@@ -19,14 +18,10 @@
 1	ChangedSettings|AiDotNet.Audio.Generation.SoundStream`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.SourceSeparation.BSRoFormer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.SourceSeparation.BandSplitRNN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.SourceSeparation.MelBandRoFormer`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.Speaker.CAMPlusPlus`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Speaker.SpeakerDiarizer`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Speaker.TitaNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Conformer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.VoiceActivity.MarbleNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Whisper.WhisperModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Diffusion.MedSegDiffV2Segmentation`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM`1|Single.Unchanged
@@ -77,7 +72,6 @@
 1	ChangedSettings|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NeuralNetworks.VariationalAutoencoder`1|Single.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.NeuralNetworks.VideoCLIPNeuralNetwork`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.NeuralNetworks.VisionTransformer`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.PositionLearningRate
 1	ChangedSettings|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.RotationLearningRate
@@ -88,25 +82,18 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.Foundation.SPIRAL`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Foundation.UniSpeech`1|Double.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.LLMIntegrated.SpeechGPT`1|Double.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Streaming.Moonshine`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperTimestamped`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.FastSpeech2`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.PortaSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.ProDiff`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Classic.SpeedySpeech`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.CosyVoice3`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.CosyVoice3`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.CosyVoice`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.NaturalSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.TortoiseTTS`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.UniAudio`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.CodecBased.Voicebox`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.DescriptionBased.PromptTTS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.EndToEnd.MeloTTS`1|Single.Unchanged
@@ -120,20 +107,13 @@
 1	ChangedSettings|AiDotNet.TextToSpeech.EndToEnd.YourTTS`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTS`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.MatchaTTS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.FlowDiffusion.VoiceFlow`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Latest.IndexTTS2`1|Single.EmotionAlpha
-1	ChangedSettings|AiDotNet.TextToSpeech.Latest.MegaTTS2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Latest.MegaTTS3`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Latest.MegaTTS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.AudioPaLM`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.GLM4Voice`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.LlamaOmni`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.SpeechGPT`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.SpeechT5`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.MultiModal.StepAudio`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTSZS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS`1|Single.Unchanged
@@ -161,9 +141,7 @@
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Denoising.FastDVDNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Enhancement.DOVE`1|Single.Unchanged
@@ -173,7 +151,6 @@
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Stabilization.FuSta`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Stabilization.StabStitch`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Video.Understanding.VideoCLIP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
@@ -199,7 +176,6 @@
 1	Defaults|AiDotNet.Audio.Classification.CRNNEventDetector`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Audio.Classification.CRNNEventDetector`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.Audio.Classification.CRNNEventDetector`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.Audio.Classification.EAT`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(Beta2=0.95, WeightDecay=0.05, LearningRateScheduler=CosineAnnealingLRScheduler)
 1	Defaults|AiDotNet.Audio.Classification.EAT`1|Options.LabelSmoothing=0
 1	Defaults|AiDotNet.Audio.Classification.EAT`1|Options.LearningRate=5E-05
 1	Defaults|AiDotNet.Audio.Classification.FDYSED`1|Options.LabelSmoothing=0
@@ -316,7 +292,6 @@
 1	Defaults|AiDotNet.Audio.Generation.YuE`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.Generation.YuE`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Generation.YuE`1|Options.LearningRate=0.0001
-1	Defaults|AiDotNet.Audio.LanguageIdentification.ECAPATDNNLanguageIdentifier`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=CyclicLRScheduler)
 1	Defaults|AiDotNet.Audio.LanguageIdentification.VoxLingua107Identifier`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.LanguageIdentification.VoxLingua107Identifier`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
@@ -510,8 +485,6 @@
 1	Defaults|AiDotNet.Classification.Calibration.CalibratedClassifier`1|Options.CalibrationSetFraction=0.2
 1	Defaults|AiDotNet.Classification.Calibration.CalibratedClassifier`1|Options.CrossValidationFolds=5
 1	Defaults|AiDotNet.Classification.Calibration.CalibratedClassifier`1|Options.Ensemble=Automatic
-1	Defaults|AiDotNet.Classification.DiscriminantAnalysis.LinearDiscriminantAnalysis`1|Options.RegularizationParam=0.0001
-1	Defaults|AiDotNet.Classification.DiscriminantAnalysis.QuadraticDiscriminantAnalysis`1|Options.RegularizationParam=0.0001
 1	Defaults|AiDotNet.Classification.Ensemble.AdaBoostClassifier`1|Options.Algorithm=SAMME
 1	Defaults|AiDotNet.Classification.Ensemble.AdaBoostClassifier`1|Options.LearningRate=1
 1	Defaults|AiDotNet.Classification.Ensemble.AdaBoostClassifier`1|Options.NEstimators=50
@@ -721,7 +694,6 @@
 1	Defaults|AiDotNet.Classification.Trees.DecisionTreeClassifier`1|Options.MinSamplesLeaf=1
 1	Defaults|AiDotNet.Classification.Trees.DecisionTreeClassifier`1|Options.MinSamplesSplit=2
 1	Defaults|AiDotNet.Clustering.AutoK.GMeans`1|Options.DistanceMetric=null
-1	Defaults|AiDotNet.Clustering.AutoK.GMeans`1|Options.MaxClusters=20
 1	Defaults|AiDotNet.Clustering.AutoK.GMeans`1|Options.MinClusters=1
 1	Defaults|AiDotNet.Clustering.AutoK.GMeans`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.AutoK.GMeans`1|Options.SignificanceLevel=0.0001
@@ -736,7 +708,6 @@
 1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.Epsilon=0.5
 1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.LeafSize=30
 1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.MinPoints=5
-1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.NumJobs=1
 1	Defaults|AiDotNet.Clustering.Density.DBSCAN`1|Options.P=2
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.AttractorMergeThreshold=0.1
@@ -744,7 +715,6 @@
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.ConvergenceThreshold=1E-06
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.MinDensity=0.01
-1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.AllowSingleCluster=False
 1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.Alpha=1
 1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.ClusterSelection=EOM
@@ -784,7 +754,6 @@
 1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.DistanceThreshold=null
 1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.Linkage=Ward
 1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.NumClusters=2
-1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.Hierarchical.BIRCH`1|Options.BranchingFactor=50
 1	Defaults|AiDotNet.Clustering.Hierarchical.BIRCH`1|Options.ComputeLabels=True
 1	Defaults|AiDotNet.Clustering.Hierarchical.BIRCH`1|Options.Copy=True
@@ -859,7 +828,6 @@
 1	Defaults|AiDotNet.Clustering.Probabilistic.GaussianMixtureModel`1|Options.MinWeight=0.001
 1	Defaults|AiDotNet.Clustering.Probabilistic.GaussianMixtureModel`1|Options.NumComponents=2
 1	Defaults|AiDotNet.Clustering.Probabilistic.GaussianMixtureModel`1|Options.RegularizationCovariance=1E-06
-1	Defaults|AiDotNet.Clustering.Probabilistic.GaussianMixtureModel`1|Options.Tolerance=0.0001
 1	Defaults|AiDotNet.Clustering.Probabilistic.GaussianMixtureModel`1|Options.WeightConcentrationPrior=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.CannotLink=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.DistanceMetric=null
@@ -870,7 +838,6 @@
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.ConstrainSeeds=False
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.NumClusters=-1
-1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.Seeds=null
 1	Defaults|AiDotNet.Clustering.Spectral.SpectralClustering`1|Options.Affinity=RBF
 1	Defaults|AiDotNet.Clustering.Spectral.SpectralClustering`1|Options.AssignLabels=KMeans
@@ -886,7 +853,6 @@
 1	Defaults|AiDotNet.Clustering.Streaming.OnlineKMeans`1|Options.LearningRate=null
 1	Defaults|AiDotNet.Clustering.Streaming.OnlineKMeans`1|Options.MinLearningRate=0.0001
 1	Defaults|AiDotNet.Clustering.Streaming.OnlineKMeans`1|Options.NumClusters=3
-1	Defaults|AiDotNet.Clustering.Streaming.OnlineKMeans`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.Subspace.CLIQUE`1|Options.DensityThreshold=0.1
 1	Defaults|AiDotNet.Clustering.Subspace.CLIQUE`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.Subspace.CLIQUE`1|Options.MaxSubspaceDimensions=0
@@ -919,11 +885,9 @@
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Efficient.SlimSAM`1|Options.WeightDecay=0.01
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.EoMT`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.05, EnableGradientClipping=False)
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(MaxGradientNorm=0.01)
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Options.MaxGradientNorm=0.01
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Options.WeightDecay=0.05
-1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(MaxGradientNorm=0.01)
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.05, MaxGradientNorm=0.01)
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.ComputerVision.Segmentation.Foundation.OMGSeg`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(MaxGradientNorm=0.01)
@@ -1070,7 +1034,6 @@
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CCDM`1|Options.TrainingBatchSize=32
-1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(LearningRateScheduler=MultiStepLRScheduler)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1|Options.DropoutRate=0.1
@@ -1175,7 +1138,6 @@
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepState`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepState`1|Options.Epochs=100
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.DeepState`1|Options.LearningRate=0.001
-1	Defaults|AiDotNet.Finance.Forecasting.Neural.LSTNet`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.LSTNet`1|Options.BatchSize=128
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.LSTNet`1|Options.DropoutRate=0.2
 1	Defaults|AiDotNet.Finance.Forecasting.Neural.LSTNet`1|Options.Epochs=100
@@ -1479,8 +1441,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.RecurrentGemmaLanguageModel`1|Options.WeightDecay=0.01
 1	Defaults|AiDotNet.NeuralNetworks.ResNetNetwork`1|Optimizer=MomentumOptimizer(InitialLearningRate=0.1, UseAdaptiveMomentum=False, LearningRateScheduler=ReduceOnPlateauScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.ResidualNeuralNetwork`1|Optimizer=MomentumOptimizer(InitialLearningRate=0.1, UseAdaptiveMomentum=False, LearningRateScheduler=ReduceOnPlateauScheduler)
-1	Defaults|AiDotNet.NeuralNetworks.ResidualNeuralNetwork`1|Options.BatchSize=32
-1	Defaults|AiDotNet.NeuralNetworks.ResidualNeuralNetwork`1|Options.Epochs=10
 1	Defaults|AiDotNet.NeuralNetworks.SGPT`1|Optimizer=AdamOptimizer(InitialLearningRate=5E-05)
 1	Defaults|AiDotNet.NeuralNetworks.SPLADE`1|Optimizer=AdamOptimizer(InitialLearningRate=5E-05)
 1	Defaults|AiDotNet.NeuralNetworks.SambaLanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -1499,8 +1459,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=1E-05)
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1|Options.WeightDecay=1E-05
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=1E-05)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.MambularNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
@@ -2041,7 +1999,6 @@
 1	Defaults|AiDotNet.Regression.DARTRegression`1|Options.SoftTreeTemperature=1
 1	Defaults|AiDotNet.Regression.DARTRegression`1|Options.SubsampleFraction=1
 1	Defaults|AiDotNet.Regression.DARTRegression`1|Options.UseSoftTree=False
-1	Defaults|AiDotNet.Regression.DecisionTreeRegression`1|Options.MaxDepth=10
 1	Defaults|AiDotNet.Regression.DeepHit`1|Options.Activation=ReLUActivation
 1	Defaults|AiDotNet.Regression.DeepHit`1|Options.BatchSize=64
 1	Defaults|AiDotNet.Regression.DeepHit`1|Options.DropoutRate=0.1
@@ -2101,7 +2058,6 @@
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.SmoothingRounds=500
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.SubsampleRatio=1
 1	Defaults|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Options.ValidationFraction=0.15
-1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MaxDepth=10
 1	Defaults|AiDotNet.Regression.ExtremelyRandomizedTreesRegression`1|Options.MinSamplesSplit=2
 1	Defaults|AiDotNet.Regression.GAMLSSRegression`1|Options.MaxDepth=10
 1	Defaults|AiDotNet.Regression.GammaRegression`1|Options.DecompositionMethod=null
@@ -2396,12 +2352,10 @@
 1	Defaults|AiDotNet.Regression.WeightedRegression`1|Options.Order=1
 1	Defaults|AiDotNet.Regression.WeightedRegression`1|Options.Weights=Vector
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.CountL1Regularization=0
-1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.CountL2Regularization=0.01
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.MaxIterations=100
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.ModelZeroInflation=True
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.Tolerance=1E-06
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.ZeroInflationL1Regularization=0
-1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.ZeroInflationL2Regularization=0.01
 1	Defaults|AiDotNet.Safety.Adversarial.AdversarialImageEvaluator`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano`1|Options.LoraDropout=0.05
@@ -4073,7 +4027,6 @@
 1	Defaults|AiDotNet.Video.Stabilization.ThreeDMF`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.Video.Stabilization.ThreeDMF`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Video.Understanding.InternVideo2`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.Video.Understanding.VideoCLIP`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(MaxGradientNorm=2, LearningRateScheduler=PolynomialLRScheduler)
 1	Defaults|AiDotNet.Video.Understanding.VideoCLIP`1|Options.Beta1=0.9
 1	Defaults|AiDotNet.Video.Understanding.VideoCLIP`1|Options.Beta2=0.98
 1	Defaults|AiDotNet.Video.Understanding.VideoCLIP`1|Options.LearningRate=5E-05
@@ -4357,9 +4310,7 @@
 1	Defaults|AiDotNet.VisionLanguage.Grounding.Groma`1|Options.WeightDecay=null
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundedSAM2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.0001, MaxGradientNorm=0.1)
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Options.LearningRate=null
-1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Options.WeightDecay=null
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.0001, MaxGradientNorm=0.1)
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO`1|Options.LearningRate=null
@@ -4652,9 +4603,6 @@
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.LEOVL`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.LEOVL`1|Options.WeightDecay=null
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.PointLLM`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, LearningRateScheduler=CosineAnnealingLRScheduler)
-1	Defaults|AiDotNet.VisionLanguage.ThreeD.PointLLM`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.VisionLanguage.ThreeD.PointLLM`1|Options.LearningRate=null
-1	Defaults|AiDotNet.VisionLanguage.ThreeD.PointLLM`1|Options.WeightDecay=null
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.SceneLLM`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.SceneLLM`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.VisionLanguage.ThreeD.SceneLLM`1|Options.LearningRate=null
@@ -4776,7 +4724,6 @@
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.Reload.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.TrainingChangesTheModel.Error
-1	Lifecycle|AiDotNet.Classification.MultiLabel.MLkNNClassifier`1|Single.Copy.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.MLkNNClassifier`1|Single.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.RAkELClassifier`1|Single.Copy.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.RAkELClassifier`1|Single.TrainAfterLoad.Error
@@ -4822,19 +4769,13 @@
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.HTMNetwork`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1|Single.Copy.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.GOGGLEGenerator`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1|Single.Copy.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.MedGANGenerator`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator`1|Single.Copy.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.TVAEGenerator`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator`1|Single.Copy.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.SyntheticData.TabTransformerGenGenerator`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.MambularNetwork`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.NODENetwork`1|Single.Reload.Different
-1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Single.Reload.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Single.Copy.Different
 1	Lifecycle|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Single.Reload.Different
@@ -4846,13 +4787,11 @@
 1	Lifecycle|AiDotNet.Regression.BetaRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.ConditionalInferenceTreeRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.DARTRegression`1|Double.TrainingChangesTheModel
-1	Lifecycle|AiDotNet.Regression.DecisionTreeRegression`1|Double.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Regression.DeepHit`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.DeepSurv`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Double.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Regression.ExplainableBoostingMachineRegression`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.GAMLSSRegression`1|Double.TrainingChangesTheModel
-1	Lifecycle|AiDotNet.Regression.GeneticAlgorithmRegression`1|Double.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Regression.MixedEffectsModel`1|Double.TrainingChangesTheModel
 1	Lifecycle|AiDotNet.Regression.MultilayerPerceptronRegression`1|Double.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Regression.MultilayerPerceptronRegression`1|Double.TrainingChangesTheModel
@@ -4893,7 +4832,6 @@
 1	Uncompiled|AiDotNet.Audio.Foundations.Data2Vec2`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.Foundations.HuBERT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.Foundations.Wav2Vec2`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Audio.Generation.AudioLM`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.LanguageIdentification.Wav2Vec2LanguageIdentifier`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Audio.MusicGen.MusicGenModel`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Audio.Speaker.SpeakerDiarizer`1|Single.HostBoundary
@@ -4956,7 +4894,6 @@
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|Single.HeterogeneousOutput
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MGTSD`1|Double.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MOIRAI`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.MOMENT`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.TEST`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.TSDiff`1|Single.HeterogeneousOutput
 1	Uncompiled|AiDotNet.Finance.Forecasting.Foundation.TimeDiff`1|Single.HostBoundary
@@ -5034,10 +4971,8 @@
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.HuBERTASR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.SPIRAL`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Foundation.UniSpeech`1|Double.HeterogeneousInput
-1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.AudioPaLM`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.GraniteSpeech`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.Phi4Audio`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.SpeechRecognition.LLMIntegrated.SpeechGPT`1|Double.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Multilingual.MMS`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Multilingual.OmnilangualASR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.SpeechRecognition.Multilingual.XLSR`1|Single.HeterogeneousInput
@@ -5050,7 +4985,6 @@
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.SeedTTS`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.TextToSpeech.CodecBased.SparkTTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.TextToSpeech.EndToEnd.Kokoro`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.TextToSpeech.Latest.OuteTTS`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.MultiModal.WhisperSpeech`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.Vocoders.APNet2`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.Vocoders.APNet`1|Single.HeterogeneousInput
@@ -5068,7 +5002,6 @@
 1	Uncompiled|AiDotNet.Video.Denoising.FloRNN`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Denoising.ShiftNet`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Denoising.UDVD`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.Enhancement.BasicVSRPlusPlus`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Video.Enhancement.DualXVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.FlashVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.IART`1|Single.HeterogeneousInput

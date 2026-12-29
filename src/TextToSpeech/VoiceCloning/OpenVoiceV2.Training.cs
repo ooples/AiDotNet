@@ -27,7 +27,10 @@ public partial class OpenVoiceV2<T>
         ComponentLayers.Clear();
         ComponentLayers.AddRange(graph.AdditionalLayers); _options.Training.IncludeTrainingComponents = true;
         InvalidateParameterCountCache();
-        return _training = new OpenVoiceTrainingController<T>(this, graph, _options.Training, _usesDefaultOptimizer ? null : _optimizer);
+        // The optimizer exposed to the builder must drive a real step. Keep the default discriminator
+        // independent, while honoring a caller-supplied optimizer for both steps as before.
+        return _training = new OpenVoiceTrainingController<T>(this, graph, _options.Training,
+            _usesDefaultOptimizer ? null : _optimizer, _usesDefaultOptimizer ? _optimizer : null);
     }
 
     /// <inheritdoc/>

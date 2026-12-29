@@ -30,22 +30,50 @@ public sealed class NormedConvSpectralReplayTests
         Check<float>(engine, 5e-5);
     }
 
+    [Fact]
+    public void Float_cpu_2d_probes_preserve_state_and_replay_the_eager_trajectory()
+        => Check2D<float>(new CpuEngine(), 5e-5);
+
+    [Fact]
+    public void Double_cpu_2d_probes_preserve_state_and_replay_the_eager_trajectory()
+        => Check2D<double>(new CpuEngine(), 1e-9);
+
+    [Fact]
+    [Trait("Category", "GPU")]
+    public void Cuda_2d_probes_preserve_state_and_replay_the_eager_trajectory()
+    {
+        using var engine = new DirectGpuTensorEngine();
+        Assert.True(engine.IsGpuAvailable && engine.GetBackend() is CudaBackend, "Actual CUDA required.");
+        Check2D<float>(engine, 5e-5);
+    }
+
     private static void Check<T>(IEngine engine, double tolerance)
+        => Check<T, NormedConv1DLayer<T>>(engine, tolerance, "_direction",
+            static () => new NormedConv1DLayer<T>(2, 2, 1, 1, 1, 1, 0, false, ConvolutionNormalization.Spectral),
+            static layer => layer.Kernel());
+
+    private static void Check2D<T>(IEngine engine, double tolerance)
+        => Check<T, NormedConv2DLayer<T>>(engine, tolerance, "_kernel",
+            static () => new NormedConv2DLayer<T>(2, 2, 1, 1, 1, 1, 0, 0, 1, ConvolutionNormalization.Spectral, useBias: false),
+            static layer => layer.Kernel());
+
+    private static void Check<T, TLayer>(IEngine engine, double tolerance, string weights,
+        Func<TLayer> createLayer, Func<TLayer, Tensor<T>> kernel) where TLayer : LayerBase<T>
     {
         var previous = AiDotNetEngine.Current;
         AiDotNetEngine.Current = engine;
         try
         {
             var ops = MathHelper.GetNumericOperations<T>();
-            Tensor<T> Field(NormedConv1DLayer<T> layer, string name) =>
-                (Tensor<T>)PrivateState.Required(typeof(NormedConv1DLayer<T>), name, layer);
-            NormedConv1DLayer<T> Create()
+            Tensor<T> Field(TLayer layer, string name) =>
+                (Tensor<T>)PrivateState.Required(typeof(TLayer), name, layer);
+            TLayer Create()
             {
-                var layer = new NormedConv1DLayer<T>(2, 2, 1, 1, 1, 1, 0, false, ConvolutionNormalization.Spectral);
+                var layer = createLayer();
                 layer.SetTrainingMode(true);
                 foreach (var (name, values) in new[]
                 {
-                    ("_direction", new[] { 1.0, 2.0, 3.0, -1.0 }),
+                    (weights, new[] { 1.0, 2.0, 3.0, -1.0 }),
                     ("_u", new[] { 1.0, 0.0 }), ("_v", new[] { 0.0, 1.0 })
                 })
                 {
@@ -60,18 +88,18 @@ public sealed class NormedConvSpectralReplayTests
             using var eagerSecond = Create();
             using var compiledFirst = Create();
             using var compiledSecond = Create();
-            var parameters = new[] { Field(compiledFirst, "_direction"), Field(compiledSecond, "_direction") };
-            var eagerParameters = new[] { Field(eagerFirst, "_direction"), Field(eagerSecond, "_direction") };
-            Tensor<T> Objective(NormedConv1DLayer<T> first, NormedConv1DLayer<T> second)
+            var parameters = new[] { Field(compiledFirst, weights), Field(compiledSecond, weights) };
+            var eagerParameters = new[] { Field(eagerFirst, weights), Field(eagerSecond, weights) };
+            Tensor<T> Objective(TLayer first, TLayer second)
             {
                 // The second layer and repeated first layer expose position drift after a state update.
-                var a = engine.ReduceSum(first.Kernel(), null, false);
-                var b = engine.ReduceSum(second.Kernel(), null, false);
-                var c = engine.ReduceSum(first.Kernel(), null, false);
+                var a = engine.ReduceSum(kernel(first), null, false);
+                var b = engine.ReduceSum(kernel(second), null, false);
+                var c = engine.ReduceSum(kernel(first), null, false);
                 return engine.TensorAdd(engine.TensorAdd(a, b), c);
             }
             Tensor<T>[] State() => new[] { compiledFirst, compiledSecond }
-                .SelectMany(layer => new[] { Field(layer, "_direction"), Field(layer, "_u"), Field(layer, "_v") }).ToArray();
+                .SelectMany(layer => new[] { Field(layer, weights), Field(layer, "_u"), Field(layer, "_v") }).ToArray();
 
             using var recording = ClosureObjectiveGuard<T>.BeginRecording();
             CompiledTrainingPlan<T> plan;
@@ -113,7 +141,7 @@ public sealed class NormedConvSpectralReplayTests
                         engine.InvalidatePersistentTensor(parameter);
                     }
                     foreach (var pair in new[] { (eagerFirst, compiledFirst), (eagerSecond, compiledSecond) })
-                        foreach (var name in new[] { "_direction", "_u", "_v" })
+                        foreach (var name in new[] { weights, "_u", "_v" })
                         {
                             var a = Field(pair.Item1, name).ToArray();
                             var b = Field(pair.Item2, name).ToArray();

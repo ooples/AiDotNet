@@ -190,6 +190,47 @@ public class GroundingHeadPaperTests
         Assert.Equal(Characters(Comma), decoder.Allowed(new[] { Open, 0, Point, 7 }, 1).ToArray());
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CoordinateDecoder_ParameterManifestMatchesFirstCaption(bool decimalCoordinates)
+    {
+        var stream = new List<ILayer<double>>();
+        var decoder = new CoordinateTokenDecoder<double>(Engine, stream,
+            new CoordinateTokenDecoderConfiguration(8, 37, 4, Bins: 11, Divisor: 10,
+                decimalCoordinates ? CoordinateSpelling.DecimalFraction : CoordinateSpelling.Integer));
+
+        // The first optimizer snapshot can be taken after a vision-only prediction. The text token
+        // alphabet, coordinate alphabet and hidden width must already be independent at this point.
+        var before = stream.Select(layer => layer.GetParameters().ToArray()).ToArray();
+        Assert.Equal(new[] { 37 * 8, 16 * 8, 8 * 16 }, before.Select(part => part.Length).ToArray());
+        var (instruction, target) = decoder.PrepareAnswer(new[] { 1, 36 },
+            new Tensor<double>(new[] { 1, 4 }, Vector<double>.FromArray(new[] { 0.1, 0.2, 0.8, 0.9 })));
+        var loss = decoder.AnswerLoss(Random(4, 3, 8), instruction, rows => rows, target);
+        Assert.True(!double.IsNaN(loss[0]) && !double.IsInfinity(loss[0]));
+        for (int i = 0; i < stream.Count; i++)
+            Assert.Equal(before[i], stream[i].GetParameters().ToArray());
+    }
+
+    [Fact]
+    public void CoordinateDecoder_LookupMatchesSavedProjectionForRepeatedAndBoundaryIds()
+    {
+        var stream = new List<ILayer<double>>();
+        var decoder = new CoordinateTokenDecoder<double>(Engine, stream,
+            new CoordinateTokenDecoderConfiguration(8, 37, 4, Bins: 11, Divisor: 10, CoordinateSpelling.Integer));
+        int[] ids = { 0, 36, 7, 36, 1 };
+        // Exercise the exact one-hot projection used by existing files, including truncation.
+        var oneHot = new Tensor<double>([4, 37]);
+        for (int i = 0; i < 4; i++) oneHot[i, ids[i]] = 1;
+        var expected = stream[0].Forward(oneHot);
+        var actual = decoder.EmbedText(ids);
+        Assert.Equal(new[] { 4, 8 }, actual.Shape.ToArray());
+        Assert.Equal(expected.ToArray(), actual.ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => decoder.EmbedText(new[] { 37 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => decoder.EmbedText(new[] { -1 }));
+        Assert.Throws<ArgumentException>(() => decoder.EmbedText(Array.Empty<int>()));
+    }
+
     [Fact]
     public void CoordinateDecoder_WritesBoxesAsText_ScoredByTheirProbability()
     {

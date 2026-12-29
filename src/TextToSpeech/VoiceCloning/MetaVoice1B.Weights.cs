@@ -39,12 +39,18 @@ public partial class MetaVoice1B<T>
     {
         ThrowIfDisposed();
         if (_first is null || _second is null) throw new NotSupportedException("Original actors require the native MetaVoice graphs.");
+        // Check both vocabularies before touching either actor. A released 1,024-entry
+        // checkpoint has different token ranges from a custom-trained actor.
+        var firstTokenizer = MetaVoiceTokenizer.FromCheckpoint(firstStage);
+        var secondTokenizer = MetaVoiceTokenizer.FromCheckpoint(secondStage);
+        if (firstTokenizer.Offset != FirstTextOffset || secondTokenizer.Offset != SecondTextOffset)
+            throw new InvalidDataException("MetaVoice tokenizer offsets disagree with the configured codebook size.");
         LoadActor(_first, firstStage, true);
-        _firstTokenizer = MetaVoiceTokenizer.FromCheckpoint(firstStage);
+        LoadActor(_second, secondStage, false);
+        _firstTokenizer = firstTokenizer;
         _firstTokenizerRanks = _firstTokenizer.ExportByteRanks();
         _firstLoaded = true;
-        LoadActor(_second, secondStage, false);
-        _secondTokenizer = MetaVoiceTokenizer.FromCheckpoint(secondStage);
+        _secondTokenizer = secondTokenizer;
         _secondTokenizerRanks = _secondTokenizer.ExportByteRanks();
         _secondLoaded = true;
     }
@@ -91,7 +97,9 @@ public partial class MetaVoice1B<T>
     {
         ThrowIfDisposed();
         if (!HasPaperPipeline) throw new NotSupportedException("The native MetaVoice graph is unavailable.");
-        var codecOptions = EnCodecOptions.OfficialCheckpoint24kHz(); codecOptions.IncludeDiscriminators = false;
+        var codecOptions = EnCodecOptions.OfficialCheckpoint24kHz();
+        codecOptions.IncludeDiscriminators = false;
+        codecOptions.CodebookSize = _options.CodebookSize;
         var architecture = new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1) { RandomSeed = Architecture.RandomSeed };
         var codec = new EnCodec<T>(architecture, codecOptions);

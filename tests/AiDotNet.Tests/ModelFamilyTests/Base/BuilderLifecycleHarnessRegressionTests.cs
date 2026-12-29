@@ -27,6 +27,18 @@ public sealed class BuilderLifecycleHarnessRegressionTests
         "Builder.Single.TrainAfterLoad",
     };
 
+    [Fact]
+    public void OneImageKeepsItsClassAxisWhenTheBuilderCreatesRows()
+    {
+        var classes = new[] { 1000 };
+        var batched = new[] { 1, 1000 };
+        Assert.Equal(new[] { 8, 3, 32, 32 }, NeuralNetworkModelTestBase<float>.LifecycleBatchShape(new[] { 3, 32, 32 }, true, 8));
+        Assert.Equal(new[] { 8, 1000 }, NeuralNetworkModelTestBase<float>.LifecycleBatchShape(classes, true, 8));
+        Assert.Equal(new[] { 8, 1000 }, NeuralNetworkModelTestBase<float>.LifecycleBatchShape(batched, false, 8));
+        Assert.Equal(new[] { 1000 }, classes);
+        Assert.Equal(new[] { 1, 1000 }, batched);
+    }
+
     [Theory(Timeout = 300000)]
     [InlineData(typeof(MedicalSAM2Tests))]
     [InlineData(typeof(VevoTests))]
@@ -44,7 +56,15 @@ public sealed class BuilderLifecycleHarnessRegressionTests
             Environment.SetEnvironmentVariable(PaperFidelityResultLog.DirectoryVariable, tempDir);
             object? instance = Activator.CreateInstance(fixtureType);
             var fixture = Assert.IsAssignableFrom<NeuralNetworkModelTestBase<float>>(instance);
-            await fixture.ModelTrainedByTheBuilder_AnswersLikeTheOriginal();
+            try
+            {
+                await fixture.InitializeAsync();
+                await fixture.ModelTrainedByTheBuilder_AnswersLikeTheOriginal();
+            }
+            finally
+            {
+                await fixture.DisposeAsync();
+            }
 
             var entries = new List<JObject>();
             foreach (string file in Directory.GetFiles(tempDir, "paper-fidelity-*.jsonl"))

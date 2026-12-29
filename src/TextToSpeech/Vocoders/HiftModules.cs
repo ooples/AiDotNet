@@ -1,5 +1,8 @@
 using AiDotNet.ModelLoading;
+using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Training;
@@ -361,17 +364,24 @@ internal sealed class HiftGenerator<T>
     /// <summary>The merged excitation <c>[1, 1, samples]</c> of harmonics <c>[1, H+1, samples]</c>: tanh of the linear merge.</summary>
     public Tensor<T> Merge(Tensor<T> harmonics) => _engine.Tanh(SourceMerge.Forward(harmonics));
 
-    private Tensor<T> RunResBlock(ResBlock block, Tensor<T> x)
+    private Tensor<T> RunResBlock(ResBlock block, Tensor<T> x, TensorArena? scratch)
     {
         for (int i = 0; i < block.Convs1.Count; i++)
         {
-            var first = block.Snakes1[i].Forward(x);
-            if (Configuration.Causal) first = Pad(first, (block.Kernel - 1) * block.Dilations[i], 0);
-            first = block.Convs1[i].Forward(first);
-            var second = block.Snakes2[i].Forward(first);
-            if (Configuration.Causal) second = Pad(second, block.Kernel - 1, 0);
-            var xt = block.Convs2[i].Forward(second);
+            // Snake, padding and both convolutions can share the same storage on the next
+            // iteration. Keep the residual sum in the caller's arena, alongside its skip input.
+            Tensor<T> xt;
+            using (scratch?.Activate())
+            {
+                var first = block.Snakes1[i].Forward(x);
+                if (Configuration.Causal) first = Pad(first, (block.Kernel - 1) * block.Dilations[i], 0);
+                first = block.Convs1[i].Forward(first);
+                var second = block.Snakes2[i].Forward(first);
+                if (Configuration.Causal) second = Pad(second, block.Kernel - 1, 0);
+                xt = block.Convs2[i].Forward(second);
+            }
             x = _engine.TensorAdd(xt, x);
+            scratch?.Reset();
         }
         return x;
     }
@@ -396,6 +406,13 @@ internal sealed class HiftGenerator<T>
     public Tensor<T> Decode(Tensor<T> mel, Tensor<T> source)
     {
         var c = Configuration;
+        // The native vocoder bypasses the sequential layer walk's scratch recycling. The
+        // final upsampling stage otherwise holds all full-rate branches until prediction ends.
+        bool recycle = InferenceArenaSettings.RecycleLayerScratch && TensorArena.Current is not null
+            && !ConvPre.InTrainingMode && !GradientRecording.IsRecording<T>() && !GraphMode.IsActive
+            && AiDotNet.NeuralNetworks.Graph.LayerForwardObserver<T>.Current is null
+            && _engine.Unwrap().GetType() == typeof(CpuEngine);
+        using var scratch = recycle ? TensorArena.CreateDetached() : null;
         // In the graph: the reference trains m_source.l_linear through the source's STFT and source_downs.
         var stft = SourceStft(source);
         var x = ConvPre.Forward(c.Causal ? Pad(mel, 0, c.ConvPreLookRight) : mel);
@@ -415,11 +432,11 @@ internal sealed class HiftGenerator<T>
             var sourceInput = c.Causal && SourceDownKernels[i] > 1
                 ? Pad(stft, SourceDownKernels[i] / 2 - 1, 0)
                 : stft;
-            var si = RunResBlock(SourceBlocks[i], SourceDowns[i].Forward(sourceInput));
+            var si = RunResBlock(SourceBlocks[i], SourceDowns[i].Forward(sourceInput), scratch);
             x = _engine.TensorAdd(x, si);
             int kernels = c.ResblockKernels.Length;
-            var sum = RunResBlock(ResBlocks[i * kernels], x);
-            for (int j = 1; j < kernels; j++) sum = _engine.TensorAdd(sum, RunResBlock(ResBlocks[i * kernels + j], x));
+            var sum = RunResBlock(ResBlocks[i * kernels], x, scratch);
+            for (int j = 1; j < kernels; j++) sum = _engine.TensorAdd(sum, RunResBlock(ResBlocks[i * kernels + j], x, scratch));
             x = _engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / kernels));
         }
         x = LeakyRelu(x, 0.01);

@@ -14,7 +14,13 @@ internal static class NonAttentiveTacotronOptionFixture
         switch (option)
         {
             case "MaxTextLength": options.MaxTextLength = 4; break;
-            case "MaxMelLength": options.MaxMelLength = 4; break;
+            case "MaxMelLength":
+                // At normal speed the cold duration predictor can round every token to zero,
+                // producing one frame for every cap. Exercise the same slow synthesis setting
+                // as NativeSynthesis_RespectsTextAndMelCaps on both sides of the comparison.
+                options.DurationScale = 8;
+                options.MaxMelLength = 4;
+                break;
             // The default is half the sample rate, above which nothing changes.
             case "MelMaxFrequency": options.MelMaxFrequency = 6000; break;
             case "PrenetDropout": options.PrenetDropout = 0.5; break;

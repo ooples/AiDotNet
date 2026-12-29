@@ -108,11 +108,33 @@ internal sealed class PtLinear<T>
     internal Tensor<T>? Bias => _bias >= 0 ? _ctx[_bias] : null;
 
     internal Tensor<T> Forward(Tensor<T> x) => _ctx.Engine.FusedLinear(x, Weight, Bias, FusedActivationType.None);
+
+    internal Tensor<T> ProjectWithoutBias(Tensor<T> x) => _ctx.Engine.FusedLinear(x, Weight, null, FusedActivationType.None);
+
+    internal Tensor<T> ProjectShift(Tensor<T> shift) => Forward(_ctx.Engine.Reshape(shift, new[] { 1, InputSize }));
 }
 
 /// <summary>A per-point normalisation over the channel axis.</summary>
 internal abstract class PtNorm<T>
 {
+    /// <summary>Pointcept projects, optionally max-pools, then normalizes. A per-channel bias commutes
+    /// with cell maxima. For batch statistics, carry it separately into the centering operation.</summary>
+    internal Tensor<T> Project(PtLinear<T> projection, Tensor<T> x, bool training,
+        PaddedPointCloudLevel<T>? level = null, Func<Tensor<T>, Tensor<T>>? pool = null, Tensor<T>? inputShift = null)
+    {
+        if (training && this is PtBatchNorm<T> batch && projection.Bias is { } bias)
+        {
+            var values = projection.ProjectWithoutBias(x);
+            // W(x + a) + b = Wx + (Wa + b). Both the running mean and a singleton read the complete offset.
+            var shift = inputShift is null ? bias : projection.ProjectShift(inputShift);
+            return batch.NormalizeProjection(pool is null ? values : pool(values), shift, level);
+        }
+
+        var projected = projection.Forward(x);
+        if (pool is not null) projected = pool(projected);
+        return level is null ? Forward(projected, training) : ForwardPadded(projected, level);
+    }
+
     internal abstract Tensor<T> Forward(Tensor<T> x, bool training);
 
     /// <summary>The training forward over a padded level: only its real rows count.</summary>
@@ -223,19 +245,30 @@ internal sealed class PtBatchNorm<T> : PtNorm<T>
     /// compiled for one row count serves the others.
     /// </summary>
     internal override Tensor<T> ForwardPadded(Tensor<T> x, PaddedPointCloudLevel<T> level)
+        => NormalizeProjection(x, null, level);
+
+    internal Tensor<T> NormalizeProjection(Tensor<T> x, Tensor<T>? bias, PaddedPointCloudLevel<T>? level)
     {
-        // As in Forward: a single point has no variance. This is another graph, and so another plan.
-        if (level.Count <= 1) return ForwardWithRunningStatistics(x);
         var engine = _ctx.Engine;
         var ops = _ctx.NumOps;
         var shape = x.Shape.ToArray();
         var row = new[] { 1, shape[1] };
         var channels = new[] { shape[1] };
-        var weights = engine.TensorBroadcastTo(level.RowWeights, shape);
-        var mean = engine.ReduceSum(engine.TensorMultiply(x, weights), new[] { 0 }, true);
-        var centered = engine.TensorSubtract(x, engine.TensorBroadcastTo(mean, shape));
-        var variance = engine.ReduceSum(
-            engine.TensorMultiply(engine.TensorMultiply(centered, centered), weights), new[] { 0 }, true);
+        var count = level?.Count ?? shape[0];
+        var shift = bias is null ? null : engine.Reshape(bias, row);
+        var projected = shift is null ? x : engine.TensorAdd(x, engine.TensorBroadcastTo(shift, shape));
+        // A single point still needs the learned offset and uses the saved statistics.
+        if (count <= 1) return ForwardWithRunningStatistics(projected);
+        var weights = level is null ? null : engine.TensorBroadcastTo(level.RowWeights, shape);
+        Tensor<T> Average(Tensor<T> values) => weights is null
+            ? engine.ReduceMean(values, new[] { 0 }, keepDims: true)
+            : engine.ReduceSum(engine.TensorMultiply(values, weights), new[] { 0 }, true);
+        // mean(Wx + b) = mean(Wx) + b. Both paths reduce exactly opposite adjoints for b.
+        // Reducing an already shifted tensor instead leaves a rounding residual that Adam can amplify.
+        var mean = Average(x);
+        if (shift is not null) mean = engine.TensorAdd(mean, shift);
+        var centered = engine.TensorSubtract(projected, engine.TensorBroadcastTo(mean, shape));
+        var variance = Average(engine.TensorMultiply(centered, centered));
         var inverseStd = engine.TensorReciprocal(engine.TensorSqrt(engine.TensorAddScalar(variance, ops.FromDouble(Epsilon))));
         var normalized = engine.TensorMultiply(centered, engine.TensorBroadcastTo(inverseStd, shape));
         var output = engine.TensorAdd(
@@ -249,8 +282,10 @@ internal sealed class PtBatchNorm<T> : PtNorm<T>
             engine.TensorAddInPlace(_runningMean,
                 engine.TensorMultiplyScalar(engine.Reshape(mean, channels), ops.FromDouble(Momentum)));
             engine.TensorMultiplyScalarInPlace(_runningVariance, ops.FromDouble(1.0 - Momentum));
-            var unbiased = engine.TensorMultiply(engine.Reshape(variance, channels),
-                engine.TensorBroadcastTo(level.Unbiasing, channels));
+            var flatVariance = engine.Reshape(variance, channels);
+            var unbiased = level is null
+                ? engine.TensorMultiplyScalar(flatVariance, ops.FromDouble((double)count / (count - 1)))
+                : engine.TensorMultiply(flatVariance, engine.TensorBroadcastTo(level.Unbiasing, channels));
             engine.TensorAddInPlace(_runningVariance, engine.TensorMultiplyScalar(unbiased, ops.FromDouble(Momentum)));
         }
 
