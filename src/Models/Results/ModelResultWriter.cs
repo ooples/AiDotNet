@@ -22,7 +22,7 @@ internal static class ModelResultWriter
             new NotSupportedException($"The {length:N0}-byte result cannot fit in one byte array."));
         var serializer = JsonSerializer.CreateDefault(settings);
         var snapshots = new List<(int Offset, byte[] Value)>();
-        using (var text = new StreamWriter(output, WireEncoding, 32768, leaveOpen: true))
+        using (var text = new StreamWriter(output, WireEncoding, ResultBufferPolicy.TextBufferSize, leaveOpen: true))
         using (var writer = new EnvelopeWriter(text, output, snapshot, isMetadata, snapshots) { Formatting = serializer.Formatting })
         {
             serializer.Serialize(writer, value);

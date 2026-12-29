@@ -128,7 +128,36 @@ public sealed class LinkPredictionPairTrainingTests
     [Fact]
     [Trait("category", "unit")]
     public void A_label_per_node_is_refused()
-        => Assert.ThrowsAny<ArgumentException>(() => Model().Train(Features(), new Tensor<double>(new[] { Nodes, 1 })));
+    {
+        using var model = Model();
+        var error = Assert.Throws<ArgumentException>(() => model.Train(Features(), new Tensor<double>(new[] { Nodes, 1 })));
+        Assert.Contains("one label per pair of nodes", error.Message);
+    }
+
+    [Fact]
+    [Trait("category", "unit")]
+    public void Explicit_task_rate_controls_the_step_and_rejects_invalid_values()
+    {
+        var task = new LinkPredictionTask<double>
+        {
+            Graph = new GraphData<double> { NodeFeatures = Features(), AdjacencyMatrix = Labels() },
+            TrainPosEdges = Pairs((i, j) => i < j && Linked(i, j)),
+            TrainNegEdges = Pairs((i, j) => i < j && !Linked(i, j)),
+        };
+        using var first = Model();
+        using var second = Model();
+        first.Predict(Features());
+        second.Predict(Features());
+        var initial = first.GetParameters().ToArray();
+        Assert.Equal(initial, second.GetParameters().ToArray());
+        Assert.Throws<ArgumentOutOfRangeException>(() => first.TrainOnTask(task, 1, double.NaN));
+        first.TrainOnTask(task, 1, 0.001);
+        second.TrainOnTask(task, 1, 0.01);
+        double Distance(double[] values) => values.Zip(initial, (v, start) => Math.Abs(v - start)).Sum();
+        var small = Distance(first.GetParameters().ToArray());
+        Assert.True(small > 0);
+        Assert.True(Distance(second.GetParameters().ToArray()) > small);
+    }
 
     [Fact]
     [Trait("category", "unit")]

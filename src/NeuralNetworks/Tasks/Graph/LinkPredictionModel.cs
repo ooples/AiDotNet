@@ -448,19 +448,32 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
         return Engine.TensorWhere(valid, cosine, Engine.TensorZerosLike(dot));
     }
 
-    // UpdateParameters re-sliced the flat vector across Layers by hand -- the base walks
-    // exactly the same enumeration, so this said nothing the base does not already say.
-    /// <summary>
-    /// Trains the model on a link prediction task.
-    /// </summary>
-    /// <param name="task">The link prediction task with graph data and edge splits.</param>
-    /// <param name="epochs">Number of training epochs.</param>
-    /// <param name="learningRate">Retained for API compatibility; the model's configured optimizer governs the step size.</param>
-    /// <returns>Training history with loss and metrics per epoch.</returns>
+    /// <summary>Trains on the supplied pairs with the configured optimizer and its schedule.</summary>
+    public Dictionary<string, List<double>> TrainOnTask(LinkPredictionTask<T> task, int epochs)
+        => TrainPairs(task, epochs);
+
+    /// <summary>Trains on the supplied pairs at a fixed rate for this call, preserving optimizer state.</summary>
     public Dictionary<string, List<double>> TrainOnTask(
         LinkPredictionTask<T> task,
         int epochs,
         double learningRate = 0.01)
+    {
+        if (!(learningRate > 0) || double.IsInfinity(learningRate))
+            throw new ArgumentOutOfRangeException(nameof(learningRate), "The learning rate must be finite and positive.");
+        if (_optimizer is not GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer)
+            throw new NotSupportedException("This optimizer cannot override its schedule. Omit the learning rate to use its configured rate.");
+        var restore = optimizer.UseConstantLearningRate(learningRate);
+        try
+        {
+            return TrainPairs(task, epochs);
+        }
+        finally
+        {
+            restore();
+        }
+    }
+
+    private Dictionary<string, List<double>> TrainPairs(LinkPredictionTask<T> task, int epochs)
     {
         if (task.Graph.AdjacencyMatrix is null)
         {
@@ -503,8 +516,7 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
             {
                 BuildCancellation.ThrowIfRequested();
                 // One step of the model's own optimizer on the loss of the scored pairs, whose gradient reaches the encoder
-                // through the embeddings. (learningRate is retained for API compatibility, as in
-                // NodeClassificationModel.TrainOnTask; the configured optimizer governs the step size.)
+                // through the embeddings.
                 _taskPairs = pairs;
                 try
                 {

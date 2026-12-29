@@ -6419,7 +6419,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
             using (SavedTrainingRows.Include(includeTrainingData))
             using (PairwiseStatisticLimit.Use(options?.MaxRowsForDynamicTimeWarping ?? PairwiseStatisticLimit.Default))
             {
-                jsonBytes = SerializedModelData is { Length: >= 1048576 }
+                jsonBytes = SerializedModelData is { Length: >= ResultBufferPolicy.StreamThresholdBytes }
                     ? ModelResultWriter.Write(this, settings, SerializedModelData, value => ModelMetaData?.OwnsMaterializedData(value) == true)
                     : Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(this, settings));
             }

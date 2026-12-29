@@ -137,6 +137,22 @@ public class GroundingDino15ReferenceTests
         taskType: NeuralNetworkTaskType.ObjectDetection, inputHeight: 64, inputWidth: 64, inputDepth: 3, outputSize: 32);
 
     [Fact]
+    public void SampleObjective_RejectsNonGradientOptimizer()
+    {
+        var sample = new GroundingSample<double>(new Tensor<double>([3, 64, 64]),
+            "cat .", new[] { new GroundingBox("cat", 0.2, 0.3, 0.6, 0.7) });
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(new GroundingDINO15<double>(Architecture(), Small()));
+        builder.ConfigureSampleObjectiveTraining(new AiDotNet.Models.Options.SampleObjectiveTrainingOptions
+        {
+            Epochs = 1, ValidationFraction = 0, EarlyStoppingPatience = 0, Seed = 405,
+        });
+        builder.ConfigureOptimizer(new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<double, Tensor<double>, Tensor<double>>(null));
+        var error = Assert.Throws<NotSupportedException>(() => builder.Build(new[] { sample }));
+        Assert.Contains("cannot update a neural sample objective", error.Message);
+    }
+
+    [Fact]
     public void SampleObjective_ChangesItsFirstStepWithTheConfiguredOptimizer()
     {
         var random = new Random(7);
