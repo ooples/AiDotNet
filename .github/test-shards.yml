@@ -1915,6 +1915,8 @@ shard:
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.SavedTrainingExamplesTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.LossCompatibleTargetProjectionTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ArenaResidencyTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.ModelGateChecksTests.|
+      FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Base.WeightBlocksTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.Diffusion.MGIETests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.MetaLearning.AdaptedMetaModelTests.|
       FullyQualifiedName~AiDotNet.Tests.ModelFamilyTests.MetaLearning.MbPAAdaptedModelTests.|

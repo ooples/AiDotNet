@@ -487,9 +487,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             var cleanCondition = Engine.TensorPermute(low, [0, 2, 1, 3, 4]).Contiguous();
             var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(
                 cleanCondition.Shape.ToArray(), RandomGenerator);
-            _trainingVideoCondition = new Tensor<T>(
-                cleanCondition._shape,
-                _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+            _trainingVideoCondition = AddLowResConditionNoise(cleanCondition, conditionNoise, noiseLevel);
             _trainingTextConditioning = GetCachedTextConditioning(prompt, negativeSlot: false);
             _trainingNoiseLevel = noiseLevel;
 
@@ -673,7 +671,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         // TensorPermute returns a strided view and the scheduler consumes raw vectors, so
         // materialize the NCFHW component boundary just as TrainConditioned does.
         var cleanCondition = Engine.TensorPermute(
-            lowResolutionVideo, [0, 2, 1, 3, 4]).Contiguous();
+            lowResolutionVideo, [0, 2, 1, 3, 4]);
 
         if (_conditioner is null)
             throw new InvalidOperationException(
@@ -696,8 +694,7 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
         SetSchedulerTimesteps(numInferenceSteps, new[] { batch, frames, LATENT_CHANNELS, height, width });
         var rng = CreateInferenceRng(seed);
         var conditionNoise = DiffusionNoiseHelper<T>.SampleGaussian(cleanCondition.Shape.ToArray(), rng);
-        var noisedCondition = new Tensor<T>(cleanCondition._shape,
-            _lowResScheduler.AddNoise(cleanCondition.ToVector(), conditionNoise.ToVector(), noiseLevel));
+        var noisedCondition = AddLowResConditionNoise(cleanCondition, conditionNoise, noiseLevel);
         // Initial noise at the scheduler's init_noise_sigma (1 for DDIM, sqrt(sigma_max^2 + 1) in sigma space).
         var latents = ScaleInitialNoise(DiffusionNoiseHelper<T>.SampleGaussian(latentShape, rng));
         var propagationSet = propagationSteps is null
@@ -732,19 +729,44 @@ public partial class UpscaleAVideoModel<T> : VideoDiffusionModelBase<T>
             }
             else
             {
-                latents = SchedulerStepVideo(latents, prediction, timestep);
+                latents = StepDeterministicWithEngine(latents, prediction, timestep);
             }
         }
 
         var decodedNCFHW = _temporalVAE.DecodeVideoFromDiffusion(latents);
         var decoded = Engine.TensorPermute(
-            decodedNCFHW, [0, 2, 1, 3, 4]).Contiguous();
+            decodedNCFHW, [0, 2, 1, 3, 4]);
         return originalRank switch
         {
             3 => Engine.Reshape(decoded, [decoded.Shape[2], decoded.Shape[3], decoded.Shape[4]]),
             4 => Engine.Reshape(decoded, [decoded.Shape[1], decoded.Shape[2], decoded.Shape[3], decoded.Shape[4]]),
             _ => decoded
         };
+    }
+
+    private Tensor<T> AddLowResConditionNoise(Tensor<T> cleanCondition, Tensor<T> conditionNoise, int noiseLevel)
+    {
+        var one = new Vector<T>(new[] { NumOps.One });
+        var zero = new Vector<T>(new[] { NumOps.Zero });
+        T sqrtAlpha = _lowResScheduler.AddNoise(one, zero, noiseLevel)[0];
+        T sqrtOneMinusAlpha = _lowResScheduler.AddNoise(zero, one, noiseLevel)[0];
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(cleanCondition, sqrtAlpha),
+            Engine.TensorMultiplyScalar(conditionNoise, sqrtOneMinusAlpha));
+    }
+
+    private Tensor<T> StepDeterministicWithEngine(Tensor<T> latents, Tensor<T> noisePrediction, int timestep)
+    {
+        if (Scheduler is not DDIMScheduler<T> || Scheduler.Config.ClipSample)
+            return SchedulerStepVideo(latents, noisePrediction, timestep);
+
+        var one = new Vector<T>(new[] { NumOps.One });
+        var zero = new Vector<T>(new[] { NumOps.Zero });
+        T latentCoeff = Scheduler.Step(zero, timestep, one, NumOps.Zero)[0];
+        T noiseCoeff = Scheduler.Step(one, timestep, zero, NumOps.Zero)[0];
+        return Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(latents, latentCoeff),
+            Engine.TensorMultiplyScalar(noisePrediction, noiseCoeff));
     }
 
     private Tensor<T> GetCachedTextConditioning(string prompt, bool negativeSlot)

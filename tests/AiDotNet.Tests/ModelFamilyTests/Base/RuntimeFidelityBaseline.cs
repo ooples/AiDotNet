@@ -530,7 +530,6 @@ public static class RuntimeFidelityBaseline
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::ImageHeight", OptionSensitivityOutcome.OptionsNotRouted },
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::ImageSize", OptionSensitivityOutcome.OptionsNotRouted },
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::ImageWidth", OptionSensitivityOutcome.OptionsNotRouted },
-            { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::MaxGradNorm", OptionSensitivityOutcome.OptionsNotRouted },
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::MaxSequenceLength", OptionSensitivityOutcome.OptionsNotRouted },
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::NumClasses", OptionSensitivityOutcome.OptionsNotRouted },
             { "AiDotNet.Document.OCR.TextRecognition.SVTR`1::NumDecoderLayers", OptionSensitivityOutcome.OptionsNotRouted },
