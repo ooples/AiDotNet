@@ -1,31 +1,36 @@
 using System;
-using System.Buffers;
-using System.Buffers.Text;
-using System.Collections.Generic;
 using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text;
-using AiDotNet.Helpers;
 using Newtonsoft.Json;
 
 namespace AiDotNet.Models.Results;
 
-/// <summary>Buffer sizes shared by the UTF-8 reader and writer for large model envelopes.</summary>
-internal static class ResultBufferPolicy
-{
-    internal const int StreamThresholdBytes = 1 << 20;
-    internal const int TextBufferSize = 32 * 1024;
-    internal const long LiteralSlackChars = 64 * 1024;
-}
-
 /// <summary>Reads result envelopes without making a second, UTF-16 copy of the entire file.</summary>
 internal static class ModelResultReader
 {
-    internal static JsonTextReader Open(byte[] data)
+    // Scan only the envelope. A snapshot can precede the metadata and may be
+    // hundreds of MB. Restore ordinary token handling before returning to the serializer.
+    internal static bool MoveToMetadata(JsonTextReader reader)
     {
+        while (reader is SnapshotReader snapshot ? snapshot.ReadEnvelopeToken() : reader.Read())
+        {
+            if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName &&
+                string.Equals(reader.Value as string, "ModelMetaData", StringComparison.Ordinal))
+                return reader.Read();
+        }
+
+        return false;
+    }
+
+    internal static JsonTextReader Open(byte[] data, bool shareIdenticalSnapshots = false)
+    {
+        if (data.Length >= 1048576 && SnapshotReader.TryOpen(data, shareIdenticalSnapshots) is { } optimized) return optimized;
         var input = new MemoryStream(data, writable: false);
-        var text = new StreamReader(input, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: ResultBufferPolicy.TextBufferSize);
+        var text = new StreamReader(input, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false, bufferSize: 32768);
         var reader = new JsonTextReader(text) { CloseInput = true };
-        if (data.Length >= ResultBufferPolicy.StreamThresholdBytes)
+        if (data.Length >= 1048576)
             reader.ArrayPool = new SnapshotBuffer(LongestLiteral(data));
         return reader;
     }
@@ -43,7 +48,7 @@ internal static class ModelResultReader
             largest = Math.Max(largest, end - start);
             start = end + 1;
         }
-        return (int)Math.Min(data.Length, largest + ResultBufferPolicy.LiteralSlackChars);
+        return (int)Math.Min(data.Length, largest + 65536L);
     }
 
     // Json.NET's base64 reader can double its scratch array repeatedly. Only the
@@ -54,7 +59,7 @@ internal static class ModelResultReader
 
         public char[] Rent(int minimumLength)
         {
-            if (!_allocated && minimumLength >= ResultBufferPolicy.StreamThresholdBytes && minimumLength <= length)
+            if (!_allocated && minimumLength >= 1048576 && minimumLength <= length)
             {
                 _allocated = true;
                 return new char[length];
@@ -66,86 +71,133 @@ internal static class ModelResultReader
         {
         }
     }
-}
 
-/// <summary>Large snapshots use the same JSON wire format without a full UTF-16 string.</summary>
-internal static class ModelResultWriter
-{
-    private static readonly UTF8Encoding WireEncoding = new(encoderShouldEmitUTF8Identifier: false);
-
-    internal static byte[] Write(object value, JsonSerializerSettings settings, byte[] snapshot, Func<byte[], bool>? isMetadata = null)
+    // Fast path for the two native byte arrays in a result. Json.NET normally grows a
+    // UTF-16 character buffer for the entire base64 token before returning the bytes.
+    // Keep the original UTF-8 alive and decode only when the consumer asks for the value.
+    private sealed class SnapshotReader : JsonTextReader
     {
-        // The model bytes already exist. Let Json.NET write the envelope, then encode
-        // the owned immutable snapshot directly into its position in the final array.
-        using var output = new ChunkedMemoryStream(int.MaxValue, length =>
-            new NotSupportedException($"The {length:N0}-byte result cannot fit in one byte array."));
-        var serializer = JsonSerializer.CreateDefault(settings);
-        var snapshots = new List<(int Offset, byte[] Value)>();
-        using (var text = new StreamWriter(output, WireEncoding, ResultBufferPolicy.TextBufferSize, leaveOpen: true))
-        using (var writer = new EnvelopeWriter(text, output, snapshot, isMetadata, snapshots) { Formatting = serializer.Formatting })
+        private readonly byte[] _source;
+        private bool _identical;
+        private byte[]? _firstSnapshot;
+        private readonly Dictionary<string, (int Offset, int Count)> _ranges;
+
+        private SnapshotReader(byte[] source, byte[] envelope, Dictionary<string, (int, int)> ranges)
+            : base(new StreamReader(new MemoryStream(envelope, writable: false), new UTF8Encoding(false),
+                detectEncodingFromByteOrderMarks: false, bufferSize: 32768))
         {
-            serializer.Serialize(writer, value);
+            _source = source;
+            _ranges = ranges;
+            CloseInput = true;
         }
-        int size = checked((int)output.Length);
-        foreach (var item in snapshots)
-            size = checked(size + Base64.GetMaxEncodedToUtf8Length(item.Value.Length));
-        byte[] bytes;
-        try
+
+        internal static SnapshotReader? TryOpen(byte[] source, bool shareIdenticalSnapshots)
         {
-            bytes = new byte[size];
-        }
-        catch (OutOfMemoryException ex)
-        {
-            throw new OutOfMemoryException(
-                $"The serialized result requires a contiguous array of {size:N0} bytes " +
-                $"({output.Length:N0} envelope bytes and {snapshots.Count} model snapshots).", ex);
-        }
-        output.Position = 0;
-        int cursor = 0;
-        foreach (var (offset, data) in snapshots)
-        {
-            int count = offset - (int)output.Position;
-            Copy(output, bytes, cursor, count);
-            cursor += count;
-            int encodedSize = Base64.GetMaxEncodedToUtf8Length(data.Length);
-            if (Base64.EncodeToUtf8(data, bytes.AsSpan(cursor, encodedSize), out int consumed, out int written)
-                != OperationStatus.Done || consumed != data.Length || written != encodedSize)
+            var json = new System.Text.Json.Utf8JsonReader(source);
+            var ranges = new Dictionary<string, (int Offset, int Count)>(StringComparer.Ordinal);
+            bool inMetadata = false, seenMetadata = false, seenPayload = false, seenWeights = false;
+            int removed = 0;
+            try
             {
-                throw new InvalidDataException("Incomplete model snapshot encoding.");
+                while (json.Read())
+                {
+                    if (json.CurrentDepth == 1) inMetadata = false;
+                    if (json.TokenType != System.Text.Json.JsonTokenType.PropertyName) continue;
+                    string path;
+                    if (json.CurrentDepth == 1 && json.ValueTextEquals("ModelMetaData"))
+                    {
+                        if (seenMetadata) return null;
+                        seenMetadata = true;
+                        if (!json.Read()) return null;
+                        inMetadata = json.TokenType == System.Text.Json.JsonTokenType.StartObject;
+                        continue;
+                    }
+                    if (json.CurrentDepth == 1 && json.ValueTextEquals("SerializedModelData"))
+                    {
+                        if (seenPayload) return null;
+                        seenPayload = true;
+                        path = "SerializedModelData";
+                    }
+                    else if (json.CurrentDepth == 2 && inMetadata && json.ValueTextEquals("ModelData"))
+                    {
+                        if (seenWeights) return null;
+                        seenWeights = true;
+                        path = "ModelMetaData.ModelData";
+                    }
+                    else continue;
+
+                    if (!json.Read()) return null;
+                    if (json.TokenType != System.Text.Json.JsonTokenType.String || json.ValueIsEscaped ||
+                        json.ValueSpan.Length < 1048576 || json.ValueSpan.Length % 4 != 0) continue;
+                    var value = json.ValueSpan;
+                    // Preserve the permissive whitespace rules of the ordinary reader.
+                    for (int i = 0; i < value.Length; i++)
+                        if (value[i] <= 32 || value[i] > 126) return null;
+                    ranges.Add(path, (checked((int)json.TokenStartIndex + 1), value.Length));
+                    removed += value.Length;
+                }
             }
-            cursor += encodedSize;
-        }
-        Copy(output, bytes, cursor, bytes.Length - cursor);
-        return bytes;
-    }
-
-    private static void Copy(Stream source, byte[] bytes, int offset, int count)
-    {
-        while (count > 0)
-        {
-            int read = source.Read(bytes, offset, count);
-            if (read == 0) throw new EndOfStreamException("Incomplete serialized model result.");
-            offset += read;
-            count -= read;
-        }
-    }
-
-    private sealed class EnvelopeWriter(TextWriter text, Stream output, byte[] snapshot,
-        Func<byte[], bool>? isMetadata, List<(int Offset, byte[] Value)> snapshots) : JsonTextWriter(text)
-    {
-        public override void WriteValue(byte[]? value)
-        {
-            // Keep both payloads if the metadata provider returned its own bytes.
-            // Only use bytes already passed to the writer, without invoking the provider.
-            if (value is not null && (ReferenceEquals(value, snapshot) || isMetadata?.Invoke(value) == true))
+            catch (System.Text.Json.JsonException)
             {
-                base.WriteValue(Array.Empty<byte>());
-                Flush();
-                // The empty string's closing quote is the first byte after the payload.
-                snapshots.Add((checked((int)output.Position - 1), value));
-                return;
+                // Comments, older JSON dialects and parse errors remain Json.NET's responsibility.
+                return null;
             }
-            base.WriteValue(value);
+            if (removed == 0 || removed < source.Length / 2) return null;
+
+            var envelope = new byte[source.Length - removed];
+            int from = 0, to = 0;
+            foreach (var range in ranges.Values.OrderBy(r => r.Offset))
+            {
+                int count = range.Offset - from;
+                Buffer.BlockCopy(source, from, envelope, to, count);
+                to += count;
+                from = range.Offset + range.Count;
+            }
+            Buffer.BlockCopy(source, from, envelope, to, source.Length - from);
+            // A result owns the native snapshot privately. When metadata repeats the same bytes,
+            // its independently writable copy can wait until a caller reads ModelData.
+            var reader = new SnapshotReader(source, envelope, ranges);
+            if (shareIdenticalSnapshots &&
+                ranges.TryGetValue("SerializedModelData", out var weights) &&
+                ranges.TryGetValue("ModelMetaData.ModelData", out var metadata) &&
+                weights.Count == metadata.Count)
+            {
+                reader._identical = source.AsSpan(weights.Offset, weights.Count)
+                    .SequenceEqual(source.AsSpan(metadata.Offset, metadata.Count));
+            }
+            return reader;
+        }
+
+        public override byte[]? ReadAsBytes()
+        {
+            var bytes = base.ReadAsBytes();
+            if (bytes is not { Length: 0 } || !_ranges.TryGetValue(Path, out var range)) return bytes;
+            if (_firstSnapshot is { } cached)
+            {
+                SetToken(JsonToken.Bytes, cached, false);
+                return cached;
+            }
+            ReadOnlySpan<byte> encoded = _source.AsSpan(range.Offset, range.Count);
+            int length = range.Count / 4 * 3;
+            if (encoded[range.Count - 1] == '=') length--;
+            if (encoded[range.Count - 2] == '=') length--;
+            var decoded = new byte[length];
+            var status = System.Buffers.Text.Base64.DecodeFromUtf8(encoded, decoded, out int consumed, out int written);
+            if (status != System.Buffers.OperationStatus.Done || consumed != range.Count || written != length)
+                throw new JsonReaderException($"Invalid base64 snapshot at {Path}.");
+            if (_identical) _firstSnapshot = decoded;
+            SetToken(JsonToken.Bytes, decoded, false);
+            return decoded;
+        }
+
+        internal bool ReadEnvelopeToken() => base.Read();
+
+        public override bool Read()
+        {
+            if (!base.Read()) return false;
+            if (TokenType == JsonToken.String && Value is "" && _ranges.TryGetValue(Path, out var range))
+                SetToken(JsonToken.String, Encoding.ASCII.GetString(_source, range.Offset, range.Count), false);
+            return true;
         }
     }
 }

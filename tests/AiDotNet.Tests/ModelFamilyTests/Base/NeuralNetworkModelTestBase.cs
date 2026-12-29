@@ -3110,18 +3110,28 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
     {
         await Task.Yield();
         var rng = ModelTestHelpers.CreateSeededRandom();
+        var batch = await PrepareLifecycleRowsAsync(rng);
+        if (batch is null) return;
+        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
+            () => (NeuralNetworkBase<T>)CreateNetwork(), batch.Value.Inputs, batch.Value.Targets);
+    }
+
+    // Only the two independent tensors are needed after the fixture has selected
+    // its loss and prepared the rows. Release the inspection model before fitting.
+    private async Task<(Tensor<T> Inputs, Tensor<T> Targets)?> PrepareLifecycleRowsAsync(Random rng)
+    {
         using var created = CreateNetwork();
-        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return null;
         if (network.ParameterCount > ChangedSettingsGate.MaximumParameters)
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
                 "Builder", "NotMeasured", $"{network.ParameterCount} parameters, too many for this lane",
                 nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
-            return;
+            return null;
         }
 
         if (await TryCheckSampleObjectiveModelThroughBuilderAsync(network, rng, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal)))
-            return;
+            return null;
 
         int[] inputShape = EffectiveInputShape, outputShape = ShapeCheckedOutputShape;
         // A fixture of exactly the architecture's shape is one sample without a batch axis (e.g. [C, H, W] for any C >= 1).
@@ -3137,13 +3147,12 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
                 "Builder", "NotMeasured", reason, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
-            return;
+            return null;
         }
 
         inputShape = LifecycleBatchShape(inputShape, oneSample, rows);
         outputShape = LifecycleBatchShape(outputShape, oneSample, rows);
-        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
-            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRows(inputShape, rng),
+        return (CreateRows(inputShape, rng),
             OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
     }
 

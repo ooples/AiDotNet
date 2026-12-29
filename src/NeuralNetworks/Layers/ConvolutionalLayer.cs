@@ -1982,19 +1982,11 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void ResetState()
     {
-        // Clear cached values from forward pass (CPU). Use zero-sized placeholders when
-        // the layer hasn't yet seen input (InputDepth still -1) — same lazy-init pattern
-        // as the constructor.
-        if (InputDepth > 0)
-        {
-            _lastInput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-            _lastOutput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-        }
-        else
-        {
-            _lastInput = new Tensor<T>([0, 0, 0, 0]);
-            _lastOutput = new Tensor<T>([0, 0, 0, 0]);
-        }
+        // Reset has no activations. Keep the same empty NCHW sentinels as
+        // construction and taped forward. In particular, a depthwise layer
+        // must not allocate two dense [out, in, k, k] buffers to forget a clip.
+        _lastInput = new Tensor<T>([0, 0, 0, 0]);
+        _lastOutput = new Tensor<T>([0, 0, 0, 0]);
         _addedBatchDimension = false;
         _lastOutputGpu = null;
     }

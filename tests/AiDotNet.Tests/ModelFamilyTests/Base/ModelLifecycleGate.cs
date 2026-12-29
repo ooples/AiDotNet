@@ -140,9 +140,42 @@ internal static class ModelLifecycleGate
         TInput probe, int rows, Func<int, TInput>? singleRow,
         Action<IFullModel<T, TInput, TOutput>>? beforeTraining = null, bool checkSeed = false)
     {
-        using var first = create();
-        var run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
-        if (LoadOnly)
+        Run run;
+        AiModelResult<T, TInput, TOutput>? result = null;
+        var answers = Array.Empty<double>();
+        byte[]? untrained = null;
+        double[]? startWeights = null;
+        IFullModel<T, TInput, TOutput>? configured = null;
+        bool loadOnly = LoadOnly;
+        try
+        {
+            // Preserve the independent baseline and creation order. After the
+            // first fit only its weight and serialized snapshots are compared.
+            using var first = create();
+            run = new Run(fixture, testMethod, first.GetType(), typeof(T), prefix);
+            if (!loadOnly)
+            {
+                configured = create();
+                await run.AttemptAsync("Train", async () =>
+                {
+                    startWeights = Weights(first);
+                    try { untrained = first.Serialize(); }
+                    catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
+
+                    result = await build(configured);
+                    answers = Values<T, TOutput>(result.Predict(probe));
+                    return answers.Length == 0 ? NoAnswers : null;
+                });
+            }
+        }
+        catch
+        {
+            result?.Dispose();
+            configured?.Dispose();
+            throw;
+        }
+        using var trainingModel = configured;
+        if (loadOnly)
         {
             run.CompareWithSavedAnswers<T>(path =>
             {
@@ -153,21 +186,6 @@ internal static class ModelLifecycleGate
             return;
         }
 
-        AiModelResult<T, TInput, TOutput>? result = null;
-        var answers = Array.Empty<double>();
-        byte[]? untrained = null;
-        double[]? startWeights = null;
-        using var configured = create();
-        await run.AttemptAsync("Train", async () =>
-        {
-            startWeights = Weights(first);
-            try { untrained = first.Serialize(); }
-            catch (InvalidOperationException) { /* A model without a state yet refuses to be saved. */ }
-
-            result = await build(configured);
-            answers = Values<T, TOutput>(result.Predict(probe));
-            return answers.Length == 0 ? NoAnswers : null;
-        });
         using var trained = result;
         if (trained is null || run.HasFailed)
         {

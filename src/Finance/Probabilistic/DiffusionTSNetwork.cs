@@ -203,7 +203,7 @@ internal sealed class DiffusionTSNetwork<T>
         {
             _encoder.Add(new EncoderBlock(
                 Add(new DenseLayer<T>(2 * _modelDim, identity)),
-                Add(new MultiHeadAttentionLayer<T>(_heads, headDim, activationFunction: identity)),
+                AddSelfAttention(headDim, identity),
                 Add(new LayerNormalizationLayer<T>(_modelDim)),
                 Add(new DenseLayer<T>(_mlpRatio * _modelDim, gelu)),
                 Add(new DenseLayer<T>(_modelDim, identity)),
@@ -214,7 +214,7 @@ internal sealed class DiffusionTSNetwork<T>
         {
             _decoder.Add(new DecoderBlock(
                 Add(new DenseLayer<T>(2 * _modelDim, identity)),
-                Add(new MultiHeadAttentionLayer<T>(_heads, headDim, activationFunction: identity)),
+                AddSelfAttention(headDim, identity),
                 Add(new DenseLayer<T>(2 * _modelDim, identity)),
                 Add(new CrossAttentionLayer<T>(_modelDim, _modelDim, _heads, _window, zeroOutputProjection: false)),
                 Add(new Conv1DLayer<T>(2 * _window, 1, padding: 0)),
@@ -231,6 +231,22 @@ internal sealed class DiffusionTSNetwork<T>
         _inverseDropout = _dropout > 0 ? Add(new DropoutLayer<T>(_dropout)) : null;
         _combineSeasonal = Add(new Conv1DLayer<T>(_features, _combineKernel, padding: 0));
         _combineMean = Add(new Conv1DLayer<T>(1, 1, padding: 0));
+    }
+
+    private ILayer<T> AddSelfAttention(int headDim, IActivationFunction<T> activation)
+    {
+        // The inference optimizer replaces self-attention on its own fitted clone.
+        // Rebind that layer with its trained projections instead of creating new ones.
+        int index = _layers.Count;
+        if (_bindSource is not null && index < _bindSource.Count &&
+            _bindSource[index] is FlashAttentionLayer<T> flash)
+        {
+            if (flash.HeadCount != _heads || flash.HeadDimension != headDim)
+                throw new InvalidOperationException($"Incompatible FlashAttention dimensions at position {index}.");
+            return Add(flash);
+        }
+
+        return Add(new MultiHeadAttentionLayer<T>(_heads, headDim, activationFunction: activation));
     }
 
     private TLayer Add<TLayer>(TLayer layer) where TLayer : class, ILayer<T>
@@ -431,14 +447,14 @@ internal sealed class DiffusionTSNetwork<T>
 
     private sealed class EncoderBlock
     {
-        public EncoderBlock(DenseLayer<T> adaNorm, MultiHeadAttentionLayer<T> attention, LayerNormalizationLayer<T> norm,
+        public EncoderBlock(DenseLayer<T> adaNorm, ILayer<T> attention, LayerNormalizationLayer<T> norm,
             DenseLayer<T> up, DenseLayer<T> down, DropoutLayer<T>? dropout)
         {
             AdaNorm = adaNorm; Attention = attention; Norm = norm; Up = up; Down = down; Dropout = dropout;
         }
 
         public DenseLayer<T> AdaNorm { get; }
-        public MultiHeadAttentionLayer<T> Attention { get; }
+        public ILayer<T> Attention { get; }
         public LayerNormalizationLayer<T> Norm { get; }
         public DenseLayer<T> Up { get; }
         public DenseLayer<T> Down { get; }
@@ -447,7 +463,7 @@ internal sealed class DiffusionTSNetwork<T>
 
     private sealed class DecoderBlock
     {
-        public DecoderBlock(DenseLayer<T> selfAdaNorm, MultiHeadAttentionLayer<T> selfAttention, DenseLayer<T> crossAdaNorm,
+        public DecoderBlock(DenseLayer<T> selfAdaNorm, ILayer<T> selfAttention, DenseLayer<T> crossAdaNorm,
             CrossAttentionLayer<T> crossAttention, Conv1DLayer<T> projection, Conv1DLayer<T> trendOrder,
             Conv1DLayer<T> trendFeatures, LayerNormalizationLayer<T> norm, DenseLayer<T> up, DenseLayer<T> down,
             DropoutLayer<T>? dropout, DenseLayer<T> level)
@@ -458,7 +474,7 @@ internal sealed class DiffusionTSNetwork<T>
         }
 
         public DenseLayer<T> SelfAdaNorm { get; }
-        public MultiHeadAttentionLayer<T> SelfAttention { get; }
+        public ILayer<T> SelfAttention { get; }
         public DenseLayer<T> CrossAdaNorm { get; }
         public CrossAttentionLayer<T> CrossAttention { get; }
         public Conv1DLayer<T> Projection { get; }

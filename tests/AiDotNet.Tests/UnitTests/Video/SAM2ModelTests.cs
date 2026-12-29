@@ -89,8 +89,8 @@ public class SAM2ModelTests
         var recipe = new Sam2Recipe { LayerDecay = 0.8 };
         var (parameters, optimizer) = Sam2Optimizer.Create(net, layers, recipe);
         var options = (AdamWOptimizerOptions<double, Tensor<double>, Tensor<double>>)optimizer.GetOptions();
-        var rates = options.LearningRateMask!;
-        var decays = options.WeightDecayMask!;
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("Expected LearningRateMask.");
+        var decays = options.WeightDecayMask ?? throw new InvalidOperationException("Expected WeightDecayMask.");
         Assert.Equal(parameters.Sum(p => p.Length), rates.Length);
         int Offset(Tensor<double> tensor)
         {
@@ -134,8 +134,8 @@ public class SAM2ModelTests
         var recipe = new Sam2Recipe { LearningRate = 0.001, ImageEncoderLearningRate = 0.0003, LayerDecay = 0.85 };
         var (parameters, optimizer) = Sam2Optimizer.Create(net, layers, recipe);
         var options = (AdamWOptimizerOptions<float, Tensor<float>, Tensor<float>>)optimizer.GetOptions();
-        var rates = options.LearningRateMask!;
-        var decays = options.WeightDecayMask!;
+        var rates = options.LearningRateMask ?? throw new InvalidOperationException("Expected LearningRateMask.");
+        var decays = options.WeightDecayMask ?? throw new InvalidOperationException("Expected WeightDecayMask.");
         var biases = new HashSet<LayerBase<float>>(net.BiasValueLayers());
         int index = 0, offset = 0;
         foreach (var layer in layers)
@@ -162,7 +162,7 @@ public class SAM2ModelTests
         var changed = recipe with { ImageEncoderLearningRate = 0.0006 };
         Sam2Optimizer.Refresh(optimizer, net, layers, changed, recipe);
         Assert.NotSame(rates, options.LearningRateMask);
-        Assert.Contains(0.6f, options.LearningRateMask!.ToArray());
+        Assert.Contains(0.6f, (options.LearningRateMask ?? throw new InvalidOperationException("Missing updated learning-rate mask.")).ToArray());
         var nextLayers = new List<LayerBase<float>>();
         var next = new Sam2Network<float>(AiDotNetEngine.Current, nextLayers, Sam2VideoReferenceTests_Configuration());
         next.InitializeLikeReference(new Random(43));
