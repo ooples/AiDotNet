@@ -255,6 +255,7 @@ internal static class MinimumCovarianceDeterminant
 
         for (int trial = 0; trial < trials; trial++)
         {
+            BuildCancellation.ThrowIfRequested();
             var (location, covariance) = MeanCovariance(data, Tensor<int>.FromVector(Vector<int>.Wrap(starts[trial]), new[] { h }));
             (locations[trial], covariances[trial], logDets[trial]) =
                 CSteps(data, h, location, covariance, LogDeterminant(covariance), 2);
@@ -265,6 +266,7 @@ internal static class MinimumCovarianceDeterminant
         double bestLogDet = double.PositiveInfinity;
         foreach (int candidate in ranked)
         {
+            BuildCancellation.ThrowIfRequested();
             // From initial estimates the first C-step is always taken (scikit-learn's _c_step)
             var (location, covariance) = MeanCovariance(data, NearestSupport(data, h, locations[candidate], covariances[candidate]));
             var (refinedLocation, refinedCovariance, logDet) = CSteps(data, h, location, covariance, LogDeterminant(covariance), 30);
@@ -286,6 +288,7 @@ internal static class MinimumCovarianceDeterminant
     {
         for (int step = 0; step < maxSteps && !double.IsNegativeInfinity(logDet); step++)
         {
+            BuildCancellation.ThrowIfRequested();
             var (nextLocation, nextCovariance) = MeanCovariance(data, NearestSupport(data, h, location, covariance));
             double nextLogDet = LogDeterminant(nextCovariance);
             if (!(nextLogDet < logDet))

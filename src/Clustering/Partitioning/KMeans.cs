@@ -114,9 +114,9 @@ public partial class KMeans<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         ApplyChangedSeed();
         ValidateInputData(x);
-        NumFeatures = x.Columns;
 
         // The data, its row norms and the convergence threshold serve every initialization.
         var data = new KMeansData(x, UsesEuclideanDistance, AbsoluteTolerance(x));
@@ -126,21 +126,27 @@ public partial class KMeans<T> : ClusteringBase<T>
         var runs = new List<(Matrix<T> Centers, Vector<T> Labels, T Inertia, int Iterations)>(numInits);
         for (int init = 0; init < numInits; init++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             runs.Add(FitSingle(data));
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         Matrix<T>? bestCenters = null;
         Vector<T>? bestLabels = null;
         T bestInertia = NumOps.MaxValue;
+        int bestIterations = 0;
         if (runs.Count > 0)
         {
             int best = ClusteringTensorOps.ArgMin(Vector<T>.FromEnumerable(runs.Select(run => run.Inertia)));
             bestCenters = runs[best].Centers;
             bestLabels = runs[best].Labels;
             bestInertia = runs[best].Inertia;
-            _numIterations = runs[best].Iterations;
+            bestIterations = runs[best].Iterations;
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+        _numIterations = bestIterations;
+        NumFeatures = x.Columns;
         ClusterCenters = bestCenters;
         Labels = bestLabels;
         Inertia = bestInertia;
@@ -271,6 +277,7 @@ public partial class KMeans<T> : ClusteringBase<T>
         int iterations = 0;
         while (iterations < _options.MaxIterations)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Assignment step: assign each point to nearest center
             labels = AssignLabelIndices(data, centers);
             iterations++;

@@ -98,6 +98,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         int n = x.Rows;
         int d = x.Columns;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
@@ -119,10 +120,12 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var modes = new List<(double[] Center, int Intensity)>();
         for (int s = 0; s < seeds.Rows; s++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var mean = seeds.GetRow(s);
             int within = 0;
             for (int iter = 0; ; iter++)
             {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
                 var inside = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.DistancesToPoint(metric, x, mean), candidateBandwidth);
                 var members = Enumerable.Range(0, n).Where(i => inside[i]).ToArray();
                 within = members.Length;
@@ -168,6 +171,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var keep = Enumerable.Repeat(true, sorted.Count).ToArray();
         for (int i = 0; i < sorted.Count; i++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (!keep[i]) continue;
             var close = ClusteringTensorOps.LessOrEqualFlags(
                 ClusteringTensorOps.DistancesToPoint(metric, sortedCenters, sortedCenters.GetRow(i)), mergeRadius);
@@ -204,6 +208,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
             labelsForFit = ClusteringTensorOps.FromIntArray<T>(nearest);
         }
 
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         // Publish a complete fit only after validation and all distance calculations succeed.
         _bandwidth = candidateBandwidth;
         ClusterCenters = centersForFit;
@@ -238,6 +243,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         int block = Math.Max(1, (1 << 20) / n);
         for (int start = 0; start < n; start += block)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int rows = Math.Min(block, n - start);
             var distances = metric.ComputePairwise(x.GetSubMatrix(start, 0, rows, x.Columns), x);
             var sorted = Engine.TensorMsort(Engine.TensorTranspose(Tensor<T>.FromMatrix(distances))).ToMatrix();
@@ -259,6 +265,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var order = new List<(string Key, double[] Node)>();
         for (int i = 0; i < n; i++)
         {
+            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var node = new double[d];
             for (int j = 0; j < d; j++) node[j] = Math.Round(values[i * d + j] / binSize, MidpointRounding.ToEven);
             string key = string.Join(",", node.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)));

@@ -669,7 +669,14 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     private Tensor<T> AlignToNodeMatrix(Tensor<T> s)
     {
         if (s.Rank == 1) return Engine.Reshape(s, new[] { 1, s.Shape[0] });                       // [F] -> [1, F]
-        if (s.Rank == 3) return Engine.Reshape(s, new[] { s.Shape[0] * s.Shape[1], s.Shape[2] }); // [B, N, F] -> [B*N, F]
+        // A joint attention sequence represents one document. Flattening the batch dimension
+        // here would let every text token attend to every other document's image.
+        if (s.Rank == 3)
+        {
+            if (s.Shape[0] != 1)
+                throw new ArgumentException("Fused TRIE inference requires a single document per text sequence.");
+            return Engine.Reshape(s, new[] { s.Shape[1], s.Shape[2] });
+        }
         return s;                                                                                  // already [N, F]
     }
 
@@ -680,7 +687,8 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
     /// implementations require both modalities, so single-modality support is where this exceeds them.
     /// </summary>
     /// <param name="textTokens">Token features/IDs (rank &lt;= 2), or null when only an image is available.</param>
-    /// <param name="documentImage">Raw document image (rank &gt;= 3), or null when only text is available.</param>
+    /// <param name="documentImage">Raw image, or null for text alone. When text is supplied, pass
+    /// one image as [channels, height, width] or [1, channels, height, width].</param>
     public Tensor<T> PredictMultimodal(Tensor<T>? textTokens, Tensor<T>? documentImage)
     {
         if (!_useNativeMode)
@@ -752,6 +760,8 @@ public partial class TRIE<T> : DocumentNeuralNetworkBase<T>, IFormUnderstanding<
             }
             current = FlattenSpatialToTokens(current);
         }
+        if (current.Rank == 1)
+            current = Engine.Reshape(current, new[] { 1, current.Shape[0] });
         for (int i = VisualEncoderLayerCount + TextEncoderLayerCount; i < Layers.Count; i++)
         {
             current = Layers[i].Forward(current);

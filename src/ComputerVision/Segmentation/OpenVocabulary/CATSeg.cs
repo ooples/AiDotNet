@@ -222,6 +222,13 @@ public partial class CATSeg<T> : Common.OpenVocabSegmentationBase<T>, ITrainingO
         return hasBatch ? logits : RemoveBatchDimension(logits);
     }
 
+    /// <inheritdoc/>
+    private protected override void OnNestedWeightsLoaded()
+    {
+        base.OnNestedWeightsLoaded();
+        _prompts = null;
+    }
+
     private Tensor<T> ClassText()
     {
         _prompts ??= new PromptEnsemble<T>(_textEncoder, PromptEnsemble<T>.CatSegTemplates);

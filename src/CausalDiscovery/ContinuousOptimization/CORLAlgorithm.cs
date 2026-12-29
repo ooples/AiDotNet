@@ -121,6 +121,7 @@ public class CORLAlgorithm<T> : ContinuousOptimizationBase<T>
 
         for (int episode = 0; episode < _numEpisodes; episode++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Sample an ordering using softmax probabilities
             var ordering = SampleOrdering(scores, d, rng);
 
