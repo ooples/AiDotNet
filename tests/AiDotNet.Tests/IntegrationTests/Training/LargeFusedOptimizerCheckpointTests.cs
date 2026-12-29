@@ -163,6 +163,9 @@ public class LargeFusedOptimizerCheckpointTests : IDisposable
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
+    [InlineData(65535)]
+    [InlineData(65536)]
+    [InlineData(65537)]
     [InlineData(FusedPlanStateBuffer.ChunkSize - 1)]
     [InlineData(FusedPlanStateBuffer.ChunkSize)]
     [InlineData(FusedPlanStateBuffer.ChunkSize + 3)]
@@ -191,6 +194,45 @@ public class LargeFusedOptimizerCheckpointTests : IDisposable
             Assert.Equal(bytes[length - 2], tail[0]);
             Assert.Equal(bytes[length - 1], tail[1]);
         }
+    }
+
+    [Fact]
+    public void StateBuffer_MixedWritesAndIndependentReadsPreserveBytesAcrossPagesAndChunks()
+    {
+        var bytes = new byte[FusedPlanStateBuffer.ChunkSize + 19];
+        new Random(1729).NextBytes(bytes);
+        var state = FusedPlanStateBuffer.Capture(destination =>
+        {
+            destination.WriteByte(bytes[0]);
+            destination.Write(bytes, 1, 5000);
+#if NET5_0_OR_GREATER
+            destination.Write(bytes.AsSpan(5001, bytes.Length - 5002));
+#else
+            destination.Write(bytes, 5001, bytes.Length - 5002);
+#endif
+            destination.WriteByte(bytes[bytes.Length - 1]);
+            return true;
+        });
+        Assert.NotNull(state);
+        using var first = state.OpenRead();
+        using var second = state.OpenRead();
+        foreach (int start in new[] { 0, 65534, 65536, FusedPlanStateBuffer.ChunkSize - 4 })
+        {
+            first.Seek(start, SeekOrigin.Begin);
+            var actual = new byte[29];
+#if NET5_0_OR_GREATER
+            int n = first.Read(actual.AsSpan());
+#else
+            int n = first.Read(actual, 0, actual.Length);
+#endif
+            Assert.Equal(Math.Min(bytes.Length - start, actual.Length), n);
+            Assert.True(bytes.AsSpan(start, n).SequenceEqual(actual.AsSpan(0, n)));
+        }
+        Assert.Equal(0, second.Position);
+        Assert.Equal(bytes[0], second.ReadByte());
+        using var copy = new MemoryStream();
+        state.CopyTo(copy);
+        Assert.True(bytes.AsSpan().SequenceEqual(copy.ToArray()));
     }
 
     [Fact]

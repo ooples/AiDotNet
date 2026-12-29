@@ -246,7 +246,14 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     // The native core reads its input as ONE series, so a [B, L, F] batch is predicted row by row (#2915). An ONNX
     // graph gets the whole batch, as before: it declares its own batch axis, which may be a fixed size.
     protected override Tensor<T> PredictCore(Tensor<T> input)
-        => _useNativeMode ? PredictEachRow(input, ForwardNative) : ForecastOnnx(input);
+        => _useNativeMode ? PredictEachRow(WithBatchAxis(input), ForwardNative) : ForecastOnnx(input);
+
+    // Both [B, L] and [B, L, 1] group independent windows. Keep [L, 1] as
+    // one series, and leave the ONNX graph's declared batch shape alone.
+    private Tensor<T> WithBatchAxis(Tensor<T> input)
+        => input.Rank == 2 && input.Shape[0] > 1 && input.Shape[1] > 1 && input.Shape[1] == _sequenceLength
+            ? Engine.Reshape(input, new[] { input.Shape[0], _sequenceLength, 1 })
+            : input;
 
     /// <summary>
     /// One epsilon-prediction training step over the same denoiser graph the sampler runs.
@@ -286,6 +293,7 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
 
         // A batch of examples ([B, L] or [B, L, C] windows with [B, H] targets) trains each window on its own target:
         // every example is normalized with its own statistics and conditions only its own noise draws.
+        expectedOutput = AlignWindowTargets(input, expectedOutput);
         int examples = CountTrainingExamples(input, expectedOutput);
         Tensor<T> rows, epsilonTrue;
         if (examples == 1)
@@ -327,6 +335,23 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         return batchedInput && expectedOutput.Rank >= 2 && input.Shape[0] > 1 && input.Shape[0] == expectedOutput.Shape[0]
             ? input.Shape[0]
             : 1;
+    }
+
+    // A flattened target may carry multiple horizons. Preserve the example
+    // boundary before either training or scoring reads the first horizon.
+    private Tensor<T> AlignWindowTargets(Tensor<T> input, Tensor<T> target)
+    {
+        if (input.Rank < 2 || input.Shape[0] <= 1 || (input.Rank == 2 && input.Shape[1] == 1))
+            return target;
+
+        int windows = input.Shape[0];
+        if (target.Rank == 1 && target.Length == (long)windows * _forecastHorizon)
+            return Engine.Reshape(target, new[] { windows, _forecastHorizon });
+
+        if (input.Rank >= 3 && (target.Rank < 2 || target.Shape[0] != windows))
+            throw new ArgumentException($"Expected one target per window for {windows} windows.", nameof(target));
+
+        return target;
     }
 
     /// <summary>The denoiser rows and true noise of one window and its target future.</summary>
@@ -395,6 +420,11 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
 
+        return PredictEachRow(WithBatchAxis(input), ForwardTrainingWindow);
+    }
+
+    private Tensor<T> ForwardTrainingWindow(Tensor<T> input)
+    {
         var conditioned = NormalizeSeriesReversibly(input, out _, out _);
         var condHidden = conditioned.Rank == 2
             ? conditioned
@@ -517,7 +547,12 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
     #region IForecastingModel Implementation
 
     /// <inheritdoc />
-    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles) { if (quantiles is not null && quantiles.Length > 0) throw new NotSupportedException("TSDiff does not support quantile forecasting. Pass null for point forecasts."); return _useNativeMode ? ForwardNative(historicalData) : ForecastOnnx(historicalData); }
+    protected override Tensor<T> ForecastCore(Tensor<T> historicalData, double[]? quantiles)
+    {
+        if (quantiles is not null && quantiles.Length > 0)
+            throw new NotSupportedException("TSDiff does not support quantile forecasting. Pass null for point forecasts.");
+        return PredictCore(historicalData);
+    }
     /// <inheritdoc />
     public override Tensor<T> AutoregressiveForecast(Tensor<T> input, int steps) { var predictions = new List<Tensor<T>>(); var currentInput = input; int stepsRemaining = steps; while (stepsRemaining > 0) { var prediction = Forecast(currentInput, null); predictions.Add(prediction); int stepsUsed = Math.Min(_forecastHorizon, stepsRemaining); stepsRemaining -= stepsUsed; if (stepsRemaining > 0) currentInput = ShiftInputWithPredictions(currentInput, prediction, stepsUsed); } return ConcatenatePredictions(predictions, steps); }
 
@@ -756,6 +791,27 @@ public partial class TSDiff<T> : TimeSeriesFoundationModelBase<T>, ITrainingObje
         if (!_useNativeMode)
             throw new InvalidOperationException("The training objective is only defined in native mode.");
 
+        // Use the same example boundaries as DefineTrainingObjectives. A single
+        // call to BuildDeterministicDenoisingBatch covers one horizon only. A
+        // flattened batch would pair the first target with the last history
+        // and could even resize the already trained projection.
+        target = AlignWindowTargets(input, target);
+        int examples = CountTrainingExamples(input, target);
+        if (examples == 1) return EvaluateWindowObjective(input, target);
+
+        T total = NumOps.Zero;
+        for (int row = 0; row < examples; row++)
+        {
+            var score = EvaluateWindowObjective(
+                Engine.TensorSliceAxis(input, 0, row), Engine.TensorSliceAxis(target, 0, row));
+            total = NumOps.Add(total, score);
+        }
+
+        return NumOps.Divide(total, NumOps.FromDouble(examples));
+    }
+
+    private T EvaluateWindowObjective(Tensor<T> input, Tensor<T> target)
+    {
         var conditioned = NormalizeSeriesReversibly(input, out var seriesMean, out var seriesStd);
         var condHidden = conditioned.Rank == 2
             ? conditioned

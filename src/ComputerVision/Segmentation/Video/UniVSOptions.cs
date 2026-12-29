@@ -9,6 +9,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Video;
 /// <remarks>
 /// <para><b>For Beginners:</b> These options configure the UniVS model. Default values follow the original paper settings.</para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.01, Source = "Li et al. 2024 (UniVS) / Mask2Former recipe: SOLVER.CLIP_GRADIENTS.CLIP_VALUE = 0.01")]
 public class UniVSOptions : SegmentationModelOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>

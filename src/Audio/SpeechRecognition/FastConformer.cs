@@ -99,6 +99,8 @@ public partial class FastConformer<T> : AudioNeuralNetworkBase<T>, ISpeechRecogn
         }
         _optimizer = optimizer
         ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: _options.LearningRate) ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this);
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate; base.NumMels = 0;
         SupportedLanguages = new[] { _options.Language }; InitializeLayersCore();
     }

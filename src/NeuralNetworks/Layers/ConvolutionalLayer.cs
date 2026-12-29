@@ -453,6 +453,20 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         return null;
     }
 
+    // A zero-filled shape probe only compares bias and activation. Two convolution
+    // algorithms can agree there and round real inputs differently. Keep the decision
+    // cold until a nonzero frame arrives. Never download a device tensor to check it.
+    private static bool IsZeroProbe(Tensor<T> input)
+    {
+        if (!input.IsContiguous || input.HasPendingGpuData) return false;
+        var values = input.AsSpanUnmarked();
+        var comparer = EqualityComparer<T>.Default;
+        var zero = MathHelper.GetNumericOperations<T>().Zero;
+        for (int i = 0; i < values.Length; i++)
+            if (!comparer.Equals(values[i], zero)) return false;
+        return true;
+    }
+
     private const int MaxVerificationProbes = 3;
 
     // Input shapes a layer keeps verdicts for (see VerdictFor).
@@ -1718,9 +1732,13 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
                 // can still select the optimized route without adding a probe to the graph.
                 useOptimized = false;
             }
+            else if (IsZeroProbe(input4D))
+            {
+                useOptimized = false;
+            }
             else
             {
-                // First inference forward at this shape: run both once and keep the fast route only
+                // Run both on the first real input at this shape and keep the fast route only
                 // when it reproduces the reference bit for bit. AiDotNet.Tensors 0.129.7 unifies
                 // the allocating and destination convolution paths, so the optimized route should
                 // now pass this guard without sacrificing deterministic serialize/replay behavior.
@@ -1964,19 +1982,11 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     public override void ResetState()
     {
-        // Clear cached values from forward pass (CPU). Use zero-sized placeholders when
-        // the layer hasn't yet seen input (InputDepth still -1) — same lazy-init pattern
-        // as the constructor.
-        if (InputDepth > 0)
-        {
-            _lastInput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-            _lastOutput = new Tensor<T>([OutputDepth, InputDepth, KernelSize, KernelSize]);
-        }
-        else
-        {
-            _lastInput = new Tensor<T>([0, 0, 0, 0]);
-            _lastOutput = new Tensor<T>([0, 0, 0, 0]);
-        }
+        // Reset has no activations. Keep the same empty NCHW sentinels as
+        // construction and taped forward. In particular, a depthwise layer
+        // must not allocate two dense [out, in, k, k] buffers to forget a clip.
+        _lastInput = new Tensor<T>([0, 0, 0, 0]);
+        _lastOutput = new Tensor<T>([0, 0, 0, 0]);
         _addedBatchDimension = false;
         _lastOutputGpu = null;
     }

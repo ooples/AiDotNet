@@ -125,6 +125,8 @@ public partial class DemucsNoise<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<
     ?? new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
         new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
         { InitialLearningRate = _options.LearningRate });
+        if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
+        else SetBaseTrainOptimizer(optimizer);
         base.SampleRate = _options.SampleRate;
         _streaming = new StreamingEnhancer<T>(Enhance, _options.SampleRate, DemucsNoiseNetworkLayer<T>.ValidLength(1, _options.Depth, _options.KernelSize, _options.Stride, _options.Resample));
         InitializeLayers();

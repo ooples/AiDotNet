@@ -11,6 +11,50 @@ public class MegaTtsOptionTests
     private static NeuralNetworkArchitecture<double> Architecture() =>
         new(InputType.OneDimensional, NeuralNetworkTaskType.Regression, inputSize: 1, outputSize: 1);
 
+    // SyntaSpeech multi_window_disc.py:29-30 projects every spatial cell in the final feature map.
+    [Theory]
+    [InlineData(false, 8, 16, 12)]
+    [InlineData(true, 8, 16, 12)]
+    [InlineData(false, 9, 10, 24)]
+    [InlineData(true, 9, 10, 24)]
+    public async Task FirstAdversarialStepKeepsTheDiscriminatorProjectionWidth(
+        bool second, int window, int bins, int expectedWidth)
+    {
+        var firstOptions = MegaTtsModelReferenceTests.TinyOptions();
+        var secondOptions = MegaTts2ModelReferenceTests.TinyOptions();
+        firstOptions.MelChannels = secondOptions.MelChannels = bins;
+        firstOptions.DiscriminatorWindows = secondOptions.DiscriminatorWindows = new[] { window };
+        TtsModelBase<double> model = second
+            ? new MegaTTS2<double>(Architecture(), secondOptions)
+            : new MegaTTS<double>(Architecture(), firstOptions);
+        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
+        builder.ConfigureModel(model);
+
+        static double[] Projection(TtsModelBase<double> owner)
+        {
+            var discriminator = owner is MegaTTS2<double> next
+                ? next.Network.Discriminator
+                : ((MegaTTS<double>)owner).Network.Discriminator;
+            return Assert.Single(discriminator.Windows).Output.GetParameters().ToArray();
+        }
+
+        var before = model.GetParameterChunks().Select(chunk => chunk.Length).ToArray();
+        var projection = Projection(model);
+        Assert.Equal(expectedWidth + 1, projection.Length); // Includes the scalar bias.
+        var sample = new TtsTrainingSample<double>
+        {
+            Tokens = new Tensor<double>(new double[] { 1, 2, 3, 4, 5, 6, 7, 8 }, new[] { 8 }),
+            Durations = Enumerable.Repeat(2, 8).ToArray(),
+            Mel = new Tensor<double>(Enumerable.Range(0, 16 * bins)
+                .Select(i => (i % 19) * 0.1 - 1.0).ToArray(), new[] { 16, bins })
+        };
+        using var result = await builder.ConfigureSampleObjectiveTraining(
+            new AiDotNet.Models.Options.SampleObjectiveTrainingOptions { Epochs = 1 }).BuildAsync(new[] { sample });
+        var trained = Assert.IsAssignableFrom<TtsModelBase<double>>(result.Model);
+        Assert.Equal(before, trained.GetParameterChunks().Select(chunk => chunk.Length).ToArray());
+        Assert.False(projection.SequenceEqual(Projection(trained)));
+    }
+
     [Fact]
     public void PhoneVocabularySize_MustMatchTheConfiguredSymbols()
     {

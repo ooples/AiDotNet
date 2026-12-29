@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -27,6 +29,7 @@ namespace AiDotNet.Models.Options;
 /// especially for structured/tabular data, because they often achieve excellent accuracy while being
 /// relatively easy to use.</para>
 /// </remarks>
+[PaperDefault(nameof(MaxDepth), 3, Source = "scikit-learn GradientBoostingRegressor default (max_depth=3)")]
 public class GradientBoostingRegressionOptions : DecisionTreeOptions
 {
     /// <summary>

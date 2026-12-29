@@ -17,6 +17,8 @@ public partial class MetaVoice1B<T>
 
     internal void InstallDecoder(EnCodec<T> codec, MetaVoiceMultibandDecoder<T> decoder, EnCodecOptions options)
     {
+        if (options.CodebookSize != _options.CodebookSize)
+            throw new ArgumentException("The decoder and both MetaVoice actors must share a codebook size.", nameof(options));
         string runtime = decoder.SaveRuntimeState();
         string codecOptions = Newtonsoft.Json.JsonConvert.SerializeObject(options);
         foreach (var layer in _decoderLayers) ComponentLayers.Remove(layer);
@@ -74,8 +76,8 @@ public partial class MetaVoice1B<T>
                 _options.SpeakerEmbeddingDim, _options.SpeakerEncoderLayers,
                 ComponentLayers.Skip(_secondLayerCount).Take(_speakerLayerCount).ToArray());
         }
-        _firstTokenizer = _firstTokenizerRanks is null ? null : MetaVoiceTokenizer.FromByteRanks(_firstTokenizerRanks, 2049);
-        _secondTokenizer = _secondTokenizerRanks is null ? null : MetaVoiceTokenizer.FromByteRanks(_secondTokenizerRanks, 1025);
+        _firstTokenizer = _firstTokenizerRanks is null ? null : MetaVoiceTokenizer.FromByteRanks(_firstTokenizerRanks, FirstTextOffset);
+        _secondTokenizer = _secondTokenizerRanks is null ? null : MetaVoiceTokenizer.FromByteRanks(_secondTokenizerRanks, SecondTextOffset);
         RestoreDecoderRuntime();
         var enhancer = ComponentLayers.OfType<MetaVoiceDeepFilterNet<T>>().SingleOrDefault();
         _enhancer = enhancer is null ? null : new MetaVoiceDeepFilterEnhancer<T>(enhancer);
@@ -90,6 +92,8 @@ public partial class MetaVoice1B<T>
             throw new InvalidDataException("The saved MetaVoice decoder has no valid owned-layer mapping.");
         var options = Newtonsoft.Json.JsonConvert.DeserializeObject<EnCodecOptions>(_decoderCodecOptions)
             ?? throw new InvalidDataException("Missing saved EnCodec architecture.");
+        if (options.CodebookSize != _options.CodebookSize)
+            throw new InvalidDataException("Saved MetaVoice actors and decoder disagree on the codebook size.");
         var architecture = new NeuralNetworkArchitecture<T>(InputType.OneDimensional, NeuralNetworkTaskType.Regression,
             inputSize: 1, outputSize: 1) { RandomSeed = Architecture.RandomSeed };
         var codec = new EnCodec<T>(architecture, options);

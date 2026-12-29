@@ -1,3 +1,5 @@
+using AiDotNet.Attributes;
+
 namespace AiDotNet.Models.Options;
 
 /// <summary>
@@ -19,6 +21,7 @@ namespace AiDotNet.Models.Options;
 /// configuration options for decision trees plus additional options specific to AdaBoost R2.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(MaxDepth), 3, Source = "scikit-learn AdaBoostRegressor default (DecisionTreeRegressor max_depth=3)")]
 public class AdaBoostR2RegressionOptions : DecisionTreeOptions
 {
     /// <summary>Creates options with the default values.</summary>

@@ -38,6 +38,7 @@ public abstract partial class YoloStagedBackboneBase<T> : NeuralNetworkBase<T>, 
                   (options ?? throw new ArgumentNullException(nameof(options))).InChannels, options.Seed),
               new MeanSquaredErrorLoss<T>())
     {
+        Options = options;
         Name = name;
     }
 

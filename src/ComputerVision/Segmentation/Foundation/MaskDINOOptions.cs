@@ -12,6 +12,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// Options inherit from NeuralNetworkOptions and provide defaults suitable for most use cases.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.01, Source = "Li et al. 2023 (Mask DINO), Base-COCO-InstanceSegmentation.yaml: SOLVER.CLIP_GRADIENTS.CLIP_VALUE = 0.01")]
 public class MaskDINOOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>

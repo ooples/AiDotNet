@@ -125,12 +125,23 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     /// overrides the base's plain-AdamW default rather than accepting it.
     /// </remarks>
     protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
-        // The base's own default routes through PaperOptimizerFactory; this override would
-        // bypass it, so the paper recipe is consulted here before falling back to the
-        // options-driven optimizer, which is then checked against the declaration.
-        => PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
-        ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
+    {
+        bool isPaperDefault =
+            _options.LearningRate == 3e-4 &&
+            _options.WeightDecay == 0.0 &&
+            _options.OptimizerBatchSize == 16 &&
+            _options.OptimizerBeta1 == 0.9 &&
+            _options.OptimizerBeta2 == 0.95 &&
+            _options.OptimizerEpsilon == 1e-8;
+
+        if (isPaperDefault)
+        {
+            var paperOptimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this);
+            if (paperOptimizer is not null)
+                return paperOptimizer;
+        }
+
+        return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(
             this,
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
@@ -144,7 +155,8 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
                 UseAMSGrad = false,
                 EnableGradientClipping = false,
                 MaxGradientNorm = 0.0,
-            }));
+            });
+    }
     #endregion
 
     #region Constructors

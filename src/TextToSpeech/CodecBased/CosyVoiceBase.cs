@@ -7,7 +7,10 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
+using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.TextToSpeech.Interfaces;
 using AiDotNet.TextToSpeech.Vocoders;
 
@@ -496,9 +499,18 @@ public abstract partial class CosyVoiceBase<T> : TtsModelBase<T>, ICodecTts<T>
             if (text.Length == 0) throw new ArgumentException("There is no text to synthesize.", nameof(input));
             if (text.Any(id => id < 0 || id >= TextVocabularySize))
                 throw new ArgumentOutOfRangeException(nameof(input), $"Text ids lie in [0, {TextVocabularySize}).");
-            var tokens = GenerateSpeechTokens(text, random);
-            if (tokens.Length == 0) return new Tensor<T>(new[] { 0 });
-            return MelToAudio(TokensToMel(tokens, random), random);
+            // Each generated prefix has a different attention shape. A single prediction arena
+            // otherwise retains every prefix and every flow evaluation through waveform decoding.
+            bool releasePrefixes = InferenceArenaSettings.RecycleLayerScratch && TensorArena.Current is not null
+                && Engine.Unwrap().GetType() == typeof(CpuEngine) && !GraphMode.IsActive;
+            Tensor<T> mel;
+            using (releasePrefixes ? TensorArena.Suspend() : null)
+            {
+                var tokens = GenerateSpeechTokens(text, random);
+                if (tokens.Length == 0) return new Tensor<T>(new[] { 0 });
+                mel = TokensToMel(tokens, random);
+            }
+            return MelToAudio(mel, random);
         }
         finally
         {

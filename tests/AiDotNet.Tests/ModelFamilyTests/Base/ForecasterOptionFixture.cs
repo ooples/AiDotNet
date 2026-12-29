@@ -23,8 +23,7 @@ internal static class ForecasterOptionFixture
         => IsPretraining(network, option) || UsesPaperSchedule(network, option)
             || network is Timer<T> && option == "UseAutoregressiveDecoding"
             || network is CCDM<T> && option is "ContrastiveTemperature" or "NumNegatives"
-            || network is UniTS<T> && option == "NumClasses"
-            || network is GPT4TS<T> && option == "NumClasses"
+            || (network is UniTS<T> or GPT4TS<T>) && option == "NumClasses"
             || network is TimeGPT<T> && option is "FineTuningSteps" or "FineTuningLearningRate"
             || network is MOMENT<T> && option == "MaskRatio"
             || network is TimesFM<T> && option == "MaxContextLength"
@@ -107,6 +106,7 @@ internal static class ForecasterOptionFixture
         if (type == "UniTSOptions`1" && option == "NumClasses") Set("TaskType", "classification");
         if (type == "GPT4TSOptions`1" && option == "NumClasses")
         {
+            // Only the classification projection reads the class count. Start with a valid binary head.
             Set("Task", AiDotNet.Enums.TimeSeriesFoundationModelTask.Classification);
             Set("NumClasses", 2);
         }

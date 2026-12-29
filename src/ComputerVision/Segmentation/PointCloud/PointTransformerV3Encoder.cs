@@ -280,8 +280,9 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     {
         if (_stagedStep is { } staged && IsTrainingMode)
         {
-            var features = ForwardPadded(staged.Cloud);
-            var finest = _encoderOnly ? UpCastPadded(staged.Cloud, features, features.Length - 1) : DecodePadded(staged.Cloud, features);
+            var shifts = ProjectionShifts();
+            var features = ForwardPadded(staged.Cloud, shifts);
+            var finest = _encoderOnly ? UpCastPadded(staged.Cloud, features, features.Length - 1) : DecodePadded(staged.Cloud, features, shifts);
             return Engine.Reshape(Engine.TensorIndexSelect(finest, staged.OutputRows, 0), staged.OutputShape);
         }
 
@@ -507,7 +508,7 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     }
 
     /// <summary>The embedding and every encoder stage on a padded cloud: each level's features, finest first.</summary>
-    internal Tensor<T>[] ForwardPadded(PaddedPointCloud<T> cloud)
+    internal Tensor<T>[] ForwardPadded(PaddedPointCloud<T> cloud, Tensor<T>?[]? shifts = null)
     {
         var engine = Engine;
         var finest = cloud.Levels[0];
@@ -527,10 +528,10 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         var features = new Tensor<T>[_encoderBlocks.Length];
         for (int s = 0; s < _encoderBlocks.Length; s++)
         {
-            if (s > 0) x = _pooling[s - 1].ForwardPadded(cloud.Levels[s], x);
+            if (s > 0) x = _pooling[s - 1].ForwardPadded(cloud.Levels[s], x, shifts?[s - 1]);
             for (int i = 0; i < _encoderBlocks[s].Length; i++)
                 x = _encoderBlocks[s][i].ForwardPadded(cloud.Levels[s], x, cloud.EncoderDraws[s][i].Attention,
-                    cloud.EncoderDraws[s][i].Mlp);
+                    cloud.EncoderDraws[s][i].Mlp, deferBias: shifts?[s] is not null && i == _encoderBlocks[s].Length - 1);
             features[s] = x;
         }
 
@@ -538,12 +539,12 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     }
 
     /// <summary><see cref="Decode"/> on a padded cloud.</summary>
-    private Tensor<T> DecodePadded(PaddedPointCloud<T> cloud, Tensor<T>[] features)
+    private Tensor<T> DecodePadded(PaddedPointCloud<T> cloud, Tensor<T>[] features, Tensor<T>?[]? shifts)
     {
         var x = features[features.Length - 1];
         for (int s = features.Length - 2; s >= 0; s--)
         {
-            x = _unpooling[s].ForwardPadded(cloud.Levels[s + 1], x, cloud.Levels[s], features[s]);
+            x = _unpooling[s].ForwardPadded(cloud.Levels[s + 1], x, cloud.Levels[s], features[s], shifts?[s]);
             for (int i = 0; i < _decoderBlocks[s].Length; i++)
                 x = _decoderBlocks[s][i].ForwardPadded(cloud.Levels[s], x, cloud.DecoderDraws[s][i].Attention,
                     cloud.DecoderDraws[s][i].Mlp);
@@ -569,9 +570,30 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     /// <summary>Runs the whole backbone on a prepared level and returns full-resolution features.</summary>
     internal Tensor<T> ForwardLevel(PointCloudLevel<T> level, bool training)
     {
-        var levels = Encode(level, training);
+        var shifts = training ? ProjectionShifts() : null;
+        var levels = Encode(level, training, shifts);
         if (_encoderOnly) return UpCast(levels, levels.Count - 1).Features;
-        return Decode(levels, training);
+        return Decode(levels, training, shifts);
+    }
+
+    // On a pre-norm stage with no final stochastic depth, its last MLP adds one constant
+    // offset to every point. Both consumers (pool and skip) project straight into batch
+    // normalization, so carry the offset to each projection. An exposed encoder output,
+    // the bottleneck and a post-norm or stochastic block must keep the original features.
+    private Tensor<T>?[]? ProjectionShifts()
+    {
+        if (_encoderOnly || _revision != PointTransformerV3Revision.M1Base) return null;
+        Tensor<T>?[]? shifts = null;
+        for (int s = 0; s < _encoderBlocks.Length - 1; s++)
+        {
+            var blocks = _encoderBlocks[s];
+            if (blocks.Length > 0 && blocks[blocks.Length - 1].SharedOutputBias is { } bias)
+            {
+                shifts ??= new Tensor<T>?[_encoderBlocks.Length];
+                shifts[s] = bias;
+            }
+        }
+        return shifts;
     }
 
     /// <summary>
@@ -721,7 +743,7 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
     }
 
     /// <summary>The embedding and every encoder stage; returns the level of each stage, finest first.</summary>
-    internal List<PointCloudLevel<T>> Encode(PointCloudLevel<T> level, bool training)
+    internal List<PointCloudLevel<T>> Encode(PointCloudLevel<T> level, bool training, Tensor<T>?[]? shifts = null)
     {
         var engine = Engine;
         Tensor<T> x = _stemConv is not null
@@ -747,24 +769,25 @@ public sealed partial class PointTransformerV3Encoder<T> : LayerBase<T>, IShapeC
         {
             if (s > 0)
             {
-                current = _pooling[s - 1].Forward(current, _curves, _shuffleOrders, training);
+                current = _pooling[s - 1].Forward(current, _curves, _shuffleOrders, training, shifts?[s - 1]);
                 levels.Add(current);
             }
 
-            foreach (var block in _encoderBlocks[s])
-                current.Features = block.Forward(current, current.Features, training);
+            for (int i = 0; i < _encoderBlocks[s].Length; i++)
+                current.Features = _encoderBlocks[s][i].Forward(current, current.Features, training,
+                    deferBias: shifts?[s] is not null && i == _encoderBlocks[s].Length - 1);
         }
 
         return levels;
     }
 
     /// <summary>The decoder: unpool into each finer stage and run its blocks.</summary>
-    internal Tensor<T> Decode(List<PointCloudLevel<T>> levels, bool training)
+    internal Tensor<T> Decode(List<PointCloudLevel<T>> levels, bool training, Tensor<T>?[]? shifts = null)
     {
         for (int s = levels.Count - 2; s >= 0; s--)
         {
             var target = levels[s];
-            target.Features = _unpooling[s].Forward(levels[s + 1], target, training);
+            target.Features = _unpooling[s].Forward(levels[s + 1], target, training, shifts?[s]);
             foreach (var block in _decoderBlocks[s])
                 target.Features = block.Forward(target, target.Features, training);
         }

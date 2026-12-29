@@ -104,6 +104,10 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         _encoderLayerEnd = _runtime.Layers.Count;
     }
 
+    /// <inheritdoc/>
+    protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateDefaultOptimizer()
+        => Runtime.StepOptimizer;
+
     /// <summary>Loads a checkpoint in Hugging Face's <c>Sam2VideoModel</c> format (an official SAM 2 or Medical SAM 2 <c>.pt</c>
     /// converted with transformers' SAM 2 conversion script).</summary>
     public void LoadPretrainedWeights(string path) => Network.LoadSafetensors(path);
@@ -282,8 +286,7 @@ public partial class MedicalSAM2<T> : Common.MedicalSegmentationBase<T>, ITraini
         for (int i = 0; i < b; i++)
         {
             var frame = Rgb(Engine.TensorSlice(input, new[] { i, 0, 0, 0 }, new[] { 1, input.Shape[1], h, w }));
-            var output = Runtime.TrackImageSet(new[] { frame }, new Dictionary<int, Sam2Prompt<T>>(), Seed)[0];
-            outputs[i] = SpatialResampling.Resize(Engine, output.LowRes, h, w);
+            outputs[i] = SpatialResampling.Resize(Engine, Runtime.IndependentImageLogits(frame), h, w);
         }
         var logits = b == 1 ? outputs[0] : Engine.TensorConcatenate(outputs, 0);
         return hasBatch ? logits : RemoveBatchDimension(logits);

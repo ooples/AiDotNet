@@ -180,9 +180,8 @@ public partial class Ferret<T> : VisionLanguageModelBase<T>, IVisualGroundingMod
         ThrowIfDisposed();
         if (!_useNativeMode)
             throw new NotSupportedException("An ONNX-backed model has no trainable grounding head.");
-        var target = CoordinateTokenDecoder<T>.BoxesOf(boxes);
-        var ids = TokenIds(caption);
-        TrainWithCustomObjective(PreprocessImage(image), target, (x, answer) => GroundingObjective(x, ids, answer), _optimizer);
+        var (instruction, target) = PrepareGrounding(caption, boxes);
+        TrainWithCustomObjective(PreprocessImage(image), target, (x, answer) => GroundingObjective(x, instruction, answer), _optimizer);
     }
 
     /// <summary>The loss of <see cref="TrainGrounding"/> on the same supervision, without training.</summary>
@@ -191,19 +190,25 @@ public partial class Ferret<T> : VisionLanguageModelBase<T>, IVisualGroundingMod
         ThrowIfDisposed();
         if (!_useNativeMode)
             throw new NotSupportedException("An ONNX-backed model has no trainable grounding head.");
-        var target = CoordinateTokenDecoder<T>.BoxesOf(boxes);
-        var ids = TokenIds(caption);
         using var _ = new Tensors.Engines.Autodiff.NoGradScope<T>();
-        return GroundingObjective(PreprocessImage(image), ids, target)[0];
+        var (instruction, target) = PrepareGrounding(caption, boxes);
+        return GroundingObjective(PreprocessImage(image), instruction, target)[0];
     }
 
-    private Tensor<T> GroundingObjective(Tensor<T> preprocessed, IReadOnlyList<int> tokenIds, Tensor<T> boxes)
+    private (Tensor<T> Instruction, Tensor<T> Target) PrepareGrounding(string caption, IReadOnlyList<GroundingBox> boxes)
+    {
+        var head = _groundingHead ?? throw new InvalidOperationException("The grounding head is not initialized.");
+        var target = CoordinateTokenDecoder<T>.BoxesOf(boxes);
+        return head.PrepareAnswer(TokenIds(caption), target);
+    }
+
+    private Tensor<T> GroundingObjective(Tensor<T> preprocessed, Tensor<T> instruction, Tensor<T> target)
     {
         var visualFeatures = preprocessed;
         for (int i = 0; i < _encoderLayerEnd; i++)
             visualFeatures = Layers[i].Forward(visualFeatures);
         var head = _groundingHead ?? throw new InvalidOperationException("The grounding head is not initialized.");
-        return head.AnswerLoss(visualFeatures, tokenIds, RunLanguageModel, boxes);
+        return head.AnswerLoss(visualFeatures, instruction, RunLanguageModel, target);
     }
 
     /// <inheritdoc />

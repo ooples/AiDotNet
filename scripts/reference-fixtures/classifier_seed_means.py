@@ -134,7 +134,7 @@ MODELS = {
     "OneVsOneClassifier": (20, lambda s, k: OneVsOneClassifier(RF(random_state=s))),
     "VotingClassifier": (20, lambda s, k: VotingClassifier(
         [("a", RF(random_state=s)), ("b", HistGradientBoostingClassifier()), ("c", LinearDiscriminantAnalysis())])),
-    "StackingClassifier": (10, lambda s, k: StackingClassifier(
+    "StackingClassifier": (40, lambda s, k: StackingClassifier(
         [("a", RF(random_state=s)), ("b", KNeighborsClassifier()), ("c", LinearDiscriminantAnalysis())],
         final_estimator=LogisticRegression(max_iter=5000))),
     "SelfTrainingClassifier": (20, lambda s, k: SelfTrainingClassifier(RF(random_state=s))),

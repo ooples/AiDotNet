@@ -327,6 +327,8 @@ internal sealed class SparkSpeakerTokenizer<T>
         return (tokens, Decode(tokens));
     }
 
+    internal void ResolveFrameParameters() => _ecapa.ResolveSparkFrameParameters(_options.MelChannels);
+
     internal void LoadTorchWeights(Func<string, int[], double[]> read, string prefix = "speaker_encoder.", bool includeEcapa = true) =>
         LoadTorchWeights(TorchTensorSource.From(read), prefix, includeEcapa);
 

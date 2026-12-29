@@ -399,11 +399,16 @@ internal sealed class MegaTtsMelDiscriminator<T>
         Hidden = hidden;
         foreach (int length in windows)
         {
+            if (length <= 0) throw new ArgumentOutOfRangeException(nameof(windows), "Each discriminator window must have a positive length.");
             var w = new Window { Length = length };
+            int frames = length, frequencies = bins;
             for (int i = 0; i < 3; i++)
             {
                 w.Convs[i] = new Conv2DLayer<T>(i == 0 ? 1 : hidden, hidden, 3, 3, 2, 2, 1, 1, true);
                 layers.Add(w.Convs[i]);
+                // A stride-two 3x3 convolution with padding one rounds each spatial dimension up.
+                frames = 1 + (frames - 1) / 2;
+                frequencies = 1 + (frequencies - 1) / 2;
             }
             for (int i = 0; i < 2; i++)
             {
@@ -411,6 +416,9 @@ internal sealed class MegaTtsMelDiscriminator<T>
                 layers.Add(w.Norms[i]);
             }
             w.Output = MegaTts3Ops.Linear(layers, 1);
+            // SyntaSpeech flattens the entire window before its score projection. Reading parameters
+            // before the first mel must see the same width as that projection's first forward.
+            w.Output.ResolveFromShape(new[] { 1, checked(hidden * frames * frequencies) });
             Windows.Add(w);
         }
     }

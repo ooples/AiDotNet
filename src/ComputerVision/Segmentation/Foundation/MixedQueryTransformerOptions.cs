@@ -16,6 +16,7 @@ namespace AiDotNet.ComputerVision.Segmentation.Foundation;
 /// <c>DropRate</c> and the full-model gradient clip <c>MaxGradNorm</c>) are Mask DINO's, the recipe it builds on.
 /// </para>
 /// </remarks>
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.01, Source = "Mask DINO recipe (Li et al. 2023), Base-COCO-InstanceSegmentation.yaml: SOLVER.CLIP_GRADIENTS.CLIP_VALUE = 0.01")]
 public class MixedQueryTransformerOptions : CustomBackboneSegmentationOptions
 {
     /// <summary>Initializes a new instance with default values.</summary>

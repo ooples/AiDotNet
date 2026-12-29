@@ -130,6 +130,13 @@ internal static class TrainingDefaultsGate
         finally { (built as IDisposable)?.Dispose(); }
     }
 
+    // The execution budget is defined by the runtime. Resolve this source value
+    // only for the worker limit and keep reporting the actual observed integer.
+    internal static string SourceValue(string setting, string recorded)
+        => setting == "Options.MaxDegreeOfParallelism" && recorded == "Environment.ProcessorCount"
+            ? Environment.ProcessorCount.ToString(CultureInfo.InvariantCulture)
+            : recorded;
+
     private static void Check(Type fixture, string testMethod, Type modelType,
         SortedDictionary<string, string> settings, HashSet<string> declared)
     {
@@ -141,7 +148,7 @@ internal static class TrainingDefaultsGate
             string? problem = null;
             if (records.Count > 0)
             {
-                if (records.All(r => r.Value != setting.Value))
+                if (records.All(r => SourceValue(setting.Key, r.Value) != setting.Value))
                 {
                     problem = "differs from the recorded " + string.Join(" / ", records.Select(r => $"{r.Value} ({r.Source})"));
                 }
@@ -175,7 +182,7 @@ internal static class TrainingDefaultsGate
         var paper = PaperDefaultsHarness.Declarations(type).ToDictionary(d => d.Property.Name, d => d.Declaration.Value, StringComparer.Ordinal);
         foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
-                && p.Name != nameof(ModelOptions.Seed) && p.Name != "MaxDegreeOfParallelism" && include(p.Name))
+                && p.Name != nameof(ModelOptions.Seed) && include(p.Name))
             .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()))
         {
             object? value = property.GetValue(defaults ?? live);

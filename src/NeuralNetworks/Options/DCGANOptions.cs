@@ -11,6 +11,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// The defaults are those of the authors' face model (Newmu/dcgan_code, faces/train_uncond_dcgan.py) for 64x64 images.
 /// </remarks>
 [PaperDefault(nameof(LatentSize), 100, Source = "Radford et al. 2016, Fig. 1 caption: a 100 dimensional uniform distribution Z")]
+[AiDotNet.Attributes.PaperDefault(nameof(MaxGradNorm), 0.0, Source = "Radford et al. 2016 (DCGAN): authors' recipe does not apply global gradient norm clipping")]
 public class DCGANOptions : GanOptions
 {
     /// <summary>Initializes the options with the authors' settings.</summary>
