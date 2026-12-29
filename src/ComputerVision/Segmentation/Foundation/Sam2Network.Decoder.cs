@@ -242,6 +242,15 @@ internal sealed partial class Sam2Network<T>
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
 
         var image = _engine.Reshape(_engine.TensorPermute(keys, new[] { 0, 2, 1 }), new[] { n, p, g, g });
+        // The transposed convolutions resolve their engine through the active model lease.
+        // Carry the bound device's recorder into both pixel shuffles so their inputs
+        // remain live when the compiled program receives a different image.
+        using var recordingLease = _engine is AiDotNet.Tensors.Engines.Export.TracingEngine recorder
+            && !ReferenceEquals(AiDotNet.Engines.ModelEngineLease.Current?.Engine, recorder)
+            ? AiDotNet.Engines.ModelEngineLease.Create(recorder, ownsEngine: false,
+                options: AiDotNet.Engines.ModelEngineLease.CurrentOptions)
+            : null;
+        using var recordingScope = recordingLease?.Enter();
         Tensor<T> up;
         if (highRes0 is null || highRes1 is null)
         {
