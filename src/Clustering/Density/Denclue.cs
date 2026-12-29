@@ -72,6 +72,24 @@ public partial class Denclue<T> : ClusteringBase<T>
     public override ModelOptions GetOptions() => _options;
     private T[][]? _attractors;
     private T[]? _attractorDensities;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.Declare(
+            "Denclue.Attractors",
+            () => _attractors is { Length: > 0 }
+                ? Matrix<T>.FromRows(_attractors.Select(row => (IEnumerable<T>)row).ToArray())
+                : null,
+            matrix => _attractors = matrix is null
+                ? null
+                : Enumerable.Range(0, matrix.Rows).Select(r => matrix.GetRow(r).ToArray()).ToArray());
+        state.Declare(
+            "Denclue.AttractorDensities",
+            () => _attractorDensities is null ? null : new Vector<T>(_attractorDensities),
+            vector => _attractorDensities = vector?.ToArray());
+    }
     [AiDotNet.Attributes.FittedParameter]
     private Vector<T>? _featureMeans;
     [AiDotNet.Attributes.FittedParameter]

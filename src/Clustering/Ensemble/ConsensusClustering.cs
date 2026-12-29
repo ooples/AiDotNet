@@ -198,6 +198,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if ((i & 31) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (visited[i]) continue;
 
             visited[i] = true;
@@ -223,6 +224,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
     /// </summary>
     private int[] ApplyFinalClustering(Matrix<T> coAssoc, int n, int numClusters, Random rand)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.FinalAlgorithm == FinalClusteringAlgorithm.Spectral)
         {
             var spectral = new SpectralClustering<T>(new SpectralOptions<T>
@@ -250,6 +252,7 @@ public partial class ConsensusClustering<T> : ClusteringBase<T>
         var votes = new double[n, k];
         for (int b = 0; b < clusterings.Count; b++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var labels = clusterings[b];
             var relabel = Enumerable.Range(0, k).ToArray();
             if (b > 0)

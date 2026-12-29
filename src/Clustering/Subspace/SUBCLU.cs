@@ -275,8 +275,10 @@ public partial class SUBCLU<T> : ClusteringBase<T>
     {
         var corePoints = new HashSet<int>();
 
+        int visitedPoints = 0;
         foreach (int pointIdx in clusterPoints)
         {
+            if ((visitedPoints++ & 31) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             int neighborCount = 0;
             foreach (int otherIdx in clusterPoints)
             {
@@ -471,6 +473,7 @@ public partial class SUBCLU<T> : ClusteringBase<T>
 
         for (int i = 0; i < n; i++)
         {
+            if ((i & 63) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             foreach (var cluster in sortedClusters)
             {
                 if (cluster.Points.Contains(i))

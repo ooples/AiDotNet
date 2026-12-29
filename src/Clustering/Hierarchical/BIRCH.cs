@@ -119,7 +119,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
         var rows = Tensor<T>.FromMatrix(x).Contiguous().Cast<double>().ToArray();
         for (int i = 0; i < n; i++)
         {
-            if ((i & 255) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            if ((i & 31) == 0) AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             var point = new double[d];
             Array.Copy(rows, i * d, point, 0, d);
             tree.Insert(point);
@@ -138,6 +138,7 @@ public partial class BIRCH<T> : ClusteringBase<T>
 
         // Global step: Ward agglomeration of the subcluster centroids into NumClusters (scikit-learn's default global
         // clusterer); with no NumClusters, or fewer subclusters than that, every subcluster is a cluster
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         if (_options.NumClusters.HasValue && _options.NumClusters.Value <= count && count > 0)
         {
             var global = new AgglomerativeClustering<T>(new HierarchicalOptions<T>

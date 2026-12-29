@@ -111,6 +111,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     /// <inheritdoc />
     public override void Train(Matrix<T> x, Vector<T> y)
     {
+        AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
         RetainLabelledTrainingRows(x);
         int n = x.Rows;
 
@@ -153,6 +154,7 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
 
         while (active.Count > targetClusters)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             // Find closest pair
             var (minI, minJ, minDist) = FindClosestPair(distMatrix, active);
 

@@ -4,12 +4,16 @@ using System.Threading;
 using AiDotNet.Clustering.AutoK;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.Density;
+using AiDotNet.Clustering.Ensemble;
 using AiDotNet.Clustering.Hierarchical;
 using AiDotNet.Clustering.Neural;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Clustering.Partitioning;
 using AiDotNet.Clustering.Probabilistic;
+using AiDotNet.Clustering.Spectral;
+using AiDotNet.Clustering.Subspace;
 using AiDotNet.Helpers;
+using AiDotNet.SurvivalAnalysis;
 using AiDotNet.Tensors.LinearAlgebra;
 using Xunit;
 
@@ -106,4 +110,129 @@ public class ClusteringCancellationTests
     [Fact]
     public void KMeans_HonorsBuildCancellationPromptly()
         => AssertCancelsPromptly(new KMeans<double>(new KMeansOptions<double> { NumClusters = 3, MaxIterations = 50, Seed = 42 }));
+
+    [Fact]
+    public void AgglomerativeClustering_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3 }));
+
+    [Fact]
+    public void BIRCH_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new BIRCH<double>(new BIRCHOptions<double> { NumClusters = 3, Threshold = 0.5 }));
+
+    [Fact]
+    public void ConsensusClustering_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new ConsensusClustering<double>(new ConsensusClusteringOptions<double> { NumClusters = 3, NumBaseClusterings = 5, Seed = 42 }));
+
+    [Fact]
+    public void SpectralClustering_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = 3, Seed = 42 }));
+
+    [Fact]
+    public void SUBCLU_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new SUBCLU<double>(new SUBCLUOptions<double> { Epsilon = 1.0, MinPoints = 3 }));
+
+    [Fact]
+    public void Denclue_HonorsBuildCancellationPromptly()
+        => AssertCancelsPromptly(new Denclue<double>(new DenclueOptions<double> { Bandwidth = 1.0, MinDensity = 0.001, MaxIterations = 50 }));
+
+    [Fact]
+    public void Denclue_ReloadPreservesIsTrainedAndGetDensity()
+    {
+        var x = SampleData(18);
+        var y = new Vector<double>(x.Rows);
+        var model = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 1.0, MinDensity = 0.0001 });
+        model.Train(x, y);
+        Assert.True(model.IsTrained);
+
+        var expectedLabels = model.Predict(x);
+        var probe = x.GetRow(0);
+        double expectedDensity = model.GetDensity(probe);
+
+        byte[] payload = model.Serialize();
+        var reloaded = new Denclue<double>(new DenclueOptions<double> { Bandwidth = 1.0, MinDensity = 0.0001 });
+        reloaded.Deserialize(payload);
+
+        Assert.True(reloaded.IsTrained);
+        var actualLabels = reloaded.Predict(x);
+        for (int i = 0; i < x.Rows; i++)
+        {
+            Assert.Equal(expectedLabels[i], actualLabels[i]);
+        }
+
+        Assert.Equal(expectedDensity, reloaded.GetDensity(probe), 10);
+    }
+
+    [Fact]
+    public void ReloadPreservesTrainingRowLabels_ForAgglomerativeConsensusAndSpectral()
+    {
+        var x = SampleData(18);
+        var y = new Vector<double>(x.Rows);
+
+        ClusteringBase<double>[] models =
+        {
+            new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3 }),
+            new ConsensusClustering<double>(new ConsensusClusteringOptions<double> { NumClusters = 3, NumBaseClusterings = 5, Seed = 42 }),
+            new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = 3, Seed = 42 }),
+        };
+
+        ClusteringBase<double>[] fresh =
+        {
+            new AgglomerativeClustering<double>(new HierarchicalOptions<double> { NumClusters = 3 }),
+            new ConsensusClustering<double>(new ConsensusClusteringOptions<double> { NumClusters = 3, NumBaseClusterings = 5, Seed = 42 }),
+            new SpectralClustering<double>(new SpectralOptions<double> { NumClusters = 3, Seed = 42 }),
+        };
+
+        for (int m = 0; m < models.Length; m++)
+        {
+            models[m].Train(x, y);
+            Assert.True(models[m].IsTrained);
+            var expected = models[m].Predict(x);
+
+            fresh[m].Deserialize(models[m].Serialize());
+            Assert.True(fresh[m].IsTrained);
+            var actual = fresh[m].Predict(x);
+            for (int i = 0; i < x.Rows; i++)
+            {
+                Assert.Equal(expected[i], actual[i]);
+            }
+        }
+    }
+
+    [Fact]
+    public void KaplanMeierAndNelsonAalen_ReloadPreservesIsTrainedAndPredictions()
+    {
+        var x = new Matrix<double>(new double[,] { { 1.0 }, { 2.0 }, { 3.0 }, { 4.0 }, { 5.0 }, { 6.0 } });
+        var times = new Vector<double>(new[] { 2.0, 4.0, 6.0, 8.0, 10.0, 12.0 });
+        var events = new Vector<int>(new[] { 1, 0, 1, 1, 0, 1 });
+        var queryTimes = new Vector<double>(new[] { 1.0, 5.0, 9.0 });
+
+        var km = new KaplanMeierEstimator<double>();
+        km.FitSurvival(x, times, events);
+        Assert.True(km.IsTrained);
+        var kmExpected = km.PredictSurvivalProbability(x, queryTimes);
+
+        var kmReloaded = new KaplanMeierEstimator<double>();
+        kmReloaded.Deserialize(km.Serialize());
+        Assert.True(kmReloaded.IsTrained);
+        var kmActual = kmReloaded.PredictSurvivalProbability(x, queryTimes);
+        for (int r = 0; r < x.Rows; r++)
+            for (int c = 0; c < queryTimes.Length; c++)
+                Assert.Equal(kmExpected[r, c], kmActual[r, c], 10);
+
+        var unfittedNa = new NelsonAalenEstimator<double>();
+        Assert.Throws<InvalidOperationException>(() => unfittedNa.PredictHazardRatio(x));
+
+        var na = new NelsonAalenEstimator<double>();
+        na.FitSurvival(x, times, events);
+        Assert.True(na.IsTrained);
+        var naExpected = na.PredictSurvivalProbability(x, queryTimes);
+
+        var naReloaded = new NelsonAalenEstimator<double>();
+        naReloaded.Deserialize(na.Serialize());
+        Assert.True(naReloaded.IsTrained);
+        var naActual = naReloaded.PredictSurvivalProbability(x, queryTimes);
+        for (int r = 0; r < x.Rows; r++)
+            for (int c = 0; c < queryTimes.Length; c++)
+                Assert.Equal(naExpected[r, c], naActual[r, c], 10);
+    }
 }
