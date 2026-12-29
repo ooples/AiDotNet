@@ -12268,14 +12268,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // wins when both specify a segment size; the memory-manager fallback
         // preserves behavior for users who configured via EnableMemoryManagement
         // directly without touching the builder.
-        input = PreprocessForwardForTrainingInput(input);
-        var originalInput = input;
-
         RefreshAutomaticGradientCheckpointing(input);
         int segmentSize = GetEffectiveCheckpointSegmentSize(Layers.Count);
         if (segmentSize > 0 && Layers.Count > segmentSize && CanUseGradientCheckpointingForCurrentLayerGraph())
         {
-            return PostProcessForwardForTrainingOutput(originalInput, RunCheckpointedForward(Layers.Count, segmentSize, input));
+            return RunCheckpointedForward(Layers.Count, segmentSize, input);
         }
 
         // Streaming-aware training forward (#1222 / #185). When weight
@@ -12330,20 +12327,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             TryAutoEnableWeightStreaming();
         }
 
-        return PostProcessForwardForTrainingOutput(originalInput, result);
+        return result;
     }
-
-    /// <summary>
-    /// Internal hook for derived models to preprocess training inputs before the layer stack runs
-    /// without overriding the public <see cref="ForwardForTraining"/> surface.
-    /// </summary>
-    private protected virtual Tensor<T> PreprocessForwardForTrainingInput(Tensor<T> input) => input;
-
-    /// <summary>
-    /// Internal hook for derived models to post-process training outputs after the layer stack runs
-    /// without overriding the public <see cref="ForwardForTraining"/> surface.
-    /// </summary>
-    private protected virtual Tensor<T> PostProcessForwardForTrainingOutput(Tensor<T> input, Tensor<T> output) => output;
 
     protected bool CanUseGradientCheckpointingForCurrentLayerGraph()
     {

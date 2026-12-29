@@ -228,8 +228,11 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PostProcessForwardForTrainingOutput(Tensor<T> input, Tensor<T> output)
-        => PostProcessForward(input, output);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var output = base.ForwardForTraining(input);
+        return PostProcessForward(input, output);
+    }
 
     /// <summary>
     /// Internal hook for derived video models to apply option-driven post-forward refinement

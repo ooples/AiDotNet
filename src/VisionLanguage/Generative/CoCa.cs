@@ -213,8 +213,13 @@ public partial class CoCa<T> : VisionLanguageModelBase<T>, IGenerativeVisionLang
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PreprocessForwardForTrainingInput(Tensor<T> input)
-        => PreprocessPredictImage(input);
+    public override Tensor<T> ForwardForTraining(Tensor<T> input)
+    {
+        var c = PreprocessPredictImage(input);
+        foreach (var l in Layers)
+            c = l.Forward(c);
+        return c;
+    }
 
     /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
