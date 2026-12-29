@@ -3089,37 +3089,73 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             () => (NeuralNetworkBase<T>)CreateNetwork(), probes);
     }
 
+    /// <summary>
+    /// Whether <see cref="ModelTrainedByTheBuilder_AnswersLikeTheOriginal"/> can train <paramref name="network"/> on plain
+    /// <c>(inputs, targets)</c> tensor pairs rather than a family-specific typed sample objective.
+    /// </summary>
+    protected virtual bool UsesPlainTensorPairTraining(INeuralNetworkModel<T> network)
+        => new Action<INeuralNetworkModel<T>, Tensor<T>, Tensor<T>>(TrainOn).Method.DeclaringType == typeof(NeuralNetworkModelTestBase<T>);
+
+    /// <summary>
+    /// Runs the builder lifecycle check through <see cref="AiModelBuilder{T, TInput, TOutput}.BuildAsync{TSample}(IReadOnlyList{TSample})"/>
+    /// for a family that trains on typed samples. Returns <see langword="false"/> when the model uses plain tensor pairs.
+    /// </summary>
+    protected virtual Task<bool> TryCheckSampleObjectiveModelThroughBuilderAsync(
+        NeuralNetworkBase<T> created, Random rng, string testMethod)
+        => Task.FromResult(false);
+
     [ScaledFact(300000)]
     [Trait("Category", "PaperFidelity")]
     public async Task ModelTrainedByTheBuilder_AnswersLikeTheOriginal()
     {
         await Task.Yield();
         var rng = ModelTestHelpers.CreateSeededRandom();
+        var batch = await PrepareLifecycleRowsAsync(rng);
+        if (batch is null) return;
+        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
+            () => (NeuralNetworkBase<T>)CreateNetwork(), batch.Value.Inputs, batch.Value.Targets);
+    }
+
+    // Only the two independent tensors are needed after the fixture has selected
+    // its loss and prepared the rows. Release the inspection model before fitting.
+    private async Task<(Tensor<T> Inputs, Tensor<T> Targets)?> PrepareLifecycleRowsAsync(Random rng)
+    {
         using var created = CreateNetwork();
-        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return null;
+        if (network.ParameterCount > ChangedSettingsGate.MaximumParameters)
+        {
+            PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
+                "Builder", "NotMeasured", $"{network.ParameterCount} parameters, too many for this lane",
+                nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
+            return null;
+        }
+
+        if (await TryCheckSampleObjectiveModelThroughBuilderAsync(network, rng, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal)))
+            return null;
+
         int[] inputShape = EffectiveInputShape, outputShape = ShapeCheckedOutputShape;
+        // A fixture of exactly the architecture's shape is one sample without a batch axis (e.g. [C, H, W] for any C >= 1).
+        bool oneSample = inputShape.Length > 2 && inputShape.SequenceEqual(network.Architecture.GetInputShape());
         // The model is trained three times; four rows of whole frames are as much work as eight of anything smaller.
-        int rows = inputShape.Skip(1).Aggregate(1L, (size, length) => size * length) > 16_384 ? 4 : 8;
+        int rows = inputShape.Skip(oneSample ? 0 : 1).Aggregate(1L, (size, length) => size * length) > 16_384 ? 4 : 8;
         // A family that trains through a richer entry point takes more than an input and a target per row.
-        bool plainTargets = new Action<INeuralNetworkModel<T>, Tensor<T>, Tensor<T>>(TrainOn).Method.DeclaringType == typeof(NeuralNetworkModelTestBase<T>);
+        bool plainTargets = UsesPlainTensorPairTraining(created);
         string? reason = !plainTargets ? "trains on more than one target per row"
-            : inputShape.Length < 2 || outputShape.Length < 1 || inputShape[0] != outputShape[0] ? "its answers are not one per input row"
-            : network.ParameterCount > ChangedSettingsGate.MaximumParameters ? $"{network.ParameterCount} parameters, too many for this lane"
+            : inputShape.Length < 2 || outputShape.Length < 1 || (!oneSample && inputShape[0] != outputShape[0]) ? "its answers are not one per input row"
             : null;
         if (reason is not null)
         {
             PaperFidelityResultLog.Record(PaperFidelityCheck.Lifecycle, GetType(), PaperFidelityResultLog.ModelKey(created.GetType()),
                 "Builder", "NotMeasured", reason, nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal));
-            return;
+            return null;
         }
 
-        // A fixture of exactly the architecture's shape is one sample without a batch axis: its leading 1 is a channel.
-        bool oneSample = inputShape.Length > 2 && inputShape[0] == 1 && inputShape.SequenceEqual(network.Architecture.GetInputShape());
         inputShape = oneSample ? inputShape.Prepend(rows).ToArray() : (int[])inputShape.Clone();
-        outputShape = (int[])outputShape.Clone();
+        outputShape = oneSample && outputShape.Length == EffectiveInputShape.Length
+            ? outputShape.Prepend(rows).ToArray()
+            : (int[])outputShape.Clone();
         inputShape[0] = outputShape[0] = rows;
-        await ModelLifecycleGate.CheckNetworkThroughBuilderAsync(GetType(), nameof(ModelTrainedByTheBuilder_AnswersLikeTheOriginal),
-            () => (NeuralNetworkBase<T>)CreateNetwork(), CreateRows(inputShape, rng),
+        return (CreateRows(inputShape, rng),
             OneTargetPerRow(created, CreateLossCompatibleTarget(created, outputShape, rng), rows));
     }
 

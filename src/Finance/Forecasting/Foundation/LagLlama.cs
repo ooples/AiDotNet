@@ -91,13 +91,16 @@ namespace AiDotNet.Finance.Forecasting.Foundation;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Lag-Llama: Towards Foundation Models for Probabilistic Time Series Forecasting", "https://arxiv.org/abs/2310.08278", Year = 2024, Authors = "Kashif Rasul, Arjun Ashok, Andrew Robert Williams, Hena Ghonia, Rishika Bhagwatkar, Arian Khorasani, Mohammad Javad Darvishi Bayazi, George Adamopoulos, Roland Riachi, Nadhir Hassen, Marin Biloš, Sahil Garg, Anderson Schneider, Nicolas Chapados, Alexandre Drouin, Valentina Zantedeschi, Yuriy Nevmyvaka, Irina Rish")]
-[PaperOptimizer(OptimizerKind.Unspecified, LearningRate = 1e-4, ReferenceBatchSize = 256,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 1e-4, ReferenceBatchSize = 256,
                 Phase = TrainingPhase.PreTraining,
                 Source = "Rasul et al. 2023, Sec. 5: pre-training uses a batch size of 256 and a "
-                        + "learning rate of 1e-4. The optimizer is left unspecified because the paper "
-                        + "does not name one in its training description.")]
-public partial class LagLlama<T> : ForecastingModelBase<T>
+                        + "learning rate of 1e-4. The authors use torch.optim.Adam in "
+                        + "lag_llama/gluon/lightning_module.py, configure_optimizers.")]
+public partial class LagLlama<T> : ForecastingModelBase<T>, ITrainingObjectiveProvider<T>, IAnalyticQuantileForecaster<T>
 {
+    IReadOnlyList<double> IAnalyticQuantileForecaster<T>.NativeQuantiles =>
+        _useNativeMode ? new[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9 } : Array.Empty<double>();
+
     #region Execution Mode
 
     /// <summary>
@@ -164,8 +167,13 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     #region Shared Fields
 
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
-    private readonly ILossFunction<T> _lossFunction;
+    // A caller-supplied loss (including explicit MSE) trains the point forecast.
+    // Persist this choice so a fitted model keeps its training semantics on reload.
+    private bool _trainPointForecast;
     private readonly LagLlamaOptions<T> _options;
+    // Earlier checkpoints trained the same head against the mean over context tokens.
+    // Keep this as fitted state so re-saving a legacy checkpoint retains its readout.
+    private bool _legacyMeanReadout;
 
     private int _contextLength;
     private int _forecastHorizon;
@@ -191,6 +199,16 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override int SequenceLength => _contextLength;
+
+    /// <inheritdoc/>
+    public override ModelInputShapeConstraint GetInputShapeConstraint()
+        => _useNativeMode && !_legacyMeanReadout && _contextLength > 0
+            ? base.GetInputShapeConstraint() with
+            {
+                MinimumAxisSizes = new[] { 1, _contextLength, 1 },
+                ExactAxisSizes = new[] { 0, 0, 1 },
+            }
+            : base.GetInputShapeConstraint();
 
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
@@ -278,7 +296,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _trainPointForecast = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -327,7 +345,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     ?? CreateRecipeOptimizer();
         if (optimizer is null) AdoptConfiguredOptimizer(_optimizer);
         else SetBaseTrainOptimizer(optimizer);
-        _lossFunction = lossFunction ?? new MeanSquaredErrorLoss<T>();
+        _trainPointForecast = lossFunction is not null;
 
         _contextLength = options.ContextLength;
         _forecastHorizon = options.ForecastHorizon;
@@ -364,6 +382,10 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         {
             Layers.AddRange(Architecture.Layers);
             ValidateCustomLayersWithOwnershipRollback(Layers);
+            // A user-defined, fixed lag transform has no weights to estimate.
+            // Retain its point forecast semantics and avoid declaring an empty fit.
+            if (Layers.All(layer => !layer.SupportsTraining))
+                _trainPointForecast = true;
             // Extract layer references so Forward/Backward work with custom layers
             ExtractLayerReferences();
         }
@@ -458,7 +480,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             errors.Add("NumLayers must be at least 1.");
         if (options.NumHeads < 1)
             errors.Add("NumHeads must be at least 1.");
-        if (options.HiddenDimension % options.NumHeads != 0)
+        else if (options.HiddenDimension % options.NumHeads != 0)
             errors.Add("HiddenDimension must be divisible by NumHeads.");
         if (options.IntermediateSize < 1)
             errors.Add("IntermediateSize must be at least 1.");
@@ -466,7 +488,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             errors.Add("LagIndices must contain at least one lag.");
         else if (options.LagIndices.Any(lag => lag < 0))
             errors.Add("LagIndices must not contain negative lags; those would be future values.");
-        if (options.DropoutRate < 0 || options.DropoutRate >= 1)
+        if (!(options.DropoutRate >= 0 && options.DropoutRate < 1))
             errors.Add("DropoutRate must be between 0 and 1 (exclusive).");
 
         // Validate distribution output - ExtractPointPredictions assumes 3 params per step (mu/sigma/nu)
@@ -503,6 +525,20 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
     /// <inheritdoc/>
     public override bool SupportsTraining => _useNativeMode;
+
+    /// <inheritdoc/>
+    protected override void RegisterState(ModelStateRegistry<T> state)
+    {
+        base.RegisterState(state);
+        state.DeclareLayoutVersion("LagLlama.$readout", 1, saved =>
+        {
+            if (saved == 0) _legacyMeanReadout = true;
+        });
+        state.DeclareLayoutVersion("LagLlama.$objective", 1, saved =>
+        {
+            if (saved == 0) _trainPointForecast = true;
+        });
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -724,31 +760,43 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     }
 
     /// <summary>
-    /// Builds Lag-Llama's lag-feature representation (Rasul et al. 2024 §3.1): for
-    /// each time step t the feature vector is [x_t, x_{t-lag_1}, …, x_{t-lag_L}],
-    /// zero-padded where a lag reaches before the start of the series. Produces a
-    /// rank-3 [1, contextLength, 1 + numLags] tensor for the per-token embedding.
-    /// Built from engine operations, so a compiled training step builds it from each batch and not only from the first.
+    /// Assemble [batch, context, channels] without joining independent histories.
+    /// The authors' prepare_input in lag_llama/model/module.py scales the context and
+    /// its lag prefix together. Only the context positions become transformer tokens.
     /// </summary>
-    private Tensor<T> BuildLagFeatures(Tensor<T> series)
+    private Tensor<T> BuildLagFeatures(Tensor<T> input)
     {
-        int ctx = series.Length;
-        var values = Engine.Reshape(series, new[] { ctx });
+        int batch = input.Rank > 1 ? input.Shape[0] : 1;
+        if (batch <= 0 || input.Length < batch)
+            throw new ArgumentException("Each series needs at least one observation.", nameof(input));
+        int length = input.Length / batch;
+        var series = Engine.Reshape(input, new[] { batch, length });
+        int context = _legacyMeanReadout ? length : Math.Min(_contextLength, length);
+        int prefix = Math.Min(length - context, _lagIndices.Max());
+        int window = context + prefix;
+        if (window < length)
+            series = Engine.TensorNarrow(series, 1, length - window, window).Contiguous();
+
+        var history = ApplyInstanceNormalization(series);
         var columns = new Tensor<T>[1 + _lagIndices.Length];
-        columns[0] = values;
+        columns[0] = prefix == 0 ? history : Engine.TensorNarrow(history, 1, prefix, context).Contiguous();
         for (int l = 0; l < _lagIndices.Length; l++)
         {
             int lag = _lagIndices[l];
+            int missing = Math.Min(context, Math.Max(0, lag - prefix));
             if (lag == 0)
-                columns[l + 1] = values;
-            else if (lag >= ctx)
-                columns[l + 1] = new Tensor<T>(new[] { ctx });
+                columns[l + 1] = columns[0];
+            else if (missing == context)
+                columns[l + 1] = new Tensor<T>(new[] { batch, context });
             else
-                columns[l + 1] = Engine.TensorConcatenate(
-                    new[] { new Tensor<T>(new[] { lag }), Engine.TensorNarrow(values, 0, 0, ctx - lag).Contiguous() }, 0);
+            {
+                var observed = Engine.TensorNarrow(history, 1, Math.Max(0, prefix - lag), context - missing).Contiguous();
+                columns[l + 1] = missing == 0 ? observed : Engine.TensorConcatenate(
+                    new[] { new Tensor<T>(new[] { batch, missing }), observed }, 1);
+            }
         }
 
-        return Engine.Reshape(Engine.TensorStack(columns, 1), new[] { 1, ctx, columns.Length });
+        return Engine.TensorStack(columns, 2);
     }
 
     /// <inheritdoc/>
@@ -806,13 +854,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (!_useNativeMode)
             return ForecastOnnx(input);
 
-        // RevIN forward: normalize so the RMSNorm-based blocks see a zero-mean
-        // unit-std series; mu is restored to the input scale after slicing.
-        var normalized = ApplyInstanceNormalization(input);
-
-        // Lag-feature tokenization: [contextLength] → [1, contextLength, 1+numLags].
-        // The embedding then projects each per-step lag vector to the model width.
-        var current = BuildLagFeatures(normalized);
+        var current = BuildLagFeatures(input);
 
         // Input embedding
         if (_inputEmbedding is not null)
@@ -828,11 +870,10 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         if (_finalNorm is not null)
             current = _finalNorm.Forward(current);
 
-        // Pool the token sequence to a single summary vector so the distribution
-        // head emits one [horizon, 3] forecast for the series rather than one per
-        // token (mean over the time axis).
-        if (current.Rank == 3)
-            current = Engine.ReduceMean(current, new[] { 1 }, keepDims: false);
+        // The authors' sampler reads the final time step (params[:, -1:]).
+        // Selecting it before the pointwise head keeps the full-horizon output
+        // and takes the gradient through the same token used for forecasting.
+        current = SelectForecastToken(current);
 
         // Distribution output head → [1, forecastHorizon * 3]
         if (_distributionHead is not null)
@@ -862,6 +903,13 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
 
         var mu = Engine.TensorSliceAxis(parameters, 2, 0);
         var sigma = Engine.Softplus(Engine.TensorSliceAxis(parameters, 2, 1));
+        if (FitsDistribution)
+        {
+            // GluonTS StudentTOutput clamps the scale to machine epsilon before
+            // applying the series scale. A large negative logit can underflow to zero.
+            double epsilon = typeof(T) == typeof(double) ? 2.220446049250313e-16 : 1.1920928955078125e-7;
+            sigma = Engine.TensorClampMin(sigma, NumOps.FromDouble(epsilon));
+        }
         var nu = Engine.TensorAddScalar(Engine.Softplus(Engine.TensorSliceAxis(parameters, 2, 2)), NumOps.FromDouble(2.0));
         return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
     }
@@ -886,6 +934,14 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
         return Engine.TensorStack(new[] { mu, sigma, nu }, 2);
     }
 
+    private Tensor<T> SelectForecastToken(Tensor<T> sequence)
+    {
+        if (sequence.Rank != 3) return sequence;
+        return _legacyMeanReadout
+            ? Engine.ReduceMean(sequence, new[] { 1 }, keepDims: false)
+            : Engine.TensorSliceAxis(sequence, axis: 1, index: sequence.Shape[1] - 1);
+    }
+
     /// <inheritdoc/>
     /// <remarks>
     /// Mirrors <see cref="Forward"/>'s preprocessing so the captured activations match the real
@@ -899,9 +955,11 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             return base.GetNamedLayerActivations(input);
 
         var activations = new Dictionary<string, Tensor<T>>();
-        var current = BuildLagFeatures(ApplyInstanceNormalization(input));
+        var current = BuildLagFeatures(input);
         for (int i = 0; i < Layers.Count; i++)
         {
+            if (ReferenceEquals(Layers[i], _distributionHead))
+                current = SelectForecastToken(current);
             current = Layers[i].Forward(current);
             activations[$"Layer_{i}_{Layers[i].GetType().Name}"] = current.Clone();
         }
@@ -1054,6 +1112,7 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     /// </remarks>
     private Tensor<T> SampleQuantiles(Tensor<T> distributionParams, double[] quantiles)
     {
+        var pointPreds = ExtractPointPredictions(distributionParams);
         // Determine batch size from distribution parameters
         int paramsPerStep = 3; // mu, sigma, nu for Student-t (or mu, sigma for Normal)
         int totalParams = distributionParams.Length;
@@ -1065,7 +1124,6 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
             ? new[] { _forecastHorizon, quantiles.Length }
             : new[] { batchSize, _forecastHorizon, quantiles.Length });
 
-        var pointPreds = ExtractPointPredictions(distributionParams);
 
         bool isStudentT = string.IsNullOrEmpty(_distributionOutput) ||
                           string.Equals(_distributionOutput, "StudentT", StringComparison.OrdinalIgnoreCase);
@@ -1137,6 +1195,19 @@ public partial class LagLlama<T> : ForecastingModelBase<T>
     }
 
     #endregion
+
+    Tensor<T> IAnalyticQuantileForecaster<T>.ForecastAtLocation(
+        Tensor<T> features, Tensor<T> location, double[] levels)
+    {
+        if (!_useNativeMode)
+            throw new NotSupportedException("A native Student-t head is required for quantile forecasts.");
+        var parameters = DenormalizeDistribution(InInferenceMode(() => ForecastNative(features)));
+        var sigma = Engine.TensorSliceAxis(parameters, 2, 1);
+        var nu = Engine.TensorSliceAxis(parameters, 2, 2);
+        // Use the same prediction route as Predict, including its compiled operation ordering.
+        var mu = Engine.Reshape(location, sigma.Shape.ToArray());
+        return SampleQuantiles(Engine.TensorStack(new[] { mu, sigma, nu }, 2), levels);
+    }
 
     #region Helper Methods
 

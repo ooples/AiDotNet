@@ -2785,6 +2785,11 @@ internal static class OptionSensitivityFixtureSetup
         }
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.ISam2Settings)
         {
+            // Compare the initial interactive prompt with no prompt. Corrective clicks
+            // require an initial prompt, so neither arm can use the fixture's extra click.
+            if (options is AiDotNet.ComputerVision.Segmentation.Foundation.SAM21Options masks &&
+                option == nameof(masks.AutomaticMaskTraining))
+                masks.CorrectionPoints = 0;
             // DropPath and ImageSize default to null (the size preset's rate, the architecture's side); the generic
             // perturbations of null (1, 2) are out of range, so start each from an explicit value.
             if (option == "DropPath")

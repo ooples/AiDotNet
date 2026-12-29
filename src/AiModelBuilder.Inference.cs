@@ -51,7 +51,27 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// var prediction = result.Predict(Tensor&lt;float&gt;.CreateRandom(1, 8));
     /// </code>
     /// </example>
-    public AiModelResult<T, TInput, TOutput> BuildForInference()
+    public AiModelResult<T, TInput, TOutput> BuildForInference() => BuildInferenceResult(null);
+
+    /// <summary>Restores a native snapshot into an independent copy of the configured model.</summary>
+    /// <param name="snapshot">The native model bytes from a legacy application checkpoint.</param>
+    /// <returns>A result for prediction on the selected device. No fitting is performed.</returns>
+    /// <remarks>
+    /// The builder must already describe the saved architecture. This method handles a native
+    /// model payload only. Use <see cref="DeserializeModel(byte[])"/> for a complete result and
+    /// <see cref="LoadModel(string)"/> for a managed model file. Restore application transforms
+    /// such as a series scale separately when they were not part of the model.
+    /// </remarks>
+    public AiModelResult<T, TInput, TOutput> RestoreModelSnapshot(byte[] snapshot)
+    {
+        if (snapshot is null) throw new ArgumentNullException(nameof(snapshot));
+        if (snapshot.Length == 0) throw new ArgumentException("A model snapshot cannot be empty.", nameof(snapshot));
+        if (_model is null) throw new InvalidOperationException("Select a model before loading its native snapshot.");
+        ModelPersistenceGuard.EnforceBeforeLoad();
+        return BuildInferenceResult(snapshot);
+    }
+
+    private AiModelResult<T, TInput, TOutput> BuildInferenceResult(byte[]? snapshot)
     {
         ResetPerBuildRobustnessState();
         RejectBuildTimeAdversarialTraining(RobustnessBuildPath.InferenceOnly);
@@ -78,11 +98,32 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         using var callingThread = AiDotNet.Configuration.CompilationRuntimeSettings.SaveThread();
         ApplyCompilationSettings(setAsProcessDefault: true);
 
+        var target = _model;
+        if (snapshot is not null)
+        {
+            // A failed load must not mutate a model already wrapped by this builder.
+            target = _model.Clone();
+            if (ReferenceEquals(target, _model))
+                throw new InvalidOperationException("The selected model cannot supply an independent snapshot target.");
+            try
+            {
+                using (ModelPersistenceGuard.InternalOperation())
+                {
+                    target.Deserialize(snapshot);
+                }
+            }
+            catch
+            {
+                target.Dispose();
+                throw;
+            }
+        }
+
         var options = new AiModelResultOptions<T, TInput, TOutput>
         {
             // The result reads its model from the optimization result rather than from a Model
             // property; there is no optimization here, so this carries the model and nothing else.
-            OptimizationResult = new OptimizationResult<T, TInput, TOutput> { BestSolution = _model },
+            OptimizationResult = new OptimizationResult<T, TInput, TOutput> { BestSolution = target },
 
             // Everything below is inference-time configuration, which applies just as much to a model
             // that arrived trained as to one this builder trained. Anything training-time is absent
