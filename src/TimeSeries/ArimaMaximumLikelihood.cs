@@ -985,6 +985,7 @@ internal static class ArimaMaximumLikelihood
         improvementTolerance = Math.Max(0.0, improvementTolerance);
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
             if (MaxAbs(g) < gradientFloor) break;
 
             var direction = new double[k];

@@ -106,6 +106,7 @@ internal sealed class BoundedLbfgsMinimizer
         scale = _scale;
         _valueScale = valueScale > 0.0 && !double.IsInfinity(valueScale) && !double.IsNaN(valueScale) ? valueScale : 1.0;
 
+        BuildCancellation.ThrowIfRequested();
         double f = Evaluate(objective, _z, _g, scale, lower, upper);
         if (!IsFinite(f))
         {
@@ -116,6 +117,7 @@ internal sealed class BoundedLbfgsMinimizer
         int stored = 0, newest = -1;
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             // Projected gradient (in z units) and the variables held at a bound by a gradient pushing outward.
             double largest = 0.0;
             for (int i = 0; i < n; i++)

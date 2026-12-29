@@ -136,6 +136,20 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// </summary>
     protected override void FitCore(Matrix<T> data)
     {
+        var previous = (_nFeatures, _initialValues, _imputationSequence);
+        try
+        {
+            FitImputation(data);
+        }
+        catch (OperationCanceledException)
+        {
+            (_nFeatures, _initialValues, _imputationSequence) = previous;
+            throw;
+        }
+    }
+
+    private void FitImputation(Matrix<T> data)
+    {
         _nFeatures = data.Columns;
         int nSamples = data.Rows;
         _imputationSequence = new List<ImputationStep>();
@@ -163,9 +177,11 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         for (int iteration = 0; iteration < _maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var previous = xt;
             foreach (int feature in order)
             {
+                BuildCancellation.ThrowIfRequested();
                 var present = PreprocessingTensorOps.MaskPositions(
                     PreprocessingTensorOps.Not(PreprocessingTensorOps.ColumnVector(missing, feature)));
                 if (present.Length == 0)
@@ -385,6 +401,7 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         Tensor<TW>? previous = null;
         for (int iteration = 0; iteration < maxIterations; iteration++)
         {
+            BuildCancellation.ThrowIfRequested();
             var coefficients = BayesianCoefficients(eigenvalues, eigenvectors, projected, alpha, lambda);
             var residual = Engine.TensorSubtract(
                 yc, Engine.Reshape(Engine.TensorMatMul(xc, Engine.Reshape(coefficients, new[] { p, 1 })), new[] { n }));
@@ -443,6 +460,7 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var xt = Engine.TensorWhere(missing, ScalerTensorOps.BroadcastRow(_initialValues, nSamples), x);
         foreach (var step in _imputationSequence)
         {
+            BuildCancellation.ThrowIfRequested();
             xt = ApplyStep(xt, missing, step);
         }
 

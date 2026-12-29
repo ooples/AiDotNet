@@ -150,6 +150,7 @@ public partial class CMAESOptimizer<T, TInput, TOutput> : OptimizerBase<T, TInpu
 
         for (int generation = 0; generation < _options.MaxGenerations; generation++)
         {
+            BuildCancellation.ThrowIfRequested();
             var population = GeneratePopulation();
 
             // Use the current best model as a template for evaluating the population

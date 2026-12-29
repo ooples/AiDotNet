@@ -5,6 +5,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.AnomalyDetection;
+using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
@@ -159,6 +160,7 @@ internal static class DimensionalityReductionOps
     /// </summary>
     internal static (Tensor<T> Values, Tensor<T> Vectors) SymmetricEigen<T>(Tensor<T> a, bool descending)
     {
+        BuildCancellation.ThrowIfRequested();
         var engine = Engine;
         var (values, vectors) = LinalgDispatch<T>.Eigh(Symmetrize(a));
         var order = AnomalyTensorOps.StableOrder(values, descending);
@@ -1598,6 +1600,7 @@ internal static class DimensionalityReductionOps
     /// </summary>
     internal static (Tensor<T> Values, Tensor<T> Vectors) SymmetricEigenEach<T>(Tensor<T> a, bool descending)
     {
+        BuildCancellation.ThrowIfRequested();
         var engine = Engine;
         var (values, vectors) = LinalgDispatch<T>.Eigh(engine.TensorMultiplyScalar(
             engine.TensorAdd(a, engine.TensorSwapAxes(a, 1, 2)), MathHelper.GetNumericOperations<T>().FromDouble(0.5)));
