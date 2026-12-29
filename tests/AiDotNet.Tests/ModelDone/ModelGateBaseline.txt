@@ -13,7 +13,6 @@
 1	ChangedSettings|AiDotNet.Audio.Enhancement.MPSENet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Fingerprinting.ASTModel`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Fingerprinting.CLAPModel`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Audio.Fingerprinting.ConformerFP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.EnCodec`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.SoundStream`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Generation.SoundStream`1|Single.Unchanged
@@ -24,7 +23,6 @@
 1	ChangedSettings|AiDotNet.Audio.Speaker.ECAPATDNNSpeaker`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Speaker.SpeakerDiarizer`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Audio.Speaker.TitaNet`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Conformer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.SpeechRecognition.Wav2Vec2Model`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.VoiceActivity.MarbleNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Audio.Whisper.WhisperModel`1|Single.LearningRate
@@ -120,8 +118,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLarge`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Single.CifAlignmentLayer.QuantityLossWeight
-1	ChangedSettings|AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTC`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Foundation.BESTRQ`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Foundation.Data2VecASR`1|Double.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Foundation.SPIRAL`1|Single.LearningRate
@@ -138,7 +134,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.CanaryQwen`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.NeMoMultitask`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.ParakeetCTC`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.NeMo.ParakeetRNNT`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.AWSTranscribe`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.GladiaASR`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.ProprietaryAPI.GroqWhisper`1|Single.LearningRate
@@ -146,7 +141,6 @@
 1	ChangedSettings|AiDotNet.SpeechRecognition.Specialized.VoxtLM`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Specialized.WhisperCPP`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.Streaming.Moonshine`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.SpeechRecognition.Streaming.StreamingConformer`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.FasterWhisper`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperLargeV3Turbo`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.SpeechRecognition.WhisperFamily.WhisperLargeV3`1|Single.LearningRate

@@ -494,4 +494,37 @@ public class ConformerFamilyPaperTests
         using var model = new ContextNet<double>(Architecture(), new ContextNetOptions { NumBlocks = 1 });
         Assert.Contains("no vocabulary", Assert.Throws<NotSupportedException>(() => new SpeechFolder<double>(model, Path.GetTempPath())).Message);
     }
+
+    /// <summary>Gulati et al. 2020, section 3: a peak rate of 0.05/sqrt(d) after 10k steps, then the inverse square root.</summary>
+    [Theory]
+    [InlineData("Conformer", "EncoderDim")]
+    [InlineData("ConformerFP", "HiddenDim")]
+    [InlineData("ConformerCTC", "EncoderDim")]
+    [InlineData("ConformerTransducer", "EncoderDim")]
+    [InlineData("StreamingConformer", "EncoderDim")]
+    [InlineData("AWSTranscribe", "EncoderDim")]
+    public void LearningRate_PeaksAtTheRateOfThePaper(string name, string dimension)
+    {
+        var types = typeof(AiDotNet.NeuralNetworks.NeuralNetworkBase<>).Assembly.GetExportedTypes();
+        var optionsType = types.Single(t => t.Name == name + "Options");
+        object options = Activator.CreateInstance(optionsType) ?? throw new InvalidOperationException(name);
+        optionsType.GetProperty(dimension)!.SetValue(options, 64);
+        var constructor = types.Single(t => t.Name == name + "`1").MakeGenericType(typeof(double)).GetConstructors()
+            .First(c => c.GetParameters().Any(p => p.ParameterType == optionsType) && c.GetParameters().All(p => p.ParameterType != typeof(string)));
+        using var model = (AiDotNet.NeuralNetworks.NeuralNetworkBase<double>)constructor.Invoke(constructor.GetParameters().Select(p =>
+            p.ParameterType == optionsType ? options
+            : p.ParameterType == typeof(AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>)
+                ? new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(inputFeatures: 80, outputSize: 34) : null).ToArray());
+
+        var optimizer = Assert.IsAssignableFrom<AiDotNet.Optimizers.GradientBasedOptimizerBase<double, Tensor<double>, Tensor<double>>>(model.ResolveTrainingOptimizer());
+        optimizer.BeginTrainingRun(steps: 100_000, epochs: 10);
+        var settings = Assert.IsType<AiDotNet.Models.Options.AdamOptimizerOptions<double, Tensor<double>, Tensor<double>>>(optimizer.GetOptions());
+        Assert.Equal((0.9, 0.98, 1e-9), (settings.Beta1, settings.Beta2, settings.Epsilon));
+        var schedule = Assert.IsType<AiDotNet.LearningRateSchedulers.NoamSchedule>(settings.LearningRateScheduler);
+        Assert.Equal(10_000, schedule.WarmupSteps);
+        double peak = 0.05 / Math.Sqrt(64);
+        Assert.InRange(schedule.GetLearningRateAtStep(10_000), peak * 0.999, peak * 1.001);
+        Assert.InRange(schedule.GetLearningRateAtStep(5_000), peak * 0.499, peak * 0.501);
+        Assert.InRange(schedule.GetLearningRateAtStep(40_000), peak * 0.499, peak * 0.501);
+    }
 }
