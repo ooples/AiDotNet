@@ -1047,8 +1047,8 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
             {
                 shape[0],
                 LatentChannels,
-                shape[2] / VAE.DownsampleFactor,
-                shape[3] / VAE.DownsampleFactor
+                Math.Max(1, shape[2] / VAE.DownsampleFactor),
+                Math.Max(1, shape[3] / VAE.DownsampleFactor)
             }, false);
         }
         return (new[] { 1, LatentChannels, 64, 64 }, false);

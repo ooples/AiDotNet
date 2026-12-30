@@ -511,13 +511,14 @@ internal static class GaussianProcessEngineOps
                     Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, rowOffset + i);
                 }
 
-                // Back substitution: L^T * x = y (in-place in xRef, reading L column-wise via L[j, i])
+                // Back substitution: L^T * x = y (in-place in xRef, reading row i of L contiguously)
                 for (int i = n - 1; i >= 0; i--)
                 {
-                    double sum = Unsafe.Add(ref xRef, i);
-                    for (int j = i + 1; j < n; j++)
-                        sum -= Unsafe.Add(ref lRef, j * n + i) * Unsafe.Add(ref xRef, j);
-                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, i * n + i);
+                    int rowOffset = i * n;
+                    double xi = Unsafe.Add(ref xRef, i) / Unsafe.Add(ref lRef, rowOffset + i);
+                    Unsafe.Add(ref xRef, i) = xi;
+                    for (int j = 0; j < i; j++)
+                        Unsafe.Add(ref xRef, j) -= Unsafe.Add(ref lRef, rowOffset + j) * xi;
                 }
 
                 return result;
@@ -539,10 +540,11 @@ internal static class GaussianProcessEngineOps
 
                 for (int i = n - 1; i >= 0; i--)
                 {
-                    float sum = Unsafe.Add(ref xRef, i);
-                    for (int j = i + 1; j < n; j++)
-                        sum -= Unsafe.Add(ref lRef, j * n + i) * Unsafe.Add(ref xRef, j);
-                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, i * n + i);
+                    int rowOffset = i * n;
+                    float xi = Unsafe.Add(ref xRef, i) / Unsafe.Add(ref lRef, rowOffset + i);
+                    Unsafe.Add(ref xRef, i) = xi;
+                    for (int j = 0; j < i; j++)
+                        Unsafe.Add(ref xRef, j) -= Unsafe.Add(ref lRef, rowOffset + j) * xi;
                 }
 
                 return result;
@@ -576,22 +578,22 @@ internal static class GaussianProcessEngineOps
 
         if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && X1.Columns == X2.Columns)
         {
-            if (kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
+            if (kernel.GetType() == typeof(AiDotNet.Kernels.GaussianKernel<T>) && kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
             {
-                double invTwoSigmaSq = 1.0 / (2.0 * gk.Sigma * gk.Sigma);
+                double twoSigmaSq = 2.0 * gk.Sigma * gk.Sigma;
                 if (typeof(T) == typeof(double))
                 {
-                    ComputeGaussianMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, invTwoSigmaSq, symmetric);
+                    ComputeGaussianMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, twoSigmaSq, symmetric);
                     return K;
                 }
                 else
                 {
-                    ComputeGaussianMatrixFloat(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, (float)invTwoSigmaSq, symmetric);
+                    ComputeGaussianMatrixFloat(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, twoSigmaSq, symmetric);
                     return K;
                 }
             }
 
-            if (kernel is AiDotNet.Kernels.MaternKernel<T> mk
+            if (kernel.GetType() == typeof(AiDotNet.Kernels.MaternKernel<T>) && kernel is AiDotNet.Kernels.MaternKernel<T> mk
                 && (Math.Abs(mk.Nu - 0.5) < 0.01 || Math.Abs(mk.Nu - 1.5) < 0.01 || Math.Abs(mk.Nu - 2.5) < 0.01))
             {
                 if (typeof(T) == typeof(double))
@@ -660,9 +662,9 @@ internal static class GaussianProcessEngineOps
 
         if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && d == x.Length)
         {
-            if (kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
+            if (kernel.GetType() == typeof(AiDotNet.Kernels.GaussianKernel<T>) && kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
             {
-                double invTwoSigmaSq = 1.0 / (2.0 * gk.Sigma * gk.Sigma);
+                double twoSigmaSq = 2.0 * gk.Sigma * gk.Sigma;
                 if (typeof(T) == typeof(double))
                 {
                     ref double xSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(X.AsSpan()));
@@ -677,13 +679,12 @@ internal static class GaussianProcessEngineOps
                             double diff = Unsafe.Add(ref row, c) - Unsafe.Add(ref qSrc, c);
                             sq += diff * diff;
                         }
-                        Unsafe.Add(ref dst, i) = Math.Exp(-sq * invTwoSigmaSq);
+                        Unsafe.Add(ref dst, i) = Math.Exp(-sq / twoSigmaSq);
                     }
                     return k;
                 }
                 else
                 {
-                    float fInv = (float)invTwoSigmaSq;
                     ref float xSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(X.AsSpan()));
                     ref float qSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
                     ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(k.AsWritableSpan()));
@@ -696,7 +697,7 @@ internal static class GaussianProcessEngineOps
                             float diff = Unsafe.Add(ref row, c) - Unsafe.Add(ref qSrc, c);
                             sq += diff * diff;
                         }
-                        Unsafe.Add(ref dst, i) = (float)Math.Exp(-sq * fInv);
+                        Unsafe.Add(ref dst, i) = (float)Math.Exp(-sq / twoSigmaSq);
                     }
                     return k;
                 }
@@ -723,14 +724,14 @@ internal static class GaussianProcessEngineOps
         if (n == 0)
             return diag;
 
-        if (kernel is AiDotNet.Kernels.GaussianKernel<T>)
+        if (kernel.GetType() == typeof(AiDotNet.Kernels.GaussianKernel<T>))
         {
             T one = MathHelper.GetNumericOperations<T>().One;
             diag.AsWritableSpan().Fill(one);
             return diag;
         }
 
-        if (kernel is AiDotNet.Kernels.MaternKernel<T> mk)
+        if (kernel.GetType() == typeof(AiDotNet.Kernels.MaternKernel<T>) && kernel is AiDotNet.Kernels.MaternKernel<T> mk)
         {
             T variance = MathHelper.GetNumericOperations<T>().FromDouble(mk.Variance);
             diag.AsWritableSpan().Fill(variance);
@@ -802,7 +803,7 @@ internal static class GaussianProcessEngineOps
 
     private static void ComputeGaussianMatrixDouble<T>(
         ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
-        int n1, int n2, int d, double invTwoSigmaSq, bool symmetric)
+        int n1, int n2, int d, double twoSigmaSq, bool symmetric)
     {
         ref double s1 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1Span));
         ref double s2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2Span));
@@ -825,7 +826,7 @@ internal static class GaussianProcessEngineOps
                         double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
                         sq += diff * diff;
                     }
-                    double val = Math.Exp(-sq * invTwoSigmaSq);
+                    double val = Math.Exp(-sq / twoSigmaSq);
                     Unsafe.Add(ref dst, rowOffset + j) = val;
                     Unsafe.Add(ref dst, j * n2 + i) = val;
                 }
@@ -847,7 +848,7 @@ internal static class GaussianProcessEngineOps
                         double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
                         sq += diff * diff;
                     }
-                    Unsafe.Add(ref dst, rowOffset + j) = Math.Exp(-sq * invTwoSigmaSq);
+                    Unsafe.Add(ref dst, rowOffset + j) = Math.Exp(-sq / twoSigmaSq);
                 }
             }
         }
@@ -855,7 +856,7 @@ internal static class GaussianProcessEngineOps
 
     private static void ComputeGaussianMatrixFloat<T>(
         ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
-        int n1, int n2, int d, float invTwoSigmaSq, bool symmetric)
+        int n1, int n2, int d, double twoSigmaSq, bool symmetric)
     {
         ref float s1 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1Span));
         ref float s2 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2Span));
@@ -878,7 +879,7 @@ internal static class GaussianProcessEngineOps
                         float diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
                         sq += diff * diff;
                     }
-                    float val = (float)Math.Exp(-sq * invTwoSigmaSq);
+                    float val = (float)Math.Exp(-sq / twoSigmaSq);
                     Unsafe.Add(ref dst, rowOffset + j) = val;
                     Unsafe.Add(ref dst, j * n2 + i) = val;
                 }
@@ -900,7 +901,7 @@ internal static class GaussianProcessEngineOps
                         float diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
                         sq += diff * diff;
                     }
-                    Unsafe.Add(ref dst, rowOffset + j) = (float)Math.Exp(-sq * invTwoSigmaSq);
+                    Unsafe.Add(ref dst, rowOffset + j) = (float)Math.Exp(-sq / twoSigmaSq);
                 }
             }
         }

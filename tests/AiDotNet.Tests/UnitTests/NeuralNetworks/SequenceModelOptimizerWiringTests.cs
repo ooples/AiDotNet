@@ -160,7 +160,7 @@ public class SequenceModelOptimizerWiringTests
         highNet.SetParameters(lowNet.GetParameters().Clone());
 
         var input = new Tensor<double>(new[] { 1, 8 });
-        var target = new Tensor<double>(new[] { 1, 256 });
+        var target = new Tensor<double>(new[] { 1, 4 });
         for (int i = 0; i < input.Length; i++) input[i] = 0.1 * (i + 1);
         for (int i = 0; i < target.Length; i++) target[i] = 0.5;
 

@@ -181,6 +181,10 @@ internal static class AngleVariance
             double pairs = weightSum * weightSum - weightSelf;
             double mean = (firstAll - firstSelf) / pairs;
             variance = (secondAll - secondSelf) / pairs - mean * mean;
+            if (double.IsNaN(variance) || double.IsInfinity(variance))
+            {
+                return false;
+            }
             double rounding = MomentRoundoffFactor * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
             return rounding <= MomentRelativeTolerance * variance;
         }

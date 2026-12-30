@@ -272,9 +272,23 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             }
 
             // Scores move only after every tree of the stage is fitted, for all rows, sampled or not.
-            for (int k = 0; k < outputs; k++)
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
             {
-                stage[k].AddPredictionsFromColumns(columns, learningRate, score[k]);
+                for (int k = 0; k < outputs; k++)
+                {
+                    stage[k].AddPredictionsFromColumns(columns, learningRate, score[k]);
+                }
+            }
+            else
+            {
+                for (int k = 0; k < outputs; k++)
+                {
+                    var preds = DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(x));
+                    for (int i = 0; i < n; i++)
+                    {
+                        score[k][i] += learningRate * preds[i];
+                    }
+                }
             }
 
             _stages.Add(stage);

@@ -94,19 +94,17 @@ public partial class MotionDiffusionModel<T> : LatentDiffusionModelBase<T>
     private void InitializeLayers(SiTPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
         // MDM / MotionDiffusionModel (Tevet et al. 2023, "Human Motion
-        // Diffusion Model") §3.1: each frame is a 263-dim joint-pose feature
-        // (HumanML3D representation). The predictor runs on these directly,
-        // no spatial latent — set inputChannels to LATENT_CHANNELS so
-        // patchify shapes line up.
+        // Diffusion Model") §4: 8 transformer layers, 4 heads, hidden dim 512
+        // over 263-dim joint-pose features (HumanML3D representation).
         _predictor = predictor ?? new SiTPredictor<T>(
             inputChannels: LATENT_CHANNELS,
             seed: seed,
-            hiddenSize: PredictorSize.HiddenSize ?? 1152,
-            numLayers: PredictorSize.NumLayers ?? 28,
-            numHeads: PredictorSize.NumHeads ?? 16);
+            hiddenSize: PredictorSize.HiddenSize ?? 512,
+            numLayers: PredictorSize.NumLayers ?? 8,
+            numHeads: PredictorSize.NumHeads ?? 4);
         _vae = vae ?? new StandardVAE<T>(inputChannels: LATENT_CHANNELS, latentChannels: LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            channelMultipliers: new[] { 1, 2, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }

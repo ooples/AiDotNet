@@ -301,10 +301,9 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             double scaledAlpha = alpha / maxVal;
             double beta = alpha >= 0.0 ? -Math.Sqrt(sumSq) : Math.Sqrt(sumSq);
             double head = scaledAlpha - beta;
-            double invHead = 1.0 / (maxVal * head);
             for (int i = 1; i < len; i++)
             {
-                work[colOff + i] *= invHead;
+                work[colOff + i] = (work[colOff + i] / maxVal) / head;
             }
 
             work[colOff] = 1.0;
@@ -312,8 +311,9 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             tau[k] = tk;
             diagR[k] = beta * maxVal;
 
+            const int ParallelReflectorThreshold = 64;
             int remCols = n - (k + 1);
-            if (remCols >= 64 && len >= 64)
+            if (remCols >= ParallelReflectorThreshold && len >= ParallelReflectorThreshold)
             {
                 Parallel.For(k + 1, n, j =>
                 {
@@ -347,7 +347,8 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             int colOff = k * m + k;
             int len = m - k;
             int remCols = qCols - k;
-            if (remCols >= 64 && len >= 64)
+            const int ParallelQReflectorThreshold = 64;
+            if (remCols >= ParallelQReflectorThreshold && len >= ParallelQReflectorThreshold)
             {
                 Parallel.For(k, qCols, j =>
                 {

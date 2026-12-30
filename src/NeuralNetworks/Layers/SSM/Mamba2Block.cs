@@ -552,6 +552,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
         int batchSize, int seqLen)
     {
         if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && typeof(T) == typeof(float))
@@ -915,6 +916,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
     private Tensor<T> ApplyRMSNorm(Tensor<T> input, int batchSize, int seqLen)
     {
         if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && typeof(T) == typeof(float))
@@ -999,6 +1001,7 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
     private Tensor<T> DepthwiseConv1DForward(Tensor<T> input, int batchSize, int seqLen)
     {
         if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && typeof(T) == typeof(float))

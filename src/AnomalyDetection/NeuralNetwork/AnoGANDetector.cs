@@ -427,12 +427,16 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         return z;
     }
 
+    private const double LeakySlope = 0.2;
+    private const double LatentLearningRate = 0.1;
+    private const double LatentRegularization = 0.001;
+
     // Batched generator: h1 = LeakyReLU(z genW1 + genB1), h2 = LeakyReLU(h1 genW2 + genB2),
     // output = tanh(h2 genW3 + genB3).
     private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Generate(Weights w, Tensor<T> z)
     {
         var engine = Engine;
-        T leakyAlpha = NumOps.FromDouble(0.2);
+        T leakyAlpha = NumOps.FromDouble(LeakySlope);
         var h1 = engine.LeakyReLU(Affine(z, w.GenW1, w.GenB1), leakyAlpha);
         var h2 = engine.LeakyReLU(Affine(h1, w.GenW2, w.GenB2), leakyAlpha);
         var output = engine.Tanh(Affine(h2, w.GenW3, w.GenB3));
@@ -444,7 +448,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private (Tensor<T> h1, Tensor<T> h2, Tensor<T> output) Discriminate(Weights w, Tensor<T> x)
     {
         var engine = Engine;
-        T leakyAlpha = NumOps.FromDouble(0.2);
+        T leakyAlpha = NumOps.FromDouble(LeakySlope);
         var h1 = engine.LeakyReLU(Affine(x, w.DiscW1, w.DiscB1), leakyAlpha);
         var h2 = engine.LeakyReLU(Affine(h1, w.DiscW2, w.DiscB2), leakyAlpha);
         var output = engine.TensorReciprocal(engine.TensorAddScalar(
@@ -511,12 +515,12 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
             var aD = AsReadOnlyDoubleSpan(a);
             for (int i = 0; i < gD.Length; i++)
             {
-                if (aD[i] < 0.0) gD[i] *= 0.2;
+                if (aD[i] < 0.0) gD[i] *= LeakySlope;
             }
             return grad;
         }
 #endif
-        T alpha = NumOps.FromDouble(0.2);
+        T alpha = NumOps.FromDouble(LeakySlope);
         T zero = NumOps.Zero;
         for (int i = 0; i < g.Length; i++)
         {
@@ -796,8 +800,6 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var x = engine.TensorRepeatInterleave(rows, restartCount, 0);
         var z = engine.TensorTile(restarts, new[] { queries, 1 });
 
-        T zLr = NumOps.FromDouble(0.1);
-        T regularization = NumOps.FromDouble(0.001);
         T residualWeight = NumOps.FromDouble(1.0 - _discriminationWeight);
         T discriminationWeight = NumOps.FromDouble(_discriminationWeight);
 
@@ -833,7 +835,7 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
             var dz = GeneratorInputGradient(genW1T, genW2T, genW3T, gH1, gH2, xGen, dxGen);
 
             // Gradient descent on z with L2 regularization in-place.
-            UpdateLatentInPlace(z.AsWritableSpan(), dz.AsSpan(), 0.1, 0.001);
+            UpdateLatentInPlace(z.AsWritableSpan(), dz.AsSpan(), LatentLearningRate, LatentRegularization);
         }
 
         // A(x) = L(z_Γ): the loss at the final code.

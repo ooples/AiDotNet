@@ -326,6 +326,7 @@ public partial class MinGRULayer<T> : LayerBase<T>, IShapeContract
         int batchSize, int seqLen)
     {
         if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
             && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && typeof(T) == typeof(float))

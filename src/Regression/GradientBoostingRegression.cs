@@ -225,7 +225,18 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             trees.Add(tree);
 
             // Every row moves, sampled or not.
-            tree.AddPredictionsFromColumns(columns, -_options.LearningRate, residuals);
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            {
+                tree.AddPredictionsFromColumns(columns, -_options.LearningRate, residuals);
+            }
+            else
+            {
+                var preds = DecisionTreeRegression<T>.ToDoubles(tree.Predict(x));
+                for (int i = 0; i < residuals.Length; i++)
+                {
+                    residuals[i] -= _options.LearningRate * preds[i];
+                }
+            }
         }
 
         _initialPrediction = initialPrediction;

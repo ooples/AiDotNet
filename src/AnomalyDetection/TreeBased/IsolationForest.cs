@@ -257,8 +257,10 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         var values = ValuesWithoutInfinity(X);
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
         int maxDepth = (int)Math.Ceiling(Math.Log(samples) / Math.Log(2));
-        long maxNodesPerTree = Math.Min(2L * samples, 1L << Math.Min(maxDepth + 1, 20));
-        int estNodes = (int)Math.Min((long)_numTrees * maxNodesPerTree, 1L << 22);
+        const int MaxEstimatedTreeDepthShift = 20;
+        const long MaxEstimatedForestNodes = 1L << 22;
+        long maxNodesPerTree = Math.Min(2L * samples, 1L << Math.Min(maxDepth + 1, MaxEstimatedTreeDepthShift));
+        int estNodes = (int)Math.Min((long)_numTrees * maxNodesPerTree, MaxEstimatedForestNodes);
         var builder = new ForestBuilder(values, d, maxDepth, random,
             Math.Max(1, (int)(_maxFeatures * d)), estNodes);
         var roots = new int[_numTrees];
@@ -445,7 +447,9 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         public List<int> MissingChildren { get; }
         public List<double> PathLengths { get; }
 
-        public ForestBuilder(double[] values, int d, int maxDepth, Random random, int treeFeatures, int initialCapacity = 64)
+        private const int DefaultInitialNodeCapacity = 64;
+
+        public ForestBuilder(double[] values, int d, int maxDepth, Random random, int treeFeatures, int initialCapacity = DefaultInitialNodeCapacity)
         {
             _values = values;
             _d = d;
