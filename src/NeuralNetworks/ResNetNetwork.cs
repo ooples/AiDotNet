@@ -450,6 +450,7 @@ public partial class ResNetNetwork<T> : ImageClassifierModelLayoutBase<T>
                 { "NumClasses", _options.NumClasses },
                 { "UsesBottleneck", _options.UsesBottleneck },
                 { "BlockCounts", _options.BlockCounts },
+                { "BaseChannels", _options.BaseChannels },
                 { "Expansion", _options.Expansion },
                 { "InputShape", Architecture.GetInputShape() },
                 { "OutputShape", Layers.Count > 0 ? Layers[Layers.Count - 1].GetOutputShape() : Array.Empty<int>() },

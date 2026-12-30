@@ -91,8 +91,10 @@ public partial class DiffusionResBlock<T> : LayerBase<T>, IShapeContract
     // ~40 MB of per-ResBlock allocation churn (≈22 ResBlocks per UNet
     // forward → ~880 MB removed from each Predict's GC pressure).
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Pre-allocated reusable GroupNorm1 scratch buffer")]
     private Tensor<T>? _preAllocatedNorm1Out;
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Pre-allocated reusable GroupNorm2 scratch buffer")]
     private Tensor<T>? _preAllocatedNorm2Out;
 
     private static bool ShapeEquals(int[] a, int[] b)

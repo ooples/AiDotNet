@@ -49,9 +49,10 @@
       ]
     },
     "builder": {
-      "proven": false,
-      "missing": [
-        "no measurement"
+      "proven": true,
+      "tests": [
+        "AiDotNet.Tests.ModelFamilyTests.Generated.MaskGCTTests.ModelTrainedByTheBuilder_AnswersLikeTheOriginal",
+        "AiDotNet.Tests.ModelFamilyTests.Generated.MaskGCTTests.SavedModel_AnswersLikeTheOriginal"
       ]
     },
     "speed": {
@@ -63,9 +64,10 @@
     "lists": {
       "proven": false,
       "missing": [
-        "DefectBaselines.cs: 1 for MaskGCT`1",
-        "OptionsFidelityBaselines.cs: 1 for MaskGCTOptions",
-        "RuntimeFidelityBaseline.cs: 2 for MaskGCT`1"
+        "src/AiDotNet.Generators/DefectBaselines.cs: 1 for MaskGCT`1",
+        "src/AiDotNet.Generators/OptionsFidelityBaselines.cs: 1 for MaskGCTOptions",
+        "tests/AiDotNet.Tests/ModelDone/ModelGateBaseline.txt: 4 for MaskGCT`1",
+        "tests/AiDotNet.Tests/ModelFamilyTests/Base/RuntimeFidelityBaseline.cs: 2 for MaskGCT`1"
       ]
     },
     "start": {

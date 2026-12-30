@@ -121,6 +121,22 @@ public abstract partial class VideoDenoisingBase<T> : VideoNeuralNetworkBase<T>,
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
+        if (input.Rank == 5)
+        {
+            int batch = input.Shape[0];
+            int t = input.Shape[1], c = input.Shape[2], h = input.Shape[3], w = input.Shape[4];
+            var clips = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var clip = Engine.Reshape(
+                    Engine.TensorSlice(input, new[] { b, 0, 0, 0, 0 }, new[] { 1, t, c, h, w }),
+                    new[] { t, c, h, w });
+                var clipOut = ForwardPreprocessedForTraining(PreprocessFrames(clip));
+                clips[b] = Engine.Reshape(clipOut, new[] { 1, clipOut.Shape[0], clipOut.Shape[1], clipOut.Shape[2], clipOut.Shape[3] });
+            }
+            return Engine.TensorConcatenate(clips, 0);
+        }
+
         var preprocessed = PreprocessFrames(input);
         return ForwardPreprocessedForTraining(preprocessed);
     }

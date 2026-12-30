@@ -182,6 +182,15 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         => (input, PrepareTrainingTarget(target));
 
     /// <summary>
+    /// Flattens a batched clip tensor <c>[B, T, C, H, W]</c> (rank 5) into a 4D frame batch
+    /// <c>[B * T, C, H, W]</c> for 4D frame-level video base classes (inpainting, denoising, stabilization).
+    /// </summary>
+    private protected Tensor<T> FlattenClipBatchIfRank5(Tensor<T> frames)
+        => frames.Rank == 5
+            ? Engine.Reshape(frames, new[] { frames.Shape[0] * frames.Shape[1], frames.Shape[2], frames.Shape[3], frames.Shape[4] })
+            : frames;
+
+    /// <summary>
     /// Runs inference using ONNX model(s).
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
@@ -212,13 +221,57 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         throw new InvalidOperationException("No ONNX model is loaded.");
     }
 
+    private Tensor<T> PostProcessBatchedClips(Tensor<T> flatInput, Tensor<T> flatOutput, int batch, int frames)
+    {
+        if (batch <= 1)
+            return PostProcessForward(flatInput, flatOutput);
+
+        var clipOutputs = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+        {
+            var clipIn = Engine.TensorNarrow(flatInput, 0, i * frames, frames);
+            var clipOut = Engine.TensorNarrow(flatOutput, 0, i * frames, frames);
+            clipOutputs[i] = PostProcessForward(clipIn, clipOut);
+        }
+        return Engine.TensorConcatenate(clipOutputs, 0);
+    }
+
     /// <summary>
     /// Performs a forward pass through the native neural network layers.
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
     /// <returns>Model output tensor.</returns>
+    /// <summary>
+    /// When true, rank-5 batched clip tensors <c>[B, T, C, H, W]</c> are folded to <c>[B * T, C, H, W]</c>
+    /// before running 2D convolutional layers and reshaped back to <c>[B, T, outC, outH, outW]</c>.
+    /// </summary>
+    private protected virtual bool FoldsFiveDimClipsToFourDim => false;
+
+    /// <inheritdoc />
     protected virtual Tensor<T> Forward(Tensor<T> input)
     {
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            Tensor<T> flatOut = flat;
+            foreach (var layer in Layers)
+            {
+                flatOut = layer.Forward(flatOut);
+            }
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            Tensor<T> unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
+        }
+
         Tensor<T> output = input;
         foreach (var layer in Layers)
         {
@@ -230,6 +283,24 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            var flatOut = base.ForwardForTraining(flat);
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            var unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
+        }
+
         var output = base.ForwardForTraining(input);
         return PostProcessForward(input, output);
     }
@@ -548,8 +619,11 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     {
         if (!HasPerceptualNetwork)
             throw new InvalidOperationException($"{GetType().Name} is configured without a perceptual loss, so there is nothing to load.");
-        ResolveLazyLayerShapes();
-        CopyPerceptualWeights(weights);
+        BuildFromConstructionSequence(() =>
+        {
+            ResolveLazyLayerShapes();
+            CopyPerceptualWeights(weights);
+        });
         _perceptualWeightsLoaded = true;
         // A compiled training step still leaves the term out.
         InvalidateParameterCountCache();
@@ -562,7 +636,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     private protected void LoadPerceptualNetworkFrom(string? path)
     {
         if (path is not { Length: > 0 } given || _perceptualWeightsLoaded || !HasPerceptualNetwork) return;
-        CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given));
+        BuildFromConstructionSequence(() => CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given)));
         _perceptualWeightsLoaded = true;
     }
 
@@ -629,13 +703,18 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         {
             VideoModelVariant.Tiny => 0,
             VideoModelVariant.Small => 1,
-            VideoModelVariant.Base => 2,
+            VideoModelVariant.Base => 0,
             VideoModelVariant.Large => 3,
             VideoModelVariant.XLarge => 4,
             VideoModelVariant.Pro => 5,
-            _ => 2
+            _ => 0
         };
-        return Math.Min(256, Math.Max(4, scaled + variantOffset));
+        int result = Math.Min(256, Math.Max(4, scaled + variantOffset));
+        if (variant != VideoModelVariant.Base && result == clampedBase)
+        {
+            result = Math.Min(256, clampedBase + 1);
+        }
+        return result;
     }
 
     /// <summary>
@@ -673,8 +752,12 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         {
             IActivationFunction<T> activation = leakyReluSlope > 0.0
                 ? new LeakyReLUActivation<T>(leakyReluSlope)
-                : new ReLUActivation<T>();
-            list.Insert(insertAt + i, new ConvolutionalLayer<T>(ch, ks, 1, pad, activation));
+                : new LeakyReLUActivation<T>(0.1);
+            ILayer<T> conv = new ConvolutionalLayer<T>(ch, ks, 1, pad, activation);
+            // Keep the first inserted layer as a channel-adapting convolution and wrap subsequent
+            // same-channel bottleneck convolutions in residual skips so deep stacks preserve signal
+            // and gradient flow instead of collapsing through 10+ plain sequential convolutions.
+            list.Insert(insertAt + i, i == 0 ? conv : new ResidualLayer<T>(conv));
         }
 
         return list;

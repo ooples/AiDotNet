@@ -586,6 +586,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
     /// allocating op).
     /// </summary>
     [Scratch]
+    [KeepsActivation("Reusable pre-allocated scratch buffer for FusedLinearInto, detached from tensor scope")]
     private Tensor<T>? _fusedLinearScratch;
 
     // Q8_0 quantized weight (llama.cpp / ggml native layout: weight kept int8 [out,in] with one fp32

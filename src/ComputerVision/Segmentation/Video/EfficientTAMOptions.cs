@@ -37,6 +37,7 @@ public class EfficientTAMOptions : SegmentationModelOptions, ISam2Settings
             throw new ArgumentNullException(nameof(other));
         foreach (var property in typeof(EfficientTAMOptions).GetProperties())
             if (property.CanRead && property.CanWrite) property.SetValue(this, property.GetValue(other));
+        _maxGradientNorm = other._maxGradientNorm;
         CopyMaxGradNormOriginFrom(other);
     }
 
@@ -102,8 +103,15 @@ public class EfficientTAMOptions : SegmentationModelOptions, ISam2Settings
     /// <summary>AdamW's decoupled weight decay (paper: 0.1).</summary>
     public double WeightDecay { get; set; } = 0.1;
 
-    /// <summary>The gradient-norm clip (SAM 2's 0.1; the paper gives none).</summary>
-    public double MaxGradientNorm { get; set; } = 0.1;
+    private double? _maxGradientNorm;
+
+    /// <summary>The gradient-norm clip (SAM 2's 0.1; the paper gives none). An explicit value takes precedence over
+    /// <see cref="ModelHyperparameterOptions.MaxGradNorm"/>; when neither is set, defaults to 0.1.</summary>
+    public double MaxGradientNorm
+    {
+        get => _maxGradientNorm ?? (MaxGradNormWasSet ? Math.Max(0.0, MaxGradNorm) : 0.1);
+        set => _maxGradientNorm = value;
+    }
 
     /// <summary>The training steps the cosine schedule spans (paper: 300k).</summary>
     public int TrainingSteps { get; set; } = 300_000;

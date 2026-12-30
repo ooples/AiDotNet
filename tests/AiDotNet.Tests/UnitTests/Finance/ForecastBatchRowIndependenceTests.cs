@@ -4,6 +4,7 @@ using AiDotNet.Enums;
 using AiDotNet.Finance.Base;
 using AiDotNet.Finance.Forecasting.Foundation;
 using AiDotNet.Finance.Forecasting.Transformers;
+using AiDotNet.Finance.Graph;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
 using AiDotNet.Tensors.LinearAlgebra;
@@ -171,4 +172,72 @@ public class ForecastBatchRowIndependenceTests
             SequenceLength = Context, ForecastHorizon = Horizon, HiddenDimension = 8, NumHeads = 2, NumEncoderLayers = 1,
             NumDecoderLayers = 1, NumDiffusionSteps = 5, NumSamples = 4, Seed = 1,
         }).Predict);
+
+    [Fact]
+    public void TemporalGCN_SingleNode_BatchedForecastAndTraining_EqualsEachSeriesAlone()
+    {
+        using var model = new TemporalGCN<double>(Arch(), new TemporalGCNOptions<double>
+        {
+            SequenceLength = Context, ForecastHorizon = Horizon, NumNodes = 1, NumFeatures = 1,
+            HiddenDimension = 8, NumGCNLayers = 1, NumTemporalLayers = 1, DropoutRate = 0, Seed = 1,
+        });
+        AssertBatchEqualsRowsAlone(model.Predict);
+
+        var targets = new Tensor<double>(new[] { 2, Horizon });
+        model.Train(Series(A, B), targets);
+        AssertBatchEqualsRowsAlone(model.Predict);
+    }
+
+    [Fact]
+    public void GraphWaveNet_SingleNode_BatchedForecastAndTraining_EqualsEachSeriesAlone()
+    {
+        using var model = new GraphWaveNet<double>(Arch(), new GraphWaveNetOptions<double>
+        {
+            SequenceLength = Context, ForecastHorizon = Horizon, NumNodes = 1, NumFeatures = 1,
+            ResidualChannels = 8, DilationChannels = 8, SkipChannels = 8, EndChannels = 8,
+            NodeEmbeddingDim = 4, NumBlocks = 1, LayersPerBlock = 1, DiffusionSteps = 1, Seed = 1,
+        });
+        AssertBatchEqualsRowsAlone(model.Predict);
+
+        var targets = new Tensor<double>(new[] { 2, Horizon });
+        model.Train(Series(A, B), targets);
+        AssertBatchEqualsRowsAlone(model.Predict);
+    }
+
+    [Fact]
+    public void RelationalGCN_SingleNode_BatchedForecastAndTraining_EqualsEachSeriesAlone()
+    {
+        using var model = new RelationalGCN<double>(Arch(), new RelationalGCNOptions<double>
+        {
+            SequenceLength = Context, ForecastHorizon = Horizon, NumNodes = 1, NumFeatures = 1,
+            NumRelations = 2, HiddenDimension = 8, NumLayers = 1, NumBases = 2, DropoutRate = 0, Seed = 1,
+        });
+        AssertBatchEqualsRowsAlone(model.Predict);
+
+        var targets = new Tensor<double>(new[] { 2, Horizon });
+        model.Train(Series(A, B), targets);
+        AssertBatchEqualsRowsAlone(model.Predict);
+    }
+
+    [Fact]
+    public void DCRNN_SingleNode_BatchedForecastAndTraining_EqualsEachSeriesAlone()
+    {
+        using var model = new DCRNN<double>(Arch(), new DCRNNOptions<double>
+        {
+            SequenceLength = Context, ForecastHorizon = Horizon, NumNodes = 1, NumFeatures = 1,
+            HiddenDimension = 8, NumEncoderLayers = 1, NumDecoderLayers = 1, DiffusionSteps = 1,
+            MaxDiffusionStep = 1, NumSamples = 1, Seed = 1,
+        });
+        AssertBatchEqualsRowsAlone(model.Predict);
+
+        using var built = new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
+            .ConfigureModel(model)
+            .BuildForInference();
+        AssertBatchEqualsRowsAlone(built.Predict);
+
+        var targets = new Tensor<double>(new[] { 2, Horizon });
+        model.Train(Series(A, B), targets);
+        model.Train(Series(A, B), targets);
+        AssertBatchEqualsRowsAlone(model.Predict);
+    }
 }

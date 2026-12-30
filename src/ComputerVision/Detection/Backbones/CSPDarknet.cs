@@ -79,7 +79,8 @@ public partial class CSPDarknet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
     public CSPDarknet(IActivationFunction<T>? activation = null,
         CSPDarknetOptions? options = null)
         : base(DetectionBackboneArchitecture<T>.Create((options ??= new CSPDarknetOptions()).InChannels, options.Seed),
-              new MeanSquaredErrorLoss<T>())
+              new MeanSquaredErrorLoss<T>(),
+              options.MaxGradNorm)
     {
         Options = options;
         _depthOriginal = options.Depth;
@@ -111,6 +112,11 @@ public partial class CSPDarknet<T> : NeuralNetworkBase<T>, IDetectionBackbone<T>
         // had no learnable parameters at all. Safe here: this is the end of the derived constructor,
         // so _stem and _stages are assigned.
         EnsureArchitectureInitialized();
+        if (_inChannels > 0)
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            _ = _stem.Forward(new Tensor<T>(new[] { 1, _inChannels, 8, 8 }));
+        }
     }
 
     private int GetBlockCount(int stage, int depth)

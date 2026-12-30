@@ -549,7 +549,7 @@ public partial class MobileNetV2Network<T> : ImageClassifierModelLayoutBase<T>
                 { "NetworkType", "MobileNetV2Network" },
                 { "WidthMultiplier", _options.Alpha },
                 { "NumClasses", _options.NumClasses },
-                { "InputShape", $"{_options.InputChannels}x{_options.InputHeight}x{_options.InputWidth}" },
+                { "InputShape", string.Join("x", _options.InputShape) },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

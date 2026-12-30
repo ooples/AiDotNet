@@ -49,6 +49,12 @@ namespace AiDotNet.CausalInference;
 /// References:
 /// - Rosenbaum &amp; Rubin (1983). "The Central Role of the Propensity Score"
 /// </para>
+/// <para>
+/// <b>Serialization:</b> Because matching compares new covariates against the fitted cohort, models fitted via
+/// the three-argument <c>Fit(features, treatment, outcome)</c> retain the fitted training covariates, treatment
+/// assignments, and outcomes when serialized. Models fitted via the two-argument <c>Fit(features, treatment)</c>
+/// clear the outcome vector and do not serialize the cached cohort.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

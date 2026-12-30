@@ -720,7 +720,10 @@ public static partial class CloneEngine
                     continue;
                 }
 
-                arguments[i] = DuplicateConstructorArgument(arguments[i]);
+                if (!IsSharedExternalEncoder(source, arguments[i]))
+                {
+                    arguments[i] = DuplicateConstructorArgument(arguments[i]);
+                }
             }
 
             if (!readable) continue;
@@ -895,7 +898,11 @@ public static partial class CloneEngine
 
                 object? value = field.GetValue(source);
                 object? copy;
-                if (value is not null && !value.GetType().IsValueType && copies.TryGetValue(value, out object? existing))
+                if (IsSharedExternalEncoder(source, value))
+                {
+                    copy = value;
+                }
+                else if (value is not null && !value.GetType().IsValueType && copies.TryGetValue(value, out object? existing))
                 {
                     copy = existing;
                 }
@@ -909,6 +916,24 @@ public static partial class CloneEngine
                 field.SetValue(destination, copy);
             }
         }
+    }
+
+    /// <summary>
+    /// Returns true when <paramref name="value"/> is an external text encoder whose weights are not owned
+    /// by <paramref name="source"/>, so in-memory cloning shares the encoder reference rather than duplicating it.
+    /// </summary>
+    private static bool IsSharedExternalEncoder(object source, object? value)
+    {
+        if (value is null || source is not INestedWeightOwner owner || owner.SavesWeightsOf(value))
+            return false;
+
+        foreach (var iface in value.GetType().GetInterfaces())
+        {
+            if (iface.IsGenericType && iface.GetGenericTypeDefinition() == typeof(AiDotNet.VisionLanguage.Interfaces.ITextEncoder<>))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Compares by reference, so a duplicate is keyed on the object rather than on its value.</summary>

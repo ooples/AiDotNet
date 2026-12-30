@@ -403,6 +403,9 @@ public partial class Upscale4KAgent<T> : VideoSuperResolutionBase<T>, ITrainingO
     /// <inheritdoc />
     protected override bool SupportsFusedCompiledTraining => false;
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => !_usingCustomLayers;
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> ExpertOptimizer(FourKAgentExpert<T> expert)
     {
         if (_customOptimizer is not null) return _customOptimizer;

@@ -133,7 +133,22 @@ public partial class PriorGrad<T> : DiffusionVocoderBase<T>
     public Tensor<T> PriorStd(Tensor<T> mel)
     {
         mel = MelInput(mel);
-        return EnergyPrior.Std<T>(EnergyPrior.FrameEnergies(mel, 0, PaperOptions.MelChannels), PaperOptions, UpsampleFactor);
+        var o = PaperOptions;
+        double min = o.EnergyMin ?? Math.Sqrt(o.MelChannels * 1e-5);
+        double max = o.EnergyMax;
+        if (!(max > min))
+            throw new InvalidOperationException($"The energy range is empty (min {min}, max {max}).");
+
+        int frames = mel.Shape[2];
+        // Frame energies √Σ_bands exp(mel) expressed with engine ops so graph tracing stays on-graph.
+        var energy = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorExp(mel), new[] { 1 }, keepDims: false));
+        var capped = Engine.TensorClamp(energy, NumOps.Zero, NumOps.FromDouble(max));
+        var normalized = Engine.TensorMultiplyScalar(
+            Engine.TensorAddScalar(capped, NumOps.FromDouble(-min)),
+            NumOps.FromDouble(1.0 / (max - min)));
+        var levels = Engine.TensorClamp(normalized, NumOps.FromDouble(o.MinStd), NumOps.FromDouble(Math.Max(1.0, o.MinStd)));
+        var tiled = Engine.TensorTile(Engine.Reshape(levels, new[] { 1, frames, 1 }), new[] { 1, 1, UpsampleFactor });
+        return Engine.Reshape(tiled, new[] { 1, 1, frames * UpsampleFactor });
     }
 
     /// <summary>Sets <see cref="PriorGradOptions.EnergyMin"/> (and, with <paramref name="useDataMaximum"/>,

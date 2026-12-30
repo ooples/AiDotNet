@@ -717,9 +717,11 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
         // numNodes-wide flattened denses that OOM-crashed the optimizer. The
         // tape-aware Engine.Reshape keeps gradients flowing back to the input.
         int totalSize = input.Length;
-        int featuresPerNode = totalSize / _numNodes;
-        var current = featuresPerNode * _numNodes == totalSize
-            ? Engine.Reshape(input, new[] { _numNodes, featuresPerNode })
+        int batch = GraphSampleCount(input, _numNodes, _numFeatures);
+        int nodeRows = batch * _numNodes;
+        int featuresPerNode = totalSize / nodeRows;
+        var current = featuresPerNode * nodeRows == totalSize
+            ? Engine.Reshape(input, new[] { nodeRows, featuresPerNode })
             : FlattenInput(input);
 
         // Per-node WaveNet-style temporal stack (shared weights across nodes).
@@ -728,13 +730,13 @@ public partial class GraphWaveNet<T> : ForecastingModelBase<T>
             current = layer.Forward(current);
         }
 
-        // Diffusion convolution: adaptive + predefined graph mixing across nodes.
+        // Diffusion convolution: adaptive + predefined graph mixing across each sample's own nodes.
         if (_useNativeMode)
         {
-            current = ApplyDiffusionConvolution(current);
+            current = ApplyPerGraphSample(current, batch, _numNodes, ApplyDiffusionConvolution);
         }
 
-        return current;
+        return ShapeGraphBatchOutput(current, batch, _numNodes);
     }
 
     /// <summary>

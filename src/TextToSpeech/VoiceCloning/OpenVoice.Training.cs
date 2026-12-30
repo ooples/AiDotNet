@@ -27,7 +27,22 @@ public partial class OpenVoice<T>
         ComponentLayers.Clear();
         ComponentLayers.AddRange(graph.AdditionalLayers); _options.Training.IncludeTrainingComponents = true;
         InvalidateParameterCountCache();
-        return _training = new OpenVoiceTrainingController<T>(this, graph, _options.Training, _usesDefaultOptimizer ? null : _optimizer);
+        var effectiveTraining = EffectiveTrainingOptions();
+        return _training = new OpenVoiceTrainingController<T>(
+            this, graph, _options.Training,
+            _usesDefaultOptimizer ? null : _optimizer,
+            optimizerSettings: effectiveTraining);
+    }
+
+    private OpenVoiceTrainingOptions EffectiveTrainingOptions()
+    {
+        var copy = new OpenVoiceTrainingOptions(_options.Training);
+        var defaults = new OpenVoiceOptions();
+        if (copy.LearningRate == defaults.Training.LearningRate && _options.LearningRate != defaults.LearningRate)
+            copy.LearningRate = _options.LearningRate;
+        if (copy.WeightDecay == defaults.Training.WeightDecay && _options.WeightDecay != defaults.WeightDecay)
+            copy.WeightDecay = _options.WeightDecay;
+        return copy;
     }
 
     /// <inheritdoc/>

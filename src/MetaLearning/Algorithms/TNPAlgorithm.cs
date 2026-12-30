@@ -42,6 +42,12 @@ public partial class TNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, TIn
         _algoOptions = options;
     }
 
+    private const int MaxAttentionHeads = 4;
+
+    private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
+        RepresentationDim,
+        attentionHeads: Math.Min(MaxAttentionHeads, RepresentationDim));
+
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
         => StandardNPMetaTrain(taskBatch, _algoOptions.OuterLearningRate);

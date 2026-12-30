@@ -899,7 +899,14 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         // input activation, and in inference (ShouldCacheForBackward is false
         // in eval mode), where it held every BN input of the last forward.
         bool tapeActive = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
-        _lastInput = tapeActive || !ShouldCacheForBackward ? null : input;
+        if (!tapeActive)
+        {
+            SaveForBackward(ref _lastInput, input);
+        }
+        else
+        {
+            _lastInput = null;
+        }
 
         // Batch statistics are taken over every value a feature has in this batch: the batch
         // axis AND, for convolutional (channels-first) inputs, every spatial position. That is
@@ -976,8 +983,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
                 output = Engine.BatchNorm(input, _gamma, _beta, NumOps.ToDouble(_epsilon), out batchMean, out batchVariance);
             }
 
-            _lastMean = batchMean;
-            _lastVariance = batchVariance;
+            SaveForBackward(ref _lastMean, batchMean);
+            SaveForBackward(ref _lastVariance, batchVariance);
             // Ensure batch statistics match running statistics shape
             // Engine.BatchNorm may return different shapes based on input configuration
             if (batchMean.Length != _runningMean.Length)
@@ -1078,8 +1085,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             //      step (they were built off-tape), silently zeroing the affine-parameter grads.
             // mean/variance are constant running stats here (batch=1 never updates them), so the
             // captured references stay valid across compiled-plan replays.
-            _lastMean = _runningMean;
-            _lastVariance = _runningVariance;
+            SaveForBackward(ref _lastMean, _runningMean);
+            SaveForBackward(ref _lastVariance, _runningVariance);
 
             // Compute the affine scale/shift ON-TAPE every step (NOT cached) so gamma and beta keep
             // their gradients through this batch=1 training fallback — the property #639 wanted from the
@@ -1114,8 +1121,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             // output = gamma * (input - runningMean) / sqrt(runningVar + epsilon) + beta
 
             // Cache running stats for backward pass support (needed when training with BN in eval mode)
-            _lastMean = _runningMean;
-            _lastVariance = _runningVariance;
+            SaveForBackward(ref _lastMean, _runningMean);
+            SaveForBackward(ref _lastVariance, _runningVariance);
 
             // No tape: one fused BatchNormInference over the live gamma, beta and running statistics.
             // They are persistent tensors, so a GPU engine keeps them resident and uploads nothing per

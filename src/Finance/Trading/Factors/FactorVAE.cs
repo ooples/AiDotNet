@@ -526,7 +526,10 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
         var (postMean, postLogVar) = SplitMeanAndLogVariance(posterior);
 
         var factors = ReparameterizedSample(postMean, postLogVar);
-        _lastKlDivergence = GaussianKlDivergence(postMean, postLogVar, priorMean, priorLogVar);
+        if (IsTrainingMode && !InferenceMode.IsActive)
+        {
+            _lastKlDivergence = GaussianKlDivergence(postMean, postLogVar, priorMean, priorLogVar);
+        }
 
         return DecodeReturns(factors, features);
     }
@@ -563,8 +566,7 @@ public partial class FactorVAE<T> : FinancialModelBase<T>, IFactorModel<T>
     /// <para>
     /// The prior-posterior rebuild introduced genuine stochasticity: every training step draws fresh
     /// Gaussian noise for the reparameterized factor sample. With an unseeded generator that makes each
-    /// training run — and therefore every convergence invariant over it — non-reproducible. Measured
-    /// directly: MoreData_ShouldNotDegrade came out 2 pass / 3 fail over five identical runs.
+    /// training run — and therefore every convergence invariant over it — non-reproducible.
     /// </para>
     /// <para>
     /// A model whose training cannot be reproduced cannot be validated against its paper, so the noise

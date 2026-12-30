@@ -926,6 +926,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 "(ICheckpointableModel) in a sidecar that can be restored into the configured model.");
         }
 
+        // Capture the caller's configured scheduler BEFORE RestoreModelState: when the model holds a reference
+        // to the same optimizer instance, model.LoadState restores the checkpoint's scheduler onto it.
+        ILearningRateScheduler? configuredScheduler =
+            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
+
         if (!typedManager.RestoreModelState(latest.CheckpointId, model))
         {
             throw new InvalidOperationException(
@@ -947,9 +952,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // A checkpoint restored as a parameter vector carries no buffers; rank 0's are the restored ones.
             distCoordinator?.BroadcastBuffers(restoredNn.CollectRegisteredBuffers(), restoredNn.InvalidateLayerWeightCaches);
         }
-
-        ILearningRateScheduler? configuredScheduler =
-            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
 
         if (distCoordinator is not null)
             RejectOutOfBandFusedStateForDistributedResume(latest);
@@ -991,6 +993,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         IFullModel<T, TInput, TOutput> model,
         IOptimizer<T, TInput, TOutput> optimizer)
     {
+        // Capture the caller's configured scheduler BEFORE rank 0 or follower LoadState restores the checkpoint's
+        // scheduler onto a shared optimizer instance.
+        ILearningRateScheduler? configuredScheduler =
+            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
+
         int status = 0;
         long globalStep = 0L;
         int epoch = 0;
@@ -1179,9 +1186,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             // A checkpoint restored as a parameter vector carries no buffers; rank 0's are the restored ones.
             distCoordinator?.BroadcastBuffers(restoredNn.CollectRegisteredBuffers(), restoredNn.InvalidateLayerWeightCaches);
         }
-
-        ILearningRateScheduler? configuredScheduler =
-            (optimizer as GradientBasedOptimizerBase<T, TInput, TOutput>)?.LearningRateScheduler;
 
         if (distCoordinator is not null
             && model is NeuralNetworks.NeuralNetworkBase<T> nnForOpt

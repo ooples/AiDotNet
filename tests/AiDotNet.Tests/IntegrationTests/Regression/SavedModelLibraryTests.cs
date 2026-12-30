@@ -49,6 +49,7 @@ public class SavedModelLibraryTests : IDisposable
         ["AnomalyDetection.DistanceBased.SOSDetector"] = Neighbours,
         ["AnomalyDetection.TimeSeries.MatrixProfileDetector"] = Neighbours,
         ["Classification.Neighbors.KNeighborsClassifier"] = Neighbours,
+        ["CausalInference.PropensityScoreMatching"] = Neighbours,
         ["Clustering.Density.DBSCAN"] = Neighbours,
         ["Clustering.Density.HDBSCAN"] = Neighbours,
         ["Clustering.Density.OPTICS"] = Neighbours,

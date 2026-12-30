@@ -69,10 +69,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             _usedSeedIsRestored = true;
         });
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
+        state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
     }
 
     private CheckpointRollback? _activeCheckpointRollback;
     private string? _pendingTrainingSchedulerState;
+    private Dictionary<string, (string TypeName, Dictionary<string, object> State)>? _pendingStageSchedulerStates;
 
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? FindExistingStepOptimizer()
     {
@@ -105,16 +107,144 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
         var optimizer = FindExistingStepOptimizer() as Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>>;
         var scheduler = optimizer?.LearningRateScheduler;
-        if (scheduler is null || !LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler))
+        if (scheduler is null)
             return null;
 
         var typeName = scheduler.GetType().FullName ?? scheduler.GetType().Name;
+        var stateDict = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler)
+            ? LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler)
+            : scheduler.GetState();
         var payload = new Dictionary<string, object>
         {
             ["type"] = typeName,
-            ["state"] = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler),
+            ["state"] = stateDict,
         };
         return JsonConvert.SerializeObject(payload);
+    }
+
+    private string? CaptureStageSchedulerStates()
+    {
+        var entries = new Dictionary<string, object>(StringComparer.Ordinal);
+        if (_pendingStageSchedulerStates is { Count: > 0 } pending)
+        {
+            foreach (var kvp in pending)
+            {
+                entries[kvp.Key] = new Dictionary<string, object>
+                {
+                    ["type"] = kvp.Value.TypeName,
+                    ["state"] = kvp.Value.State,
+                };
+            }
+        }
+
+        if (_ownStageOptimizers is { Count: > 0 } stageOptimizers)
+        {
+            foreach (var kvp in stageOptimizers)
+            {
+                if (kvp.Value.Optimizer is not Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gbo
+                    || gbo.LearningRateScheduler is not { } scheduler)
+                    continue;
+
+                string key = kvp.Key.ToString() ?? string.Empty;
+                if (key.Length == 0) continue;
+                var typeName = scheduler.GetType().FullName ?? scheduler.GetType().Name;
+                var stateDict = LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.IsSupportedBuiltIn(scheduler)
+                    ? LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.CaptureState(scheduler)
+                    : scheduler.GetState();
+                entries[key] = new Dictionary<string, object>
+                {
+                    ["type"] = typeName,
+                    ["state"] = stateDict,
+                };
+            }
+        }
+
+        return entries.Count == 0 ? null : JsonConvert.SerializeObject(entries);
+    }
+
+    private void RestoreStageSchedulerStates(string? serialized)
+    {
+        var activeRollback = _activeCheckpointRollback;
+        var priorPending = _pendingStageSchedulerStates;
+        if (activeRollback is not null)
+        {
+            activeRollback.Add(() => _pendingStageSchedulerStates = priorPending);
+        }
+
+        if (serialized is null || serialized.Length == 0)
+        {
+            _pendingStageSchedulerStates = null;
+            return;
+        }
+
+        var raw = JsonConvert.DeserializeObject<Dictionary<string, object>>(serialized);
+        if (raw is null || raw.Count == 0)
+            return;
+
+        var parsed = new Dictionary<string, (string TypeName, Dictionary<string, object> State)>(StringComparer.Ordinal);
+        foreach (var kvp in raw)
+        {
+            var entry = kvp.Value as Dictionary<string, object>
+                ?? (kvp.Value as Newtonsoft.Json.Linq.JObject)?.ToObject<Dictionary<string, object>>();
+            if (entry is null
+                || !entry.TryGetValue("type", out var typeObj)
+                || typeObj is not string typeName
+                || !entry.TryGetValue("state", out var stateObj)
+                || stateObj is null)
+                continue;
+
+            var stateDict = stateObj as Dictionary<string, object>
+                ?? (stateObj as Newtonsoft.Json.Linq.JObject)?.ToObject<Dictionary<string, object>>();
+            if (stateDict is not null)
+                parsed[kvp.Key] = (typeName, stateDict);
+        }
+
+        if (parsed.Count == 0)
+            return;
+
+        // Keep parsed in _pendingStageSchedulerStates even after applying to any already-built stage
+        // optimizers so that if a stage optimizer is later rebuilt during option restoration, it still
+        // receives the checkpointed scheduler state.
+        _pendingStageSchedulerStates = parsed;
+        if (_ownStageOptimizers is { Count: > 0 } stageOptimizers)
+        {
+            Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
+            foreach (var kvp in stageOptimizers)
+            {
+                string key = kvp.Key.ToString() ?? string.Empty;
+                if (parsed.TryGetValue(key, out var saved))
+                {
+                    ApplySchedulerToOptimizer(kvp.Value.Optimizer, saved.TypeName, saved.State, onUndo);
+                }
+            }
+        }
+    }
+
+    private static void ApplySchedulerToOptimizer(
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? optimizer,
+        string typeName,
+        Dictionary<string, object> stateDict,
+        Action<Action> onUndo)
+    {
+        // Reconstruct built-in schedulers first so hyperparameters such as StepLRScheduler's
+        // step_size and gamma come from the checkpoint rather than the target instance.
+        if (LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCreateBuiltInScheduler(
+                typeName, stateDict, out var restored))
+        {
+            restored.LoadState(stateDict);
+            if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
+            {
+                receiver.ReceiveSavedSchedule(restored, onUndo);
+            }
+            return;
+        }
+
+        // Fall back to in-place state restoration for non-built-in schedulers (e.g. LambdaLRScheduler
+        // whose delegate cannot be reconstructed from serialized state).
+        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gbo)
+        {
+            gbo.TryRestoreScheduleStateInPlace(typeName, stateDict, onUndo);
+        }
     }
 
     private void RestoreTrainingSchedulerState(string? serialized)
@@ -147,19 +277,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (stateDict is null)
             return;
 
-        if (!LearningRateSchedulers.LearningRateSchedulerCheckpointFactory.TryCreateBuiltInScheduler(
-                typeName, stateDict, out var restored))
-            return;
-
-        restored.LoadState(stateDict);
         var activeRollback = _activeCheckpointRollback;
+        Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
         var optimizer = ActiveStepOptimizer ?? ResolveTrainingOptimizer();
-
-        if (optimizer is Optimizers.ISavedScheduleReceiver receiver)
-        {
-            Action<Action> onUndo = activeRollback is not null ? activeRollback.Add : _ => { };
-            receiver.ReceiveSavedSchedule(restored, onUndo);
-        }
+        ApplySchedulerToOptimizer(optimizer, typeName, stateDict, onUndo);
     }
     /// <summary>Generated state declarations for fields declared across this model's hierarchy.</summary>
     /// <param name="state">The registry to declare into.</param>
@@ -622,6 +743,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <b>For Beginners:</b> Similar to layer inputs, we also need to remember what values came out of each layer
     /// during the learning process.
     /// </remarks>
+    [AiDotNet.Attributes.KeepsActivation("Stores per-layer forward outputs for GetLayerOutput and ExtractFeatures inspection")]
     protected Dictionary<int, Tensor<T>> _layerOutputs = new Dictionary<int, Tensor<T>>();
 
     /// <summary>
@@ -5474,8 +5596,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return new InputContractManifest(
             GetType().Name,
             ports,
-            shapeConstraint: GetInputShapeConstraint());
+            shapeConstraint: GetInputShapeConstraintForShape(inputShape));
     }
+
+    internal virtual ModelInputShapeConstraint GetInputShapeConstraintForShape(int[]? inputShape)
+        => GetInputShapeConstraint();
 
     /// <summary>Binds external input semantics and geometry to concrete instance configuration.</summary>
     public BoundInputContract BindInputContract(int[] inputShape, string variant = "default")
@@ -11776,18 +11901,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // it was built with: replacing them here changed the seed of every layer whose weights a read had already
         // drawn, so the same model trained to different weights depending on whether its parameters were read
         // first. Only a seed that changed since (an options seed arriving after the layers were built) re-seeds all.
-        bool keepConstructionSeeds = _constructionSeed == seed;
+        bool keepConstructionSeeds = !_layerRandomSeedsOverridden && _constructionSeed == seed;
         foreach (var layer in Layers)
         {
             WireLayerRandomSeedRecursive(layer, seedRng, visited, callerChosen, keepConstructionSeeds);
         }
         foreach (var layer in GetExtraTrainableLayers())
             if (layer is not null) WireLayerRandomSeedRecursive(layer, seedRng, visited, callerChosen, keepConstructionSeeds);
+        if (seed != _constructionSeed)
+            _layerRandomSeedsOverridden = true;
     }
 
     // The seed this model's construction scope was armed with (RecordConstructionScope): the seed its layers took when
     // they were built or registered.
     private int? _constructionSeed;
+    private bool _layerRandomSeedsOverridden;
 
     /// <summary>
     /// The caller-built layers (<see cref="NeuralNetworkArchitecture{T}.Layers"/>, with their sub-layers) whose
@@ -11824,10 +11952,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// this first, or their stochastic layers (DropoutLayer) train with order-dependent masks and
     /// the training-trajectory invariants flake / fail only when other tests advance the shared RNG.
     /// </summary>
+    private int? _wiredLayerRandomSeed;
+
     protected void EnsureLayerRandomSeedsWired()
     {
-        if (_layerRandomSeedsWired) return;
+        int? seed = EffectiveRandomSeed;
+        if (_layerRandomSeedsWired && _wiredLayerRandomSeed == seed) return;
         _layerRandomSeedsWired = true;
+        _wiredLayerRandomSeed = seed;
         WireLayerRandomSeeds();
     }
 
@@ -16419,6 +16551,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         _ownStageOptimizers[stage] = (settings, optimizer);
+        if (_pendingStageSchedulerStates is { Count: > 0 } pendingStages)
+        {
+            string key = stage.ToString() ?? string.Empty;
+            if (pendingStages.TryGetValue(key, out var saved))
+            {
+                ApplySchedulerToOptimizer(optimizer, saved.TypeName, saved.State, _ => { });
+                pendingStages.Remove(key);
+            }
+        }
         return optimizer;
     }
 
@@ -16802,6 +16943,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 objective.Optimizer,
                 objective.TrainedParameters,
                 sessionPerOptimizer: true,
+                verifyReplayAgreement: true,
                 eagerReason: objective.EagerReason);
         }
         finally
@@ -16915,6 +17057,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
     }
+
+    internal void NotifyTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+        => OnTrainingStepStarting(input, target);
 
     /// <summary>
     /// Runs before a step whose gradient is added up over parts of the batch, outside
@@ -19103,6 +19248,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 // An objective can also run another network (e.g. a discriminator) still in training mode.
                 // A shape probe must not update its BatchNorm statistics or consume its random draws.
+                using (BeginObjectiveEvaluation())
                 using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
                 {
                     if (eagerReason is null)
@@ -19178,7 +19324,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
             // Parent-owned components may run an explicit custom objective (GAN generator/discriminator steps).
             // Only their ordinary independent Train path must defer to the parent graph.
-            GraphBreakReason = !SupportsFusedCompiledTraining || StagesCompiledTrainingStep
+            GraphBreakReason = !SupportsFusedCompiledTraining || HostPreprocessesTrainingInput || StagesCompiledTrainingStep
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
@@ -19205,8 +19351,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
-            using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            outcome = session.TryStep(request, out lossValue, out lossTensor);
+            var attemptScope = !session.IsCommitted ? BeginObjectiveEvaluation(holdStepState: false) : null;
+            try
+            {
+                using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+                outcome = session.TryStep(request, out lossValue, out lossTensor);
+                if (outcome == Training.FusedStepOutcome.Stepped)
+                    attemptScope?.Commit();
+            }
+            finally
+            {
+                attemptScope?.Dispose();
+            }
         }
         if (outcome == Training.FusedStepOutcome.Stepped)
         {
@@ -20951,6 +21107,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         "the training forward skips layers per step (LayerDrop); a skipped layer must not be stepped by the optimizer";
 
     /// <summary>
+    /// Whether <see cref="ForwardForTraining"/> preprocesses the input tensor on the host into a fresh detached tensor
+    /// per batch (such as an integer filterbank), which a compile-once fused plan would freeze as a step-1 constant.
+    /// </summary>
+    private protected virtual bool HostPreprocessesTrainingInput => false;
+
+    /// <summary>
     /// Permanently opts this network instance out of standalone fused-optimizer
     /// compilation when a parent model owns a larger stateful training graph.
     /// Unlike <see cref="IsFusedTrainingDisabled"/>, this architectural graph-break
@@ -21545,7 +21707,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // (added as a #1328 workaround) was removed in #1331 once the
         // fused-compiled training path was fixed; the EnableCompilation
         // gate is now the single supported way to bypass fused training.
-        if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph)
+        if (!SupportsFusedCompiledTraining || HostPreprocessesTrainingInput || _parentOwnedTrainingGraph)
         {
             if (FusedSession.IsCommitted)
                 throw new InvalidOperationException(
@@ -21825,6 +21987,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
             // A layer whose gradient is a tape step the plan cannot reproduce keeps the step on the eager tape.
             GraphBreakReason = LayerGraphBreakReason(),
+            VerifyReplayAgreement = true,
         };
 
         if (StagesCompiledTrainingStep)
@@ -22424,7 +22587,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (Volatile.Read(ref _trainInFlight) != 0 || TapeReachabilityProbe<T>.Current is not null) return false;
         // A closure step ignores the request's graph-break reason (its guard covers per-step host state), but no guard
         // makes a plan leave a skipped layer's parameters unstepped.
-        if (TrainingForwardSkipsLayersPerStep) return false;
+        if (TrainingForwardSkipsLayersPerStep || HostPreprocessesTrainingInput) return false;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return false;
         // A model that opts out of fused compiled training is not offered to the closure session either. The session
@@ -23207,31 +23370,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    /// <summary>
-    /// Gets or lazily creates the default optimizer for tape-based training.
-    /// Used when a network doesn't provide its own optimizer.
-    /// </summary>
-    /// <remarks>
-    /// Default is <b>standard Adam</b> (Kingma &amp; Ba 2015) — matching the
-    /// industry default in PyTorch (<c>torch.optim.Adam(amsgrad=False)</c>),
-    /// TensorFlow/Keras, and Optax. AMSGrad is a niche opt-in variant, not a
-    /// default anywhere; callers who want it set <c>UseAMSGrad = true</c> on a
-    /// supplied optimizer.
-    /// <para>
-    /// History: #1350 flipped this default to AMSGrad to suppress
-    /// post-convergence drift on a couple of recurrent models'
-    /// <c>MoreData_ShouldNotDegrade</c> invariant. That was the wrong lever — it
-    /// only partially helped those models (GRU still drifted past tolerance
-    /// even with AMSGrad; DBM was unchanged), yet it <b>silently disabled the
-    /// compiled fused-training fast path for EVERY model</b> (the fused Adam
-    /// kernel implements standard Adam, correctly omitting the non-standard
-    /// AMSGrad max-second-moment rule), so all models fell back to the slow
-    /// eager tape. The proper drift fix is LR-decay scheduling past convergence
-    /// (as #1350 itself noted), applied per-model — not a non-standard global
-    /// optimizer default. Reverting to standard Adam restores both the industry
-    /// default and the fused fast path.
-    /// </para>
-    /// </remarks>
     /// <summary>
     /// Creates standard Adam with fixed paper-specified coefficients and optional coupled L2 regularization.
     /// </summary>
@@ -25201,10 +25339,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         WriteSerializedPayload(destination);
     }
 
+    /// <summary>Optional internal preparation contract invoked immediately before writing <see cref="DeclaredState"/>.</summary>
+    internal interface IBeforeSerializeDeclaredState
+    {
+        void OnBeforeSerializeDeclaredState();
+    }
+
+    /// <summary>Registers a rollback callback when a checkpoint load is in progress.</summary>
+    private protected void RegisterCheckpointRollback(Action undo) => _activeCheckpointRollback?.Add(undo);
+
     /// <summary>The network payload followed by its declared-state trailer.</summary>
     private void WriteSerializedPayload(Stream destination)
     {
         using var file = AiDotNet.Models.CloneEngine.SavingToFile();
+        if (this is IBeforeSerializeDeclaredState beforeSerialize)
+        {
+            beforeSerialize.OnBeforeSerializeDeclaredState();
+        }
         WriteNetworkPayloadUnchecked(destination);
         AiDotNet.Models.ModelStateEnvelope.AppendOwned(DeclaredState, destination);
     }
@@ -25868,7 +26019,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         // Copies each constructor-owned layer just before the load first writes it, when the load can be rolled back.
         BinaryWriter? layerBackup = null;
-        var backedUpLayers = new List<int>();
+        var backedUpLayers = new List<(int Index, bool Compact)>();
+        var backupEncoding = ParameterEncodingForT;
         if (rollback is not null)
         {
             var layerStore = rollback.Own(new AiDotNet.Helpers.ChunkedMemoryStream());
@@ -25879,7 +26031,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 {
                     layerStore.Position = 0;
                     using var restore = new BinaryReader(layerStore, System.Text.Encoding.UTF8, leaveOpen: true);
-                    foreach (int i in backedUpLayers) ((LayerBase<T>)previousLayers[i]).Deserialize(restore);
+                    foreach (var (idx, compact) in backedUpLayers)
+                    {
+                        var targetLayer = (LayerBase<T>)previousLayers[idx];
+                        if (compact)
+                        {
+                            targetLayer.DeserializeWithoutValues(restore);
+                            int count = restore.ReadInt32();
+                            if (count > 0)
+                                targetLayer.SetParameters(ReadParameterVector(restore, backupEncoding, count));
+                        }
+                        else
+                        {
+                            targetLayer.Deserialize(restore);
+                        }
+                    }
                     if (!inPlace)
                     {
                         foreach (var added in _layers)
@@ -25900,9 +26066,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool BeforeLayerWrite(int i)
         {
             if (layerBackup is null) return true;
-            ((LayerBase<T>)previousLayers[i]).Serialize(layerBackup);
+            var prev = (LayerBase<T>)previousLayers[i];
+            if (prev is AiDotNet.Serialization.INestedLayerState nested && nested.CanSaveWithoutValues)
+            {
+                nested.SerializeWithoutValues(layerBackup);
+                var vals = prev.GetParameters();
+                var valsSpan = vals.AsSpan();
+                layerBackup.Write(valsSpan.Length);
+                for (int k = 0; k < valsSpan.Length; k++)
+                    WriteParameterValue(layerBackup, NumOps, valsSpan[k], backupEncoding);
+                layerBackup.Flush();
+                backedUpLayers.Add((i, true));
+                return true;
+            }
+            prev.Serialize(layerBackup);
             layerBackup.Flush();
-            backedUpLayers.Add(i);
+            backedUpLayers.Add((i, false));
             return true;
         }
         if (inPlace && layerCount != previousLayers.Length)
@@ -27206,6 +27385,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         {
             GiveCopyTheConfiguredOptimizer(trainable);
             GiveCopyItsOwnMaskedOptimizers(trainable);
+            if (CaptureTrainingSchedulerState() is { } savedSchedule)
+                trainable.ApplyTrainingSchedulerState(savedSchedule, ignoreAwaitingMaskedOptimizers: true);
+            if (CaptureStageSchedulerStates() is { } savedStageSchedules)
+                trainable.RestoreStageSchedulerStates(savedStageSchedules);
             trainable.ClipsEachParameterSeparately = ClipsEachParameterSeparately;
         }
 
@@ -27528,6 +27711,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // AutoDiffTabGenerator._dataWidth) even though every layer tensor restored successfully.
         // Chunked, not a MemoryStream or byte[]: a network past ~2 GB could not be cloned through one array.
         using var serialized = new AiDotNet.Helpers.ChunkedMemoryStream();
+        if (this is IBeforeSerializeDeclaredState beforeSerialize)
+        {
+            beforeSerialize.OnBeforeSerializeDeclaredState();
+        }
         WriteNetworkPayloadUnchecked(serialized);
         ModelStateEnvelope.AppendOwned(DeclaredState, serialized);
         var copy = CreateNewInstance();
@@ -28438,6 +28625,31 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         try
         {
+            // When both layers use the base persistence contract, avoid serializing every parameter to 8-byte
+            // doubles through a ChunkedMemoryStream just to deserialize it back into the same process:
+            // round-trip only the small structure/layout/buffer header and copy parameters directly.
+            if (source is AiDotNet.Serialization.INestedLayerState sourceState
+                && destination is AiDotNet.Serialization.INestedLayerState destState
+                && sourceState.CanSaveWithoutValues && destState.CanSaveWithoutValues)
+            {
+                using var headerStream = new System.IO.MemoryStream();
+                using (var headerWriter = new System.IO.BinaryWriter(headerStream, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    sourceState.SerializeWithoutValues(headerWriter);
+                    headerWriter.Flush();
+                }
+
+                headerStream.Position = 0;
+                using var headerReader = new System.IO.BinaryReader(headerStream, System.Text.Encoding.UTF8, leaveOpen: true);
+                destination.DeserializeWithoutValues(headerReader);
+                if (headerStream.Position != headerStream.Length) return false;
+
+                var values = source.GetParameters();
+                if (values.Length > 0)
+                    destination.SetParameters(values);
+                return HasEquivalentLayerMetadata(source, destination);
+            }
+
             // Not a MemoryStream: a large layer's serialized state passes its 2 GB cap and the clone failed with
             // "Array dimensions exceeded supported range" (UnifiedMultimodalNetwork).
             using var stream = new AiDotNet.Helpers.ChunkedMemoryStream();
@@ -28563,6 +28775,10 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private byte[] CopyDeclaredStateBeforeParametersTo(NeuralNetworkBase<T> destination)
     {
+        if (this is IBeforeSerializeDeclaredState beforeSerialize)
+        {
+            beforeSerialize.OnBeforeSerializeDeclaredState();
+        }
         byte[] envelope = ModelStateEnvelope.AppendOwned(DeclaredState, Array.Empty<byte>());
         byte[] inner = ModelStateEnvelope.ExtractOwnedBeforeParameters(destination.DeclaredState, envelope);
         if (inner.Length != 0)
@@ -28656,6 +28872,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // wired the latch stays false on both sides, so each wires identically (or not at all) from
         // its shared Architecture.RandomSeed — preserving clone/source equivalence either way.
         destination._layerRandomSeedsWired = _layerRandomSeedsWired;
+        destination._wiredLayerRandomSeed = _wiredLayerRandomSeed;
         // The copy has this model's weights, so it reports the seed they came from rather than one it drew itself.
         destination._drawnSeed = _drawnSeed;
         destination._runSeed = _runSeed;
@@ -29830,6 +30047,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <inheritdoc/>
     public virtual int[] GetOutputShape()
     {
+        if (GetOutputShapeOverride() is { } overrideShape)
+        {
+            return overrideShape;
+        }
+
         if (Layers.Count > 0)
         {
             return Layers[Layers.Count - 1].GetOutputShape();
@@ -29837,6 +30059,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         return new[] { Architecture.OutputSize };
     }
+
+    internal virtual int[]? GetOutputShapeOverride() => null;
 
     /// <inheritdoc/>
     public virtual DynamicShapeInfo GetDynamicShapeInfo()
@@ -30220,17 +30444,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
     /// every component that holds the same instance sees the rewind.
     /// </remarks>
-    internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation(bool holdStepState = true) => new ObjectiveEvaluationScope(this, holdStepState);
 
     /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
     internal sealed class ObjectiveEvaluationScope : IDisposable
     {
-        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope _hold;
+        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope? _hold;
         private readonly List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)> _layers;
         private readonly List<(Random Live, Random Saved)> _generators = new();
         private bool _disposed;
 
-        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model)
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model, bool holdStepState = true)
         {
             _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
             for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
@@ -30245,14 +30469,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
             }
 
-            _hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+            _hold = holdStepState ? AiDotNet.Training.CompiledStepRandom<T>.HoldStepState() : null;
+        }
+
+        internal void Commit()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _hold?.Dispose();
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            _hold.Dispose();
+            _hold?.Dispose();
             foreach (var (layer, state) in _layers) layer.RestoreRandomState(state);
             foreach (var (live, saved) in _generators) LayerCloning.RestoreRandomInPlace(live, saved);
         }
@@ -30769,6 +31000,27 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // materializes) the layers of the model it is tearing down.
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
+            // Release GPU-resident state (recorded step graphs, staging/gradient buffers, compressed slots)
+            // on every optimizer this network already owns without materializing lazy defaults.
+            VisitOwnedOptimizers(
+                optimizer =>
+                {
+                    if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+                    {
+                        try { gradientOptimizer.DisposeGpuState(); }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Trace.TraceWarning(
+                                $"[AiDotNet] GPU state cleanup failed for {gradientOptimizer.GetType().Name}: {ex}");
+                        }
+                    }
+                },
+                _ => { },
+                NewReferenceSet(),
+                NewReferenceSet());
+            _fusedSession = null;
+            _objectiveSessions?.Clear();
+            _objectiveSessions = null;
             // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
             _compiledGradients?.Dispose();
             _compiledGradients = null;

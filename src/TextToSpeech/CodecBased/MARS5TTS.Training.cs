@@ -191,7 +191,12 @@ public partial class MARS5TTS<T>
         if (_optimizers.TryGetValue(stage, out var cached)) return cached;
         var o = _options;
         bool ar = stage == Mars5Stage.Autoregressive;
-        double peak = ar ? o.ArLearningRate : o.NarLearningRate, end = ar ? o.ArEndLearningRate : o.NarEndLearningRate;
+        var defaults = new MARS5TTSOptions();
+        double stagePeak = ar ? o.ArLearningRate : o.NarLearningRate;
+        double peak = o.LearningRate != defaults.LearningRate ? o.LearningRate : stagePeak;
+        double end = ar ? o.ArEndLearningRate : o.NarEndLearningRate;
+        double stageWeightDecay = ar ? o.ArWeightDecay : o.NarWeightDecay;
+        double weightDecay = o.WeightDecay != defaults.WeightDecay ? o.WeightDecay : stageWeightDecay;
         int endSteps = ar ? o.ArEndSteps : o.NarEndSteps, warmup = o.WarmupSteps;
         // Linear warmup from zero to the peak, then linear decay to the end rate at endSteps, held after.
         Func<int, double> schedule = s =>
@@ -206,7 +211,7 @@ public partial class MARS5TTS<T>
             new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = peak, Beta1 = ar ? o.ArBeta1 : o.NarBeta1, Beta2 = ar ? o.ArBeta2 : o.NarBeta2, Epsilon = o.Epsilon,
-                WeightDecay = ar ? o.ArWeightDecay : o.NarWeightDecay, MaskParameters = parameters,
+                WeightDecay = weightDecay, MaskParameters = parameters,
                 LearningRateScheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(peak, schedule),
                 SchedulerStepMode = AiDotNet.LearningRateSchedulers.SchedulerStepMode.StepPerBatch,
             }), ar ? "ar" : "nar");

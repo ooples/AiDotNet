@@ -78,6 +78,7 @@ public partial class PositionalEncodingLayer<T> : LayerBase<T>, IShapeContract
     // grow at runtime. Treating it as a parameter makes a forward pass change ParameterCount and
     // checkpoint layout even though there is nothing for an optimizer to learn or restore.
     [Scratch]
+    [KeepsActivation("Precomputed sinusoidal positional encoding table reused across forward passes")]
     private Tensor<T> encodings;
 
     private readonly object _encodingLock = new();

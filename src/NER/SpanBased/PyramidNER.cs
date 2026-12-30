@@ -117,6 +117,8 @@ public class PyramidNER<T> : SpanBasedNERBase<T>
         // Linear_enc), and the pyramid with its inverse
         // (sections 3.3 and 3.4) over spans up to MaxSpanLength tokens (the paper's L, 16 by default).
         foreach (var layer in CreateTokenEncoderLayers()) yield return layer;
+        if (NEROptions.HiddenDimension > 0)
+            yield return new DenseLayer<T>(NEROptions.HiddenDimension, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new DenseLayer<T>(NEROptions.SpanEmbeddingDimension, (IActivationFunction<T>)new IdentityActivation<T>());
         yield return new PyramidSpanLayer<T>(NEROptions.SpanEmbeddingDimension, NEROptions.MaxSpanLength > 0 ? NEROptions.MaxSpanLength : 16, NEROptions.NumLabels);
     }

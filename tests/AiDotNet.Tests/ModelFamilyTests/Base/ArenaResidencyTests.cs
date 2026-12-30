@@ -29,15 +29,15 @@ public class ArenaResidencyTests
     public void ReportsEngineResultsKeptUnderAnArena()
     {
         var holder = new Holder();
+        IReadOnlyList<string> hits;
         using (TensorArena.Create())
         {
             holder.Fitted = EngineResult();
             holder.Bases.Add(EngineResult());
             holder.Named["k"] = EngineResult();
             holder.Workspace = EngineResult();
+            hits = ArenaResidency.Find(holder);
         }
-
-        var hits = ArenaResidency.Find(holder);
 
         Assert.Contains("Holder.Fitted", hits);
         Assert.Contains("Holder.Bases[0]", hits);
@@ -55,14 +55,16 @@ public class ArenaResidencyTests
     {
         var arenaView = new ViewHolder();
         var ownedView = new ViewHolder();
+        IReadOnlyList<string> arenaHits;
         using (TensorArena.Create())
         {
             var source = AiDotNetEngine.Current.TensorAddScalar(new Tensor<double>(new[] { 8, 4 }), 1.0);
             arenaView.View = source.Transpose();
+            arenaHits = ArenaResidency.Find(arenaView);
         }
         ownedView.View = new Tensor<double>(new double[32], new[] { 8, 4 }).Transpose();
 
-        Assert.Contains("ViewHolder.View", ArenaResidency.Find(arenaView));
+        Assert.Contains("ViewHolder.View", arenaHits);
         Assert.Empty(ArenaResidency.Find(ownedView));
     }
 
@@ -77,10 +79,14 @@ public class ArenaResidencyTests
     {
         var holder = new CacheHolder();
         var key = new object();
+        IReadOnlyList<string> hits;
         using (TensorArena.Create())
+        {
             holder.Cache.Add(key, EngineResult());
+            hits = ArenaResidency.Find(holder);
+        }
 
-        Assert.Contains("CacheHolder.Cache[0]", ArenaResidency.Find(holder));
+        Assert.Contains("CacheHolder.Cache[0]", hits);
         GC.KeepAlive(key);
     }
 #endif

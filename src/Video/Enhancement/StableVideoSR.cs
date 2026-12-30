@@ -122,6 +122,7 @@ public partial class StableVideoSR<T> : VideoSuperResolutionBase<T>
         { InitialLearningRate = _options.LearningRate });
         ScaleFactor = _options.ScaleFactor;
         InitializeLayers();
+        _diffusionCore?.SetTrainingLearningRate(_options.LearningRate);
     }
 
     #endregion

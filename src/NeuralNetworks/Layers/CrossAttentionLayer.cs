@@ -485,7 +485,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
-        _lastContext = context;
+        SaveForBackward(ref _lastContext, context);
         // Project Q, K, V
         // query: [B, queryLen, queryDim]
         // context: [B, contextLen, contextDim]

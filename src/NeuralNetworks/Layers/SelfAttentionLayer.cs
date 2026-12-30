@@ -195,6 +195,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
     /// tape is active (training needs the recorded allocating op).
     /// </summary>
     [Scratch]
+    [KeepsActivation("Reusable SDPA output scratch buffer to avoid per-forward heap allocations")]
     private Tensor<T>? _sdpaOutScratch;
 
     /// <summary>

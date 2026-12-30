@@ -175,8 +175,7 @@ public partial class MultiBandMelGAN<T> : GanVocoderBase<T>
     {
         var o = PaperOptions;
         int halving = Math.Max(1, o.LearningRateHalvingSteps);
-        var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.LearningRate,
-            step => Math.Max(Math.Pow(0.5, Math.Truncate(step / (double)halving)), o.MinimumLearningRate / o.LearningRate));
+        var scheduler = new AiDotNet.LearningRateSchedulers.StepLRScheduler(o.LearningRate, halving, 0.5, minLearningRate: o.MinimumLearningRate);
         var settings = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = o.LearningRate,

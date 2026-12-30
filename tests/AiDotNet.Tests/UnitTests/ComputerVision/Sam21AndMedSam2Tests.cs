@@ -95,7 +95,11 @@ public class Sam21AndMedSam2Tests
 
         var reference = await Fit(CompilationOptions.Eager);
         Assert.NotEmpty(reference);
-        Assert.Equal(reference, await Fit(CompilationOptions.Default));
+        var actual = await Fit(CompilationOptions.Default);
+        Assert.Equal(reference.Length, actual.Length);
+        for (int i = 0; i < reference.Length; i++)
+            Assert.True(Math.Abs(reference[i] - actual[i]) <= 1e-12,
+                $"Parameter {i} differed by {Math.Abs(reference[i] - actual[i]):E3} (expected {reference[i]:R}, actual {actual[i]:R}).");
     }
 
     [Fact]

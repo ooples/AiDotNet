@@ -31,14 +31,17 @@ public class REINFORCEOptions<T> : ModelOptions
     public int ActionSize { get; set; } = 2;
 
     /// <summary>Whether the action space is continuous (true) or discrete (false).</summary>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "Williams 1992 (Machine Learning 8:229-256) & Sutton & Barto 2018 Ch. 13.3: discrete policy default")]
     public bool IsContinuous { get; set; } = false;
 
     /// <summary>Learning rate for policy gradient updates.</summary>
     /// <value>Default: 0.001.</value>
+    [AiDotNet.Attributes.PaperDefault(0.001, Source = "PyTorch examples/reinforcement_learning/reinforce.py: Adam lr = 1e-3")]
     public T LearningRate { get; set; }
 
     /// <summary>Discount factor (gamma) for future rewards.</summary>
     /// <value>Default: 0.99.</value>
+    [AiDotNet.Attributes.PaperDefault(0.99, Source = "PyTorch examples/reinforcement_learning/reinforce.py: discount gamma = 0.99")]
     public T DiscountFactor { get; set; }
 
     /// <summary>Hidden layer sizes for the policy network.</summary>

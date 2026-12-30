@@ -1321,7 +1321,7 @@ foreach ($command in $apiCommands) {
 # MAP FRESHNESS. One coverage-everywhere run a week is the map's only source. Each failure below
 # is a way a single lost run left the map stale, or unbuildable, until the following weekend.
 $compatCanceller = Get-JobBlock -WorkflowText $validation -Job 'cancel-after-compat-build-failure'
-Assert-Contract ($compatCanceller -match "(?m)^    if: \`$\{\{ always\(\) && needs\.build-compat\.result == 'failure' && !inputs\.collect_coverage_everywhere \}\}\s*$") `
+Assert-Contract ($compatCanceller -match "(?m)^    if: \`$\{\{ always\(\) && needs\.build-compat\.result == 'failure'(?: && needs\.build-compat-hosted-fallback\.result != 'success')? && !inputs\.collect_coverage_everywhere \}\}\s*$") `
     'a compat build failure cancels the coverage-everywhere shard matrix that feeds the map'
 $shardJobHeader = Get-JobHeader -JobBlock (Get-JobBlock -WorkflowText $validation -Job 'test-net10-sharded')
 $shardNeeds = [regex]::Match($shardJobHeader, '(?m)^    needs: \[(?<needs>[^\]]*)\]\s*$')
@@ -1335,7 +1335,8 @@ $waitsForCompat = $shardNeeds.Success -and
 Assert-Contract ($shardNeeds.Success -and (-not $waitsForCompat -or (
         $shardIf.Contains('!cancelled()') -and
         $shardIf.Contains("needs.build.result == 'success'") -and
-        $shardIf.Contains("!(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere)")))) `
+        ($shardIf.Contains("!(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere)") -or
+         $shardIf.Contains("!(needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere)"))))) `
     'the shard matrix depends on the compat build, so a coverage run can no longer outlive its failure'
 
 # The source must outlive more than one weekly cycle, or a single lost run leaves nothing to rebuild from.

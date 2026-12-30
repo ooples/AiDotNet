@@ -152,10 +152,12 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     {
         config = default;
         if (_options.UseAdaptiveLearningRate || RequiresSeparateBetaComplements) return false;
-        // A masked run cannot be expressed here: the config below carries decay as a single float, so
-        // the compiled kernel would decay every parameter including the ones the mask exempts. Decline
-        // rather than diverge from the eager path.
-        if (_options.WeightDecayMask is not null || _options.LearningRateMask is not null) return false;
+        // A masked run with element-wise variation inside a tensor cannot be expressed by per-tensor parameter groups,
+        // so decline it rather than diverge from the eager path. Tensor-uniform masks (one constant multiplier per
+        // tensor, such as SAM 2's layer-wise decay and bias/LayerNorm exemptions) map onto FusedParameterGroups.
+        if ((_options.WeightDecayMask is not null || _options.LearningRateMask is not null)
+            && !TryGetTensorUniformMasks(out _, out _))
+            return false;
         // The eager tape step clips before the update. The compiled plan can reproduce a global-norm
         // clip (carried below) but not a per-element value clip, so a value-clipped run stays eager.
         bool clips = GradientOptions.EnableGradientClipping;
@@ -772,6 +774,131 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
     /// <summary>
     /// Validates the mutable mask at the point of use and returns it when configured.
     /// </summary>
+    /// <summary>
+    /// Whether this optimizer carries tensor-uniform learning-rate or weight-decay masks that map onto
+    /// <see cref="Training.FusedParameterGroups"/>.
+    /// </summary>
+    internal bool HasTensorUniformMasks =>
+        (_options.WeightDecayMask is not null || _options.LearningRateMask is not null)
+        && TryGetTensorUniformMasks(out _, out _);
+
+    /// <summary>
+    /// Value-sensitive signature for the current mask configuration so compiled and distributed parameter-group caches
+    /// notice in-place mask value mutations as well as mask reference changes.
+    /// </summary>
+    internal int MaskPolicySignature
+    {
+        get
+        {
+            unchecked
+            {
+                int hash = 17;
+                if (!TryGetTensorUniformMasks(out var rates, out var decays))
+                    return 0;
+
+                var maskParameters = _options.MaskParameters;
+                if (maskParameters is null)
+                    return 0;
+
+                hash = (hash * 397) ^ maskParameters.Count;
+                hash = (hash * 397) ^ (rates is not null ? 1 : 0);
+                hash = (hash * 397) ^ (decays is not null ? 2 : 0);
+                for (int i = 0; i < maskParameters.Count; i++)
+                {
+                    var tensor = maskParameters[i];
+                    hash = (hash * 397) ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tensor);
+                    if (rates is not null && rates.TryGetValue(tensor, out double rate))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(rate).GetHashCode();
+                    if (decays is not null && decays.TryGetValue(tensor, out double decay))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(decay).GetHashCode();
+                }
+
+                return hash == 0 ? 1 : hash;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Extracts per-tensor rate and decay multipliers when <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.WeightDecayMask"/>
+    /// and/or <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.LearningRateMask"/> are constant within each tensor in
+    /// <see cref="AdamWOptimizerOptions{T, TInput, TOutput}.MaskParameters"/>.
+    /// </summary>
+    internal bool TryGetTensorUniformMasks(
+        out Dictionary<Tensor<T>, double>? rateFactors,
+        out Dictionary<Tensor<T>, double>? decayFactors)
+    {
+        rateFactors = null;
+        decayFactors = null;
+
+        var decayMask = _options.WeightDecayMask;
+        var rateMask = _options.LearningRateMask;
+        if (decayMask is null && rateMask is null)
+            return true;
+
+        if (_options.MaskParameters is not { Count: > 0 } maskParameters)
+            return false;
+
+        int totalLength = 0;
+        for (int i = 0; i < maskParameters.Count; i++)
+            totalLength = checked(totalLength + maskParameters[i].Length);
+
+        if ((decayMask is not null && decayMask.Length != totalLength)
+            || (rateMask is not null && rateMask.Length != totalLength))
+            return false;
+
+        var comparer = Helpers.TensorReferenceComparer<Tensor<T>>.Instance;
+        var rates = rateMask is not null ? new Dictionary<Tensor<T>, double>(maskParameters.Count, comparer) : null;
+        var decays = decayMask is not null ? new Dictionary<Tensor<T>, double>(maskParameters.Count, comparer) : null;
+        ReadOnlySpan<T> rateSpan = rateMask is not null ? rateMask.AsSpan() : default;
+        ReadOnlySpan<T> decaySpan = decayMask is not null ? decayMask.AsSpan() : default;
+
+        int offset = 0;
+        for (int i = 0; i < maskParameters.Count; i++)
+        {
+            var tensor = maskParameters[i];
+            int count = tensor.Length;
+            if (count <= 0)
+                continue;
+
+            if (rates is not null)
+            {
+                if (!TryReadUniformMaskValue(rateSpan.Slice(offset, count), maxAllowed: double.PositiveInfinity, out double rateValue))
+                    return false;
+                rates[tensor] = rateValue;
+            }
+
+            if (decays is not null)
+            {
+                if (!TryReadUniformMaskValue(decaySpan.Slice(offset, count), maxAllowed: 1.0, out double decayValue))
+                    return false;
+                decays[tensor] = decayValue;
+            }
+
+            offset += count;
+        }
+
+        rateFactors = rates;
+        decayFactors = decays;
+        return true;
+    }
+
+    private bool TryReadUniformMaskValue(ReadOnlySpan<T> slice, double maxAllowed, out double value)
+    {
+        T first = slice[0];
+        value = NumOps.ToDouble(first);
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0 || value > maxAllowed)
+            return false;
+
+        var eq = EqualityComparer<T>.Default;
+        for (int j = 1; j < slice.Length; j++)
+        {
+            if (!eq.Equals(slice[j], first))
+                return false;
+        }
+
+        return true;
+    }
+
     private Vector<T>? GetValidatedWeightDecayMask(int expectedLength)
     {
         var mask = _options.WeightDecayMask;

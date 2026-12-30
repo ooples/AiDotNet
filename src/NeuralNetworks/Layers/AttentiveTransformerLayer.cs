@@ -80,6 +80,7 @@ public partial class AttentiveTransformerLayer<T> : LayerBase<T>, IShapeContract
 
     // Last attention mask, exposed through GetAttentionMask for feature-importance inspection
     [Scratch]
+    [KeepsActivation("Exposed via public GetAttentionMask() API for TabNet feature-importance inspection")]
     private Tensor<T>? _attentionMaskCache;
 
     /// <inheritdoc/>

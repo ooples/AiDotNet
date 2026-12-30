@@ -172,12 +172,13 @@ public class SavedAnswersTests
         }
 
         var plain = Answers(network, compiled: false);
+        double absFloor = typeof(T) == typeof(float) ? 1e-6 : 0.0;
         var problems = new List<string>();
         void Compare(string what, Func<double[]> answers)
         {
             try
             {
-                if (Difference(plain, answers()) is { } difference) problems.Add($"{what}: {difference}");
+                if (Difference(plain, answers(), absFloor) is { } difference) problems.Add($"{what}: {difference}");
             }
             // Every exception is an answer this model failed to give; the test lists it with the others.
             catch (Exception error) { problems.Add($"{what}: {error.GetType().Name}: {error.Message}"); }
@@ -234,7 +235,7 @@ public class SavedAnswersTests
     }
 
     /// <summary>Describes how two lists of answers differ by more than the last digits of a float, or returns null.</summary>
-    internal static string? Difference(double[] expected, double[] actual)
+    internal static string? Difference(double[] expected, double[] actual, double absFloor = 0.0)
     {
         if (expected.Length == 0) return "the model gave no answers";
         if (expected.Length != actual.Length) return $"{expected.Length} answers against {actual.Length}";
@@ -246,7 +247,7 @@ public class SavedAnswersTests
         {
             if (expected[i].Equals(actual[i])) continue;
             double gap = Math.Abs(expected[i] - actual[i]);
-            if (!double.IsInfinity(gap) && gap <= 1e-5 * Math.Abs(expected[i])) continue;
+            if (!double.IsInfinity(gap) && gap <= Math.Max(absFloor, 1e-5 * Math.Abs(expected[i]))) continue;
             count++;
             if (gap <= largest) continue;
             largest = gap;

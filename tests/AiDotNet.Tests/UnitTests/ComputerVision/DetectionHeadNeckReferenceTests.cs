@@ -231,7 +231,13 @@ public class DetectionHeadNeckReferenceTests
         var features = new List<Tensor<double>>();
         for (int i = 0; i < channels.Length; i++) features.Add(new Tensor<double>(new[] { 1, channels[i], 8 >> i, 8 >> i }));
         head.Forward(features);
-        Assert.Equal(expected, head.ParameterCount);
+        // ParameterCount includes BatchNorm running_mean/running_variance buffers for Serialize/Deserialize parity;
+        // trainable chunks match Ultralytics sum(p.numel() for p in parameters()) exactly.
+        long trainableCount = head.GetParameterStateChunks()
+            .Where(c => c.Role == AiDotNet.Models.Parameters.ParameterSlotRole.Trainable)
+            .Sum(c => (long)c.Tensor.Length);
+        Assert.Equal(expected, trainableCount);
+        Assert.True(head.ParameterCount > expected);
     }
 
     // ---- 5. BiFPN repeats own their weights; PANet mixes spatial context ----

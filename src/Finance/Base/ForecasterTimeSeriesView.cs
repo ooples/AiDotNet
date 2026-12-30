@@ -103,6 +103,15 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{nameof(options.SeasonalPeriod)} only helps to fit the trend, and here no trend is taken out of the series.",
                 nameof(options));
+        if (options.ForecastSampling is not null)
+        {
+            options.ForecastSampling.Validate();
+            if (network.ForecastQuantileLevels.Count == 0)
+                throw new InvalidOperationException(
+                    $"ForecastSampling requires a model that forecasts quantiles, used through AsTimeSeriesModel(); the " +
+                    $"configured model is {network.GetType().Name}.");
+            _sampling = new ForecastSamplingOptions(options.ForecastSampling);
+        }
         _network = network;
     }
 
@@ -203,9 +212,12 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
 
         // Layers that size themselves on their first input must do so before training opens its arena, whose memory is
         // reused after every step.
-        Network.Forecast(new Tensor<T>(ReadsColumns
-            ? new[] { 1, Lookback + Horizon, 1 + (Network.ReadsAge ? 1 : 0) + CovariateCount }
-            : new[] { 1, Lookback, 1 }));
+        using (Network.EnterTimeSeriesViewScope(Options.MaxPredictionAbsValue))
+        {
+            Network.Forecast(new Tensor<T>(ReadsColumns
+                ? new[] { 1, Lookback + Horizon, 1 + (Network.ReadsAge ? 1 : 0) + CovariateCount }
+                : new[] { 1, Lookback, 1 }));
+        }
     }
 
     /// <summary>The pass, counted from 1, after which the last fit did best on the rows that followed its own.</summary>
@@ -328,6 +340,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         var order = Enumerable.Range(0, samples).ToArray();
         try
         {
+            using var viewScope = Network.EnterTimeSeriesViewScope(Options.MaxPredictionAbsValue);
             for (int epoch = 0; epoch < epochs && stepsLeft > 0; epoch++)
             {
                 for (int i = samples - 1; i > 0; i--)
@@ -607,9 +620,13 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
                 int position = t < lookback ? Math.Max(firsts[offset + b], end - lookback + t) : end + t - lookback;
                 return times[offset + b] - end + position;
             });
-            var forecast = samples
-                ? Network.SampleQuantiles(input, horizon, levels ?? new[] { 0.5 }, levels is null ? null : sampling)
-                : Network.Forecast(input, levels);
+            Tensor<T> forecast;
+            using (Network.EnterTimeSeriesViewScope(Options.MaxPredictionAbsValue))
+            {
+                forecast = samples
+                    ? Network.SampleQuantiles(input, horizon, levels ?? new[] { 0.5 }, levels is null ? null : sampling)
+                    : Network.Forecast(input, levels);
+            }
             int outputs = forecast.Length / (count * horizon);
             if (outputs == 0 || forecast.Length != count * horizon * outputs || levels is not null && outputs != levels.Length)
                 throw new InvalidOperationException(

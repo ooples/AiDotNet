@@ -17,6 +17,7 @@ internal sealed class OpenVoiceTrainingController<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer);
     private readonly NeuralNetworkBase<T> _owner;
     private readonly OpenVoiceTrainingOptions _options;
+    private readonly OpenVoiceTrainingOptions _optimizerSettings;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _supplied;
     private readonly Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
     private IReadOnlyList<LayerBase<T>>? _selected;
@@ -25,11 +26,13 @@ internal sealed class OpenVoiceTrainingController<T>
 
     internal OpenVoiceTrainingController(NeuralNetworkBase<T> owner, OpenVoiceTrainingGraph<T> graph,
         OpenVoiceTrainingOptions options, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? supplied,
-        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generator = null)
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? generator = null,
+        OpenVoiceTrainingOptions? optimizerSettings = null)
     {
         _owner = owner;
         Graph = graph;
         _options = options;
+        _optimizerSettings = optimizerSettings ?? options;
         _supplied = supplied;
         if (generator is not null) _optimizers.Add("generator", generator);
     }
@@ -83,13 +86,14 @@ internal sealed class OpenVoiceTrainingController<T>
     {
         if (_supplied is not null) return _supplied;
         if (_optimizers.TryGetValue(group, out var existing)) return existing;
-        var optimizer = CreateOptimizer(_owner, _options);
+        var optimizer = CreateOptimizer(_owner, _optimizerSettings, progress: _options);
         _optimizers.Add(group, optimizer);
         return optimizer;
     }
 
     internal static IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> CreateOptimizer(
-        NeuralNetworkBase<T> owner, OpenVoiceTrainingOptions training, OpenVoiceV2Options? generator = null)
+        NeuralNetworkBase<T> owner, OpenVoiceTrainingOptions training, OpenVoiceV2Options? generator = null,
+        OpenVoiceTrainingOptions? progress = null)
     {
         // The nested settings govern both steps. Explicit V2 generator settings can differ
         // from the discriminator recipe without changing the user's training options.
@@ -108,7 +112,7 @@ internal sealed class OpenVoiceTrainingController<T>
         // The counter belongs to the live training recipe, including after restoring a checkpoint.
         var schedule = new LambdaLRScheduler(settings.LearningRate, _ =>
         {
-            var live = generator?.Training ?? training;
+            var live = progress ?? generator?.Training ?? training;
             return Math.Pow(live.LearningRateDecay, Math.Truncate(live.TrainingSteps / (double)Math.Max(1, live.UpdatesPerEpoch)));
         });
         return new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(owner, new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>

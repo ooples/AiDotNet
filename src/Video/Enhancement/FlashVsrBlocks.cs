@@ -856,9 +856,11 @@ internal sealed class LpipsVggBlock<T>
         {
             var diff = engine.TensorSquare(engine.TensorSubtract(Unit(engine, outputs[k]), Unit(engine, targets[k])));
             int ch = diff.Shape[1];
-            var lin = engine.TensorBroadcastTo(engine.Reshape(RealViformerBlocks.Read(layers, _lin[k]), new[] { 1, ch, 1, 1 }), diff.Shape.ToArray());
-            var weighted = engine.ReduceSum(engine.TensorMultiply(diff, lin), new[] { 1 }, keepDims: false);
-            var term = engine.ReduceMean(weighted, new[] { 0, 1, 2 }, false);
+            // Linearity of mean/sum: average over (N, H, W) first so we multiply a [C] vector
+            // instead of broadcasting _lin[k] into a full [N, C, H, W] tensor.
+            var channelMeans = engine.ReduceMean(diff, new[] { 0, 2, 3 }, false);
+            var lin = engine.Reshape(RealViformerBlocks.Read(layers, _lin[k]), new[] { ch });
+            var term = engine.ReduceSum(engine.TensorMultiply(channelMeans, lin), new[] { 0 }, keepDims: false);
             total = total is null ? term : engine.TensorAdd(total, term);
         }
         return total ?? throw new InvalidOperationException("LPIPS has no stages.");
