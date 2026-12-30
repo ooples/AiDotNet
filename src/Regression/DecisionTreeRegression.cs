@@ -746,7 +746,9 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         }
     }
 
-    private (DecisionTreeNode<T> Root, FlatRegressionTree Flat)? _flatCache;
+    private sealed record FlatCacheEntry(DecisionTreeNode<T> Root, FlatRegressionTree Flat);
+
+    private FlatCacheEntry? _flatCache;
 
     /// <summary>
     /// Returns a cached flat array representation of this tree for fast hard-split double prediction,
@@ -758,7 +760,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         var root = Root;
         if (root is null) return null;
         var cached = _flatCache;
-        if (cached is { } c && ReferenceEquals(c.Root, root)) return c.Flat;
+        if (cached is not null && ReferenceEquals(cached.Root, root)) return cached.Flat;
 
         int nodeCount = CountNodes();
         var features = new int[nodeCount];
@@ -793,7 +795,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         }
 
         var flat = new FlatRegressionTree(features, thresholds, left, right, missingLeft, leafValues);
-        _flatCache = (root, flat);
+        _flatCache = new FlatCacheEntry(root, flat);
         return flat;
     }
 

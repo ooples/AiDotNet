@@ -162,8 +162,13 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
             T cSample = NumOps.Divide(sqrtAlphaCumprodPrev, sqrtAlphaCumprod);
             T cEps = NumOps.Subtract(coeffEps, NumOps.Multiply(cSample, sqrtOneMinusAlphaCumprod));
             bool hasNoise = NumOps.GreaterThan(sigma, NumOps.Zero) && noise != null;
-
             int len = sample.Length;
+            if (hasNoise && noise!.Length != len)
+            {
+                throw new ArgumentException(
+                    $"Noise vector length ({noise.Length}) must match sample length ({len}).",
+                    nameof(noise));
+            }
             if (typeof(T) == typeof(float))
             {
                 var result = new Vector<T>(len);

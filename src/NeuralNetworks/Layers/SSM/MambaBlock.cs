@@ -734,6 +734,7 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
     private Tensor<T> DepthwiseConv1DForward(Tensor<T> input, int seqLen)
     {
         if (!IsTrainingMode
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
             && typeof(T) == typeof(float))
         {

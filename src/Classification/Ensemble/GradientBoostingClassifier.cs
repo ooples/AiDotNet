@@ -427,18 +427,40 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
         }
 
         int cols = input.Columns;
+        if (NumFeatures > 0 && cols != NumFeatures)
+        {
+            throw new ArgumentException(
+                $"Input feature count ({cols}) does not match expected NumFeatures ({NumFeatures}).",
+                nameof(input));
+        }
+
+        bool canUseFlat = typeof(T) == typeof(double) || typeof(T) == typeof(float);
 #if NET7_0_OR_GREATER
         bool isDouble = typeof(T) == typeof(double);
 #else
         bool isDouble = false;
 #endif
-        double[]? rowBuf = isDouble ? null : new double[cols];
+        double[]? convertedRows = null;
+        if (canUseFlat && !isDouble && _stages.Count > 0)
+        {
+            convertedRows = new double[n * cols];
+            for (int i = 0; i < n; i++)
+            {
+                var src = input.GetRowReadOnlySpan(i);
+                int offset = i * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    convertedRows[offset + c] = NumOps.ToDouble(src[c]);
+                }
+            }
+        }
+
         for (int s = 0; s < _stages.Count; s++)
         {
             var stage = _stages[s];
             for (int k = 0; k < stage.Length; k++)
             {
-                var flat = stage[k].Flatten();
+                var flat = canUseFlat ? stage[k].Flatten() : null;
                 if (flat is not null)
                 {
                     var dest = score[k];
@@ -456,9 +478,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
                         else
 #endif
                         {
-                            var src = input.GetRowReadOnlySpan(i);
-                            for (int c = 0; c < cols; c++) rowBuf![c] = NumOps.ToDouble(src[c]);
-                            rowSpan = rowBuf;
+                            rowSpan = convertedRows.AsSpan(i * cols, cols);
                         }
 
                         dest[i] += learningRate * flat.PredictRow(rowSpan);

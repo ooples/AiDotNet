@@ -277,30 +277,41 @@ internal sealed class InformerNetwork<T>
         return Dense(a.Output, merged);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Rows, int Cols), Tensor<T>> s_causalMaskCache = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>[]> s_distilPickCache = new();
+    private sealed record CachedCausalMask(int Rows, int Cols, Tensor<T> Value);
+    private sealed record CachedDistilPicks(int Length, Tensor<T>[] Value);
 
-    private static Tensor<T> GetCausalMask(int rows, int columns)
+    private CachedCausalMask? _causalMaskCache;
+    private CachedDistilPicks? _distilPickCache;
+
+    private Tensor<T> GetCausalMask(int rows, int columns)
     {
-        return s_causalMaskCache.GetOrAdd((rows, columns), static key => CausalMask(key.Rows, key.Cols, static i => i));
+        var cached = _causalMaskCache;
+        if (cached is not null && cached.Rows == rows && cached.Cols == columns)
+            return cached.Value;
+
+        var mask = CausalMask(rows, columns, static i => i);
+        _causalMaskCache = new CachedCausalMask(rows, columns, mask);
+        return mask;
     }
 
-    private static Tensor<T>[] GetDistilPickMatrices(int length)
+    private Tensor<T>[] GetDistilPickMatrices(int length)
     {
-        return s_distilPickCache.GetOrAdd(length, static len =>
+        var cached = _distilPickCache;
+        if (cached is not null && cached.Length == length)
+            return cached.Value;
+
+        int pooled = (length - 1) / 2 + 1;
+        int cols = length + 2;
+        var picks = new Tensor<T>[3];
+        for (int w = 0; w < 3; w++)
         {
-            int pooled = (len - 1) / 2 + 1;
-            int cols = len + 2;
-            var picks = new Tensor<T>[3];
-            for (int w = 0; w < 3; w++)
-            {
-                var pick = new Tensor<T>(new[] { 1, pooled, cols });
-                var span = pick.AsWritableSpan();
-                for (int i = 0; i < pooled; i++) span[i * cols + (2 * i + w)] = NumOps.One;
-                picks[w] = pick;
-            }
-            return picks;
-        });
+            var pick = new Tensor<T>(new[] { 1, pooled, cols });
+            var span = pick.AsWritableSpan();
+            for (int i = 0; i < pooled; i++) span[i * cols + (2 * i + w)] = NumOps.One;
+            picks[w] = pick;
+        }
+        _distilPickCache = new CachedDistilPicks(length, picks);
+        return picks;
     }
 
     private static Tensor<T> CausalMask(int rows, int columns, Func<int, int> position)

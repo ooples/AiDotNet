@@ -1,4 +1,6 @@
-using AiDotNet.Tensors.LinearAlgebra;
+using System.Buffers;
+using System.Numerics;
+using SimdVector = System.Numerics.Vector<double>;
 
 namespace AiDotNet.AnomalyDetection.AngleBased;
 
@@ -7,8 +9,8 @@ namespace AiDotNet.AnomalyDetection.AngleBased;
 /// </summary>
 internal static class AngleVariance
 {
-    // The moment reduction builds a d-by-d matrix. Prefer direct pairs until that setup is amortized.
-    private const int MomentCrossoverFactor = 4;
+    // The moment reduction does m*d^2/2 ops vs OverPairs' m^2*d/2 ops, so moments win as soon as m > d.
+    private const int MomentCrossoverFactor = 1;
     // Allow several double ulps per accumulated term. Fall back to pairs if subtracting moments
     // could lose the ten significant digits used by the reference comparison.
     private const double MomentRoundoffFactor = 1e-15;
@@ -34,48 +36,77 @@ internal static class AngleVariance
     internal static double Compute(double[] points, int[]? chosen, int start, int count, int d, double[] query, int offset, bool weighted)
     {
         // u = PA / |PA|^2, so a pair's value is u_A . u_B
-        var u = new double[count * d];
-        var norms = new double[count];
-        var weights = new double[count];
-        int m = 0;
-        for (int i = 0; i < count; i++)
+        var pool = ArrayPool<double>.Shared;
+        var u = pool.Rent(count * d);
+        var norms = pool.Rent(count);
+        var weights = pool.Rent(count);
+        try
         {
-            int row = (chosen is null ? i : chosen[start + i]) * d;
-            double squared = 0.0;
-            for (int j = 0; j < d; j++)
+            int m = 0;
+            for (int i = 0; i < count; i++)
             {
-                double difference = points[row + j] - query[offset + j];
-                u[m * d + j] = difference;
-                squared += difference * difference;
+                int row = (chosen is null ? i : chosen[start + i]) * d;
+                int dst = m * d;
+                double squared = 0.0;
+                for (int j = 0; j < d; j++)
+                {
+                    double difference = points[row + j] - query[offset + j];
+                    u[dst + j] = difference;
+                    squared += difference * difference;
+                }
+
+                if (!(squared > 0.0)) continue;
+                double invSq = 1.0 / squared;
+                for (int j = 0; j < d; j++) u[dst + j] *= invSq;
+                norms[m] = invSq;
+                weights[m] = weighted ? Math.Sqrt(invSq) : 1.0;
+                m++;
             }
 
-            if (!(squared > 0.0)) continue;
-            for (int j = 0; j < d; j++) u[m * d + j] /= squared;
-            norms[m] = 1.0 / squared;
-            weights[m] = weighted ? 1.0 / Math.Sqrt(squared) : 1.0;
-            m++;
+            if (m < 2) return double.PositiveInfinity;
+            return m > MomentCrossoverFactor * d && TryFromMoments(u, norms, weights, m, d, out double variance)
+                ? variance
+                : OverPairs(u, weights, m, d);
         }
-
-        if (m < 2) return double.PositiveInfinity;
-        return m > MomentCrossoverFactor * d && TryFromMoments(u, norms, weights, m, d, out double variance)
-            ? variance
-            : OverPairs(u, weights, m, d);
+        finally
+        {
+            pool.Return(u);
+            pool.Return(norms);
+            pool.Return(weights);
+        }
     }
 
-    // Weighted running mean and variance over all pairs: m^2 d / 2 operations.
+    // Weighted running mean and variance over all pairs: m^2 d / 2 operations, SIMD-accelerated dot product.
     private static double OverPairs(double[] u, double[] weights, int m, int d)
     {
         double total = 0.0;
         double mean = 0.0;
         double sum = 0.0;
+        int simdWidth = SimdVector.Count;
+        int simdEnd = d - (d % simdWidth);
+
         for (int a = 0; a < m; a++)
         {
             AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+            int offA = a * d;
+            double wa = weights[a];
             for (int b = a + 1; b < m; b++)
             {
+                int offB = b * d;
                 double value = 0.0;
-                for (int j = 0; j < d; j++) value += u[a * d + j] * u[b * d + j];
-                double weight = weights[a] * weights[b];
+                int j = 0;
+                if (Vector.IsHardwareAccelerated && simdEnd > 0)
+                {
+                    var acc = SimdVector.Zero;
+                    for (; j < simdEnd; j += simdWidth)
+                    {
+                        acc += new SimdVector(u, offA + j) * new SimdVector(u, offB + j);
+                    }
+                    value = Vector.Dot(acc, SimdVector.One);
+                }
+                for (; j < d; j++) value += u[offA + j] * u[offB + j];
+
+                double weight = wa * weights[b];
                 total += weight;
                 double deviation = value - mean;
                 mean += deviation * weight / total;
@@ -91,41 +122,72 @@ internal static class AngleVariance
     // False when the subtractions could lose more than about ten of the sixteen digits' worth of accuracy asked for.
     private static bool TryFromMoments(double[] u, double[] norms, double[] weights, int m, int d, out double variance)
     {
-        var first = new double[d];
-        var second = new double[d * d];
-        double weightSum = 0.0;
-        double weightSelf = 0.0;
-        double firstSelf = 0.0;
-        double secondSelf = 0.0;
-        for (int a = 0; a < m; a++)
+        var pool = ArrayPool<double>.Shared;
+        var first = pool.Rent(d);
+        var second = pool.Rent(d * d);
+        Array.Clear(first, 0, d);
+        Array.Clear(second, 0, d * d);
+        try
         {
-            AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
-            double w = weights[a];
-            weightSum += w;
-            weightSelf += w * w;
-            firstSelf += w * w * norms[a];
-            secondSelf += w * w * norms[a] * norms[a];
+            double weightSum = 0.0;
+            double weightSelf = 0.0;
+            double firstSelf = 0.0;
+            double secondSelf = 0.0;
+            int simdWidth = SimdVector.Count;
+
+            for (int a = 0; a < m; a++)
+            {
+                AiDotNet.Helpers.BuildCancellation.ThrowIfRequested();
+                double w = weights[a];
+                double ww = w * w;
+                double na = norms[a];
+                weightSum += w;
+                weightSelf += ww;
+                firstSelf += ww * na;
+                secondSelf += ww * na * na;
+                int offA = a * d;
+
+                for (int j = 0; j < d; j++)
+                {
+                    double value = w * u[offA + j];
+                    first[j] += value;
+                    int rowJ = j * d;
+                    int c = 0;
+                    if (Vector.IsHardwareAccelerated && j + 1 >= simdWidth)
+                    {
+                        var vVal = new SimdVector(value);
+                        int limit = (j + 1) - ((j + 1) % simdWidth);
+                        for (; c < limit; c += simdWidth)
+                        {
+                            var prev = new SimdVector(second, rowJ + c);
+                            var uVec = new SimdVector(u, offA + c);
+                            (prev + vVal * uVec).CopyTo(second, rowJ + c);
+                        }
+                    }
+                    for (; c <= j; c++) second[rowJ + c] += value * u[offA + c];
+                }
+            }
+
+            double firstAll = 0.0;
+            double secondAll = 0.0;
             for (int j = 0; j < d; j++)
             {
-                double value = w * u[a * d + j];
-                first[j] += value;
-                for (int c = 0; c <= j; c++) second[j * d + c] += value * u[a * d + c];
+                firstAll += first[j] * first[j];
+                int rowJ = j * d;
+                for (int c = 0; c < j; c++) secondAll += 2.0 * second[rowJ + c] * second[rowJ + c];
+                secondAll += second[rowJ + j] * second[rowJ + j];
             }
-        }
 
-        double firstAll = 0.0;
-        double secondAll = 0.0;
-        for (int j = 0; j < d; j++)
+            double pairs = weightSum * weightSum - weightSelf;
+            double mean = (firstAll - firstSelf) / pairs;
+            variance = (secondAll - secondSelf) / pairs - mean * mean;
+            double rounding = MomentRoundoffFactor * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
+            return rounding <= MomentRelativeTolerance * variance;
+        }
+        finally
         {
-            firstAll += first[j] * first[j];
-            for (int c = 0; c < j; c++) secondAll += 2.0 * second[j * d + c] * second[j * d + c];
-            secondAll += second[j * d + j] * second[j * d + j];
+            pool.Return(first);
+            pool.Return(second);
         }
-
-        double pairs = weightSum * weightSum - weightSelf;
-        double mean = (firstAll - firstSelf) / pairs;
-        variance = (secondAll - secondSelf) / pairs - mean * mean;
-        double rounding = MomentRoundoffFactor * m * ((secondAll + secondSelf) / pairs + 2.0 * Math.Abs(mean) * (firstAll + firstSelf) / pairs);
-        return rounding <= MomentRelativeTolerance * variance;
     }
 }

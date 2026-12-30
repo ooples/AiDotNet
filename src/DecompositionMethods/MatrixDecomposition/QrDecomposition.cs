@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Exceptions;
@@ -99,8 +102,109 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b);
+        }
+
         var y = Q.Transpose().Multiply(b);
         return BackSubstitution(R, y);
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = R.Columns;
+        if (n == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        if (R.Rows < n || Q.Columns < n)
+        {
+            throw new MatrixFactorizationException(
+                $"QR Solve needs at least as many rows as columns (R is {R.Rows}x{n}); " +
+                "use LqDecomposition for underdetermined systems.");
+        }
+
+        int m = Q.Rows;
+        int qCols = Q.Columns;
+        var qMatRef = Q;
+        var rMatRef = R;
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMatRef).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var rSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref rMatRef).AsSpan();
+
+        // Check for zero or NaN diagonal entries in R
+        for (int i = 0; i < n; i++)
+        {
+            double diag = rSpan[i * n + i];
+            if (!(Math.Abs(diag) > 0.0))
+            {
+                throw new MatrixFactorizationException(
+                    "R has a zero diagonal entry: the matrix is rank deficient and Solve has no unique solution.");
+            }
+        }
+
+        // Compute y = Q[:, 0..n]^T * b directly without transposing Q
+        var result = new Vector<T>(n);
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        for (int i = 0; i < m; i++)
+        {
+            double bi = bSpan[i];
+            if (bi == 0.0)
+            {
+                continue;
+            }
+
+            int rowOff = i * qCols;
+            int j = 0;
+            if (n >= simdWidth)
+            {
+                var vBi = new System.Numerics.Vector<double>(bi);
+                var vxSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(xSpan.Slice(0, n));
+                var vqSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(qSpan.Slice(rowOff, n));
+                for (int v = 0; v < vxSpan.Length; v++)
+                {
+                    vxSpan[v] += vBi * vqSpan[v];
+                }
+                j = vxSpan.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                xSpan[j] += bi * qSpan[rowOff + j];
+            }
+        }
+
+        // Back substitution on upper triangular R[0..n, 0..n]
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int rowOff = i * n;
+            double sum = 0.0;
+            int rem = n - (i + 1);
+            int j = i + 1;
+            if (rem >= simdWidth)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vrSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(rSpan.Slice(rowOff + j, rem));
+                var vxSpan = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(xSpan.Slice(j, rem));
+                for (int v = 0; v < vrSpan.Length; v++)
+                {
+                    vSum += vrSpan[v] * vxSpan[v];
+                }
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                j += vrSpan.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                sum += rSpan[rowOff + j] * xSpan[j];
+            }
+
+            xSpan[i] = (xSpan[i] - sum) / rSpan[rowOff + i];
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -111,6 +215,19 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
     /// <returns>A tuple containing the Q and R matrices.</returns>
     private (Matrix<T> Q, Matrix<T> R) ComputeDecomposition(Matrix<T> matrix, QrAlgorithmType algorithm)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return algorithm switch
+            {
+                QrAlgorithmType.GramSchmidt
+                    or QrAlgorithmType.ModifiedGramSchmidt
+                    or QrAlgorithmType.IterativeGramSchmidt => ComputeQrHouseholderDouble(matrix, complete: false, nonNegativeDiagonal: true),
+                QrAlgorithmType.Householder => ComputeQrHouseholderDouble(matrix, complete: true, nonNegativeDiagonal: false),
+                QrAlgorithmType.Givens => ComputeQrHouseholderDouble(matrix, complete: true, nonNegativeDiagonal: true),
+                _ => throw new ArgumentException("Unsupported QR decomposition algorithm.")
+            };
+        }
+
         return algorithm switch
         {
             QrAlgorithmType.GramSchmidt => ComputeQrGramSchmidt(matrix),
@@ -120,6 +237,211 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             QrAlgorithmType.IterativeGramSchmidt => ComputeQrIterativeGramSchmidt(matrix),
             _ => throw new ArgumentException("Unsupported QR decomposition algorithm.")
         };
+    }
+
+    private static (Matrix<T> Q, Matrix<T> R) ComputeQrHouseholderDouble(Matrix<T> matrix, bool complete, bool nonNegativeDiagonal)
+    {
+        int m = matrix.Rows;
+        int n = matrix.Columns;
+        if (m == 0 || n == 0)
+        {
+            return complete
+                ? (Matrix<T>.CreateIdentity(m), new Matrix<T>(m, n))
+                : (new Matrix<T>(m, n), new Matrix<T>(n, n));
+        }
+
+        int kMin = Math.Min(m, n);
+        int qCols = complete ? m : kMin;
+
+        // Copy A into column-major working buffer so every Householder inner loop is contiguous.
+        var aSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+        var work = new double[m * n];
+        for (int i = 0; i < m; i++)
+        {
+            int rowOff = i * n;
+            for (int j = 0; j < n; j++)
+            {
+                work[j * m + i] = aSpan[rowOff + j];
+            }
+        }
+
+        var tau = new double[kMin];
+        var diagR = new double[kMin];
+
+        for (int k = 0; k < kMin; k++)
+        {
+            int colOff = k * m + k;
+            int len = m - k;
+
+            // Build Householder reflector H = I - tau v v^T with v[0] = 1
+            double alpha = work[colOff];
+            double maxVal = 0.0;
+            for (int i = 1; i < len; i++)
+            {
+                double v = Math.Abs(work[colOff + i]);
+                if (v > maxVal) maxVal = v;
+            }
+
+            if (maxVal == 0.0)
+            {
+                diagR[k] = alpha;
+                tau[k] = 0.0;
+                work[colOff] = 1.0;
+                continue;
+            }
+
+            maxVal = Math.Max(maxVal, Math.Abs(alpha));
+            double sumSq = 0.0;
+            for (int i = 0; i < len; i++)
+            {
+                double r = work[colOff + i] / maxVal;
+                sumSq += r * r;
+            }
+
+            double scaledAlpha = alpha / maxVal;
+            double beta = alpha >= 0.0 ? -Math.Sqrt(sumSq) : Math.Sqrt(sumSq);
+            double head = scaledAlpha - beta;
+            double invHead = 1.0 / (maxVal * head);
+            for (int i = 1; i < len; i++)
+            {
+                work[colOff + i] *= invHead;
+            }
+
+            work[colOff] = 1.0;
+            double tk = (beta - scaledAlpha) / beta;
+            tau[k] = tk;
+            diagR[k] = beta * maxVal;
+
+            int remCols = n - (k + 1);
+            if (remCols >= 64 && len >= 64)
+            {
+                Parallel.For(k + 1, n, j =>
+                {
+                    ReflectColumn(work, colOff, tk, work, j * m + k, len);
+                });
+            }
+            else
+            {
+                for (int j = k + 1; j < n; j++)
+                {
+                    ReflectColumn(work, colOff, tk, work, j * m + k, len);
+                }
+            }
+        }
+
+        // Accumulate Q in column-major buffer qCol (m x qCols)
+        var qCol = new double[m * qCols];
+        for (int j = 0; j < qCols; j++)
+        {
+            qCol[j * m + j] = 1.0;
+        }
+
+        for (int k = kMin - 1; k >= 0; k--)
+        {
+            double tk = tau[k];
+            if (tk == 0.0)
+            {
+                continue;
+            }
+
+            int colOff = k * m + k;
+            int len = m - k;
+            int remCols = qCols - k;
+            if (remCols >= 64 && len >= 64)
+            {
+                Parallel.For(k, qCols, j =>
+                {
+                    ReflectColumn(work, colOff, tk, qCol, j * m + k, len);
+                });
+            }
+            else
+            {
+                for (int j = k; j < qCols; j++)
+                {
+                    ReflectColumn(work, colOff, tk, qCol, j * m + k, len);
+                }
+            }
+        }
+
+        // Sign normalization so R[j,j] >= 0 (if nonNegativeDiagonal) or R[j,j] <= 0 (if !nonNegativeDiagonal)
+        var signs = new double[qCols];
+        for (int j = 0; j < kMin; j++)
+        {
+            double s = diagR[j] < 0.0 ? -1.0 : 1.0;
+            signs[j] = nonNegativeDiagonal ? s : -s;
+        }
+        for (int j = kMin; j < qCols; j++)
+        {
+            signs[j] = 1.0;
+        }
+
+        int outQCols = complete ? m : n;
+        int outRRows = complete ? m : n;
+        var qMat = new Matrix<T>(m, outQCols);
+        var rMat = new Matrix<T>(outRRows, n);
+        var qOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsWritableSpan();
+        var rOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref rMat).AsWritableSpan();
+
+        // Write Q (transpose from column-major qCol to row-major qOut, applying column signs)
+        for (int j = 0; j < qCols; j++)
+        {
+            double sj = signs[j];
+            int srcOff = j * m;
+            for (int i = 0; i < m; i++)
+            {
+                qOut[i * outQCols + j] = qCol[srcOff + i] * sj;
+            }
+        }
+
+        // Write R (upper triangle from column-major work to row-major rOut, applying row signs)
+        for (int i = 0; i < kMin; i++)
+        {
+            double si = signs[i];
+            int dstRow = i * n;
+            rOut[dstRow + i] = diagR[i] * si;
+            for (int j = i + 1; j < n; j++)
+            {
+                rOut[dstRow + j] = work[j * m + i] * si;
+            }
+        }
+
+        return (qMat, rMat);
+    }
+
+    private static void ReflectColumn(double[] v, int vOff, double tau, double[] x, int xOff, int len)
+    {
+        int width = System.Numerics.Vector<double>.Count;
+        var sum = System.Numerics.Vector<double>.Zero;
+        int i = 0;
+        for (; i <= len - width; i += width)
+        {
+            sum += new System.Numerics.Vector<double>(v, vOff + i) * new System.Numerics.Vector<double>(x, xOff + i);
+        }
+
+        double dot = System.Numerics.Vector.Dot(sum, System.Numerics.Vector<double>.One);
+        for (; i < len; i++)
+        {
+            dot += v[vOff + i] * x[xOff + i];
+        }
+
+        double factor = -tau * dot;
+        if (factor == 0.0)
+        {
+            return;
+        }
+
+        var vFactor = new System.Numerics.Vector<double>(factor);
+        i = 0;
+        for (; i <= len - width; i += width)
+        {
+            (new System.Numerics.Vector<double>(x, xOff + i) + vFactor * new System.Numerics.Vector<double>(v, vOff + i))
+                .CopyTo(x, xOff + i);
+        }
+
+        for (; i < len; i++)
+        {
+            x[xOff + i] += factor * v[vOff + i];
+        }
     }
 
     /// <summary>

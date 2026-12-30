@@ -482,6 +482,18 @@ internal static class ClusteringTensorOps
     /// </summary>
     internal static Matrix<T> PairwiseEuclideanDirect<T>(Matrix<T> x, Matrix<T> y, bool squared, bool symmetric = false)
     {
+        if (x.Columns != y.Columns)
+        {
+            throw new ArgumentException(
+                $"Matrix columns must match: x has {x.Columns}, y has {y.Columns}.");
+        }
+
+        if (symmetric && x.Rows != y.Rows)
+        {
+            throw new ArgumentException(
+                $"Symmetric pairwise distance requires equal row counts: x has {x.Rows}, y has {y.Rows}.");
+        }
+
         int n = x.Rows;
         int m = y.Rows;
         int d = x.Columns;

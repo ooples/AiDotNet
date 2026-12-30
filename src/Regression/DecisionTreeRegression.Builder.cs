@@ -394,7 +394,6 @@ public partial class DecisionTreeRegression<T>
             double origin = totals.Origin;
             var target = fit.Target;
             double fastLeftSum = 0.0;
-            double bestScore = best.Feature == -1 ? double.NegativeInfinity : (best.Reduction * count) + totalTerm;
             int maxP = count - minLeaf;
             for (int p = 0; p < maxP; p++)
             {
@@ -404,10 +403,10 @@ public partial class DecisionTreeRegression<T>
                 {
                     double rightSum = totalSum - fastLeftSum;
                     double score = (fastLeftSum * fastLeftSum / nextP) + (rightSum * rightSum / (count - nextP));
-                    if (score > bestScore)
+                    double reduction = (score - totalTerm) * invN;
+                    if (reduction > best.Reduction)
                     {
-                        bestScore = score;
-                        best.Reduction = (score - totalTerm) * invN;
+                        best.Reduction = reduction;
                         best.Feature = feature;
                         best.Threshold = SplitBetween(keys[p], keys[nextP]);
                         best.MissingLeft = false;

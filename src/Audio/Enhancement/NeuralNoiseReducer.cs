@@ -623,7 +623,8 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
         if (numFrames <= 0)
             return new T[input.Length];
 
-        if (!IsOnnxMode && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        bool usesDefaultArchitecture = Architecture.Layers is null || Architecture.Layers.Count == 0;
+        if (!IsOnnxMode && usesDefaultArchitecture && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
             return ProcessOverlapAddBatched(input, numFrames);
 
         var signal = new Tensor<T>(input, [input.Length]);

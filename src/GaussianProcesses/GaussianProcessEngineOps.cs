@@ -756,6 +756,13 @@ internal static class GaussianProcessEngineOps
     {
         int rows = matrix.Rows;
         int cols = matrix.Columns;
+        if (columnScales.Length != cols)
+        {
+            throw new ArgumentException(
+                $"Column scales length ({columnScales.Length}) must match matrix column count ({cols}).",
+                nameof(columnScales));
+        }
+
         var result = new Matrix<T>(rows, cols);
         if (rows == 0 || cols == 0)
             return result;

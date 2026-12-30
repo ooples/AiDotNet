@@ -257,7 +257,8 @@ public partial class IsolationForest<T> : AnomalyDetectorBase<T>
         var values = ValuesWithoutInfinity(X);
         var random = RandomHelper.CreateSeededRandom(_randomSeed);
         int maxDepth = (int)Math.Ceiling(Math.Log(samples) / Math.Log(2));
-        int estNodes = Math.Min(_numTrees * Math.Min(2 * samples, 1 << Math.Min(maxDepth + 1, 20)), 1 << 22);
+        long maxNodesPerTree = Math.Min(2L * samples, 1L << Math.Min(maxDepth + 1, 20));
+        int estNodes = (int)Math.Min((long)_numTrees * maxNodesPerTree, 1L << 22);
         var builder = new ForestBuilder(values, d, maxDepth, random,
             Math.Max(1, (int)(_maxFeatures * d)), estNodes);
         var roots = new int[_numTrees];

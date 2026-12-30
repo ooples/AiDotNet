@@ -165,12 +165,12 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
     Vector<T> IActionValueProvider<T>.GetActionValues(Vector<T> state) => ActionValues(state);
 
     /// <summary>The action after every transition of the batch: the target network's best, or with double Q the online one's.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Per-row argmax scan over action Q-values with strict NaN-safe greater-than semantics.")]
     private protected List<int> NextActions(Tensor<T> onlineValues, int count)
     {
         int actions = _qOptions.ActionSize;
         var span = onlineValues.AsSpan();
         var result = new List<int>(count);
-        var comparer = Comparer<T>.Default;
         for (int row = 0; row < count; row++)
         {
             int offset = row * actions;
@@ -179,7 +179,7 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
             for (int a = 1; a < actions; a++)
             {
                 T val = span[offset + a];
-                if (comparer.Compare(val, bestVal) > 0)
+                if (NumOps.GreaterThan(val, bestVal))
                 {
                     bestVal = val;
                     best = a;

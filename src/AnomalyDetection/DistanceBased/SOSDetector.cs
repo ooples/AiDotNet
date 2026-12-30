@@ -154,21 +154,19 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         var rows = RowDistances.Create(X, _metric);
         var precisions = new double[n];
         var nearest = new double[n];
-        var dissimMatrix = new double[n * n];
         var sums = rows.Score(rows.Fitted, (i, distances) =>
         {
-            int rowOffset = i * n;
             double least = double.PositiveInfinity;
             for (int j = 0; j < n; j++)
             {
                 double d = Dissimilarity(distances[j]);
-                dissimMatrix[rowOffset + j] = d;
+                distances[j] = d;
                 if (j != i && d < least) least = d;
             }
 
             for (int j = 0; j < n; j++)
             {
-                distances[j] = dissimMatrix[rowOffset + j] - least;
+                distances[j] -= least;
             }
 
             nearest[i] = least;
@@ -177,22 +175,21 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         });
 
         // The score of row j: the probability that no other row binds to it (Janssens et al. 2012)
-        // Reuse the precomputed dissimilarity matrix instead of recomputing all N x N distances.
-        var scores = new double[n];
-        for (int j = 0; j < n; j++)
+        // Compute with a row-sized buffer to keep memory O(n) and avoid n*n index overflow.
+        var scores = rows.Score(rows.Fitted, (j, distances) =>
         {
             double unbound = 1.0;
             for (int i = 0; i < n; i++)
             {
                 if (i != j)
                 {
-                    double affinity = Math.Exp(-precisions[i] * (dissimMatrix[i * n + j] - nearest[i]));
+                    double affinity = Math.Exp(-precisions[i] * (Dissimilarity(distances[i]) - nearest[i]));
                     unbound *= 1.0 - affinity / sums[i];
                 }
             }
 
-            scores[j] = Math.Max(0.0, unbound);
-        }
+            return Math.Max(0.0, unbound);
+        });
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();

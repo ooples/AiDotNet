@@ -576,7 +576,7 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
         return Vector<T>.Wrap(predictions);
     }
 
-    private T PredictSingle(Vector<T> features)
+    internal T PredictSingle(Vector<T> features)
     {
         if (_root is null || !IsWarm)
         {
@@ -654,12 +654,12 @@ public partial class HoeffdingTreeClassifier<T> : ClassifierBase<T>, IOnlineClas
     private int GetOrCreateClassIndex(T label)
     {
         // Known classes are stored in first-seen order; equality test against all of them at once
-        if (_knownClasses.Count > 0)
+        var comparer = EqualityComparer<T>.Default;
+        for (int i = 0; i < _knownClasses.Count; i++)
         {
-            var matches = Engine.TensorEquals(Vector<T>.Wrap(_knownClasses.ToArray()).AsTensor(), label);
-            if (NumOps.Compare(Engine.TensorSum(matches), NumOps.Zero) != 0)
+            if (comparer.Equals(_knownClasses[i], label))
             {
-                return Engine.TensorArgMax(matches.Reshape(1, _knownClasses.Count), 1).ToArray()[0];
+                return i;
             }
         }
 

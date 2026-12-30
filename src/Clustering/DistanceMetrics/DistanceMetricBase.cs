@@ -73,7 +73,7 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     /// <inheritdoc />
     public virtual Matrix<T> ComputePairwise(Matrix<T> data)
     {
-        if (this is EuclideanDistance<T> && !OverridesTwoMatrixPairwise())
+        if (GetType() == typeof(EuclideanDistance<T>) && !OverridesTwoMatrixPairwise())
         {
             return ClusteringTensorOps.PairwiseEuclideanDirect(data, data, squared: false, symmetric: true);
         }
@@ -117,7 +117,7 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
                 $"Matrix columns must match: x has {x.Columns}, y has {y.Columns}.");
         }
 
-        if (this is EuclideanDistance<T>)
+        if (GetType() == typeof(EuclideanDistance<T>))
         {
             return ClusteringTensorOps.PairwiseEuclideanDirect(x, y, squared: false, symmetric: false);
         }

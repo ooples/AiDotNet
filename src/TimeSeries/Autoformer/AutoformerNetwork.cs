@@ -175,50 +175,62 @@ internal sealed class AutoformerNetwork<T>
         return Drop(sum, training, random);
     }
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Length, int Kernel), Tensor<T>> s_movingAverageCache = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<int>> s_diagonalsCache = new();
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<int>> s_circulantCache = new();
+    private sealed record CachedMovingAverage(int Length, int Kernel, Tensor<T> Value);
+    private sealed record CachedIntTensor(int Length, Tensor<int> Value);
 
-    private static Tensor<T> GetMovingAverageMatrix(int length, int k)
+    private CachedMovingAverage? _movingAverageCache;
+    private CachedIntTensor? _diagonalsCache;
+    private CachedIntTensor? _circulantCache;
+
+    private Tensor<T> GetMovingAverageMatrix(int length, int k)
     {
-        return s_movingAverageCache.GetOrAdd((length, k), static key =>
+        var cached = _movingAverageCache;
+        if (cached is not null && cached.Length == length && cached.Kernel == k)
+            return cached.Value;
+
+        int half = (k - 1) / 2;
+        var weights = new double[length * length];
+        double w = 1.0 / k;
+        for (int t = 0; t < length; t++)
         {
-            int len = key.Length, kernel = key.Kernel, half = (kernel - 1) / 2;
-            var weights = new double[len * len];
-            double w = 1.0 / kernel;
-            for (int t = 0; t < len; t++)
+            int row = t * length;
+            for (int j = t - half; j <= t + half; j++)
             {
-                int row = t * len;
-                for (int j = t - half; j <= t + half; j++)
-                {
-                    int source = Math.Min(Math.Max(j, 0), len - 1);
-                    weights[row + source] += w;
-                }
+                int source = Math.Min(Math.Max(j, 0), length - 1);
+                weights[row + source] += w;
             }
-            return new Tensor<double>(weights, new[] { 1, len, len }).Cast<T>();
-        });
+        }
+        var tensor = new Tensor<double>(weights, new[] { 1, length, length }).Cast<T>();
+        _movingAverageCache = new CachedMovingAverage(length, k, tensor);
+        return tensor;
     }
 
-    private static Tensor<int> GetDiagonalsIndex(int length)
+    private Tensor<int> GetDiagonalsIndex(int length)
     {
-        return s_diagonalsCache.GetOrAdd(length, static len =>
-        {
-            var diagonals = new int[len * len];
-            for (int tau = 0; tau < len; tau++)
-                for (int t = 0; t < len; t++) diagonals[tau * len + t] = ((t + tau) % len) * len + t;
-            return new Tensor<int>(new[] { len * len }, new Vector<int>(diagonals));
-        });
+        var cached = _diagonalsCache;
+        if (cached is not null && cached.Length == length)
+            return cached.Value;
+
+        var diagonals = new int[length * length];
+        for (int tau = 0; tau < length; tau++)
+            for (int t = 0; t < length; t++) diagonals[tau * length + t] = ((t + tau) % length) * length + t;
+        var tensor = new Tensor<int>(new[] { length * length }, new Vector<int>(diagonals));
+        _diagonalsCache = new CachedIntTensor(length, tensor);
+        return tensor;
     }
 
-    private static Tensor<int> GetCirculantIndex(int length)
+    private Tensor<int> GetCirculantIndex(int length)
     {
-        return s_circulantCache.GetOrAdd(length, static len =>
-        {
-            var circulant = new int[len * len];
-            for (int t = 0; t < len; t++)
-                for (int c = 0; c < len; c++) circulant[t * len + c] = ((c - t) % len + len) % len;
-            return new Tensor<int>(new[] { len * len }, new Vector<int>(circulant));
-        });
+        var cached = _circulantCache;
+        if (cached is not null && cached.Length == length)
+            return cached.Value;
+
+        var circulant = new int[length * length];
+        for (int t = 0; t < length; t++)
+            for (int c = 0; c < length; c++) circulant[t * length + c] = ((c - t) % length + length) % length;
+        var tensor = new Tensor<int>(new[] { length * length }, new Vector<int>(circulant));
+        _circulantCache = new CachedIntTensor(length, tensor);
+        return tensor;
     }
 
     // series_decomp: the trend is the moving average with the ends replicated (kernel−1)/2 times; the seasonal part is

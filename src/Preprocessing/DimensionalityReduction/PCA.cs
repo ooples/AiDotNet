@@ -1,5 +1,11 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Extensions;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -189,25 +195,41 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 $"Cannot keep {_nComponents} components: {n} rows with {p} features have at most {most}.", nameof(data));
         }
 
-        var (centered, mean) = Center(data);
         PCASolver solver = Solver == PCASolver.Auto ? ChooseSolver(n, p) : Solver;
 
         // Component directions as columns, and the variance along each, largest first.
         Tensor<double> directions;
         double[] variances;
         double totalVariance;
-        if (solver == PCASolver.Randomized)
+        double[] mean;
+
+        if (solver == PCASolver.CovarianceEigen
+            && typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
         {
-            (directions, var singular) = RandomizedDirections(centered, _nComponents ?? most);
-            variances = singular.Select(s => s * s / (n - 1)).ToArray();
-            totalVariance = Engine.TensorSum(Engine.TensorSquare(centered)) / (n - 1);
+            (directions, variances, mean) = FitCovarianceEigenDouble(data, n, p);
+            totalVariance = 0.0;
+            for (int i = 0; i < variances.Length; i++) totalVariance += variances[i];
         }
         else
         {
-            (directions, variances) = solver == PCASolver.CovarianceEigen
-                ? EigenDirections(centered)
-                : SingularDirections(centered);
-            totalVariance = variances.Sum();
+            var (centered, centeredMean) = Center(data);
+            mean = centeredMean;
+            if (solver == PCASolver.Randomized)
+            {
+                (directions, var singular) = RandomizedDirections(centered, _nComponents ?? most);
+                variances = singular.Select(s => s * s / (n - 1)).ToArray();
+                totalVariance = Engine.TensorSum(Engine.TensorSquare(centered)) / (n - 1);
+            }
+            else
+            {
+                (directions, variances) = solver == PCASolver.CovarianceEigen
+                    ? EigenDirections(centered)
+                    : SingularDirections(centered);
+                totalVariance = variances.Sum();
+            }
         }
 
         int kept = _nComponents ?? most;
@@ -357,6 +379,15 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         var (mean, components, variance) = Fitted();
         RequireColumns(data, mean.Length, "features");
+
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            return TransformCoreDouble(data, mean, components, variance);
+        }
+
         FiniteValues(data);
 
         var centered = DimensionalityReductionOps.SubtractRow(Tensor<T>.FromMatrix(data), Tensor<T>.FromVector(mean));
@@ -389,6 +420,15 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         var (mean, components, variance) = Fitted();
         RequireColumns(data, components.Rows, "components");
+
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            return InverseTransformCoreDouble(data, mean, components, variance);
+        }
+
         var scores = Tensor<T>.FromMatrix(data);
 
         if (_whiten)
@@ -399,6 +439,275 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         var reconstructed = Engine.TensorMatMul(scores, Tensor<T>.FromMatrix(components));
         return DimensionalityReductionOps.AddRow(reconstructed, Tensor<T>.FromVector(mean)).ToMatrix();
+    }
+
+    private static (Tensor<double> Directions, double[] Variances, double[] Mean) FitCovarianceEigenDouble(Matrix<T> data, int n, int p)
+    {
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        var mean = new double[p];
+        ref double mRef = ref mean[0];
+
+        int total = n * p;
+        for (int idx = 0; idx < total; idx++)
+        {
+            double v = Unsafe.Add(ref src, idx);
+            if (double.IsNaN(v) || double.IsInfinity(v))
+            {
+                throw new ArgumentException("PCA does not accept NaN or infinite values.");
+            }
+        }
+
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int r = 0; r < n; r++)
+        {
+            int rowOff = r * p;
+            int j = 0;
+            for (; j <= p - simdWidth; j += simdWidth)
+            {
+                var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)), m + v);
+            }
+            for (; j < p; j++)
+            {
+                Unsafe.Add(ref mRef, j) += Unsafe.Add(ref src, rowOff + j);
+            }
+        }
+
+        double invN = 1.0 / n;
+        for (int j = 0; j < p; j++)
+        {
+            Unsafe.Add(ref mRef, j) *= invN;
+        }
+
+        var gram = new double[p * p];
+        double[] rowBuf = ArrayPool<double>.Shared.Rent(p);
+        try
+        {
+            ref double rRef = ref rowBuf[0];
+            ref double gRef = ref gram[0];
+            for (int r = 0; r < n; r++)
+            {
+                int rowOff = r * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, j)), v - m);
+                }
+                for (; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, j) = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref mRef, j);
+                }
+
+                for (int i = 0; i < p; i++)
+                {
+                    double ri = Unsafe.Add(ref rRef, i);
+                    var vRi = new System.Numerics.Vector<double>(ri);
+                    int gOff = i * p;
+                    int k = i;
+                    for (; k <= p - simdWidth; k += simdWidth)
+                    {
+                        var rk = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, k)));
+                        var gk = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref gRef, gOff + k)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref gRef, gOff + k)), gk + vRi * rk);
+                    }
+                    for (; k < p; k++)
+                    {
+                        Unsafe.Add(ref gRef, gOff + k) += ri * Unsafe.Add(ref rRef, k);
+                    }
+                }
+            }
+
+            for (int i = 0; i < p; i++)
+            {
+                for (int j = i + 1; j < p; j++)
+                {
+                    Unsafe.Add(ref gRef, j * p + i) = Unsafe.Add(ref gRef, i * p + j);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rowBuf);
+        }
+
+        double degrees = n - 1;
+        var (values, vectors) = DimensionalityReductionOps.SymmetricEigen(
+            new Tensor<double>(gram, new[] { p, p }), descending: true);
+        var valSpan = values.AsSpan();
+        var variances = new double[valSpan.Length];
+        for (int i = 0; i < valSpan.Length; i++)
+        {
+            double ev = valSpan[i];
+            variances[i] = ev > 0.0 ? ev / degrees : 0.0;
+        }
+
+        return (vectors, variances, mean);
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> mean, Matrix<T> components, Vector<T> variance)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = components.Rows;
+        var result = new Matrix<T>(n, k);
+        if (n == 0 || k == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        int total = n * p;
+        for (int idx = 0; idx < total; idx++)
+        {
+            double v = Unsafe.Add(ref src, idx);
+            if (double.IsNaN(v) || double.IsInfinity(v))
+            {
+                throw new ArgumentException("PCA does not accept NaN or infinite values.");
+            }
+        }
+
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+        ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(components.AsSpan()));
+
+        double[] rowBuf = ArrayPool<double>.Shared.Rent(p);
+        double[]? invDev = _whiten ? ArrayPool<double>.Shared.Rent(k) : null;
+        try
+        {
+            if (invDev is not null)
+            {
+                double least = Precision();
+                ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(variance.AsSpan()));
+                for (int c = 0; c < k; c++)
+                {
+                    double d = Math.Sqrt(Unsafe.Add(ref vRef, c));
+                    if (d < least) d = least;
+                    invDev[c] = 1.0 / d;
+                }
+            }
+
+            ref double rRef = ref rowBuf[0];
+            int simdWidth = System.Numerics.Vector<double>.Count;
+
+            for (int r = 0; r < n; r++)
+            {
+                int srcOff = r * p;
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, srcOff + j)));
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, j)), v - m);
+                }
+                for (; j < p; j++)
+                {
+                    Unsafe.Add(ref rRef, j) = Unsafe.Add(ref src, srcOff + j) - Unsafe.Add(ref mRef, j);
+                }
+
+                int dstOff = r * k;
+                for (int c = 0; c < k; c++)
+                {
+                    int compOff = c * p;
+                    var vSum = System.Numerics.Vector<double>.Zero;
+                    int col = 0;
+                    for (; col <= p - simdWidth; col += simdWidth)
+                    {
+                        var rv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rRef, col)));
+                        var cv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cRef, compOff + col)));
+                        vSum += rv * cv;
+                    }
+                    double sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                    for (; col < p; col++)
+                    {
+                        sum += Unsafe.Add(ref rRef, col) * Unsafe.Add(ref cRef, compOff + col);
+                    }
+
+                    if (invDev is not null)
+                    {
+                        sum *= invDev[c];
+                    }
+                    Unsafe.Add(ref dst, dstOff + c) = sum;
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(rowBuf);
+            if (invDev is not null) ArrayPool<double>.Shared.Return(invDev);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> InverseTransformCoreDouble(Matrix<T> data, Vector<T> mean, Matrix<T> components, Vector<T> variance)
+    {
+        int n = data.Rows;
+        int k = components.Rows;
+        int p = components.Columns;
+        var result = new Matrix<T>(n, p);
+        if (n == 0 || p == 0) return result;
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(mean.AsSpan()));
+        ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(components.AsSpan()));
+
+        double[]? dev = _whiten ? ArrayPool<double>.Shared.Rent(k) : null;
+        try
+        {
+            if (dev is not null)
+            {
+                ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(variance.AsSpan()));
+                for (int c = 0; c < k; c++)
+                {
+                    dev[c] = Math.Sqrt(Unsafe.Add(ref vRef, c));
+                }
+            }
+
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            for (int r = 0; r < n; r++)
+            {
+                int dstOff = r * p;
+                // Initialize row with mean
+                int j = 0;
+                for (; j <= p - simdWidth; j += simdWidth)
+                {
+                    var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, dstOff + j)), m);
+                }
+                for (; j < p; j++)
+                {
+                    Unsafe.Add(ref dst, dstOff + j) = Unsafe.Add(ref mRef, j);
+                }
+
+                // Accumulate scores[r, c] * components[c, :]
+                int srcOff = r * k;
+                for (int c = 0; c < k; c++)
+                {
+                    double s = Unsafe.Add(ref src, srcOff + c);
+                    if (dev is not null) s *= dev[c];
+                    var vS = new System.Numerics.Vector<double>(s);
+                    int compOff = c * p;
+                    int col = 0;
+                    for (; col <= p - simdWidth; col += simdWidth)
+                    {
+                        var d = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, dstOff + col)));
+                        var cv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cRef, compOff + col)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, dstOff + col)), d + vS * cv);
+                    }
+                    for (; col < p; col++)
+                    {
+                        Unsafe.Add(ref dst, dstOff + col) += s * Unsafe.Add(ref cRef, compOff + col);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (dev is not null) ArrayPool<double>.Shared.Return(dev);
+        }
+
+        return result;
     }
 
     /// <summary>
