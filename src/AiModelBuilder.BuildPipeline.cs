@@ -7090,7 +7090,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Users can call CrossValidationEngine<T> directly for cross-validation needs.
         CrossValidationResult<T, TInput, TOutput>? cvResults = null;
 
-        CausalDiscovery.CausalDiscoveryResult<T>? causalDiscoveryResult = null;
 
         // ============================================================================
         // Start Training Infrastructure (before optimization)
@@ -8444,11 +8443,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finalResult.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         TryComputeAndAttachDeepEnsembleModels(finalResult, deepEnsembleTemplate, optimizationInputData, optimizer, _uncertaintyQuantificationOptions);
         TryComputeAndAttachUncertaintyCalibrationArtifacts(finalResult);
-
-        if (causalDiscoveryResult != null)
-        {
-            finalResult.SetCausalDiscoveryResult(causalDiscoveryResult);
-        }
 
         if (federatedLearningMetadata != null)
         {

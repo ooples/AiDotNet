@@ -37045,8 +37045,8 @@ override AiDotNet.VisionLanguage.Encoders.DINOv2<T>.ForwardForTraining(AiDotNet.
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 *REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTimeSeriesDecomposition(AiDotNet.Interfaces.ITimeSeriesDecomposition<T>! decomposition) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
-AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>? config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>? config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
 AiDotNet.Models.Options.SegmentationModelOptions.Visualization.get -> AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig?
 AiDotNet.Models.Options.SegmentationModelOptions.Visualization.set -> void
 AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.TimeSeriesDecomposition.get -> AiDotNet.Interfaces.ITimeSeriesDecomposition<T>?

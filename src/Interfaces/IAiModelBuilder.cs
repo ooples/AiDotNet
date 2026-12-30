@@ -2636,7 +2636,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="config">The RAG configuration to apply.</param>
     /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config);
+    IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>? config);
 
     /// <summary>
     /// Configures the settings an evolution run uses: budgets, islands, the archive grid, persistence, and tracing.

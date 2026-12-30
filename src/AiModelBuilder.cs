@@ -272,6 +272,7 @@ public partial class AiModelBuilder<T, TInput, TOutput> : IAiModelBuilder<T, TIn
     // optimizable attention. Opt out by calling ConfigureInferenceOptimizations with disabled flags.
     private AiDotNet.Configuration.InferenceOptimizationConfig? _inferenceOptimizationConfig
         = AiDotNet.Configuration.InferenceOptimizationConfig.Default;
+    private bool _inferenceOptimizationExplicitlyConfigured;
     // JIT compilation is on by default: the compiled predict path verifies value-stability against the eager forward
     // before it trusts a plan and falls back to eager permanently if it ever disagrees, so it is safe for every model.
     // Opt out with ConfigureJitCompilation(JitCompilationConfig.Disabled).

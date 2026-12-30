@@ -597,6 +597,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureInferenceOptimizations(AiDotNet.Configuration.InferenceOptimizationConfig? config = null)
     {
         _inferenceOptimizationConfig = config ?? AiDotNet.Configuration.InferenceOptimizationConfig.Default;
+        _inferenceOptimizationExplicitlyConfigured = true;
         return this;
     }
 
@@ -611,6 +612,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     private AiDotNet.Configuration.InferenceOptimizationConfig? ResolveInferenceOptimizationConfig()
     {
+        if (_inferenceOptimizationExplicitlyConfigured)
+        {
+            return _inferenceOptimizationConfig;
+        }
+
         var spec = ((_model as IConfigurableModel<T>)?.GetOptions() as AiDotNet.NeuralNetworks.Options.TransformerOptions)?.SpeculativeDecoding;
         if (spec is null)
         {
@@ -620,11 +626,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var resolved = _inferenceOptimizationConfig is not null
             ? _inferenceOptimizationConfig.Clone()
             : AiDotNet.Configuration.InferenceOptimizationConfig.Default;
-        if (!resolved.SpeculativeDecoding.Enabled)
-        {
-            resolved.SpeculativeDecoding = spec.Clone();
-        }
-
+        resolved.SpeculativeDecoding = spec.Clone();
         return resolved;
     }
 

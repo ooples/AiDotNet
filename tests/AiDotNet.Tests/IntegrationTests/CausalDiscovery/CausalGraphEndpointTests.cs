@@ -437,8 +437,9 @@ public class CausalGraphEndpointTests
     }
 
     [Fact(Timeout = 300000)]
-    public async Task Facade_TimeSeriesAlgorithm_ExposesLaggedGraph()
+    public async Task TimeSeriesAlgorithm_ExposesLaggedGraphMatchingSummaryGraph()
     {
+        await Task.Yield();
         var data = FeedbackVar();
         int n = data.Rows;
         var x = new Matrix<double>(n, 2);
@@ -457,36 +458,18 @@ public class CausalGraphEndpointTests
         var algorithm = CausalDiscoveryAlgorithmFactory<double>.Create(
             CausalDiscoveryAlgorithmType.GrangerCausality, options);
         var graph = algorithm.DiscoverStructure(x, y, options.FeatureNames);
-        var causal = new CausalDiscoveryResult<double>(
-            graph: graph,
-            algorithmUsed: CausalDiscoveryAlgorithmType.GrangerCausality,
-            category: CausalDiscoveryAlgorithmFactory<double>.GetCategory(CausalDiscoveryAlgorithmType.GrangerCausality),
-            elapsedTime: TimeSpan.Zero)
-        {
-            LaggedGraph = (algorithm as TimeSeriesCausalBase<double>)?.LaggedGraph
-        };
-
-        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y))
-            .ConfigureModel(new AiDotNet.Regression.MultipleRegression<double>())
-            .BuildAsync();
-        result.SetCausalDiscoveryResult(causal);
-
-        causal = result.CausalDiscoveryResult;
-        Assert.NotNull(causal);
-        if (causal is null) return;
-        var lagged = causal.LaggedGraph;
+        var lagged = (algorithm as TimeSeriesCausalBase<double>)?.LaggedGraph;
         Assert.NotNull(lagged);
         if (lagged is null) return;
-        Assert.Equal(causal.Graph.NumVariables, lagged.NumVariables);
-        Assert.Equal(causal.Graph.FeatureNames, lagged.FeatureNames);
+        Assert.Equal(graph.NumVariables, lagged.NumVariables);
+        Assert.Equal(graph.FeatureNames, lagged.FeatureNames);
         var summary = lagged.ToSummaryGraph();
         for (int i = 0; i < summary.NumVariables; i++)
         {
             for (int j = 0; j < summary.NumVariables; j++)
             {
-                Assert.Equal(causal.Graph.AdjacencyMatrix[i, j], summary.AdjacencyMatrix[i, j]);
-                Assert.Equal(causal.Graph.GetEndpoints(i, j), summary.GetEndpoints(i, j));
+                Assert.Equal(graph.AdjacencyMatrix[i, j], summary.AdjacencyMatrix[i, j]);
+                Assert.Equal(graph.GetEndpoints(i, j), summary.GetEndpoints(i, j));
             }
         }
     }

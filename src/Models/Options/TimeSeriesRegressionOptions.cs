@@ -367,12 +367,22 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// Gets or sets an optional time-series decomposition method used for post-build decomposition analysis
     /// surfaced on <c>AiModelResult.TimeSeriesDecomposition</c>.
     /// </summary>
+    /// <value>The decomposition method, or <c>null</c> to omit decomposition analysis.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Supply a decomposition method to report the series trend,
+    /// seasonal pattern, and remaining variation after the build.</para>
+    /// </remarks>
     public AiDotNet.Interfaces.ITimeSeriesDecomposition<T>? TimeSeriesDecomposition { get; set; }
 
     /// <summary>
     /// Gets or sets an optional extra financial metric appended to the default post-build financial
     /// evaluation set surfaced on <c>AiModelResult.FinancialEvaluation</c>.
     /// </summary>
+    /// <value>An additional financial metric, or <c>null</c> to keep only the default metrics.</value>
+    /// <remarks>
+    /// <para><b>For Beginners:</b> Supply a metric to add a financial performance measure to the
+    /// model's automatic financial evaluation. This does not replace the default metrics.</para>
+    /// </remarks>
     public AiDotNet.Finance.Evaluation.IFinancialMetric<T>? FinancialMetric { get; set; }
 
     /// <summary>Initializes a new instance with default settings.</summary>

@@ -748,9 +748,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// strings/numbers, this turns that description into real components on the builder.
     /// </para>
     /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config)
+    public IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>? config)
     {
-        if (config == null) throw new ArgumentNullException(nameof(config));
+        if (config == null)
+        {
+            return ConfigureRetrievalAugmentedGeneration(retriever: null);
+        }
 
         // 1. Chunking strategy (non-generic; no external dependencies).
         _chunkingStrategy = BuildChunkingStrategy(config.Chunking);

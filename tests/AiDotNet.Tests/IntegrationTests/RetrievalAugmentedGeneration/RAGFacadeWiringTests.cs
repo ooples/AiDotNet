@@ -161,4 +161,20 @@ public class RAGFacadeWiringTests
         Assert.Null(result.RagReranker);
         Assert.Null(result.ContextCompressor);
     }
+
+    [Fact(Timeout = 120000)]
+    public async Task ConfigureRetrievalAugmentedGeneration_PositionalNull_DisablesRag()
+    {
+        var store = new InMemoryDocumentStore<double>(vectorDimension: 16);
+
+        var result = await NewBuilder()
+            .ConfigureRetrievalAugmentedGeneration(documentStore: store)
+            .ConfigureRetrievalAugmentedGeneration(null)
+            .BuildAsync();
+
+        Assert.Null(result.DocumentStore);
+        Assert.Null(result.RagRetriever);
+        Assert.Null(result.RagReranker);
+        Assert.Null(result.ContextCompressor);
+    }
 }
