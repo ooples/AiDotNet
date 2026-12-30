@@ -407,7 +407,6 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             if (_package is null && !TryTrace(input, allowDerivedCaches: useDerivedCaches)) return false;
             if (_package is not { } package) return false;
             if (package.Program.InputDimensions[0].Count != input.Rank) return false;
-            _model.BindInputContract(input.Shape.ToArray()).Validate(input);
             try
             {
                 using var noGrad = new NoGradScope<T>();
@@ -488,7 +487,6 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             if (package.Program.InputDimensions[0].Count != input.Rank) return false;
             // The owned path compares the program with the eager forward first.
             if (!_programConfirmed) return false;
-            _model.BindInputContract(input.Shape.ToArray()).Validate(input);
             bool consumerEntered = false;
             try
             {
@@ -679,8 +677,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
             RecordBinding(traced);
             return true;
         }
-        catch (Exception ex) when (ex is not AiDotNet.NeuralNetworks.InputContractViolationException
-                                   && ex is TraceException or NotSupportedException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is TraceException or NotSupportedException or InvalidOperationException or ArgumentException)
         {
             _programDisabled = true;
             System.Diagnostics.Trace.TraceWarning(

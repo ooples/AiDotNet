@@ -25,12 +25,7 @@ namespace AiDotNet.Models.Options;
 public class InformerOptions<T> : TimeSeriesRegressionOptions<T>
 {
     /// <summary>Creates options with the default values.</summary>
-    public InformerOptions()
-    {
-        // Neural Informer models temporal dependencies directly through self-attention rather than
-        // post-hoc AR(1) residual smoothing; opt in by setting AutocorrelationCorrection = true.
-        AutocorrelationCorrection = false;
-    }
+    public InformerOptions() { }
 
     /// <summary>Creates a copy of another options instance.</summary>
     /// <param name="other">The options to copy.</param>

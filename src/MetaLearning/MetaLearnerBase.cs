@@ -1936,8 +1936,10 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (lossFunction is CrossEntropyWithLogitsLoss<T>)
             return expectedOutput;
 
-        // MbPAHeadLoss encodes class indices itself. Its model width is the embedding width.
-        if (lossFunction is AiDotNet.MetaLearning.Algorithms.MbPAHeadLoss<T>)
+        // MbPAHeadLoss and EmbeddingClassificationLoss encode class indices themselves;
+        // their backbone output width is the embedding width rather than the head class count.
+        if (lossFunction is AiDotNet.MetaLearning.Algorithms.MbPAHeadLoss<T>
+            || lossFunction is AiDotNet.MetaLearning.Algorithms.EmbeddingClassificationLoss<T>)
             return expectedOutput;
 
         if (expectedOutput is not Tensor<T> targetTensor)
@@ -1956,13 +1958,9 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
                 return expectedOutput;
         }
 
-        if (model is NeuralNetworkBase<T> nn && nn.Architecture.OutputSize > 1)
-        {
-            return TryExpandClassIndicesToWidth(targetTensor, nn.Architecture.OutputSize, expectedOutput, out var expandedFromArch)
-                ? expandedFromArch
-                : expectedOutput;
-        }
-
+        // Always inspect the model's actual prediction shape rather than Architecture.OutputSize:
+        // algorithms like BOIL can adapt or project through heads whose live output width differs
+        // from the declared architecture output size.
         var samplePred = model.Predict(input);
         return TryExpandClassIndicesToOneHot(samplePred, expectedOutput, out var expanded)
             ? expanded

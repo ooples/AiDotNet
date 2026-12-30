@@ -3849,7 +3849,9 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     private const int FusedOptimizerStateMagic = 0x54504F41;
-    private const int FusedOptimizerStateVersion = 6;
+    private const int FusedOptimizerStateEnrollmentVersion = 6;
+    private const int FusedOptimizerStateVersion = 8;
+    private const int FusedOptimizerStateDoublePlanVersion = 9;
 
     private void RefreshPendingFusedPlanSchedules()
     {
@@ -3872,14 +3874,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (reader.ReadInt32() != FusedOptimizerStateMagic)
             return;
         int version = reader.ReadInt32();
-        if (version < 3 || version > FusedOptimizerStateVersion)
+        if (version < 3 || version > FusedOptimizerStateDoublePlanVersion)
             return;
 
         var checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
             reader,
             doubleHyperparameters: version >= 4,
             hasVelocityIncludesLearningRate: version >= 5,
-            hasEnrollmentMetadata: version >= FusedOptimizerStateVersion);
+            hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+            hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion);
         if (checkpoint is null || checkpoint.Schedules.Length == 0)
             return;
 
@@ -3917,14 +3920,15 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         if (reader.ReadInt32() != FusedOptimizerStateMagic)
             return;
         int version = reader.ReadInt32();
-        if (version < 3 || version > FusedOptimizerStateVersion)
+        if (version < 3 || version > FusedOptimizerStateDoublePlanVersion)
             return;
 
         var checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
             reader,
             doubleHyperparameters: version >= 4,
             hasVelocityIncludesLearningRate: version >= 5,
-            hasEnrollmentMetadata: version >= FusedOptimizerStateVersion,
+            hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+            hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion,
             expectedParameterLengths: expectedLengths);
         if (checkpoint is null || checkpoint.Parameters.Length != planParameters.Count)
             return;
@@ -6962,12 +6966,13 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             if (reader.ReadInt32() != FusedOptimizerStateMagic) return;
             int version = reader.ReadInt32();
-            if (version < 3 || version > FusedOptimizerStateVersion) return;
+            if (version < 3 || version > FusedOptimizerStateDoublePlanVersion) return;
             checkpoint = AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Read(
                 reader,
                 doubleHyperparameters: version >= 4,
                 hasVelocityIncludesLearningRate: version >= 5,
-                hasEnrollmentMetadata: version >= FusedOptimizerStateVersion);
+                hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
+                hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion);
         }
 
         bool carriesRate = VelocityCarriesLearningRate;
@@ -7010,7 +7015,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         {
             using var writer = new BinaryWriter(output, System.Text.Encoding.UTF8, leaveOpen: true);
             writer.Write(FusedOptimizerStateMagic);
-            writer.Write(FusedOptimizerStateVersion);
+            writer.Write(checkpoint.DoublePlan is not null ? FusedOptimizerStateDoublePlanVersion : FusedOptimizerStateVersion);
             AiDotNet.Tensors.Engines.Compilation.Serialization.FusedOptimizerCheckpointSerializer.Write(writer, checkpoint);
             return true;
         });

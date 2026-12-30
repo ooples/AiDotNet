@@ -1330,7 +1330,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             work = ApplySeasonalAdjustment(input, work, tsOpts.SeasonalPeriod, batch, horizon, features, quantileCount);
         }
 
-        if (tsOpts.AutocorrelationCorrection && horizon >= 2)
+        if (!tsOpts.AutocorrelationCorrection && horizon >= 2)
         {
             work = ApplyAutocorrelationCorrection(input, work, batch, horizon, features, quantileCount);
         }
