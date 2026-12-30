@@ -124,16 +124,25 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     public override Tensor<T> Denoise(Tensor<T> noisyFrames)
     {
         ThrowIfDisposed();
-        bool batched = noisyFrames.Rank == 5;
-        var flat = batched
-            ? Engine.Reshape(noisyFrames, new[] { noisyFrames.Shape[0] * noisyFrames.Shape[1], noisyFrames.Shape[2], noisyFrames.Shape[3], noisyFrames.Shape[4] })
-            : noisyFrames;
-        var preprocessed = PreprocessFrames(flat);
+        if (noisyFrames.Rank == 5)
+        {
+            int batch = noisyFrames.Shape[0];
+            int t = noisyFrames.Shape[1], c = noisyFrames.Shape[2], h = noisyFrames.Shape[3], w = noisyFrames.Shape[4];
+            var clips = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var clip = Engine.Reshape(
+                    Engine.TensorSlice(noisyFrames, new[] { b, 0, 0, 0, 0 }, new[] { 1, t, c, h, w }),
+                    new[] { t, c, h, w });
+                var clipOut = PostprocessOutput(IsOnnxMode ? RunOnnxInference(PreprocessFrames(clip)) : Forward(PreprocessFrames(clip)));
+                clips[b] = Engine.Reshape(clipOut, new[] { 1, clipOut.Shape[0], clipOut.Shape[1], clipOut.Shape[2], clipOut.Shape[3] });
+            }
+            return Engine.TensorConcatenate(clips, 0);
+        }
+
+        var preprocessed = PreprocessFrames(noisyFrames);
         var output = IsOnnxMode ? RunOnnxInference(preprocessed) : Forward(preprocessed);
-        var restored = PostprocessOutput(output);
-        return batched
-            ? Engine.Reshape(restored, new[] { noisyFrames.Shape[0], noisyFrames.Shape[1], restored.Shape[1], restored.Shape[2], restored.Shape[3] })
-            : restored;
+        return PostprocessOutput(output);
     }
 
     /// <inheritdoc/>

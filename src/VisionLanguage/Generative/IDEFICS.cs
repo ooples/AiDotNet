@@ -225,7 +225,9 @@ public partial class IDEFICS<T> : VisionLanguageModelBase<T>, IGenerativeVisionL
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
         SetTrainingMode(false);
-        var c = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
+        // The native stack opens with attention over VisionDim, so it reads post-patch-embedding
+        // tokens [batch, tokens, VisionDim]; pixel normalization applies to images, not to them.
+        var c = input;
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

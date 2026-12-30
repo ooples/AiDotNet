@@ -227,7 +227,9 @@ public partial class OpenFlamingo<T> : VisionLanguageModelBase<T>, IGenerativeVi
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
         SetTrainingMode(false);
-        var c = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
+        // The native stack opens with attention over VisionDim, so it reads post-patch-embedding
+        // tokens [batch, tokens, VisionDim]; pixel normalization applies to images, not to them.
+        var c = input;
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;

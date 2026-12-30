@@ -163,15 +163,10 @@ public partial class DynamiCrafter<T> : FrameInterpolationBase<T>
     /// <inheritdoc />
     private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
     {
-        int steps = Math.Max(1, _options.NumDiffusionSteps);
-        double stepScale = (double)steps / (steps + 1.0);
-        var refined = Engine.TensorMultiplyScalar(output, NumOps.FromDouble(stepScale));
         if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
-            return refined;
-        var uncond = Engine.TensorMultiplyScalar(
-            ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero)),
-            NumOps.FromDouble(stepScale));
-        return ApplyClassifierFreeGuidance(refined, uncond, _options.GuidanceScale);
+            return output;
+        var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
+        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
     }
 
     /// <inheritdoc />

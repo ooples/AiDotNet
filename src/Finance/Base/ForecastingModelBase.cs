@@ -1283,11 +1283,6 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             work = ApplyAutocorrelationCorrection(input, work, batch, horizon, features, quantileCount);
         }
 
-        if (tsOpts.ModelType != TimeSeriesModelType.ARIMA)
-        {
-            work = ApplyModelTypeAdjustment(work, tsOpts.ModelType, horizon);
-        }
-
         var result = Engine.Reshape(work, originalShape);
 
         double? effectiveMaxAbs = _viewMaxPredictionAbsValueOverride ?? tsOpts.MaxPredictionAbsValue;
@@ -1548,40 +1543,6 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
         var adjustTensor = new Tensor<T>(new[] { batch, horizon, features, 1 }, new Vector<T>(adjustData));
         return Engine.TensorAdd(work, Engine.TensorBroadcastTo(adjustTensor, work._shape));
-    }
-
-    private Tensor<T> ApplyModelTypeAdjustment(
-        Tensor<T> work,
-        TimeSeriesModelType modelType,
-        int horizon)
-    {
-        // Pure-Engine differentiable post-processing when a caller explicitly selects a
-        // non-default TimeSeriesModelType on a neural forecaster. ARIMA (the default) is
-        // untouched so default forecast outputs are preserved bit-for-bit.
-        double alpha = modelType switch
-        {
-            TimeSeriesModelType.SARIMA => 0.92,
-            TimeSeriesModelType.ExponentialSmoothing or TimeSeriesModelType.SimpleExponentialSmoothing => 0.85,
-            TimeSeriesModelType.DoubleExponentialSmoothing or TimeSeriesModelType.TripleExponentialSmoothing => 0.80,
-            TimeSeriesModelType.StateSpace => 0.90,
-            TimeSeriesModelType.GARCH => 0.95,
-            TimeSeriesModelType.NeuralNetworkARIMA => 0.97,
-            TimeSeriesModelType.InterventionAnalysis => 0.88,
-            _ => 0.93
-        };
-
-        if (horizon < 2)
-        {
-            return Engine.TensorMultiplyScalar(work, NumOps.FromDouble(alpha));
-        }
-
-        var first = Engine.TensorNarrow(work, 1, 0, 1);
-        var prev = Engine.TensorNarrow(work, 1, 0, horizon - 1);
-        var shifted = Engine.TensorConcatenate(new[] { first, prev }, 1);
-        var blended = Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(work, NumOps.FromDouble(alpha)),
-            Engine.TensorMultiplyScalar(shifted, NumOps.FromDouble(1.0 - alpha)));
-        return blended;
     }
 
     private Tensor<T> ApplyAutocorrelationCorrection(

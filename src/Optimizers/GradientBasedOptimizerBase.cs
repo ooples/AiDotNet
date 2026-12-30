@@ -3787,11 +3787,16 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             return false;
 
         var previousState = existing.GetState();
-        var previousLr = CurrentLearningRate;
+        var previousCurrentLr = _currentLearningRate;
+        var previousRateSetOverSchedule = _rateSetOverSchedule;
+        double? previousEpochLr = _epochLrSchedule?.LearningRate;
         onUndo(() =>
         {
             existing.LoadState(previousState);
-            CurrentLearningRate = previousLr;
+            SetLearningRate(previousCurrentLr);
+            _rateSetOverSchedule = previousRateSetOverSchedule;
+            if (_epochLrSchedule is not null && previousEpochLr.HasValue)
+                _epochLrSchedule.LearningRate = previousEpochLr.Value;
             RefreshPendingFusedPlanSchedules();
         });
 

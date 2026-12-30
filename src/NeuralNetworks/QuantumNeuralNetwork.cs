@@ -335,7 +335,12 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
 
         // Batched [batchSize, features] path: amplitude-encode each sample independently so batch rows
         // do not leak into each other's L2 normalization and preserve [batchSize, features] shape.
-        if (input.Rank >= 2 && processedInput.Rank >= 2 && processedInput.Shape[0] > 1)
+        // Do not treat an input whose shape matches the single-sample Architecture input shape as a batch.
+        var archInputShape = Architecture.GetInputShape();
+        bool matchesSingleSampleShape = archInputShape is { Length: >= 2 }
+            && archInputShape.Length == input.Rank
+            && archInputShape.SequenceEqual(input.Shape.ToArray());
+        if (input.Rank >= 2 && processedInput.Rank >= 2 && processedInput.Shape[0] > 1 && !matchesSingleSampleShape)
         {
             int batchSize = processedInput.Shape[0];
             int features = processedInput.Length / batchSize;

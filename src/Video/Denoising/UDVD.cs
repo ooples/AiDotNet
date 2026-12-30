@@ -458,7 +458,12 @@ public partial class UDVD<T> : VideoDenoisingBase<T>
             var diagonal = cov[i, i];
             for (int k = 0; k < i; k++)
                 diagonal = Engine.TensorSubtract(diagonal, Engine.TensorMultiply(l[i, k], l[i, k]));
-            l[i, i] = Engine.TensorSqrt(diagonal);
+            // Clamp the Schur-complement diagonal strictly above zero so float32 cancellation
+            // under small NoiseLevel and large covariance factors cannot produce NaN/Inf.
+            var safeDiagonal = Engine.TensorAddScalar(
+                Engine.ReLU(Engine.TensorSubtractScalar(diagonal, epsT)),
+                epsT);
+            l[i, i] = Engine.TensorSqrt(safeDiagonal);
 
             var residual = Engine.TensorSubtract(Plane(noisy, i), Plane(output, i));
             for (int k = 0; k < i; k++)

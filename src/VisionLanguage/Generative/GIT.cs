@@ -199,7 +199,7 @@ public partial class GIT<T> : VisionLanguageModelBase<T>, IGenerativeVisionLangu
         ThrowIfDisposed();
         if (IsOnnxMode && OnnxModel is not null)
             return OnnxModel.Run(input);
-        var c = NormalizePredictInput(input, _options.ImageMean, _options.ImageStd);
+        var c = PreprocessPredictImage(input);
         foreach (var l in Layers)
             c = l.Forward(c);
         return c;
