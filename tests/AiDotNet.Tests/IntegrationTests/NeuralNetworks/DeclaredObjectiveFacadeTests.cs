@@ -62,7 +62,7 @@ public class DeclaredObjectiveFacadeTests
 
     private static readonly string[] Names =
     {
-        "CCDM", "TEST", "TFC", "TS2Vec", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "MQCNN", "MOMENT",
+        "CCDM", "TEST", "TFC", "TS2Vec", "TSDiff", "TimeDiff", "DeepAR", "DeepFactor", "DeepState", "LagLlama", "MQCNN", "MOMENT",
         "LSTNet", "ChronosBolt", "FloRNN", "ShiftNet", "UDVD",
     };
 
@@ -81,6 +81,11 @@ public class DeclaredObjectiveFacadeTests
             ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2, EmbeddingLayers = 1,
             DiffusionSteps = 10, NumSamples = 2, TrainingBatchSize = 4, NumNegatives = 2, DropoutRate = 0.0,
             AttentionDropoutRate = 0.0, Seed = 42,
+        }), new[] { 12, 1 }, new[] { 4 }),
+        "LagLlama" => (new LagLlama<double>(Series(12, 4), new LagLlamaOptions<double>
+        {
+            ContextLength = 12, ForecastHorizon = 4, HiddenDimension = 16, NumLayers = 1, NumHeads = 2,
+            IntermediateSize = 16, Seed = 42,
         }), new[] { 12, 1 }, new[] { 4 }),
         "TEST" => (new TEST<double>(Series(64, 16), new TESTOptions<double>
         {

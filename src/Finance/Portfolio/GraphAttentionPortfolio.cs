@@ -168,6 +168,15 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
             _options.CorrelationWindow,
             _options.DropoutRate));
         ResolveTokenStack();
+
+        // Initialize the final linear score head's bias positively so assets start in the active region of
+        // ForecastNative's ReLU instead of suffering dead-ReLU all-zero collapse at initialization; L1
+        // regularization during training can still drive unwanted asset scores below zero for sparse allocations.
+        if (Layers.Count > 0 && Layers[Layers.Count - 1] is DenseLayer<T> scoreHead
+            && scoreHead.GetBiases() is { Length: > 0 } scoreBias)
+        {
+            scoreBias.Fill(NumOps.FromDouble(1.0));
+        }
     }
 
     /// <summary>

@@ -255,6 +255,10 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
 
     private int _densifyAccumulatedSteps;
 
+    private const int DefaultCameraRenderSide = 8;
+    private int _lastCameraRenderWidth;
+    private int _lastCameraRenderHeight;
+
     // Element budgets for the dense pairwise passes (point x Gaussian, pixel x splat), processed in chunks.
     private const int PairBudget = 1 << 22;
     private const int RasterBudget = 1 << 16;
@@ -1911,9 +1915,17 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
     /// <inheritdoc />
     public override Tensor<T> ForwardWithMemory(Tensor<T> input)
     {
+        if (input.Shape.Length == 2 && input.Shape[0] == 1 && input.Shape[1] == 13)
+        {
+            ParseCameraParameters(input, out var cameraPosition, out var cameraRotation, out var focalLength);
+            int width = _lastCameraRenderWidth > 0 ? _lastCameraRenderWidth : DefaultCameraRenderSide;
+            int height = _lastCameraRenderHeight > 0 ? _lastCameraRenderHeight : DefaultCameraRenderSide;
+            return RenderImageInternal(cameraPosition, cameraRotation, width, height, focalLength, clampOutput: true);
+        }
+
         if (input.Shape.Length != 2 || input.Shape[1] != 6)
         {
-            throw new ArgumentException("Input must have shape [N, 6] (position + direction).", nameof(input));
+            throw new ArgumentException("Input must have shape [N, 6] (position + direction) or [1, 13] (position, rotation, focal length).", nameof(input));
         }
 
         // [N, 4] = rgb then density, written straight from the [N, 6] rows (position, direction).
@@ -2164,6 +2176,8 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
             out var focalLength,
             out int imageWidth,
             out int imageHeight);
+        _lastCameraRenderWidth = imageWidth;
+        _lastCameraRenderHeight = imageHeight;
 
         var prediction = RenderImageInternal(
             cameraPosition,
@@ -2601,6 +2615,23 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
         };
     }
 
+    private void ParseCameraParameters(
+        Tensor<T> input,
+        out Vector<T> cameraPosition,
+        out Matrix<T> cameraRotation,
+        out T focalLength)
+    {
+        if (input.Shape.Length != 2 || input.Shape[1] != 13 || input.Shape[0] != 1)
+        {
+            throw new ArgumentException("Input must have shape [1, 13] (position, rotation, focal length).", nameof(input));
+        }
+
+        var engine = Engine;
+        cameraPosition = engine.TensorSlice(input, new[] { 0, 0 }, new[] { 1, 3 }).Reshape(3).ToVector();
+        cameraRotation = engine.TensorSlice(input, new[] { 0, 3 }, new[] { 1, 9 }).Reshape(3, 3).ToMatrix();
+        focalLength = input[0, 12];
+    }
+
     private void ParseCameraInput(
         Tensor<T> input,
         Tensor<T> expectedOutput,
@@ -2610,10 +2641,7 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
         out int imageWidth,
         out int imageHeight)
     {
-        if (input.Shape.Length != 2 || input.Shape[1] != 13 || input.Shape[0] != 1)
-        {
-            throw new ArgumentException("Input must have shape [1, 13] (position, rotation, focal length).", nameof(input));
-        }
+        ParseCameraParameters(input, out cameraPosition, out cameraRotation, out focalLength);
         if (expectedOutput.Shape.Length != 3 || expectedOutput.Shape[2] != 3)
         {
             throw new ArgumentException("Expected output must have shape [H, W, 3].", nameof(expectedOutput));
@@ -2621,11 +2649,6 @@ public partial class GaussianSplatting<T> : AiDotNet.NeuralNetworks.VectorModelL
 
         imageHeight = expectedOutput.Shape[0];
         imageWidth = expectedOutput.Shape[1];
-
-        var engine = Engine;
-        cameraPosition = engine.TensorSlice(input, new[] { 0, 0 }, new[] { 1, 3 }).Reshape(3).ToVector();
-        cameraRotation = engine.TensorSlice(input, new[] { 0, 3 }, new[] { 1, 9 }).Reshape(3, 3).ToMatrix();
-        focalLength = input[0, 12];
     }
 
     /// <summary>

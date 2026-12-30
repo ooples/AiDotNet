@@ -721,8 +721,10 @@ public partial class UNINEXT<T> : Common.PanopticSegmentationBase<T>, AiDotNet.I
         if (names.Length != _numClasses)
             throw new ArgumentException($"ClassNames has {names.Length} names but NumClasses is {_numClasses}.");
         int textDim = _configuration.Uninext?.TextDim ?? BertBaseWidth;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
             if (_textEncoder is AiDotNet.VisionLanguage.Encoders.BertTextEncoder<T> bertEncoder)
             {
                 // FREEZE_TEXT_ENCODER = False: the model trains its own copy of BERT, re-encoding the caption every step.

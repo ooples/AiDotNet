@@ -518,11 +518,30 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     // set and the seed of the predictive draws. Null for a model built through the public constructor, which predicts
     // with the backbone alone. Each field has its constructor parameter's name and type, so a clone rebuilds it.
     private readonly NeuralProcessHead<T>? _head;
-    private readonly Vector<T>? _encoder;
-    private readonly Vector<T>? _decoder;
-    private readonly TInput? _supportInput;
-    private readonly TOutput? _supportOutput;
-    private readonly int _seed;
+    [ExternalState] private Vector<T>? _encoder;
+    [ExternalState] private Vector<T>? _decoder;
+    [ExternalState] private TInput? _supportInput;
+    [ExternalState] private TOutput? _supportOutput;
+    [ExternalState] private int _seed;
+
+    internal override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        state.Declare("NpEncoder", () => _encoder, v => { _encoder = v; _context = null; });
+        state.Declare("NpDecoder", () => _decoder, v => { _decoder = v; _context = null; });
+        state.Declare("NpSeed", () => new[] { _seed }, v => { if (v is { Length: > 0 }) _seed = v[0]; });
+        if (typeof(TInput) == typeof(Matrix<T>))
+            state.Declare("NpSupportInputMatrix", () => _supportInput as Matrix<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(Tensor<T>))
+            state.Declare("NpSupportInputTensor", () => _supportInput as Tensor<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        else if (typeof(TInput) == typeof(Vector<T>))
+            state.Declare("NpSupportInputVector", () => _supportInput as Vector<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });
+        if (typeof(TOutput) == typeof(Matrix<T>))
+            state.Declare("NpSupportOutputMatrix", () => _supportOutput as Matrix<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(Tensor<T>))
+            state.Declare("NpSupportOutputTensor", () => _supportOutput as Tensor<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+        else if (typeof(TOutput) == typeof(Vector<T>))
+            state.Declare("NpSupportOutputVector", () => _supportOutput as Vector<T>, v => { _supportOutput = (TOutput?)(object?)v; _context = null; });
+    }
 
     /// <summary>The context set embedded with the current parameters; rebuilt after the parameters change.</summary>
     [Scratch]

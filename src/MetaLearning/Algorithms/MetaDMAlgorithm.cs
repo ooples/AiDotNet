@@ -240,11 +240,17 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
             for (int step = _diffusionSteps - 1; step >= 0; step -= stepSize)
             {
                 var predictedNoise = PredictFeatureNoise(xt, prototype, step);
-                double sqrtAlpha = Math.Sqrt(1.0 - _betas[step]);
-                double betaOverSqrt = _betas[step] / Math.Sqrt(1.0 - _alphasCumprod[step] + 1e-10);
+                double sqrtAlpha = Math.Sqrt(Math.Max(1.0 - _betas[step], 1e-12));
+                double betaOverSqrt = _betas[step] / Math.Sqrt(Math.Max(1.0 - _alphasCumprod[step], 1e-10));
 
                 for (int i = 0; i < _prototypeDim; i++)
-                    xt[i] = (xt[i] - betaOverSqrt * predictedNoise[i]) / sqrtAlpha;
+                {
+                    double next = (xt[i] - betaOverSqrt * predictedNoise[i]) / sqrtAlpha;
+                    if (double.IsNaN(next) || double.IsInfinity(next)) next = 0.0;
+                    else if (next > 10.0) next = 10.0;
+                    else if (next < -10.0) next = -10.0;
+                    xt[i] = next;
+                }
 
                 if (step > stepSize)
                 {
@@ -402,7 +408,7 @@ public partial class MetaDMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TI
             for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
                 ParamModel.SetParameters(adaptedParams);
-                var grad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
                 var augGrad = ModulateWithSynthetic(grad, synth, proto);
                 adaptedParams = ApplyInnerGradients(adaptedParams, augGrad, _algoOptions.InnerLearningRate, step == 0);
             }

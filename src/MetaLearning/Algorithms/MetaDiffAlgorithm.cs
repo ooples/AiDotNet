@@ -373,8 +373,12 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     {
         int stride = Math.Max(1, _paramDim / _compressedDim);
         int covered = _compressedDim * stride;
-        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+        var bounded = Engine.TensorClamp(
             Tensor<T>.FromVector(compressedDelta.GetSubVector(0, _compressedDim), new[] { _compressedDim, 1 }),
+            NumOps.FromDouble(-1.0),
+            NumOps.FromDouble(1.0));
+        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+            bounded,
             new[] { _compressedDim, stride }), new[] { covered }).ToVector();
         if (covered < _paramDim)
             expanded = Vector<T>.Concatenate(expanded, new Vector<T>(_paramDim - covered));

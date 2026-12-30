@@ -49,6 +49,10 @@ namespace AiDotNet.CausalInference;
 /// References:
 /// - Rosenbaum &amp; Rubin (1983). "The Central Role of the Propensity Score"
 /// </para>
+/// <para>
+/// <b>Serialization:</b> Because matching compares new covariates against the fitted cohort, saved models
+/// retain the fitted training covariates, treatment assignments, and outcomes.
+/// </para>
 /// </remarks>
 /// <example>
 /// <code>

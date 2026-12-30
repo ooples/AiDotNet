@@ -58,6 +58,10 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         RegisterGeneratedStateCore(state);
     }
 
+    internal virtual void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+    }
+
     /// <summary>The declared state, registered once and lazily so it runs after the constructor.</summary>
     protected AiDotNet.Models.ModelStateRegistry<T> DeclaredState
     {
@@ -66,8 +70,11 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
             if (!_declaredStateRegistered)
             {
                 _declaredStateRegistered = true;
+                if (Components.Count > 0)
+                    _declaredState.Declare("__WrapperParameters", () => GetParameters(), v => { if (v is not null) SetParameters(v); });
                 RegisterGeneratedState(_declaredState);
                 RegisterState(_declaredState);
+                RegisterInternalState(_declaredState);
             }
             return _declaredState;
         }

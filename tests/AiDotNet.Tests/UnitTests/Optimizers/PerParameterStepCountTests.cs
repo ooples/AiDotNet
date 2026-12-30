@@ -295,8 +295,9 @@ public class PerParameterStepCountTests
                 if (decoupledDecay)
                 {
                     FusedOptimizer.AdamWStepHost(pd, 0, g, 0, md, 0, vd, 0, g.Length, Rate, Beta1, Beta2, Epsilon, decay, bc1, bc2);
+                    double fbc1 = 1.0 - Math.Pow((float)Beta1, t), fbc2 = 1.0 - Math.Pow((float)Beta2, t);
                     FusedOptimizer.AdamWStepHost(pf, 0, gf, 0, mf, 0, vf, 0, gf.Length, (float)Rate, (float)Beta1, (float)Beta2,
-                        (float)Epsilon, (float)decay, (float)bc1, (float)bc2);
+                        (float)Epsilon, (float)decay, (float)fbc1, (float)fbc2);
                     continue;
                 }
 

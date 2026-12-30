@@ -61,7 +61,7 @@ internal sealed class FusedParameterGroupPolicy<T>
 
     /// <summary>All policy inputs shared by compiled and distributed group caches.</summary>
     internal readonly record struct CacheKey(
-        double RateDecay, bool ExemptsVectors, bool GradientDecay, double WeightDecay, long LayerRateEpoch);
+        double RateDecay, bool ExemptsVectors, bool GradientDecay, double WeightDecay, long LayerRateEpoch, int MaskSignature);
 
     private FusedParameterGroupPolicy(
         GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> optimizer, NeuralNetworkBase<T>? network,
@@ -90,10 +90,13 @@ internal sealed class FusedParameterGroupPolicy<T>
         double decay = source.LayerwiseLearningRateDecay;
         bool exemptsVectors = source.ExcludesBiasAndNormFromWeightDecay && (gradientDecay || weightDecay != 0.0);
         long epoch = network is null ? 0 : NeuralNetworks.Layers.LayerBase<T>.LearningRatePolicyEpoch;
-        return decay == 1.0 && !gradientDecay && !exemptsVectors && epoch == 0
+        int maskSignature = optimizer is Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> { HasTensorUniformMasks: true } maskedAdamW
+            ? maskedAdamW.MaskPolicySignature
+            : 0;
+        return decay == 1.0 && !gradientDecay && !exemptsVectors && epoch == 0 && maskSignature == 0
             ? null
             : new FusedParameterGroupPolicy<T>(source, network,
-                new CacheKey(decay, exemptsVectors, gradientDecay, weightDecay, epoch));
+                new CacheKey(decay, exemptsVectors, gradientDecay, weightDecay, epoch, maskSignature));
     }
 
     /// <summary>The factor of every parameter that does not train at the optimizer's own rate, or null when all do.</summary>
@@ -101,6 +104,20 @@ internal sealed class FusedParameterGroupPolicy<T>
     {
         var factors = _optimizer.LayerwiseRateFactors(_network);
         _network?.IncludeLayerLearningRateScales(ref factors);
+        if (_optimizer is Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> adamW
+            && adamW.TryGetTensorUniformMasks(out var maskRates, out _)
+            && maskRates is { Count: > 0 })
+        {
+            if (factors is null)
+            {
+                factors = maskRates;
+            }
+            else
+            {
+                foreach (var entry in maskRates)
+                    factors[entry.Key] = factors.TryGetValue(entry.Key, out double existing) ? existing * entry.Value : entry.Value;
+            }
+        }
         return factors;
     }
 
@@ -108,6 +125,9 @@ internal sealed class FusedParameterGroupPolicy<T>
     internal FusedParameterGroups? Resolve(IReadOnlyList<Tensor<T>> parameters)
     {
         var factors = RateFactors();
+        Dictionary<Tensor<T>, double>? maskDecays = null;
+        if (_optimizer is Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> adamW)
+            adamW.TryGetTensorUniformMasks(out _, out maskDecays);
         // Only ask the network for its layer exclusions. Re-reading the optimizer's live
         // vector exemption here could give this key the policy of a later step.
         var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(null) : null;
@@ -119,10 +139,12 @@ internal sealed class FusedParameterGroupPolicy<T>
             var parameter = parameters[i];
             double factor = factors is not null && factors.TryGetValue(parameter, out double own) ? own : 1.0;
             bool exempt = (Key.ExemptsVectors && parameter.Rank <= 1) || excluded?.Contains(parameter) == true;
-            var key = (factor, exempt ? 0.0 : Key.WeightDecay);
+            double decayFactor = maskDecays is not null && maskDecays.TryGetValue(parameter, out double maskDecay) ? maskDecay : 1.0;
+            double effectiveDecay = exempt ? 0.0 : Key.WeightDecay * decayFactor;
+            var key = (factor, effectiveDecay);
             if (!groups.TryGetValue(key, out int group)) groups[key] = group = groups.Count;
             assignments[i] = group;
-            uniform &= factor == 1.0 && !exempt;
+            uniform &= factor == 1.0 && !exempt && decayFactor == 1.0;
         }
 
         // The groups alone carry a decay that replaces the L2 term, so without exempt parameters one is still needed.

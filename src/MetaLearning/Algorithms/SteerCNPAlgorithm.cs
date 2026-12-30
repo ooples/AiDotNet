@@ -44,6 +44,10 @@ public partial class SteerCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T
         _algoOptions = options;
     }
 
+    private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
+        RepresentationDim,
+        attentionHeads: Math.Min(4, RepresentationDim));
+
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
         => StandardNPMetaTrain(taskBatch, _algoOptions.OuterLearningRate);

@@ -298,6 +298,9 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
     }
 
     /// <inheritdoc />
+    internal override bool HasRetainedOutputOutcomeReporting => true;
+
+    /// <inheritdoc />
     protected override void StepCore(TapeStepContext<T> context)
     {
         // GPU-resident step; CPU fallback when not GPU-resident.
@@ -338,5 +341,7 @@ public partial class StochasticGradientDescentOptimizer<T, TInput, TOutput> : Gr
                 Engine.TensorSubtractInPlace(param, update);
             }
         }
+
+        ReportRetainedOutputUpdateAccepted();
     }
 }

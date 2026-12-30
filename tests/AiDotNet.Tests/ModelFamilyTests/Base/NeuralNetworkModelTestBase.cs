@@ -3452,9 +3452,10 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
                 layered.SetBaseTrainOptimizer(new AiDotNet.Optimizers.StochasticGradientDescentOptimizer<T, Tensor<T>, Tensor<T>>(null,
                     new AiDotNet.Models.Options.StochasticGradientDescentOptimizerOptions<T, Tensor<T>, Tensor<T>>
                     {
-                        InitialLearningRate = 1e-3,
+                        InitialLearningRate = 1e-4,
                         UseAdaptiveLearningRate = false,
-                        EnableGradientClipping = false,
+                        EnableGradientClipping = true,
+                        MaxGradientNorm = 1.0,
                     }));
             bool byTensor = CopyExceedsMemory(network.ParameterCount);
             var (count, fingerprint) = ReadStart(network, byTensor);

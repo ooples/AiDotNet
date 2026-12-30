@@ -161,8 +161,8 @@ public partial class ICMFusionAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         _paramDim = _pretrainedParams.Length;
         if (_paramDim == 0)
             throw new ArgumentException("MetaModel has zero parameters.");
-        _compressedDim = Math.Min(_paramDim, MaxCompressedDim);
-        _stride = _paramDim / _compressedDim;
+        _stride = _paramDim <= MaxCompressedDim ? 1 : (_paramDim + MaxCompressedDim - 1) / MaxCompressedDim;
+        _compressedDim = (_paramDim + _stride - 1) / _stride;
 
         int c = _compressedDim, d = _latentDim;
         _encoderParams = new Vector<T>((2 * d) * (2 * c) + 2 * d);

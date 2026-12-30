@@ -32,8 +32,7 @@ internal sealed record DetrSettings(ResNetVariant Backbone, int HiddenDimension,
         }
 
         return new DetrSettings(
-            ResNetBackboneSelection.ResolveOptional(options.Backbone, "DETR",
-                options.Size == ModelSize.Large ? ResNetVariant.ResNet101 : ResNetVariant.ResNet50),
+            ResNetBackboneSelection.ResolveOptional(options.Backbone, "DETR", ResNetBackboneSelection.ForSize(options.Size)),
             detr.HiddenDimension ?? 256, detr.AttentionHeads ?? 8, detr.EncoderLayers ?? 6, detr.DecoderLayers ?? 6,
             detr.FeedForwardDimension ?? 2048, detr.Queries ?? 100, detr.Dropout ?? 0.1, detr.PreNorm ?? false,
             detr.LearnedPositionEmbedding ?? false, detr.AuxiliaryLosses ?? true, detr.BackboneLearningRate ?? 1e-5,

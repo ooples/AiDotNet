@@ -87,7 +87,9 @@ public class CompiledPredictorStaleChoiceTests
             var input = Row(seed);
             var expected = network.Predict(input).ToArray();
             var answer = predictor.Predict(new[] { input })[0].ToArray();
-            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(Math.Abs(expected[i] - answer[i]) <= 1e-4f,
+                    $"Output[{i}] expected {expected[i]} vs actual {answer[i]} (diff {Math.Abs(expected[i] - answer[i])}).");
         }
 
         Assert.Null(predictor.Export(example: null));
@@ -115,7 +117,9 @@ public class CompiledPredictorStaleChoiceTests
             var input = new Tensor<float>(new[] { 1, 4 }, new Vector<float>(row));
             var expected = network.Predict(input).ToArray();
             var answer = predictor.Predict(new[] { input })[0].ToArray();
-            for (int i = 0; i < expected.Length; i++) Assert.Equal(expected[i], answer[i], 4);
+            for (int i = 0; i < expected.Length; i++)
+                Assert.True(Math.Abs(expected[i] - answer[i]) <= 1e-4f,
+                    $"Output[{i}] expected {expected[i]} vs actual {answer[i]} (diff {Math.Abs(expected[i] - answer[i])}).");
         }
     }
 

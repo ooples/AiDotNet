@@ -97,7 +97,7 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
 
     public MetaDDPMAlgorithm(MetaDDPMOptions<T, TInput, TOutput> options)
         : base((options ?? throw new ArgumentNullException(nameof(options))).MetaModel,
-               options.LossFunction ?? NeuralNetworkHelper<T>.GetDefaultLossFunction(NeuralNetworkTaskType.Regression),
+               options.LossFunction ?? ClassificationLossFor(options.MetaModel),
                options, options.DataLoader, options.MetaOptimizer, options.InnerOptimizer)
     {
         if (options.NumTimesteps <= 0)
@@ -374,8 +374,12 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
     {
         int stride = Math.Max(1, _paramDim / _compressedDim);
         int covered = _compressedDim * stride;
-        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+        var bounded = Engine.TensorClamp(
             Tensor<T>.FromVector(delta.GetSubVector(0, _compressedDim), new[] { _compressedDim, 1 }),
+            NumOps.FromDouble(-1.0),
+            NumOps.FromDouble(1.0));
+        var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
+            bounded,
             new[] { _compressedDim, stride }), new[] { covered }).ToVector();
         if (covered < _paramDim)
             expanded = Vector<T>.Concatenate(expanded, new Vector<T>(_paramDim - covered));

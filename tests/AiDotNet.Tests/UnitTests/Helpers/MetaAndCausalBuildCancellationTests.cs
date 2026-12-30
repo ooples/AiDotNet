@@ -196,7 +196,7 @@ public class MetaAndCausalBuildCancellationTests
     [Fact]
     public void CausalDiscovery_DYNOTEARS_CancelsPromptlyMidRun()
     {
-        var data = CreateCausalData(rows: 40, cols: 4);
+        var data = CreateCausalData(rows: 200, cols: 12);
         var algo = new DYNOTEARSAlgorithm<double>(new CausalDiscoveryOptions { MaxIterations = 50_000 });
 
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));

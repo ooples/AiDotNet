@@ -82,8 +82,11 @@ public partial class CascadeRCNN<T> : ObjectDetectorBase<T>, IDetectionTrainingM
         int roiOutputSize = options.Size == ModelSize.Nano ? 5 : 7;
         _roiOutputSize = roiOutputSize;
 
-        // Backbone: ResNet-50 with FPN
-        Backbone = new ResNet<T>(options: new ResNetBackboneOptions { Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Cascade R-CNN") });
+        // Backbone: ResNet selected from options.Size (Nano=18, Small=34, Medium=50, Large=101, XLarge=152) unless options.Backbone overrides.
+        Backbone = new ResNet<T>(options: new ResNetBackboneOptions
+        {
+            Variant = ResNetBackboneSelection.ResolveOptional(options.Backbone, "Cascade R-CNN", ResNetBackboneSelection.ForSize(options.Size))
+        });
         Neck = new FPN<T>(Backbone.OutputChannels.ToArray(), outputChannels: 256);
 
         // Region Proposal Network
