@@ -41,16 +41,19 @@ public class PPOOptions<T> : ModelOptions
     /// <summary>
     /// Whether the action space is continuous (true) or discrete (false).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: discrete action space by default")]
     public bool IsContinuous { get; set; } = false;
 
     /// <summary>
     /// Learning rate for the policy network.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.0003, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: Adam step size 3e-4")]
     public T PolicyLearningRate { get; set; }
 
     /// <summary>
     /// Learning rate for the value network.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0.001, Source = "Schulman et al. 2017 (arXiv:1707.06347), Sec. 6: critic Adam learning rate 1e-3")]
     public T ValueLearningRate { get; set; }
 
     /// <summary>
@@ -59,6 +62,7 @@ public class PPOOptions<T> : ModelOptions
     /// <remarks>
     /// Typical values: 0.95-0.99.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.99, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: discount gamma = 0.99")]
     public T DiscountFactor { get; set; }
 
     /// <summary>
@@ -69,6 +73,7 @@ public class PPOOptions<T> : ModelOptions
     /// Controls bias-variance tradeoff in advantage estimation.
     /// Higher values = lower bias, higher variance.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.95, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: GAE lambda = 0.95")]
     public T GaeLambda { get; set; }
 
     /// <summary>
@@ -79,6 +84,7 @@ public class PPOOptions<T> : ModelOptions
     /// Limits how much the policy can change in one update.
     /// Smaller = more conservative updates, more stable.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.2, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: clipping epsilon = 0.2")]
     public T ClipEpsilon { get; set; }
 
     /// <summary>
@@ -89,6 +95,7 @@ public class PPOOptions<T> : ModelOptions
     /// Encourages exploration by penalizing deterministic policies.
     /// Higher = more exploration.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.01, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 5: entropy coefficient c2 = 0.01")]
     public T EntropyCoefficient { get; set; }
 
     /// <summary>
@@ -98,6 +105,7 @@ public class PPOOptions<T> : ModelOptions
     /// Typical values: 0.5-5.0.
     /// Prevents exploding gradients.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(0.5, Source = "Stable-Baselines3 PPO default (max_grad_norm=0.5, Raffin et al. 2021)")]
     public double MaxGradNorm { get; set; } = 0.5;
 
     /// <summary>
@@ -107,6 +115,7 @@ public class PPOOptions<T> : ModelOptions
     /// Typical values: 128-2048.
     /// PPO collects trajectories, then trains on them.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(2048, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: horizon T = 2048")]
     public int StepsPerUpdate { get; set; } = 2048;
 
     /// <summary>
@@ -116,6 +125,7 @@ public class PPOOptions<T> : ModelOptions
     /// Typical values: 32-256.
     /// Should divide StepsPerUpdate evenly.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(64, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: minibatch size = 64")]
     public int MiniBatchSize { get; set; } = 64;
 
     /// <summary>
@@ -125,6 +135,7 @@ public class PPOOptions<T> : ModelOptions
     /// Typical values: 3-10.
     /// PPO reuses collected experiences multiple times.
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(10, Source = "Schulman et al. 2017 (arXiv:1707.06347), Table 3: Num. epochs = 10")]
     public int TrainingEpochs { get; set; } = 10;
 
     /// <summary>

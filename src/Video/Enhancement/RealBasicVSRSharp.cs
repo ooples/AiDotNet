@@ -255,6 +255,9 @@ public partial class RealBasicVSRSharp<T> : VideoSuperResolutionBase<T>
     /// <inheritdoc />
     protected override bool SupportsFusedCompiledTraining => false;
 
+    /// <inheritdoc />
+    internal override bool ChoosesNextStepWhilePredicting => !_usingCustomLayers;
+
     private AdamOptimizer<T, Tensor<T>, Tensor<T>> ReleaseAdam(double learningRate)
         => new(this, new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {

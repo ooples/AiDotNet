@@ -147,7 +147,6 @@
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Stabilization.FuSta`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Video.Stabilization.StabStitch`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
@@ -1443,8 +1442,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.SpikingNeuralNetwork`1|Options.ReadoutLearningRate=5E-06
 1	Defaults|AiDotNet.NeuralNetworks.SpiralNet`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(LearningRateScheduler=ExponentialLRScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.SpiralNet`1|Options.DropoutRate=0.5
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=1E-05)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=1E-05)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1|Options.DropoutRate=0.1
@@ -1455,11 +1452,9 @@
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Options.BatchSize=32
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Optimizer=ScheduleFreeAdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Options.WeightDecay=1E-05
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=ExponentialLRScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Options.BatchNormalizationMomentum=0.02
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Options.DropoutRate=0
@@ -4670,9 +4665,6 @@
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.WeightDecay=null
 1	Lifecycle|AiDotNet.Audio.AudioGen.AudioGenModel`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.Audio.Classification.AudioLDMClassifier`1|Builder.Single.TrainAfterLoad.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Builder.Single.Reload.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Audio.Classification.PANNs`1|Builder.Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Audio.Classification.PANNs`1|Single.Copy.Rounding
 1	Lifecycle|AiDotNet.Audio.Classification.PANNs`1|Single.Reload.Rounding
@@ -4741,14 +4733,12 @@
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapter`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMer`1|Single.Copy.Rounding
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMer`1|Single.Reload.Rounding
-1	Lifecycle|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.DCRNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.GraphWaveNet`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.MTGNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.RelationalGCN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.STGNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.TemporalGCN`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.CapsuleNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
@@ -4777,7 +4767,6 @@
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
 1	Lifecycle|AiDotNet.TransferLearning.Algorithms.MappedRandomForestModel`1|Double.Reload.Different
 1	Lifecycle|AiDotNet.Video.ActionRecognition.TimeSformer`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.Video.ActionRecognition.VideoMAE`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Enhancement.RVRT`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Enhancement.StreamDiffVSR`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Motion.RAFT`1|Builder.Single.TrainAfterLoad.Different
@@ -4879,7 +4868,6 @@
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TSMixer`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TimesNet`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Probabilistic.ScoreGrad`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Trading.Factors.Stockformer`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NER.SequenceLabeling.BiLSTMCRF`1|Double.MixedElementTypes
@@ -4978,7 +4966,6 @@
 1	Uncompiled|AiDotNet.Video.Enhancement.MIAVSR`1|Single.DataDependentOutputShape
 1	Uncompiled|AiDotNet.Video.Enhancement.PSRT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.RVRT`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.Enhancement.RealBasicVSRSharp`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.RealBasicVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.RealESRGANVideo`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.SeedVR`1|Single.HeterogeneousInput

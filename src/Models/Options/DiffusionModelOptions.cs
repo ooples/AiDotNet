@@ -183,6 +183,7 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// More timesteps (like 1000) give finer control over the denoising process but require more
     /// computation. The default of 1000 is standard for DDPM/DDIM models.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(1000, Source = "Ho et al. 2020 (DDPM), Sec. 4: T = 1000 diffusion timesteps")]
     public int TrainTimesteps { get; set; } = 1000;
 
     /// <summary>
@@ -231,6 +232,7 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// <para><b>For Beginners:</b> Leave this alone and train on your images. Change it only if you have
     /// already run your images through the model's VAE yourself.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(DiffusionTrainingSampleSpace.Image, Source = "Rombach et al. 2022 (LDM), Sec. 3.3: training samples are images encoded by the VAE")]
     public DiffusionTrainingSampleSpace TrainingSampleSpace { get; set; } = DiffusionTrainingSampleSpace.Image;
     /// <summary>
     /// Gets or sets the starting beta value (noise variance at t=0).
@@ -274,6 +276,7 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// Most models use Epsilon (noise) prediction. Some newer models use velocity prediction
     /// or direct sample prediction.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(DiffusionPredictionType.Epsilon, Source = "Ho et al. 2020 (DDPM), Sec. 3.2: epsilon (noise) prediction objective")]
     public DiffusionPredictionType PredictionType { get; set; } = DiffusionPredictionType.Epsilon;
 
     /// <summary>
@@ -285,12 +288,14 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// instability, but may reduce output quality if the model is well-trained.
     /// Generally leave this as false unless you experience numerical issues.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "HuggingFace diffusers DDPMScheduler / DDIMScheduler latent default: clip_sample = False")]
     public bool ClipSample { get; set; } = false;
 
     /// <summary>
     /// Gets or sets whether the noise schedule is rescaled to zero terminal SNR (diffusers' <c>rescale_betas_zero_snr</c>).
     /// Default false; see <see cref="AiDotNet.Diffusion.Schedulers.SchedulerConfig{T}.RescaleBetasZeroSnr"/>.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "HuggingFace diffusers scheduler default: rescale_betas_zero_snr = False")]
     public bool RescaleBetasZeroSnr { get; set; } = false;
 
     /// <summary>
@@ -302,11 +307,13 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// <summary>
     /// Gets or sets the offset added to every leading-spaced timestep (diffusers' <c>steps_offset</c>). Default 0.
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(0, Source = "HuggingFace diffusers scheduler default: steps_offset = 0")]
     public int StepsOffset { get; set; } = 0;
 
     /// <summary>
     /// Gets or sets CogVideoX's SNR shift scale (diffusers' <c>snr_shift_scale</c>). Default 1 (no shift).
     /// </summary>
+    [AiDotNet.Attributes.PaperDefault(1.0, Source = "HuggingFace diffusers CogVideoX scheduler default: snr_shift_scale = 1.0")]
     public double SnrShiftScale { get; set; } = 1.0;
 
     /// <summary>
@@ -376,6 +383,7 @@ public class DiffusionModelOptions<T> : ModelOptions
     /// unless you've confirmed your model + Tensors version support it; when on, it makes the GPU
     /// do a whole denoising step as one batched job instead of hundreds of tiny ones.</para>
     /// </remarks>
+    [AiDotNet.Attributes.PaperDefault(false, Source = "Library opt-in GPU deferred execution graph flag: defaults to false (eager dispatch)")]
     public bool UseGpuExecutionGraph { get; set; } = false;
 
     /// <summary>

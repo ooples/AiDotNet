@@ -449,17 +449,68 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Models configured for non-image
     /// inputs (such as post-patch-embedding token sequences) and non-image tensors are forwarded unchanged.
     /// </summary>
+    private static readonly double[] s_clipMean = [0.48145466, 0.4578275, 0.40821073];
+    private static readonly double[] s_clipStd = [0.26862954, 0.26130258, 0.27577711];
+    private static readonly double[] s_imageNetMean = [0.485, 0.456, 0.406];
+    private static readonly double[] s_imageNetStd = [0.229, 0.224, 0.225];
+
+    private static bool SequenceAlmostEqual(double[]? values, double[] expected)
+    {
+        if (values is null || values.Length != expected.Length)
+            return false;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (Math.Abs(values[i] - expected[i]) > 1e-12)
+                return false;
+        }
+        return true;
+    }
+
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        if (Architecture.InputType != InputType.ThreeDimensional)
+
+        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
+        // defaults; apply normalization when the caller configures custom ImageMean / ImageStd.
+        bool defaultClip = (mean is null || SequenceAlmostEqual(mean, s_clipMean))
+            && (std is null || SequenceAlmostEqual(std, s_clipStd));
+        bool defaultImageNet = (mean is null || SequenceAlmostEqual(mean, s_imageNetMean))
+            && (std is null || SequenceAlmostEqual(std, s_imageNetStd));
+        if (defaultClip || defaultImageNet)
+            return input;
+
+        if (input.Length == 0)
             return input;
 
         int channels = ImageChannels;
-        if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
             return NormalizeImage(input, mean, std);
+        }
+
+        // Non-image / flattened / token inputs when the caller explicitly configured custom ImageMean or ImageStd:
+        // apply cyclic per-channel affine normalization along the last dimension using pure Engine ops.
+        var resolvedMean = mean ?? s_clipMean;
+        var resolvedStd = std ?? s_clipStd;
+        int lastDim = input.Shape[input.Rank - 1];
+        if (lastDim > 0 && resolvedMean.Length > 0 && resolvedStd.Length > 0)
+        {
+            var meanArr = new double[lastDim];
+            var stdArr = new double[lastDim];
+            for (int i = 0; i < lastDim; i++)
+            {
+                meanArr[i] = resolvedMean[i % resolvedMean.Length];
+                double s = resolvedStd[i % resolvedStd.Length];
+                stdArr[i] = Math.Abs(s) > 1e-12 ? s : 1.0;
+            }
+            var broadcastShape = new int[input.Rank];
+            for (int d = 0; d < input.Rank - 1; d++) broadcastShape[d] = 1;
+            broadcastShape[input.Rank - 1] = lastDim;
+            var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(meanArr), broadcastShape), input._shape);
+            var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(stdArr), broadcastShape), input._shape);
+            return Engine.TensorDivide(Engine.TensorSubtract(input, meanTensor), stdTensor);
         }
 
         return input;

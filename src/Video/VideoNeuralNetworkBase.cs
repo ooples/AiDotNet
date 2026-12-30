@@ -217,12 +217,28 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
     /// <returns>Model output tensor.</returns>
+    /// <summary>
+    /// When true, rank-5 batched clip tensors <c>[B, T, C, H, W]</c> are folded to <c>[B * T, C, H, W]</c>
+    /// before running 2D convolutional layers and reshaped back to <c>[B, T, outC, outH, outW]</c>.
+    /// </summary>
+    private protected virtual bool FoldsFiveDimClipsToFourDim => false;
+
+    /// <inheritdoc />
     protected virtual Tensor<T> Forward(Tensor<T> input)
     {
-        Tensor<T> output = input;
+        bool folded = FoldsFiveDimClipsToFourDim && input.Rank == 5;
+        int foldB = folded ? input.Shape[0] : 0;
+        int foldT = folded ? input.Shape[1] : 0;
+        Tensor<T> output = folded
+            ? Engine.Reshape(input, new[] { foldB * foldT, input.Shape[2], input.Shape[3], input.Shape[4] })
+            : input;
         foreach (var layer in Layers)
         {
             output = layer.Forward(output);
+        }
+        if (folded && output.Rank == 4 && output.Shape[0] == foldB * foldT)
+        {
+            output = Engine.Reshape(output, new[] { foldB, foldT, output.Shape[1], output.Shape[2], output.Shape[3] });
         }
         return PostProcessForward(input, output);
     }
@@ -230,7 +246,17 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var output = base.ForwardForTraining(input);
+        bool folded = FoldsFiveDimClipsToFourDim && input.Rank == 5;
+        int foldB = folded ? input.Shape[0] : 0;
+        int foldT = folded ? input.Shape[1] : 0;
+        Tensor<T> forwarded = folded
+            ? Engine.Reshape(input, new[] { foldB * foldT, input.Shape[2], input.Shape[3], input.Shape[4] })
+            : input;
+        var output = base.ForwardForTraining(forwarded);
+        if (folded && output.Rank == 4 && output.Shape[0] == foldB * foldT)
+        {
+            output = Engine.Reshape(output, new[] { foldB, foldT, output.Shape[1], output.Shape[2], output.Shape[3] });
+        }
         return PostProcessForward(input, output);
     }
 
@@ -629,13 +655,18 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         {
             VideoModelVariant.Tiny => 0,
             VideoModelVariant.Small => 1,
-            VideoModelVariant.Base => 2,
+            VideoModelVariant.Base => 0,
             VideoModelVariant.Large => 3,
             VideoModelVariant.XLarge => 4,
             VideoModelVariant.Pro => 5,
-            _ => 2
+            _ => 0
         };
-        return Math.Min(256, Math.Max(4, scaled + variantOffset));
+        int result = Math.Min(256, Math.Max(4, scaled + variantOffset));
+        if (variant != VideoModelVariant.Base && result == clampedBase)
+        {
+            result = Math.Min(256, clampedBase + 1);
+        }
+        return result;
     }
 
     /// <summary>

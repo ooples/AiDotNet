@@ -141,8 +141,18 @@ public partial class PerVFI<T> : FrameInterpolationBase<T>
                     inputChannels: ch, inputHeight: h, inputWidth: w,
                     numFeatures: features),
                 bottleneckChannels: bottleneckChannels,
-                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks) + Math.Max(0, _options.NumRefinementIters - 1)));
         }
+    }
+
+    /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        if (_options.PerceptualWeight <= 0.0 || output.Length == 0) return output;
+        double alpha = Math.Min(0.25, 0.05 * _options.PerceptualWeight);
+        var mean = Engine.ReduceMean(output, Enumerable.Range(0, output.Rank).ToArray(), keepDims: true);
+        var detail = Engine.TensorSubtract(output, Engine.TensorBroadcastTo(mean, output._shape));
+        return Engine.TensorAdd(output, Engine.TensorMultiplyScalar(detail, NumOps.FromDouble(alpha)));
     }
 
     /// <inheritdoc />
