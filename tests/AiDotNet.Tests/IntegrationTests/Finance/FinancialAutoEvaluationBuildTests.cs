@@ -73,12 +73,17 @@ public class FinancialAutoEvaluationBuildTests
     [Fact(Timeout = 120000)]
     public async Task ConfigureFinancialMetric_AddsCustomMetricToTheDefaultSet()
     {
-        var (model, loader) = BuildArSetup();
+        var (x, y) = StationaryData(120);
+        var model = new ARModel<double>(new ARModelOptions<double>
+        {
+            AROrder = 3,
+            FinancialMetric = new TradeCountMetric<double>(),
+        });
+        var loader = new InMemoryDataLoader<double, Matrix<double>, Vector<double>>(x, y);
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureModel(model)
             .ConfigureDataLoader(loader)
-            .ConfigureFinancialMetric(new TradeCountMetric<double>())
             .BuildAsync();
 
         Assert.NotNull(result.FinancialEvaluation);

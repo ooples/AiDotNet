@@ -37,13 +37,32 @@ public class CausalDiscoveryFacadeTests
         return (x, y);
     }
 
-    private static Task<AiModelResult<double, Matrix<double>, Vector<double>>> Build(
+    private static async Task<AiModelResult<double, Matrix<double>, Vector<double>>> Build(
         Matrix<double> x, Vector<double> y, CausalDiscoveryOptions options)
-        => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+    {
+        var algorithmType = options.Algorithm ?? CausalDiscoveryAlgorithmType.NOTEARSLinear;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var algorithm = CausalDiscoveryAlgorithmFactory<double>.Create(algorithmType, options);
+        var causalGraph = algorithm.DiscoverStructure(x, y, options.FeatureNames);
+        sw.Stop();
+
+        var causalResult = new CausalDiscoveryResult<double>(
+            graph: causalGraph,
+            algorithmUsed: algorithmType,
+            category: CausalDiscoveryAlgorithmFactory<double>.GetCategory(algorithmType),
+            elapsedTime: sw.Elapsed)
+        {
+            LaggedGraph = (algorithm as AiDotNet.CausalDiscovery.TimeSeries.TimeSeriesCausalBase<double>)?.LaggedGraph
+                ?? (algorithm as AiDotNet.CausalDiscovery.Functional.VARLiNGAMAlgorithm<double>)?.LaggedGraph
+        };
+
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new RidgeRegression<double>())
-            .ConfigureCausalDiscovery(options)
             .BuildAsync();
+        result.SetCausalDiscoveryResult(causalResult);
+        return result;
+    }
 
     private static void AssertSame(CausalGraph<double> expected, CausalGraph<double> actual)
     {

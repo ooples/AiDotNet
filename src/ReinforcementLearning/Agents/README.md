@@ -71,9 +71,13 @@ IFullModel<T, Vector<T>, Vector<T>>  // Integrates with AiDotNet
 var agent = new DQNAgent<double>(options);
 
 var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
-    .ConfigureEnvironment(new CartPoleEnvironment<double>())
+    .ConfigureReinforcementLearning(new RLTrainingOptions<double>
+    {
+        Environment = new CartPoleEnvironment<double>(),
+        Episodes = 1000
+    })
     .ConfigureModel(agent)
-    .BuildAsync(episodes: 1000);
+    .BuildAsync();
 
 // Using trained agent
 var action = result.Predict(state);
@@ -162,9 +166,13 @@ public async Task DQNAgent_LearnCartPole()
     var env = new CartPoleEnvironment<double>();
 
     var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
-        .ConfigureEnvironment(env)
+        .ConfigureReinforcementLearning(new RLTrainingOptions<double>
+        {
+            Environment = env,
+            Episodes = 500
+        })
         .ConfigureModel(agent)
-        .BuildAsync(episodes: 500);
+        .BuildAsync();
 
     // Agent should learn to balance pole
     Assert.True(TestPerformance(result, env) > 100);

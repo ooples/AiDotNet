@@ -130,7 +130,7 @@ internal static partial class YamlConfigApplier<T, TInput, TOutput>
 
         if (config.Reasoning is not null)
         {
-            builder.ConfigureReasoning(config.Reasoning);
+            builder.SetReasoningConfig(config.Reasoning);
         }
 
         if (config.Benchmarking is not null)
