@@ -142,7 +142,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
                     inputChannels: ch, inputHeight: h, inputWidth: w,
                     numFeatures: features),
                 bottleneckChannels: bottleneckChannels,
-                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks + Math.Max(0, _options.NumFlowIters - 1))));
         }
     }
 
@@ -156,6 +156,7 @@ public partial class FlowLens<T> : VideoInpaintingBase<T>, ITrainingObjectivePro
     /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
+        input = FlattenClipBatchIfRank5(input);
         // Training must apply the SAME transform inference does (Inpaint): normalize the frames,
         // concatenate a 1-channel mask (InputDepth -> InputDepth+1 so the encoder conv matches),
         // run the layer stack and bound it with tanh. The result stays on the network's scale, as does

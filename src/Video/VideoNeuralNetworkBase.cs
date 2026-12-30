@@ -182,6 +182,15 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         => (input, PrepareTrainingTarget(target));
 
     /// <summary>
+    /// Flattens a batched clip tensor <c>[B, T, C, H, W]</c> (rank 5) into a 4D frame batch
+    /// <c>[B * T, C, H, W]</c> for 4D frame-level video base classes (inpainting, denoising, stabilization).
+    /// </summary>
+    private protected Tensor<T> FlattenClipBatchIfRank5(Tensor<T> frames)
+        => frames.Rank == 5
+            ? Engine.Reshape(frames, new[] { frames.Shape[0] * frames.Shape[1], frames.Shape[2], frames.Shape[3], frames.Shape[4] })
+            : frames;
+
+    /// <summary>
     /// Runs inference using ONNX model(s).
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>

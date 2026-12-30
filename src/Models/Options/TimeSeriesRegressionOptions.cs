@@ -356,6 +356,13 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
             : value;
     }
 
+    /// <summary>
+    /// Gets or sets how quantile forecasts past the model's trained horizon are sampled
+    /// when a neural forecaster is used through <c>AsTimeSeriesModel()</c>.
+    /// </summary>
+    /// <value>The forecast sampling settings, or <c>null</c> to use default sampling.</value>
+    public ForecastSamplingOptions? ForecastSampling { get; set; }
+
     /// <summary>Initializes a new instance with default settings.</summary>
     public TimeSeriesRegressionOptions() { }
 
@@ -391,5 +398,8 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         UseEarlyStopping = other.UseEarlyStopping;
         EarlyStoppingPatience = other.EarlyStoppingPatience;
         EarlyStoppingMinDelta = other.EarlyStoppingMinDelta;
+        ForecastSampling = other.ForecastSampling is not null
+            ? new ForecastSamplingOptions(other.ForecastSampling)
+            : null;
     }
 }

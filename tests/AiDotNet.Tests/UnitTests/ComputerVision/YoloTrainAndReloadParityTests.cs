@@ -106,7 +106,9 @@ public sealed class YoloTrainAndReloadParityTests(ITestOutputHelper output)
     public void TrainedYolo_SerializeDeserialize_And_MultiImageLoss(string family)
     {
         var (batchX, batchY, pixels0) = MakeBatch(4, 101);
-        var singleNet = new Tensor<float>(new[] { 1, 3, Side, Side }, new Vector<float>(batchX.ToArray().Take(3 * Side * Side).ToArray()));
+        var singleSlice = new float[3 * Side * Side];
+        Array.Copy(batchX.ToArray(), 0, singleSlice, 0, singleSlice.Length);
+        var singleNet = new Tensor<float>(new[] { 1, 3, Side, Side }, new Vector<float>(singleSlice));
 
         using var model = Create(family);
         model.SetTrainingMode(true);

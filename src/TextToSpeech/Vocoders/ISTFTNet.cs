@@ -175,7 +175,7 @@ public partial class ISTFTNet<T> : GanVocoderBase<T>
     {
         var o = PaperOptions;
         int perEpoch = Math.Max(1, o.UpdatesPerEpoch);
-        var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.LearningRate, step => Math.Pow(o.LearningRateDecay, Math.Truncate(step / (double)perEpoch)));
+        var scheduler = new AiDotNet.LearningRateSchedulers.StepLRScheduler(o.LearningRate, perEpoch, o.LearningRateDecay);
         var settings = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = o.LearningRate,

@@ -29,7 +29,7 @@ namespace AiDotNet.TextToSpeech.Vocoders;
 /// <para><b>For Beginners:</b> A generator turns a spectrogram into audio while one or more "critics" learn to tell its
 /// audio from real recordings; competing makes the audio realistic.</para>
 /// </remarks>
-public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjectiveProvider<T>
+public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjectiveProvider<T>, NeuralNetworkBase<T>.IBeforeSerializeDeclaredState
 {
     private readonly VocoderOptions _vocoder;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
@@ -37,7 +37,14 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
     // without triggering TrainingContractGenerator's `_optimizer` override emission.
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer => _suppliedOptimizer;
     [AiDotNet.Attributes.Scratch]
-    private readonly Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
+    private readonly Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new(StringComparer.Ordinal);
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _generatorOptimizer;
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _discriminatorOptimizer;
+    private byte[]? _generatorOptimizerState;
+    private byte[]? _discriminatorOptimizerState;
+    private string? _generatorOptimizerType;
+    private string? _discriminatorOptimizerType;
+    private Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>? _extraOptimizers;
     private readonly bool _useNativeMode;
     private bool _disposed;
     private readonly int _samplingSeed;
@@ -252,7 +259,9 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         _generatorLayers.Clear();
         _discriminatorLayers.Clear();
         ComponentLayers.Clear();
-        _optimizers.Clear();
+        _generatorOptimizer = null;
+        _discriminatorOptimizer = null;
+        _extraOptimizers?.Clear();
         _trainingLayers = null;
         BuildFromConstructionSequence(InitializeLayers);
     }
@@ -335,36 +344,43 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             TrainWithTape(input, expectedOutput, _suppliedOptimizer);
             return;
         }
-        var melAll = MelInput(input);
-        if (melAll.Shape[0] > 1)
-        {
-            int batch = melAll.Shape[0];
-            for (int b = 0; b < batch; b++)
-            {
-                var singleMel = Engine.TensorSlice(melAll, new[] { b, 0, 0 }, new[] { 1, melAll.Shape[1], melAll.Shape[2] });
-                var singleAudio = SliceBatchItem(expectedOutput, b, batch);
-                Train(singleMel, singleAudio);
-            }
-            return;
-        }
         EnterGanStep();
         try
         {
-            var (mel, audio) = AlignedSegment(melAll, expectedOutput, StepRandom());
-            if (!_ownedTrainingInputLifetimes) { TrainStep(mel, audio); return; }
-            try
+            var melAll = MelInput(input);
+            int batch = melAll.Shape[0];
+            if (batch <= 1)
             {
-                var stagedMel = StageTrainingInput("mel", mel);
-                var stagedAudio = StageTrainingInput("audio", audio);
-                TrainStep(stagedMel, stagedAudio);
+                TrainSingleRecording(melAll, expectedOutput, input);
+                return;
             }
-            finally
+            int melChannels = melAll.Shape[1];
+            int frames = melAll.Shape[2];
+            for (int b = 0; b < batch; b++)
             {
-                try { ReleaseOwnedTrainingInput(Engine, mel, input, expectedOutput); }
-                finally { ReleaseOwnedTrainingInput(Engine, audio, input, expectedOutput); }
+                var melOne = Engine.TensorSlice(melAll, new[] { b, 0, 0 }, new[] { 1, melChannels, frames });
+                var audioOne = SliceBatchItem(expectedOutput, b, batch);
+                TrainSingleRecording(melOne, audioOne, input);
             }
         }
         finally { ExitGanStep(); }
+    }
+
+    private void TrainSingleRecording(Tensor<T> melSingle, Tensor<T> audioSingle, Tensor<T> originalInput)
+    {
+        var (mel, audio) = AlignedSegment(melSingle, audioSingle, StepRandom());
+        if (!_ownedTrainingInputLifetimes) { TrainStep(mel, audio); return; }
+        try
+        {
+            var stagedMel = StageTrainingInput("mel", mel);
+            var stagedAudio = StageTrainingInput("audio", audio);
+            TrainStep(stagedMel, stagedAudio);
+        }
+        finally
+        {
+            try { ReleaseOwnedTrainingInput(Engine, mel, originalInput, audioSingle); }
+            finally { ReleaseOwnedTrainingInput(Engine, audio, originalInput, audioSingle); }
+        }
     }
 
     /// <inheritdoc />
@@ -634,20 +650,137 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         return parameters.Where(selected.Contains).ToList();
     }
 
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TryRebuildSuppliedOptimizer()
+    {
+        if (_suppliedOptimizer is null) return null;
+        try
+        {
+            return (IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>)AiDotNet.Models.CloneEngine.RebuildOptimizer(_suppliedOptimizer, this);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+        catch (MissingMethodException)
+        {
+            return null;
+        }
+    }
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> OptimizerFor(string group)
     {
-        if (_suppliedOptimizer is not null) return _suppliedOptimizer;
-        if (!_optimizers.TryGetValue(group, out var optimizer))
-            _optimizers[group] = optimizer = CreatePaperOptimizer(group);
+        if (string.Equals(group, "generator", StringComparison.Ordinal))
+        {
+            var opt = _generatorOptimizer ?? _suppliedOptimizer ?? (_generatorOptimizer = CreatePaperOptimizer(group));
+            _optimizers[group] = opt;
+            return opt;
+        }
+        if (string.Equals(group, "discriminator", StringComparison.Ordinal))
+        {
+            var opt = _discriminatorOptimizer ??= _suppliedOptimizer is not null
+                ? (TryRebuildSuppliedOptimizer() ?? _suppliedOptimizer)
+                : CreatePaperOptimizer(group);
+            _optimizers[group] = opt;
+            return opt;
+        }
+        if (_suppliedOptimizer is not null)
+        {
+            _optimizers[group] = _suppliedOptimizer;
+            return _suppliedOptimizer;
+        }
+        _extraOptimizers ??= new Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>>(StringComparer.Ordinal);
+        if (!_extraOptimizers.TryGetValue(group, out var optimizer))
+            _extraOptimizers[group] = optimizer = CreatePaperOptimizer(group);
+        _optimizers[group] = optimizer;
         return optimizer;
     }
 
     /// <inheritdoc />
-    /// <remarks>The paper optimizers read the options when they are built, so restored options rebuild them.</remarks>
+    void NeuralNetworkBase<T>.IBeforeSerializeDeclaredState.OnBeforeSerializeDeclaredState()
+    {
+        var genOpt = _generatorOptimizer ?? _suppliedOptimizer;
+        _generatorOptimizerState = genOpt is not null ? genOpt.Serialize() : null;
+        _generatorOptimizerType = genOpt?.GetType().AssemblyQualifiedName;
+        _discriminatorOptimizerState = _discriminatorOptimizer is not null ? _discriminatorOptimizer.Serialize() : null;
+        _discriminatorOptimizerType = _discriminatorOptimizer?.GetType().AssemblyQualifiedName;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The paper optimizers read the options when they are built, so restored options rebuild them and replay any saved optimizer state.</remarks>
     protected override void OnMutableConstructorConfigurationRestored()
     {
         base.OnMutableConstructorConfigurationRestored();
+        _generatorOptimizer = null;
+        _discriminatorOptimizer = null;
+        _extraOptimizers?.Clear();
         _optimizers.Clear();
+        if (_generatorOptimizerState is { Length: > 0 } genState)
+        {
+            // Prefer a rebuilt instance over mutating _suppliedOptimizer in place so a rejected
+            // checkpoint load cannot leave _suppliedOptimizer overwritten with stale state.
+            var genTarget = TryRebuildSuppliedOptimizer();
+            if (genTarget is null && _suppliedOptimizer is not null)
+            {
+                var priorBytes = _suppliedOptimizer.Serialize();
+                RegisterCheckpointRollback(() => _suppliedOptimizer.Deserialize(priorBytes));
+                genTarget = _suppliedOptimizer;
+            }
+            _generatorOptimizer = RestoreGroupOptimizer("generator", genState, _generatorOptimizerType, genTarget);
+            _optimizers["generator"] = _generatorOptimizer;
+        }
+        if (_discriminatorOptimizerState is { Length: > 0 } discState)
+        {
+            var discTarget = TryRebuildSuppliedOptimizer();
+            _discriminatorOptimizer = RestoreGroupOptimizer("discriminator", discState, _discriminatorOptimizerType, discTarget);
+            _optimizers["discriminator"] = _discriminatorOptimizer;
+        }
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> RestoreGroupOptimizer(
+        string group,
+        byte[] state,
+        string? savedTypeName,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? preferred)
+    {
+        if (preferred is not null
+            && (savedTypeName is null || string.Equals(preferred.GetType().AssemblyQualifiedName, savedTypeName, StringComparison.Ordinal)))
+        {
+            preferred.Deserialize(state);
+            return preferred;
+        }
+
+        if (!string.IsNullOrEmpty(savedTypeName) && Type.GetType(savedTypeName) is { } optType)
+        {
+            var rebuilt = TryCreateOptimizerInstance(optType);
+            if (rebuilt is not null)
+            {
+                rebuilt.Deserialize(state);
+                return rebuilt;
+            }
+        }
+
+        var paper = CreatePaperOptimizer(group);
+        paper.Deserialize(state);
+        return paper;
+    }
+
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? TryCreateOptimizerInstance(Type optType)
+    {
+        foreach (var ctor in optType.GetConstructors(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            var ps = ctor.GetParameters();
+            if (ps.Length >= 1
+                && ps[0].ParameterType.IsAssignableFrom(GetType())
+                && ps.Skip(1).All(p => p.HasDefaultValue))
+            {
+                var args = new object?[ps.Length];
+                args[0] = this;
+                for (int i = 1; i < ps.Length; i++) args[i] = ps[i].DefaultValue;
+                if (ctor.Invoke(args) is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> instance)
+                    return instance;
+            }
+        }
+        return null;
     }
 
     /// <inheritdoc />

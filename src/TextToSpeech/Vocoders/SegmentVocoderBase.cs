@@ -53,6 +53,7 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         Options = _vocoder;
         _useNativeMode = true;
         _suppliedOptimizer = optimizer;
+        if (optimizer is not null) SetBaseTrainOptimizer(optimizer);
         _samplingSeed = samplingSeed;
         ApplyAudioSettings();
         InitializeLayers();
@@ -420,8 +421,19 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         }
     }
 
+    /// <inheritdoc />
+    private protected override IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? StageTrainingOptimizer => OptimizerFor();
+
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> OptimizerFor()
-        => _suppliedOptimizer ?? (_paperOptimizer ??= CreatePaperOptimizer());
+    {
+        if (_suppliedOptimizer is not null) return _suppliedOptimizer;
+        if (_paperOptimizer is null)
+        {
+            _paperOptimizer = CreatePaperOptimizer();
+            AdoptConfiguredOptimizer(_paperOptimizer);
+        }
+        return _paperOptimizer;
+    }
 
     /// <inheritdoc />
     /// <remarks>The paper optimizer reads the options when it is built, so restored options rebuild it.</remarks>
