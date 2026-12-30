@@ -34,7 +34,6 @@ $maxWaitMinutes = 5
 $rescueAfterMinutes = 10
 # The jobs that read the lease, by workflow.
 $leasedJobs = @{
-    '.github/workflows/sonarcloud.yml'          = 'Resolve certified PR validation'
     '.github/workflows/copilot-review-gate.yml' = 'select-runner'
     '.github/workflows/pr-title-lint.yml'       = 'select-runner'
     '.github/workflows/website-claims.yml'      = 'select-runner'
@@ -93,7 +92,7 @@ if ($SelfTest) {
     Assert-Equal 'no recent runs' ([long] 0) (Get-Lease @() $now 0.5)
     Assert-Equal 'runs too close together' ([long] 0) (Get-Lease @($runs[0], $runs[0]) $now 0.5)
 
-    $build = '.github/workflows/sonarcloud.yml'
+    $build = '.github/workflows/pr-title-lint.yml'
     $stuck = [pscustomobject]@{ path = $build; run_attempt = 1; created_at = $now.AddMinutes(-15).ToString('o') }
     $job = { param($Name, $Status, $Labels) [pscustomobject]@{ name = $Name; status = $Status; labels = $Labels } }
     $own = @('self-hosted', 'linux', 'x64', $controlLabel)
