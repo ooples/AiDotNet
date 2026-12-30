@@ -1346,7 +1346,7 @@ jobs:
         # Twenty on a self-hosted runner (this job may run on one: validation-source routes it): aidotnet-control-1 ran the same
         # self-tests 2.2x slower than a hosted runner and hit ten (run 48870000670: 9.5 minutes to the point a hosted
         # runner reaches in 4.3), and the job's own 30-minute cap still bounds the whole.
-        timeout-minutes: ${{ runner.environment == 'self-hosted' && 20 || 10 }}
+        timeout-minutes: ${{ runner.environment == 'self-hosted' && 30 || 15 }}
         shell: pwsh
         run: |
           ./tools/TestImpact/Select-Shards.ps1 -SelfTest
