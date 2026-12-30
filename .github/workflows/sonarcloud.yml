@@ -820,6 +820,92 @@ jobs:
           path: ./artifacts/*.nupkg
           retention-days: 1
 
+  # Automatic GitHub-hosted fallback if a self-hosted runner dies/OOMs mid-job on build-compat.
+  # Only triggers when build-compat ran on a self-hosted runner (not ubuntu-latest) and failed.
+  build-compat-hosted-fallback:
+    name: Build (compat frameworks + pack, hosted fallback)
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    needs: [validation-source, select-shards, build-compat]
+    if: "${{ always() && !cancelled() && needs.build-compat.result == 'failure' && needs.select-shards.outputs.build_compat_runs_on != '\"ubuntu-latest\"' && needs.select-shards.outputs.build_compat_runs_on != '' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) }}"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Free up disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android || true
+          sudo rm -rf /opt/ghc /usr/local/.ghcup || true
+          sudo rm -rf /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/swift /usr/local/share/boost || true
+          sudo rm -rf /usr/share/miniconda || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up pinned Tensors validation feed
+        uses: ./.github/actions/setup-tensors-validation
+        with:
+          artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Build source generator first
+        run: dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release --no-restore
+
+      - name: Set validation package version for prerelease dependencies
+        id: validation-package-version
+        shell: pwsh
+        run: |
+          [xml]$packages = Get-Content Directory.Packages.props -Raw
+          $tensors = @($packages.Project.ItemGroup.PackageVersion | Where-Object Include -eq 'AiDotNet.Tensors')
+          if ($tensors.Count -ne 1) { throw 'Expected one central AiDotNet.Tensors version.' }
+          if ($tensors[0].Version -match '-') {
+            $version = (& dotnet msbuild src/AiDotNet.csproj -getProperty:PackageVersion -p:CompatBuildOnly=true -verbosity:quiet | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Could not evaluate the project package version.' }
+            if ($version -notmatch '^\d+\.\d+\.\d+(?:\.[0-9]+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
+              throw "Invalid evaluated package version: $version"
+            }
+            $version = $version.Split('+')[0]
+            $separator = if ($version.Contains('-')) { '.' } else { '-' }
+            $version = "$version${separator}ci.g$env:GITHUB_SHA"
+            "argument=-p:PackageVersion=$version" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Build (Release, compat frameworks)
+        run: dotnet build -c Release --no-restore -m:1 -p:RunAnalyzers=false -p:CompatBuildOnly=true ${{ steps.validation-package-version.outputs.argument }} ${{ github.event_name == 'pull_request' && '-p:CompatNet471Only=true' || '' }}
+
+      - name: Build NuGet package
+        if: github.event_name != 'pull_request'
+        run: dotnet pack --no-build -c Release --output ./artifacts -p:CompatBuildOnly=true ${{ steps.validation-package-version.outputs.argument }}
+
+      - name: Upload NuGet package
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: nuget-packages
+          path: ./artifacts/*.nupkg
+          retention-days: 1
+
   # Runs net471 tests on Windows, where .NET Framework can actually execute them. build-compat only
   # COMPILES net471 on Linux, and every shard runs net10.0 from the build artifact, which leaves
   # bin/Release/net471 out. So six tests failed on net471 while every check passed (#2855): five in
@@ -980,14 +1066,14 @@ jobs:
     # Hosted: this gate queues long after any run-time routing decision (see cancel-after-build-failure).
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: build-compat
+    needs: [build-compat, build-compat-hosted-fallback]
     # Not on a coverage-everywhere run. There the shard matrix runs past a failed `build-compat` (its
     # `if` allows it), because a compat or pack failure cannot invalidate one shard's coverage, and the map builder
     # harvests a failed run as long as every shard completed. Cancelling here threw away the whole
     # weekly map source instead: in run 43536907336 (2026-11-14) `Build` was green and 11 shards
     # had finished when a benchmark project failed to compile in the compat build, and the other
     # 156 shards were cancelled. Nothing retried it, so the map stayed at its 2026-11-06 commit.
-    if: ${{ always() && needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere }}
+    if: ${{ always() && needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere }}
     permissions:
       actions: write
     steps:
@@ -2007,7 +2093,7 @@ jobs:
     # a watcher job that itself queues for a runner (#2598: shards ran for 10+ minutes after
     # build-compat failed while that watcher waited). The nightly coverage-everywhere run still
     # tests past a compat failure; see cancel-after-compat-build-failure for why.
-    needs: [build, build-compat, validation-source, select-shards]
+    needs: [build, build-compat, build-compat-hosted-fallback, validation-source, select-shards]
     # Forced coverage materially extends both test execution and post-test digest work. The live
     # all-shard experiment proved 50 minutes is too short: Generated Layers U passed every test at
     # 47.9 minutes, then GitHub canceled the job before its digest step. Ordinary validation gets a
@@ -2025,7 +2111,7 @@ jobs:
     # requires_shards is the build-only gate: a change that can break the compile but cannot reach
     # any test (.editorconfig) keeps requires_validation true so the build still runs, and turns
     # this off. Every other path leaves it true, and an escalation forces it true.
-    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.collect_coverage_everywhere && 12 || fromJSON(needs.select-shards.outputs.test_parallel || '20') }}
@@ -5029,6 +5115,7 @@ jobs:
       - validation-source
       - build
       - build-compat
+      - build-compat-hosted-fallback
       - select-shards
       - test-net10-sharded
       - test-net471
@@ -5073,7 +5160,7 @@ jobs:
             -RequiresTests '${{ needs.select-shards.outputs.requires_tests || 'true' }}' `
             -SelectResult '${{ needs.select-shards.result }}' `
             -BuildResult '${{ needs.build.result }}' `
-            -BuildCompatResult '${{ needs.build-compat.result }}' `
+            -BuildCompatResult '${{ needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result == 'success' && 'success' || needs.build-compat.result }}' `
             -TestsResult '${{ needs.reconcile-shard-attempts.result }}' `
             -RegressionAnalysisResult '${{ needs.test-regression-analysis.result }}' `
             -VerdictEnforced '${{ needs.test-regression-analysis.outputs.verdict_enforced || 'false' }}' `
@@ -5251,6 +5338,7 @@ jobs:
       - validation-gate
       - build
       - build-compat
+      - build-compat-hosted-fallback
       - select-shards
       - test-net10-sharded
       - test-net471
