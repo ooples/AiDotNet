@@ -204,6 +204,7 @@ public partial class ReservoirLayer<T> : LayerBase<T>, IShapeContract
     /// </remarks>
     // Per-sequence activation state, rebuilt on the next forward; nothing to save.
     [Scratch]
+    [KeepsActivation("Stateful reservoir activation vector carried across sequential forward steps")]
     private Tensor<T> _reservoirState;
 
     /// <summary>

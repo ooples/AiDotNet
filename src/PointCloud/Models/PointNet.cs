@@ -91,6 +91,7 @@ public partial class PointNet<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IP
     private int[] _featureTransformMlpChannels;
     private int[] _featureTransformFcChannels;
     [Scratch]
+    [KeepsActivation("Retained for public ExtractGlobalFeatures API")]
     private Vector<T>? _globalFeatures;
     private readonly List<ILayer<T>> _classificationHeadLayers;
 

@@ -405,7 +405,7 @@ public partial class ObliviousDecisionTreeLayer<T> : LayerBase<T>, IShapeContrac
 
         // Compute soft feature selections for each level (entmax/softmax)
         var featureSelections = ComputeFeatureSelections();
-        _featureSelectionsCache = featureSelections;
+        SaveForBackward(ref _featureSelectionsCache, featureSelections);
 
         // Compute split decisions for each level
         var splitDecisions = ComputeSplitDecisions(input, featureSelections, batchSize);

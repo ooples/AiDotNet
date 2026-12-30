@@ -170,6 +170,7 @@ public partial class QLoRAAdapter<T> : LoRAAdapterBase<T>
     /// Cleared after backward pass to save memory.
     /// </remarks>
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Cached dequantized base layer weights reused across forward passes")]
     private Matrix<T>? _dequantizedWeights;
 
     /// <summary>

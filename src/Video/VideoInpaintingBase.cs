@@ -540,6 +540,12 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         // Use the same default hole mask the training forward sees (CreateDefaultInpaintingMask) so
         // inference measures the model in the value space it was trained in. Callers with a real mask
         // use Inpaint directly.
+        if (input.Rank == 5)
+        {
+            var flat = Engine.Reshape(input, new[] { input.Shape[0] * input.Shape[1], input.Shape[2], input.Shape[3], input.Shape[4] });
+            var batchMask = CreateDefaultInpaintingMask(flat.Shape[0], flat.Shape[2], flat.Shape[3]);
+            return Engine.Reshape(Inpaint(flat, batchMask), input.Shape.ToArray());
+        }
         var mask = CreateDefaultInpaintingMask(input.Shape[0], input.Shape[2], input.Shape[3]);
         return Inpaint(input, mask);
     }
@@ -612,8 +618,12 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
         return (frames, complete ?? throw new InvalidOperationException($"{GetType().Name} trains without complete frames."));
     }
 
-    private Tensor<T> AsFrameBatch(Tensor<T> frames)
-        => frames.Rank == 3 ? Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] }) : frames;
+    private Tensor<T> AsFrameBatch(Tensor<T> frames) => frames.Rank switch
+    {
+        3 => Engine.Reshape(frames, new[] { 1, frames.Shape[0], frames.Shape[1], frames.Shape[2] }),
+        5 => Engine.Reshape(frames, new[] { frames.Shape[0] * frames.Shape[1], frames.Shape[2], frames.Shape[3], frames.Shape[4] }),
+        _ => frames,
+    };
 
     /// <summary>
     /// The reconstruction terms of the release's loss under the fixed centre hole, so that two calls can be compared.

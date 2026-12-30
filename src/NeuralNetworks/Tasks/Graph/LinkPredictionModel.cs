@@ -125,6 +125,7 @@ public partial class LinkPredictionModel<T> : GraphModelLayoutBase<T>
     // GraphClassificationModel / NodeClassificationModel).
     private bool _usesFallbackAdjacency;
     [Scratch]
+    [KeepsActivation("Cached node embeddings from Forward used by PredictLink")]
     private Tensor<T>? _nodeEmbeddings;
 
 

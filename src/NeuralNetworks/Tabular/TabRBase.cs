@@ -129,6 +129,7 @@ public abstract partial class TabRBase<T> : IParameterSource<T>
     [Scratch]
     private Tensor<T>? _attentionWeightsCache;
     [Scratch]
+    [KeepsActivation("Retrieved nearest-neighbor indices exposed via GetRetrievedNeighborIndices()")]
     private Matrix<int>? _neighborIndicesCache;
     [Scratch]
     [KeepsActivation("Read after the pass by PredictWithConfidence; holds labels, not activations.")]

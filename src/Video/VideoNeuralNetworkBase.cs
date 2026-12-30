@@ -212,6 +212,21 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         throw new InvalidOperationException("No ONNX model is loaded.");
     }
 
+    private Tensor<T> PostProcessBatchedClips(Tensor<T> flatInput, Tensor<T> flatOutput, int batch, int frames)
+    {
+        if (batch <= 1)
+            return PostProcessForward(flatInput, flatOutput);
+
+        var clipOutputs = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+        {
+            var clipIn = Engine.TensorNarrow(flatInput, 0, i * frames, frames);
+            var clipOut = Engine.TensorNarrow(flatOutput, 0, i * frames, frames);
+            clipOutputs[i] = PostProcessForward(clipIn, clipOut);
+        }
+        return Engine.TensorConcatenate(clipOutputs, 0);
+    }
+
     /// <summary>
     /// Performs a forward pass through the native neural network layers.
     /// </summary>
@@ -226,19 +241,32 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     protected virtual Tensor<T> Forward(Tensor<T> input)
     {
-        bool folded = FoldsFiveDimClipsToFourDim && input.Rank == 5;
-        int foldB = folded ? input.Shape[0] : 0;
-        int foldT = folded ? input.Shape[1] : 0;
-        Tensor<T> output = folded
-            ? Engine.Reshape(input, new[] { foldB * foldT, input.Shape[2], input.Shape[3], input.Shape[4] })
-            : input;
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            Tensor<T> flatOut = flat;
+            foreach (var layer in Layers)
+            {
+                flatOut = layer.Forward(flatOut);
+            }
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            Tensor<T> unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
+        }
+
+        Tensor<T> output = input;
         foreach (var layer in Layers)
         {
             output = layer.Forward(output);
-        }
-        if (folded && output.Rank == 4 && output.Shape[0] == foldB * foldT)
-        {
-            output = Engine.Reshape(output, new[] { foldB, foldT, output.Shape[1], output.Shape[2], output.Shape[3] });
         }
         return PostProcessForward(input, output);
     }
@@ -246,17 +274,25 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        bool folded = FoldsFiveDimClipsToFourDim && input.Rank == 5;
-        int foldB = folded ? input.Shape[0] : 0;
-        int foldT = folded ? input.Shape[1] : 0;
-        Tensor<T> forwarded = folded
-            ? Engine.Reshape(input, new[] { foldB * foldT, input.Shape[2], input.Shape[3], input.Shape[4] })
-            : input;
-        var output = base.ForwardForTraining(forwarded);
-        if (folded && output.Rank == 4 && output.Shape[0] == foldB * foldT)
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
         {
-            output = Engine.Reshape(output, new[] { foldB, foldT, output.Shape[1], output.Shape[2], output.Shape[3] });
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
+            var flatOut = base.ForwardForTraining(flat);
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            var unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
         }
+
+        var output = base.ForwardForTraining(input);
         return PostProcessForward(input, output);
     }
 

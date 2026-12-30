@@ -109,6 +109,7 @@ public partial class PointNetPlusPlus<T> : NeuralNetworkBase<T>, IPointCloudMode
     private readonly List<SetAbstractionLayer<T>> _setAbstractionLayers;
     private readonly List<ILayer<T>> _classificationHeadLayers;
     [Scratch]
+    [KeepsActivation("Retained for public ExtractGlobalFeatures API")]
     private Vector<T>? _globalFeatures;
 
     /// <summary>
@@ -1232,6 +1233,7 @@ public partial class SetAbstractionLayer<T> : LayerBase<T>, IShapeContract
     private readonly List<ILayer<T>> _branchLayers = [];
     private int[]? _centroidIndices;
     [Scratch]
+    [KeepsActivation("Retained for public LastCentroidPositions property")]
     private Tensor<T>? _lastCentroidPositions;
     private double[]? _inputCoordinates;
     private double[]? _centroidCoordinates;

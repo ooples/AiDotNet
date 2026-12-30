@@ -36,7 +36,8 @@ public abstract partial class YoloStagedBackboneBase<T> : NeuralNetworkBase<T>, 
     protected YoloStagedBackboneBase(string name, YoloBackboneOptions options)
         : base(DetectionBackboneArchitecture<T>.Create(
                   (options ?? throw new ArgumentNullException(nameof(options))).InChannels, options.Seed),
-              new MeanSquaredErrorLoss<T>())
+              new MeanSquaredErrorLoss<T>(),
+              options.MaxGradNorm)
     {
         Options = options;
         Name = name;
@@ -74,6 +75,11 @@ public abstract partial class YoloStagedBackboneBase<T> : NeuralNetworkBase<T>, 
         _outputChannels = outputChannels;
         EnsureArchitectureInitialized();
         SetTrainingMode(false);
+        if (_stages.Count > 0 && Architecture.InputDepth > 0)
+        {
+            using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            _ = _stages[0].Forward(new Tensor<T>(new[] { 1, Architecture.InputDepth, 8, 8 }));
+        }
     }
 
     /// <inheritdoc/>

@@ -465,7 +465,8 @@ finally {
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/sonarcloud.yml') -Raw
 # A job a routing step can send to a self-hosted runner installs the CLI tools its scripts call (review of #2866):
 # ensure-ci-tools installs into one job's RUNNER_TEMP, so each such job that calls yq needs it itself.
-foreach ($jobName in 'build', 'select-shards') {
+# select-shards runs on ubuntu-latest directly to avoid self-hosted self-test timeouts, so only build is routed at run time.
+foreach ($jobName in @('build')) {
     $m = [regex]::Match($workflow, "(?ms)^  $([regex]::Escape($jobName)):\r?\n(?<body>.*?)(?=^  [a-z0-9_-]+:\r?$)")
     Assert-True $m.Success "sonarcloud.yml has no job '$jobName'."
     $body = $m.Groups['body'].Value

@@ -390,7 +390,7 @@ public partial class SpatialPoolerLayer<T> : LayerBase<T>, IShapeContract
         var outputMask = GlobalInhibition(activationsFlat);
 
         // Store binary mask for Hebbian learning (per Hawkins 2004, learning uses binary SDR)
-        _lastBinaryOutput = Engine.Reshape(outputMask, [ColumnCount]);
+        SaveForBackward(ref _lastBinaryOutput, Engine.Reshape(outputMask, [ColumnCount]));
 
         // Emit the canonical BINARY sparse distributed representation: active
         // columns = 1, inactive = 0 (Ahmad & Hawkins 2015, "Properties of Sparse

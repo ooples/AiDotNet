@@ -622,6 +622,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <b>For Beginners:</b> Similar to layer inputs, we also need to remember what values came out of each layer
     /// during the learning process.
     /// </remarks>
+    [AiDotNet.Attributes.KeepsActivation("Stores per-layer forward outputs for GetLayerOutput and ExtractFeatures inspection")]
     protected Dictionary<int, Tensor<T>> _layerOutputs = new Dictionary<int, Tensor<T>>();
 
     /// <summary>
@@ -23210,31 +23211,6 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
     }
 
-    /// <summary>
-    /// Gets or lazily creates the default optimizer for tape-based training.
-    /// Used when a network doesn't provide its own optimizer.
-    /// </summary>
-    /// <remarks>
-    /// Default is <b>standard Adam</b> (Kingma &amp; Ba 2015) — matching the
-    /// industry default in PyTorch (<c>torch.optim.Adam(amsgrad=False)</c>),
-    /// TensorFlow/Keras, and Optax. AMSGrad is a niche opt-in variant, not a
-    /// default anywhere; callers who want it set <c>UseAMSGrad = true</c> on a
-    /// supplied optimizer.
-    /// <para>
-    /// History: #1350 flipped this default to AMSGrad to suppress
-    /// post-convergence drift on a couple of recurrent models'
-    /// <c>MoreData_ShouldNotDegrade</c> invariant. That was the wrong lever — it
-    /// only partially helped those models (GRU still drifted past tolerance
-    /// even with AMSGrad; DBM was unchanged), yet it <b>silently disabled the
-    /// compiled fused-training fast path for EVERY model</b> (the fused Adam
-    /// kernel implements standard Adam, correctly omitting the non-standard
-    /// AMSGrad max-second-moment rule), so all models fell back to the slow
-    /// eager tape. The proper drift fix is LR-decay scheduling past convergence
-    /// (as #1350 itself noted), applied per-model — not a non-standard global
-    /// optimizer default. Reverting to standard Adam restores both the industry
-    /// default and the fused fast path.
-    /// </para>
-    /// </remarks>
     /// <summary>
     /// Creates standard Adam with fixed paper-specified coefficients and optional coupled L2 regularization.
     /// </summary>

@@ -168,6 +168,7 @@ public partial class LoftQAdapter<T> : LoRAAdapterBase<T>
     /// Cached dequantized weights for forward pass.
     /// </summary>
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Cached dequantized base layer weights reused across forward passes")]
     private Matrix<T>? _dequantizedWeights;
 
     /// <summary>
