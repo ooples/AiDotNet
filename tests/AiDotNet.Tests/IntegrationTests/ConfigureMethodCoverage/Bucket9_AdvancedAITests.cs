@@ -1,4 +1,8 @@
+using AiDotNet.Interfaces;
+using AiDotNet.LossFunctions;
+using AiDotNet.Models;
 using AiDotNet.Models.Options;
+using AiDotNet.NeuralNetworks.Options;
 using AiDotNet.Reasoning.Models;
 using AiDotNet.RetrievalAugmentedGeneration.Graph;
 using Xunit;
@@ -34,14 +38,43 @@ public class Bucket9_AdvancedAITests : ConfigureMethodTestBase
         var model = MakeCanaryModel();
 
         var reasoningCfg = new ReasoningConfig { MaxSteps = sentinel };
+        var options = new TransformerOptions { Reasoning = reasoningCfg };
+        var reasoningModel = new TransformerOptionsStubModel(options);
         var result = await new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
-            .ConfigureModel(model)
+            .ConfigureModel(reasoningModel)
             .ConfigureDataLoader(loader)
-            .ConfigureReasoning(reasoningCfg)
             .BuildAsync();
 
         Assert.NotNull(result.ReasoningConfig);
         Assert.Equal(sentinel, result.ReasoningConfig.MaxSteps);
+    }
+
+    private sealed class TransformerOptionsStubModel :
+        IFullModel<float, Tensor<float>, Tensor<float>>, ISelfSupervisedModel, IConfigurableModel<float>
+    {
+        private readonly TransformerOptions _options;
+        public TransformerOptionsStubModel(TransformerOptions options) => _options = options;
+        public ModelOptions GetOptions() => _options;
+        public long ParameterCount => 0;
+        public bool SupportsParameterInitialization => false;
+        public ILossFunction<float> DefaultLossFunction => new MeanSquaredErrorLoss<float>();
+        public Vector<float> SanitizeParameters(Vector<float> parameters) => parameters;
+        public Vector<float> GetParameters() => new(0);
+        public void SetParameters(Vector<float> parameters) { }
+        public IFullModel<float, Tensor<float>, Tensor<float>> WithParameters(Vector<float> parameters) => this;
+        public Tensor<float> Predict(Tensor<float> input) => input;
+        public void Train(Tensor<float> input, Tensor<float> expectedOutput) { }
+        public ModelMetadata<float> GetModelMetadata() => new() { Name = nameof(TransformerOptionsStubModel), FeatureCount = 1, Complexity = 1 };
+        public byte[] Serialize() => [];
+        public void Deserialize(byte[] data) { }
+        public void SaveModel(string filePath) { }
+        public void LoadModel(string filePath) { }
+        public void SaveState(System.IO.Stream stream) { }
+        public void LoadState(System.IO.Stream stream) { }
+        public System.Collections.Generic.Dictionary<string, float> GetFeatureImportance() => [];
+        public IFullModel<float, Tensor<float>, Tensor<float>> DeepCopy() => this;
+        public IFullModel<float, Tensor<float>, Tensor<float>> Clone() => this;
+        public void Dispose() { }
     }
 
     /// <summary>

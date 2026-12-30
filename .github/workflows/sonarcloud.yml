@@ -125,7 +125,7 @@ jobs:
     # or busy cannot collect waiting runs (tools/TestImpact/Update-ControlLease.ps1).
     # Its last step decides, from the live runner list and job queue, where select-shards runs (Resolve-ControlRunsOn.ps1);
     # select-shards in turn routes the two builds.
-    runs-on: ${{ fromJSON((!github.event.pull_request || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && github.run_attempt == 1 && github.run_id < fromJSON(vars.CI_CONTROL_LEASE_UNTIL_RUN || '0') && '["self-hosted","linux","x64","aidotnet-control"]' || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     # Artifact inspection may take time; pending evidence itself now defers without polling.
     timeout-minutes: 50
     permissions:
@@ -696,6 +696,295 @@ jobs:
         shell: pwsh
         run: ./tools/TestImpact/Write-SelectionReport.ps1 -TypeImpactPlanFile type-impact-plan.json -EffectiveFile type-impact-effective.json
 
+  build-hosted-fallback:
+    name: Build (hosted fallback)
+    # Sibling runners on one Linux host can otherwise borrow each other's MSBuild
+    # workers and compiler server. Each job cleans up its own processes on exit.
+    env:
+      MSBUILDDISABLENODEREUSE: '1'
+      UseSharedCompilation: 'false'
+    # Use the runtime routing decision, falling back to a fresh hosted VM.
+    runs-on: ubuntu-latest
+    needs: [validation-source, select-shards, build]
+    outputs:
+      artifact_id: ${{ steps.upload-build-artifact.outputs.artifact-id }}
+      # upload-artifact emits bare hexadecimal; normalize once at the producer boundary.
+      artifact_digest: ${{ format('sha256:{0}', steps.upload-build-artifact.outputs.artifact-digest) }}
+      # select-shards' decision narrowed to the affected test classes (Select-AffectedTests.ps1), or
+      # passed through unchanged. Consumers fall back to select-shards when these are empty.
+      matrix: ${{ steps.impact.outputs.matrix }}
+      ledger_matrix: ${{ steps.impact.outputs.ledger_matrix }}
+      skipped: ${{ steps.impact.outputs.skipped }}
+      impact_mode: ${{ steps.impact.outputs.impact_mode }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    if: "${{ always() && !cancelled() && (needs.build.result == 'failure' || needs.build.result == 'cancelled') && needs.select-shards.outputs.build_runs_on != '\"ubuntu-latest\"' && needs.select-shards.outputs.build_runs_on != '' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
+
+      # This job may run on a self-hosted aidotnet-cpu runner (runs-on above), which may lack yq: the shard-inventory
+      # and test-selection steps below call it. ensure-ci-tools installs into this job's RUNNER_TEMP and PATH only,
+      # so select-shards installing it does not carry over. A no-op on hosted runners.
+      - name: Ensure CI tools
+        uses: ./.github/actions/ensure-ci-tools
+        with:
+          jq: 'true'
+          yq: 'true'
+
+      # The full-solution Release build spans three target frameworks
+      # (net471/net8.0/net10.0) across ~20 projects and overflows the hosted
+      # runner's ~14 GB free space â€” the runner worker dies with
+      # "No space left on device" mid-build (not a compile error). Reclaim
+      # ~25 GB by deleting preinstalled toolchains this .NET build never uses.
+      # We deliberately do NOT touch /usr/share/dotnet (the SDK the build needs).
+      - name: Free up disk space
+        # GitHub-hosted only: these are hosted-image preinstalls. A self-hosted runner has its own disk, and with
+        # passwordless sudo this would delete from the host machine.
+        if: runner.environment == 'github-hosted'
+        run: |
+          echo "Disk before cleanup:"; df -h /
+          sudo rm -rf /usr/local/lib/android || true
+          sudo rm -rf /opt/ghc /usr/local/.ghcup || true
+          sudo rm -rf /opt/hostedtoolcache/CodeQL || true
+          sudo rm -rf /usr/share/swift /usr/local/share/boost || true
+          sudo rm -rf /usr/local/share/powershell /usr/local/share/chromium || true
+          # The toolchain deletions above reclaim ~25 GB, leaving ~39 GB free â€” ample for this .NET
+          # build â€” so we skip `docker image prune --all` here: on a fresh runner the preloaded images
+          # aren't dangling (so a dangling-only prune reclaims ~nothing), and a full --all prune is a
+          # slow, variable step that can contend with any concurrent Docker use on the runner.
+          echo "Disk after cleanup:"; df -h /
+
+      - name: Setup .NET 10.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        # Hosted-runner cache archives store paths relative to the workspace (../../../../.nuget). On a
+        # self-hosted layout such as /opt/actions-runner/<name>/_work they resolve to a missing directory,
+        # tar fails on every file and the job dies. Self-hosted runners keep ~/.nuget on disk anyway.
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', '**/Directory.Build.props') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+
+      - name: Set up pinned Tensors validation feed
+        uses: ./.github/actions/setup-tensors-validation
+        with:
+          artifact-token: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && secrets.AUTOFIX_PAT || '' }}
+
+
+      - name: Restore dependencies
+        run: dotnet restore
+
+      - name: Inject license public key + revocation list (aidn2 offline verification)
+        # So the CI-built AiDotNet.dll can verify offline aidn2 tokens (the CI license key path) and
+        # honour the revocation deny-list, drop the PUBLIC signing key + signed CRL where the csproj
+        # embeds them (src/BuildKey/LicensePublicKey.json -> AiDotNet.LicensePublicKey,
+        # src/BuildKey/LicenseRevocation.json -> AiDotNet.LicenseRevocation). Both are PUBLIC/signed and
+        # safe to expose. No-ops when the secrets/vars are unset (embed is Condition="Exists(...)"), so a
+        # build without them simply ships no embedded key/CRL (offline aidn2 verification unavailable).
+        shell: bash
+        # THROUGH env, NOT INLINE. Expanding the expression inside the double-quoted printf argument let the JSON's
+        # own quotes end the shell string, so the file became {keys:[{kty:OKP,...}]} and every license
+        # test that parsed the embedded manifest failed with "Unexpected character ... O".
+        env:
+          LICENSE_PUBLIC_KEY_JSON: ${{ vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON_TEST || vars.AIDOTNET_LICENSE_PUBLIC_KEY_JSON || secrets.AIDOTNET_LICENSE_PUBLIC_KEY_JSON }}
+          LICENSE_REVOCATION_JSON: ${{ vars.AIDOTNET_LICENSE_REVOCATION_JSON || secrets.AIDOTNET_LICENSE_REVOCATION_JSON }}
+        run: |
+          mkdir -p src/BuildKey
+          # Prefer the TEST-only key set (prod + ci-2026a) so this CI build embeds the CI public key and can
+          # verify the offline aidn2 CI token in AIDOTNET_LICENSE_KEY on the real verification path. The CI key
+          # is intentionally NOT in AIDOTNET_LICENSE_PUBLIC_KEY_JSON (used by release-please.yml), so published
+          # NuGets trust ONLY the production key. Falls back to the prod var / committed file.
+          if [ -n "$LICENSE_PUBLIC_KEY_JSON" ]; then
+            printf '%s' "$LICENSE_PUBLIC_KEY_JSON" > src/BuildKey/LicensePublicKey.json
+            echo "Injected LicensePublicKey.json ($(wc -c < src/BuildKey/LicensePublicKey.json) bytes)"
+          else
+            echo "AIDOTNET_LICENSE_PUBLIC_KEY_JSON not set â€” skipping (offline aidn2 verification unavailable in this build)."
+          fi
+          if [ -n "$LICENSE_REVOCATION_JSON" ]; then
+            printf '%s' "$LICENSE_REVOCATION_JSON" > src/BuildKey/LicenseRevocation.json
+            echo "Injected LicenseRevocation.json ($(wc -c < src/BuildKey/LicenseRevocation.json) bytes)"
+          fi
+          # Refuse a value that is not JSON rather than embed a manifest no build can parse.
+          # pwsh's Test-Json where python3 is missing: this job may run on a self-hosted runner without it.
+          valid_json() {
+            if command -v python3 >/dev/null; then
+              python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"), parse_constant=lambda c: sys.exit("not valid JSON: " + c))' "$1"
+            else
+              # Through the environment: pwsh -Command binds no trailing arguments to $args.
+              JSON_FILE="$1" pwsh -NoProfile -Command 'if (-not (Test-Json -Json (Get-Content -LiteralPath $env:JSON_FILE -Raw) -ErrorAction SilentlyContinue)) { exit 1 }'
+            fi
+          }
+          for f in src/BuildKey/LicensePublicKey.json src/BuildKey/LicenseRevocation.json; do
+            if [ -f "$f" ] && ! valid_json "$f"; then
+              echo "::error::$f is not valid JSON"
+              exit 1
+            fi
+          done
+
+      - name: Build source generator first
+        run: dotnet build src/AiDotNet.Generators/AiDotNet.Generators.csproj -c Release --no-restore
+
+      - name: Build (Release, net10.0)
+        # The shards consume net10.0. The other target frameworks build in build-compat.
+        # Roslyn ran out of memory analyzing the core assembly. Bound concurrency
+        # and release each compiler heap before starting the next project.
+        # Keep all analyzers enabled and scope the GC settings to compilation.
+        env:
+          DOTNET_gcServer: '1'
+          DOTNET_PROCESSOR_COUNT: '4'
+        run: |
+          free -h
+          if [ -r /sys/fs/cgroup/memory.max ]; then cat /sys/fs/cgroup/memory.max; fi
+          dotnet build tests/AiDotNet.Tests/AiDotNetTests.csproj -c Release --no-restore -f net10.0 -m:1 -p:UseSharedCompilation=false
+          dotnet build tests/AiDotNet.ParameterSweepWorker/AiDotNet.ParameterSweepWorker.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false
+          dotnet build tests/AiDotNet.Serving.Tests/AiDotNet.Serving.Tests.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false
+
+      - name: Upload build artifacts
+        id: upload-build-artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        # net471 is COMPILED in the step above and deliberately not shipped here. Compiling it
+        # is the check -- it catches net471-only breakage a net10.0 build cannot see -- but no
+        # job RUNS it: every consumer of this artifact (the test shards, the shape-conformance
+        # job, the enumeration sweep) executes net10.0. Uploading it added ~1.7 GB that each of
+        # the ~116 shards then downloaded and never opened, against a download step capped at
+        # 12 minutes that has already stalled a shard once.
+        with:
+          name: build-output-${{ github.sha }}
+          path: |
+            src/bin/Release/
+            tests/AiDotNet.Tests/bin/Release/
+            tests/AiDotNet.ParameterSweepWorker/bin/Release/
+            tests/AiDotNet.Serving.Tests/bin/Release/
+            !**/bin/Release/net471/
+          retention-days: 1
+          overwrite: true
+
+      # SHARD COVERAGE IS VERIFIED, NOT MAINTAINED BY HAND. The generated-layer
+      # shards select classes by first-letter prefix, so a class emitted later
+      # under an unlisted letter matches no shard, never runs, and nothing reports
+      # it -- a silent loss of coverage on a green pipeline, which is worse than a
+      # failing test. Runs here because this job has already built the assembly the
+      # generator emits those classes into.
+      - name: Verify every generated test class is covered by a shard
+        shell: pwsh
+        run: ./.github/scripts/check-shard-coverage.ps1
+
+      # The same guarantee for every test class, hand-written ones included: 269 of them matched no shard
+      # filter and never ran on any matrix until the Unassigned shards took them in. Fails the build when a
+      # class is selected by no shard, and prints the filter clause that assigns it.
+      - name: Verify every test class is covered by a shard
+        shell: pwsh
+        run: ./tools/TestImpact/Assert-ShardInventory.ps1
+
+      # Only on a pull request that changes a source generator: build the merge base, so the step below can map the
+      # generator change through the generated output that differs between the two builds instead of running the
+      # full matrix. Any failure exports nothing and the change stays unmappable, the behaviour before.
+      - name: Build the merge base for a generator change
+        shell: pwsh
+        timeout-minutes: 45
+        continue-on-error: true
+        env:
+          REQUIRES_SHARDS: ${{ needs.select-shards.outputs.requires_shards }}
+          COLLECT_COVERAGE_EVERYWHERE: ${{ inputs.collect_coverage_everywhere }}
+        run: ./tools/TestImpact/Build-GeneratorBase.ps1
+
+      # Layer 2 (repository variable TEST_IMPACT_REPACK; tools/TestImpact/ShardPacking.ps1): the timing table the
+      # step below predicts each slice's test time from. shard-timing-table.yml rebuilds it daily and saves it to
+      # the default branch's cache, which a pull request can read. Skipped unless the variable is report or on;
+      # without a table every slice is predicted to fill a job, so nothing is packed.
+      - name: Restore the shard timing table
+        if: ${{ (vars.TEST_IMPACT_REPACK == 'report' || vars.TEST_IMPACT_REPACK == 'on') && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v4
+        with:
+          path: shard-timing-table.json
+          key: shard-timing-table-v1-${{ github.run_id }}
+          restore-keys: |
+            shard-timing-table-v1-
+
+      # Test-level selection: which test classes can this change reach? Read from the assemblies this
+      # job just built, so it sees generated tests too. It only narrows select-shards' decision, and
+      # passes it through whenever it cannot map every changed file (Select-AffectedTests.ps1).
+      #
+      # With TEST_IMPACT_REPACK=on it then packs the slices it kept into time-balanced jobs (the matrix output
+      # holds packed jobs); with report it only records what packing would do; unset or off, it is as it was.
+      #
+      # The chosen matrix goes to a file, not an environment variable: a large selection can pass Linux's 128 KiB
+      # limit on one environment string, and the step then cannot start at all ("Argument list too long"). The run
+      # script is written to a file before it runs, so the expression expanded in it has no such limit.
+      - name: Write chosen shard matrix
+        shell: pwsh
+        run: |
+          @'
+          ${{ needs.select-shards.outputs.matrix }}
+          '@ | Set-Content -LiteralPath selected-shard-matrix.json -Encoding utf8
+
+      - name: Select affected tests
+        id: impact
+        shell: pwsh
+        env:
+          SELECTED_MATRIX_PATH: selected-shard-matrix.json
+          SELECTED_SKIPPED: ${{ needs.select-shards.outputs.skipped }}
+          REQUIRES_SHARDS: ${{ needs.select-shards.outputs.requires_shards }}
+          DELTA_MODE: ${{ needs.validation-source.outputs.delta_mode }}
+          FULL_MATRIX: ${{ needs.validation-source.outputs.full_matrix }}
+          COLLECT_COVERAGE_EVERYWHERE: ${{ inputs.collect_coverage_everywhere }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # A stacked pull request selected for what it adds to master; narrowing against its base would drop that.
+          MAP_LINEAGE_REF: ${{ needs.select-shards.outputs.map_lineage_ref }}
+          # The routing select-shards planned, so a narrowed matrix sends the same share to the self-hosted runners.
+          SELF_HOSTED_SHARDS: ${{ needs.select-shards.outputs.self_hosted_shards || '0' }}
+          SELF_HOSTED_LABEL: ${{ needs.select-shards.outputs.self_hosted_label }}
+          SELF_HOSTED_HEAVY_SHARDS: ${{ needs.select-shards.outputs.self_hosted_heavy_shards || '0' }}
+          SELF_HOSTED_HEAVY_LABEL: ${{ needs.select-shards.outputs.self_hosted_heavy_label }}
+          # off (or unset) | report | on. Anything else reads as off.
+          TEST_IMPACT_REPACK: ${{ vars.TEST_IMPACT_REPACK }}
+        run: ./tools/TestImpact/Select-AffectedTests.ps1
+
+      # What repacking did, or would do, to this run's matrix: every job, its slices and their predicted minutes.
+      # The aggregate analysis compares it with what the jobs took. Written only with TEST_IMPACT_REPACK report or on.
+      - name: Upload the shard pack plan
+        if: ${{ always() && (vars.TEST_IMPACT_REPACK == 'report' || vars.TEST_IMPACT_REPACK == 'on') && hashFiles('shard-pack-plan.json') != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: shard-pack-plan
+          path: shard-pack-plan.json
+          if-no-files-found: ignore
+          retention-days: 14
+          overwrite: true
+
+      - name: Upload test-level selection plan
+        if: always() && hashFiles('type-impact-plan.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: type-impact-plan
+          path: |
+            type-impact-plan.json
+            type-impact-effective.json
+          retention-days: 7
+          overwrite: true
+
+      # Which test classes each selected shard runs, and why the type-level plan could not narrow when it did
+      # not. Appends to this job's summary; report-only.
+      - name: Report test-level selection
+        if: always() && hashFiles('type-impact-plan.json') != ''
+        # Report-only: the script exits nonzero when it cannot write the report, which must not fail Build.
+        continue-on-error: true
+        shell: pwsh
+        run: ./tools/TestImpact/Write-SelectionReport.ps1 -TypeImpactPlanFile type-impact-plan.json -EffectiveFile type-impact-effective.json
+
   # Everything the shards do NOT need, built concurrently with them instead of ahead of
   # them: the net471 compatibility compile, net8.0, and the pack that requires all three.
   # Compiling net471 is a real check -- it catches breakage a net10.0 build cannot see --
@@ -832,7 +1121,7 @@ jobs:
     permissions:
       contents: read
     needs: [validation-source, select-shards, build-compat]
-    if: "${{ always() && !cancelled() && needs.build-compat.result == 'failure' && needs.select-shards.outputs.build_compat_runs_on != '\"ubuntu-latest\"' && needs.select-shards.outputs.build_compat_runs_on != '' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) }}"
+    if: "${{ always() && !cancelled() && (needs.build-compat.result == 'failure' || needs.build-compat.result == 'cancelled') && needs.select-shards.outputs.build_compat_runs_on != '\"ubuntu-latest\"' && needs.select-shards.outputs.build_compat_runs_on != '' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) }}"
 
     steps:
       - name: Checkout code
@@ -924,8 +1213,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-    needs: [validation-source, select-shards, build]
-    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    needs: [validation-source, select-shards, build, build-hosted-fallback]
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
 
     steps:
       - name: Checkout code
@@ -1032,8 +1321,8 @@ jobs:
     # long after any such decision, and a job queued on a busy self-hosted runner waits for it.
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    needs: build
-    if: ${{ always() && needs.build.result == 'failure' }}
+    needs: [build, build-hosted-fallback]
+    if: ${{ always() && (needs.build.result == 'failure' || needs.build.result == 'cancelled') && needs.build-hosted-fallback.result != 'success' }}
     permissions:
       actions: write
     steps:
@@ -1073,7 +1362,7 @@ jobs:
     # weekly map source instead: in run 43536907336 (2026-11-14) `Build` was green and 11 shards
     # had finished when a benchmark project failed to compile in the compat build, and the other
     # 156 shards were cancelled. Nothing retried it, so the map stayed at its 2026-11-06 commit.
-    if: ${{ always() && needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere }}
+    if: ${{ always() && (needs.build-compat.result == 'failure' || needs.build-compat.result == 'cancelled') && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere }}
     permissions:
       actions: write
     steps:
@@ -2093,7 +2382,7 @@ jobs:
     # a watcher job that itself queues for a runner (#2598: shards ran for 10+ minutes after
     # build-compat failed while that watcher waited). The nightly coverage-everywhere run still
     # tests past a compat failure; see cancel-after-compat-build-failure for why.
-    needs: [build, build-compat, build-compat-hosted-fallback, validation-source, select-shards]
+    needs: [build, build-hosted-fallback, build-compat, build-compat-hosted-fallback, validation-source, select-shards]
     # Forced coverage materially extends both test execution and post-test digest work. The live
     # all-shard experiment proved 50 minutes is too short: Generated Layers U passed every test at
     # 47.9 minutes, then GitHub canceled the job before its digest step. Ordinary validation gets a
@@ -2111,7 +2400,7 @@ jobs:
     # requires_shards is the build-only gate: a change that can break the compile but cannot reach
     # any test (.editorconfig) keeps requires_validation true so the build still runs, and turns
     # this off. Every other path leaves it true, and an escalation forces it true.
-    if: "${{ !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.build.result == 'success' && needs.build-compat.result != 'cancelled' && !(needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && !(needs.build.result != 'success' && needs.build-hosted-fallback.result != 'success') && !(needs.build-compat.result == 'cancelled' && needs.build-compat-hosted-fallback.result != 'success') && !(needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result != 'success' && !inputs.collect_coverage_everywhere) && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && fromJSON(needs.select-shards.outputs.requires_shards) && fromJSON(needs.select-shards.outputs.requires_tests) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.collect_coverage_everywhere && 12 || fromJSON(needs.select-shards.outputs.test_parallel || '20') }}
@@ -2120,7 +2409,7 @@ jobs:
         # selection job filters it down to the shards a change can actually affect, and a matrix
         # is either a literal or an expression. select-shards emits the full list unchanged
         # whenever it is not confident, so the default behaviour is the full test matrix.
-        shard: ${{ fromJSON(needs.build.outputs.matrix || needs.select-shards.outputs.matrix) }}
+        shard: ${{ fromJSON((needs.build.result == 'success' && needs.build.outputs.matrix) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.matrix) || needs.select-shards.outputs.matrix) }}
 
     steps: &shard-attempt-steps
       # Invoke-Shard.ps1 counts a packed job's slice deadline from here, so the setup steps below are inside it.
@@ -2279,8 +2568,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' `
             -RunId '${{ github.run_id }}' `
             -JobIndex '${{ strategy.job-index }}'
@@ -2539,8 +2828,8 @@ jobs:
         env:
           SHARD_JSON: ${{ toJSON(matrix.shard) }}
           TEST_OUTCOME: ${{ steps.shard-tests.outcome }}
-          SOURCE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-          SOURCE_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          SOURCE_ARTIFACT_ID: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}
+          SOURCE_ARTIFACT_DIGEST: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}
         run: |
           ./tools/TestImpact/Write-ShardAttemptReceipt.ps1 -ShardJson $env:SHARD_JSON `
             -SourceArtifactId $env:SOURCE_ARTIFACT_ID -SourceArtifactDigest $env:SOURCE_ARTIFACT_DIGEST `
@@ -3001,11 +3290,13 @@ jobs:
     runs-on: ubuntu-latest
     needs:
     - build
+    - build-hosted-fallback
     - build-compat
+    - build-compat-hosted-fallback
     - validation-source
     - select-shards
     - test-net10-sharded
-    if: ${{ always() && !cancelled() && needs.build.result == 'success' && needs.build-compat.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_tests == 'true' }}
+    if: ${{ always() && !cancelled() && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && (needs.build-compat.result == 'success' || needs.build-compat-hosted-fallback.result == 'success') && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_tests == 'true' }}
     permissions:
       actions: read
       contents: read
@@ -3023,8 +3314,8 @@ jobs:
       SHARD_FORCE_COVERAGE: ${{ github.event.inputs.collect_coverage_everywhere }}
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
-      SOURCE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-      SOURCE_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+      SOURCE_ARTIFACT_ID: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}
+      SOURCE_ARTIFACT_DIGEST: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}
       TRUSTED_SAME_REPOSITORY: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       SELF_HOSTED_RUNNER_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.SELF_HOSTED_RUNNER_TOKEN || '' }}
     steps:
@@ -3039,7 +3330,7 @@ jobs:
       shell: pwsh
       run: |
         @'
-        ${{ needs.build.outputs.matrix || needs.select-shards.outputs.matrix }}
+        ${{ (needs.build.result == 'success' && needs.build.outputs.matrix) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.matrix) || needs.select-shards.outputs.matrix }}
         '@ | Set-Content -LiteralPath shard-matrix.json -Encoding utf8
     - name: Classify original attempt evidence
       id: plan
@@ -3078,11 +3369,13 @@ jobs:
     runs-on: ${{ matrix.shard.runner }}
     needs:
     - build
+    - build-hosted-fallback
     - build-compat
+    - build-compat-hosted-fallback
     - validation-source
     - select-shards
     - runner-failover-plan
-    if: ${{ !cancelled() && needs.runner-failover-plan.outputs.has_recovery == 'true' }}
+    if: ${{ always() && !cancelled() && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && needs.runner-failover-plan.result == 'success' && needs.runner-failover-plan.outputs.has_recovery == 'true' }}
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -3102,16 +3395,18 @@ jobs:
     name: Verify every logical shard result and provenance
     # A free self-hosted runner when runner-failover-plan found one just before this queues; else hosted. With alternate
     # attempts to run in between (has_recovery), that decision would be an hour old, so this runs hosted then.
-    runs-on: ${{ fromJSON(needs.runner-failover-plan.outputs.has_recovery != 'true' && needs.runner-failover-plan.outputs.control_runs_on || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     needs:
     - build
+    - build-hosted-fallback
     - build-compat
+    - build-compat-hosted-fallback
     - validation-source
     - select-shards
     - test-net10-sharded
     - runner-failover-plan
     - test-net10-alternate
-    if: ${{ always() && !cancelled() && needs.select-shards.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && ((needs.select-shards.outputs.requires_tests == 'true' && needs.build.result == 'success' && needs.build-compat.result == 'success') || needs.select-shards.outputs.requires_tests == 'false') }}
+    if: ${{ always() && !cancelled() && needs.select-shards.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && ((needs.select-shards.outputs.requires_tests == 'true' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && (needs.build-compat.result == 'success' || needs.build-compat-hosted-fallback.result == 'success')) || needs.select-shards.outputs.requires_tests == 'false') }}
     permissions:
       actions: read
       contents: read
@@ -3127,8 +3422,8 @@ jobs:
       SHARD_FORCE_COVERAGE: ${{ github.event.inputs.collect_coverage_everywhere }}
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
-      SOURCE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-      SOURCE_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+      SOURCE_ARTIFACT_ID: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}
+      SOURCE_ARTIFACT_DIGEST: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}
       TRUSTED_SAME_REPOSITORY: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
       SELF_HOSTED_RUNNER_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.SELF_HOSTED_RUNNER_TOKEN || '' }}
       PLAN_ARTIFACT_ID: ${{ needs.runner-failover-plan.outputs.artifact_id }}
@@ -3171,13 +3466,13 @@ jobs:
   paper-fidelity-plan:
     name: Paper fidelity - plan
     runs-on: ubuntu-latest
-    needs: [build, build-compat, validation-source, select-shards]
+    needs: [build, build-hosted-fallback, build-compat, build-compat-hosted-fallback, validation-source, select-shards]
     # Full mode downloads the build artifact (up to 25 minutes) and discovers the classes.
     timeout-minutes: 40
     permissions:
       actions: read
       contents: read
-    if: "${{ github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && (needs.build-compat.result == 'success' || needs.build-compat-hosted-fallback.result == 'success') && github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       slices: ${{ steps.plan.outputs.slices }}
@@ -3247,8 +3542,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' `
             -RunId '${{ github.run_id }}' `
             -JobIndex 0
@@ -3274,13 +3569,13 @@ jobs:
   paper-fidelity:
     name: Paper fidelity - slice ${{ matrix.slice }}
     runs-on: ubuntu-latest
-    needs: [paper-fidelity-plan, build, validation-source, select-shards]
+    needs: [paper-fidelity-plan, build, build-hosted-fallback, validation-source, select-shards]
     # A full-sweep fallback runs what one nightly slice runs; the budget matches that lane.
     timeout-minutes: 350
     permissions:
       actions: read
       contents: read
-    if: "${{ github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && (needs.paper-fidelity-plan.outputs.mode == 'Impact' || needs.paper-fidelity-plan.outputs.mode == 'Full') }}"
+    if: "${{ always() && !cancelled() && needs.paper-fidelity-plan.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && (needs.paper-fidelity-plan.outputs.mode == 'Impact' || needs.paper-fidelity-plan.outputs.mode == 'Full') }}"
     strategy:
       fail-fast: false
       max-parallel: 10
@@ -3330,8 +3625,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' `
             -RunId '${{ github.run_id }}' `
             -JobIndex '${{ strategy.job-index }}'
@@ -3371,12 +3666,12 @@ jobs:
   model-done:
     name: Model records match the tests
     runs-on: ubuntu-latest
-    needs: [build, validation-source, select-shards]
+    needs: [build, build-hosted-fallback, validation-source, select-shards]
     timeout-minutes: 180
     permissions:
       actions: read
       contents: read
-    if: "${{ github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && github.event_name == 'pull_request' && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') }}"
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -3422,8 +3717,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' `
             -RunId '${{ github.run_id }}' `
             -JobIndex 0
@@ -3482,11 +3777,12 @@ jobs:
     name: Test regression analysis
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
 
       - build
+      - build-hosted-fallback
       - test-net10-sharded
       - validation-source
       - select-shards
@@ -3736,21 +4032,21 @@ jobs:
         shell: pwsh
         run: |
           @'
-          ${{ needs.build.outputs.ledger_matrix || needs.select-shards.outputs.ledger_matrix }}
+          ${{ (needs.build.result == 'success' && needs.build.outputs.ledger_matrix) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.ledger_matrix) || needs.select-shards.outputs.ledger_matrix }}
           '@ | Set-Content -LiteralPath expected-shard-matrix.json -Encoding utf8
 
       - name: Write shard matrix
         shell: pwsh
         run: |
           @'
-          ${{ needs.build.outputs.matrix || needs.select-shards.outputs.matrix }}
+          ${{ (needs.build.result == 'success' && needs.build.outputs.matrix) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.matrix) || needs.select-shards.outputs.matrix }}
           '@ | Set-Content -LiteralPath shard-matrix.json -Encoding utf8
 
       - name: Stage missing initial primary TRX diagnostics
         shell: pwsh
         env: &diagnostic-intake-env
-          SOURCE_ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
-          SOURCE_ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+          SOURCE_ARTIFACT_ID: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}
+          SOURCE_ARTIFACT_DIGEST: ${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}
           REQUIRES_VALIDATION: ${{ needs.select-shards.outputs.requires_validation }}
           REQUIRES_TESTS: ${{ needs.select-shards.outputs.requires_tests }}
           COVERAGE_CARRIED: ${{ needs.select-shards.outputs.coverage_carried }}
@@ -3799,7 +4095,7 @@ jobs:
           $manifest = Get-Content '.github/test-shard-changes.json' -Raw | ConvertFrom-Json
           $changes = [System.Collections.Generic.List[object]]::new()
           foreach ($c in @($manifest.changes)) { [void] $changes.Add($c) }
-          foreach ($slug in @('${{ needs.build.outputs.skipped || needs.select-shards.outputs.skipped }}' | ConvertFrom-Json)) {
+          foreach ($slug in @('${{ (needs.build.result == 'success' && needs.build.outputs.skipped) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.skipped) || needs.select-shards.outputs.skipped }}' | ConvertFrom-Json)) {
             if (-not $slug) { continue }
             [void] $changes.Add([PSCustomObject]@{
               baselineKey = [string] $slug
@@ -3962,11 +4258,12 @@ jobs:
     #
     # The required check remains a lightweight successful job for non-runtime changes. Runtime
     # analysis still requires the build; every expensive step below consumes the same typed flag.
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.validation-source.outputs.reuse == 'true' || inputs.sonar_only) && !cancelled() && fromJSON(needs.validation-source.outputs.execute_quality) && (!fromJSON((needs.validation-source.outputs.reuse == 'true' && needs.validation-source.outputs.reused_requires_validation) || needs.select-shards.outputs.requires_validation || 'true') || needs.validation-source.outputs.reuse == 'true' || needs.build.result == 'success' || inputs.sonar_only) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.validation-source.outputs.reuse == 'true' || inputs.sonar_only) && !cancelled() && fromJSON(needs.validation-source.outputs.execute_quality) && (!fromJSON((needs.validation-source.outputs.reuse == 'true' && needs.validation-source.outputs.reused_requires_validation) || needs.select-shards.outputs.requires_validation || 'true') || needs.validation-source.outputs.reuse == 'true' || needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success' || inputs.sonar_only) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
 
       - build
+      - build-hosted-fallback
       - test-net10-sharded
       - validation-source
       - select-shards
@@ -4295,10 +4592,10 @@ jobs:
 
   # Artifact size analysis
   size-check:
-    if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && (needs.build-compat.result == 'success' || needs.build-compat-hosted-fallback.result == 'success') && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     name: Artifact Size Check
     runs-on: ubuntu-latest
-    needs: [build, build-compat, validation-source, select-shards]
+    needs: [build, build-hosted-fallback, build-compat, build-compat-hosted-fallback, validation-source, select-shards]
     timeout-minutes: 10
 
     steps:
@@ -4378,10 +4675,11 @@ jobs:
     runs-on: ubuntu-latest
     # Includes failed primary TRX and the separate 20-slice paper diagnostic inventory.
     timeout-minutes: 30
-    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && needs.build.result == 'success' && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && (needs.reconcile-shard-attempts.result == 'success' || needs.reconcile-shard-attempts.result == 'failure') && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && needs.select-shards.result == 'success' && !cancelled() && fromJSON(needs.validation-source.outputs.execute_validation) && fromJSON(needs.select-shards.outputs.requires_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     needs:
       - reconcile-shard-attempts
       - build
+      - build-hosted-fallback
       - paper-fidelity-plan
       - paper-fidelity
 
@@ -4476,7 +4774,7 @@ jobs:
         shell: pwsh
         run: |
           @'
-          ${{ needs.build.outputs.matrix || needs.select-shards.outputs.matrix }}
+          ${{ (needs.build.result == 'success' && needs.build.outputs.matrix) || (needs.build-hosted-fallback.result == 'success' && needs.build-hosted-fallback.outputs.matrix) || needs.select-shards.outputs.matrix }}
           '@ | Set-Content -LiteralPath shard-matrix.json -Encoding utf8
 
       - name: Stage missing initial primary TRX diagnostics
@@ -4742,12 +5040,12 @@ jobs:
     # architecture-specific, and pinning sm86 queued every PR behind a single GPU.
     runs-on: [self-hosted, Windows, X64, gpu, cuda]
     timeout-minutes: 60
-    needs: [validation-source, select-shards, build]
+    needs: [validation-source, select-shards, build, build-hosted-fallback]
     permissions:
       actions: read
       contents: read
     # Untrusted fork code must never execute on the persistent GPU runner.
-    if: "${{ !cancelled() && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
     steps:
@@ -4784,8 +5082,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' -RunId '${{ github.run_id }}' -JobIndex 0
       - name: Bind runtime assemblies and record device capability
         shell: pwsh
@@ -4801,7 +5099,7 @@ jobs:
           }
           New-Item -ItemType Directory -Path required-gpu-results -Force | Out-Null
           [ordered]@{ sha = '${{ github.sha }}'; runId = '${{ github.run_id }}'; runAttempt = '${{ github.run_attempt }}'
-            artifactId = '${{ needs.build.outputs.artifact_id }}'; artifactDigest = '${{ needs.build.outputs.artifact_digest }}'
+            artifactId = '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}'; artifactDigest = '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}'
             assemblies = @($assemblies) } | ConvertTo-Json -Depth 5 | Set-Content required-gpu-results/binding.json
       # A hung GPU case fails after 15 minutes with the hanging test named in the blame sequence (uploaded with the
       # evidence), instead of running into the 60-minute job limit, which kills the runner and loses the log.
@@ -4862,8 +5160,8 @@ jobs:
             -Trx required-gpu-results/required-gpu.trx -BindingFile required-gpu-results/binding.json `
             -ExpectedSha '${{ github.sha }}' -ExpectedRunId '${{ github.run_id }}' `
             -ExpectedRunAttempt '${{ github.run_attempt }}' `
-            -ExpectedArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedArtifactDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ExpectedArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedArtifactDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -AssemblyDirectory tests/AiDotNet.Tests/bin/Release/net10.0
       - name: Upload required GPU evidence
         if: always()
@@ -4945,12 +5243,12 @@ jobs:
     name: Two-GPU distributed acceptance and PyTorch DDP throughput
     runs-on: [self-hosted, Windows, X64, gpu, cuda, sm86]
     timeout-minutes: 90
-    needs: [validation-source, select-shards, build, two-gpu-distributed-scope]
+    needs: [validation-source, select-shards, build, build-hosted-fallback, two-gpu-distributed-scope]
     permissions:
       actions: read
       contents: read
     # Untrusted fork code must never execute on the persistent GPU runner.
-    if: "${{ !cancelled() && needs.two-gpu-distributed-scope.outputs.run == 'true' && needs.build.result == 'success' && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
+    if: "${{ always() && !cancelled() && needs.validation-source.result == 'success' && needs.select-shards.result == 'success' && needs.two-gpu-distributed-scope.result == 'success' && needs.two-gpu-distributed-scope.outputs.run == 'true' && (needs.build.result == 'success' || needs.build-hosted-fallback.result == 'success') && needs.validation-source.outputs.execute_validation == 'true' && needs.select-shards.outputs.requires_validation == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event.pull_request.draft != true && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     env:
       AIDOTNET_DIRECTGPU_BACKENDS: cuda
       CUDA_DEVICE_ORDER: PCI_BUS_ID
@@ -4984,8 +5282,8 @@ jobs:
         run: |
           ./tools/TestImpact/Receive-RequiredArtifact.ps1 `
             -Repository '${{ github.repository }}' `
-            -ArtifactId '${{ needs.build.outputs.artifact_id }}' `
-            -ExpectedDigest '${{ needs.build.outputs.artifact_digest }}' `
+            -ArtifactId '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_id || needs.build-hosted-fallback.outputs.artifact_id) }}' `
+            -ExpectedDigest '${{ (needs.build.result == 'success' && needs.build.outputs.artifact_digest || needs.build-hosted-fallback.outputs.artifact_digest) }}' `
             -Destination '.' -RunId '${{ github.run_id }}' -JobIndex 0
       - name: Require two visible NVIDIA GPUs
         run: |
@@ -5114,6 +5412,7 @@ jobs:
 
       - validation-source
       - build
+      - build-hosted-fallback
       - build-compat
       - build-compat-hosted-fallback
       - select-shards
@@ -5159,8 +5458,8 @@ jobs:
             -RequiresValidation '${{ needs.select-shards.outputs.requires_validation || 'true' }}' `
             -RequiresTests '${{ needs.select-shards.outputs.requires_tests || 'true' }}' `
             -SelectResult '${{ needs.select-shards.result }}' `
-            -BuildResult '${{ needs.build.result }}' `
-            -BuildCompatResult '${{ needs.build-compat.result == 'failure' && needs.build-compat-hosted-fallback.result == 'success' && 'success' || needs.build-compat.result }}' `
+            -BuildResult '${{ (needs.build.result == 'failure' || needs.build.result == 'cancelled') && needs.build-hosted-fallback.result == 'success' && 'success' || needs.build.result }}' `
+            -BuildCompatResult '${{ (needs.build-compat.result == 'failure' || needs.build-compat.result == 'cancelled') && needs.build-compat-hosted-fallback.result == 'success' && 'success' || needs.build-compat.result }}' `
             -TestsResult '${{ needs.reconcile-shard-attempts.result }}' `
             -RegressionAnalysisResult '${{ needs.test-regression-analysis.result }}' `
             -VerdictEnforced '${{ needs.test-regression-analysis.outputs.verdict_enforced || 'false' }}' `
@@ -5337,6 +5636,7 @@ jobs:
       - validation-source
       - validation-gate
       - build
+      - build-hosted-fallback
       - build-compat
       - build-compat-hosted-fallback
       - select-shards

@@ -75,12 +75,12 @@ public class CuriosityIntrinsicRewardTests
             Episodes = 3,
             MaxStepsPerEpisode = 1,
             LogFrequency = 0,
+            IntrinsicRewardModule = new RandomNetworkDistillation<double>(),
         };
 
         var result = await new AiModelBuilder<double, Vector<double>, Vector<double>>()
             .ConfigureReinforcementLearning(rlOptions)
             .ConfigureModel(agent)
-            .ConfigureCuriosity() // null → Random Network Distillation default
             .BuildAsync();
 
         Assert.True(result.ConfiguredMetrics.ContainsKey("MeanIntrinsicReward"),

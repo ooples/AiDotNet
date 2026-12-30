@@ -421,9 +421,10 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             }
 
             var evaluator = new Finance.Evaluation.FinancialEvaluator<T>();
-            if (_configuredFinancialMetric is not null)
+            var configuredFinancialMetric = ((_model as IConfigurableModel<T>)?.GetOptions() as TimeSeriesRegressionOptions<T>)?.FinancialMetric;
+            if (configuredFinancialMetric is not null)
             {
-                evaluator.AddMetric(_configuredFinancialMetric);
+                evaluator.AddMetric(configuredFinancialMetric);
             }
 
             var evaluation = evaluator.Evaluate(predictedChange, realizedChange);
@@ -2465,7 +2466,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private void ComputeTimeSeriesDecomposition(
         AiModelResult<T, TInput, TOutput> result, TOutput preparedY)
     {
-        if (_configuredTimeSeriesDecomposition is null)
+        var configuredDecomposition = ((_model as IConfigurableModel<T>)?.GetOptions() as TimeSeriesRegressionOptions<T>)?.TimeSeriesDecomposition;
+        if (configuredDecomposition is null)
         {
             return;
         }
@@ -2476,7 +2478,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             // Prefer re-decomposing the model's own target series; fall back to the configured instance.
             var source = DecompositionMethods.TimeSeriesDecomposition.DecompositionAnalysisSource.ConfiguredInstance;
-            ITimeSeriesDecomposition<T> decomposition = _configuredTimeSeriesDecomposition;
+            ITimeSeriesDecomposition<T> decomposition = configuredDecomposition;
             AiDotNet.Tensors.LinearAlgebra.Vector<T>? target = null;
             try { target = ConversionsHelper.ConvertToVector<T, TOutput>(preparedY); }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -2486,7 +2488,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             if (target is not null && target.Length >= 8)
             {
-                var redecomposed = TryRedecompose(_configuredTimeSeriesDecomposition, target);
+                var redecomposed = TryRedecompose(configuredDecomposition, target);
                 if (redecomposed is not null)
                 {
                     decomposition = redecomposed;
@@ -2602,7 +2604,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
             result.SetTimeSeriesDecompositionReport(new DecompositionMethods.TimeSeriesDecomposition.TimeSeriesDecompositionReport<T>
             {
-                MethodName = _configuredTimeSeriesDecomposition.GetType().Name,
+                MethodName = configuredDecomposition.GetType().Name,
                 SeriesLength = n,
                 AnalyzedSeries = source,
                 ComponentsPresent = present,
@@ -5425,14 +5427,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             ProgramSynthesisServingClient = _programSynthesisServingClient,
             ProgramSynthesisServingClientOptions = _programSynthesisServingClientOptions,
             CodeSyntaxProvider = _codeSyntaxProvider,
-            InferenceOptimizationConfig = _inferenceOptimizationConfig,
-            ServingDraftModel = _servingDraftModel,
+            InferenceOptimizationConfig = ResolveInferenceOptimizationConfig(),
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             DeploymentConfiguration = deploymentConfig,
             QuantizationInfo = streamingQuantizationInfo,
             BiasDetector = _biasDetector,
@@ -6057,7 +6058,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         var result = new AiModelResult<T, TInput, TOutput>
         {
             Model = _model,
-            SegmentationVisualization = _segmentationVisualizationConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
             EarlyStopTriggered = epochBridge?.EarlyStopTriggered ?? false,
             StopReason = epochBridge?.StopReason,
         };
@@ -7089,41 +7090,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         // Users can call CrossValidationEngine<T> directly for cross-validation needs.
         CrossValidationResult<T, TInput, TOutput>? cvResults = null;
 
-        // ============================================================================
-        // Causal Discovery (if configured)
-        // ============================================================================
-        CausalDiscovery.CausalDiscoveryResult<T>? causalDiscoveryResult = null;
-        if (_causalDiscoveryOptions != null)
-        {
-            var cdStopwatch = System.Diagnostics.Stopwatch.StartNew();
-
-            // Select algorithm: user-specified or auto-select based on data characteristics
-            var algorithmType = _causalDiscoveryOptions.Algorithm
-                ?? AutoSelectCausalAlgorithm(convertedX.Columns);
-
-            var algorithm = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.Create(
-                algorithmType, _causalDiscoveryOptions);
-
-            // Run causal discovery with target variable for supervised context
-            var causalGraph = algorithm.DiscoverStructure(
-                convertedX, convertedY, _causalDiscoveryOptions.FeatureNames);
-
-            cancellationToken.ThrowIfCancellationRequested();
-
-            cdStopwatch.Stop();
-
-            var category = CausalDiscovery.CausalDiscoveryAlgorithmFactory<T>.GetCategory(algorithmType);
-
-            causalDiscoveryResult = new CausalDiscovery.CausalDiscoveryResult<T>(
-                graph: causalGraph,
-                algorithmUsed: algorithmType,
-                category: category,
-                elapsedTime: cdStopwatch.Elapsed)
-            {
-                LaggedGraph = (algorithm as CausalDiscovery.TimeSeries.TimeSeriesCausalBase<T>)?.LaggedGraph
-                    ?? (algorithm as CausalDiscovery.Functional.VARLiNGAMAlgorithm<T>)?.LaggedGraph
-            };
-        }
 
         // ============================================================================
         // Start Training Infrastructure (before optimization)
@@ -8394,14 +8360,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             CrossValidationResult = cvResults,
             DeploymentConfiguration = deploymentConfig,
             QuantizationInfo = quantizationInfo,
-            InferenceOptimizationConfig = _inferenceOptimizationConfig,
-            ServingDraftModel = _servingDraftModel,
+            InferenceOptimizationConfig = ResolveInferenceOptimizationConfig(),
             JitCompilationConfig = _jitCompilationConfig,
             CompilationOptions = new CompilationOptions(_compilationOptions),
             AllowNondeterminism = _allowNondeterminism,
             AugmentationConfig = _augmentationConfig,
-            SegmentationVisualization = _segmentationVisualizationConfig,
-            ReasoningConfig = _reasoningConfig,
+            SegmentationVisualization = ResolveSegmentationVisualizationConfig(),
+            ReasoningConfig = ResolveReasoningConfig(),
             KnowledgeGraph = _knowledgeGraph,
             GraphStore = _graphStore,
             HybridGraphRetriever = _hybridGraphRetriever,
@@ -8478,11 +8443,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         finalResult.SetUncertaintyQuantificationOptions(_uncertaintyQuantificationOptions);
         TryComputeAndAttachDeepEnsembleModels(finalResult, deepEnsembleTemplate, optimizationInputData, optimizer, _uncertaintyQuantificationOptions);
         TryComputeAndAttachUncertaintyCalibrationArtifacts(finalResult);
-
-        if (causalDiscoveryResult != null)
-        {
-            finalResult.SetCausalDiscoveryResult(causalDiscoveryResult);
-        }
 
         if (federatedLearningMetadata != null)
         {
