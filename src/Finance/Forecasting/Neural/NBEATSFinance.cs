@@ -723,7 +723,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
                 $"Expected lookback window of {_lookbackWindow}, but got {normalizedInput.Shape[1]}.",
                 nameof(input));
 
-        _cachedBlockHiddenOutputs.Clear();
+        if (IsTrainingMode && !InferenceMode.IsActive)
+            _cachedBlockHiddenOutputs.Clear();
         var residual = normalizedInput;
         Tensor<T>? totalForecast = null;
 
@@ -733,7 +734,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             blockIndex++;
             if (blockLayers.Count == 0)
             {
-                _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
+                if (IsTrainingMode && !InferenceMode.IsActive)
+                    _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
                 continue;
             }
 
@@ -742,7 +744,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             for (int i = 0; i < numHidden && i < blockLayers.Count; i++)
                 current = blockLayers[i].Forward(current);
 
-            _cachedBlockHiddenOutputs.Add(current);
+            if (IsTrainingMode && !InferenceMode.IsActive)
+                _cachedBlockHiddenOutputs.Add(current);
             Tensor<T>? backcast = numHidden < blockLayers.Count
                 ? blockLayers[numHidden].Forward(current)
                 : null;
@@ -1034,7 +1037,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
                 nameof(input));
 
         // Clear cached outputs from previous forward pass
-        _cachedBlockHiddenOutputs.Clear();
+        if (IsTrainingMode && !InferenceMode.IsActive)
+            _cachedBlockHiddenOutputs.Clear();
 
         // Initialize residual as normalized 2D input
         var residual = normalizedInput;
@@ -1048,7 +1052,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             blockIndex++;
             if (blockLayers.Count == 0)
             {
-                _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
+                if (IsTrainingMode && !InferenceMode.IsActive)
+                    _cachedBlockHiddenOutputs.Add(new Tensor<T>(new[] { 1 }));
                 continue;
             }
 
@@ -1062,7 +1067,8 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
             }
 
             // Cache the hidden layer output for proper gradient routing in Backward
-            _cachedBlockHiddenOutputs.Add(current);
+            if (IsTrainingMode && !InferenceMode.IsActive)
+                _cachedBlockHiddenOutputs.Add(current);
 
             // Get backcast
             Tensor<T>? backcast = null;

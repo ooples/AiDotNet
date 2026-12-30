@@ -122,6 +122,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Refreshed in-place across forward calls for compiled-graph replay and mixed CPU/GPU dropout")]
     private Tensor<T>? _dropoutMask;
 
     /// <summary>

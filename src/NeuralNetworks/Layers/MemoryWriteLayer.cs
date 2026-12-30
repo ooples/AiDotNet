@@ -481,7 +481,7 @@ public partial class MemoryWriteLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>,
         var softmaxActivation = new SoftmaxActivation<T>();
         var attentionWeights = softmaxActivation.Activate(attentionScores);
         // Read only by ComputeAuxiliaryLoss, so it is kept only while that loss can be asked for.
-        _lastAttentionScores = IsTrainingMode && UseAuxiliaryLoss ? attentionWeights : null;
+        _lastAttentionScores = IsTrainingMode && !InferenceMode.IsActive && UseAuxiliaryLoss ? attentionWeights : null;
 
         // For the output, we transform the values (what we're writing) through output weights
         // This maintains [batch, memoryDim] shape for downstream layers

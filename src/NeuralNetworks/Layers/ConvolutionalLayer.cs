@@ -579,6 +579,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     // 37,120 against its true 3,584, the extra 33,536 being a cached [1,3,16,16] input and a
     // [1,128,16,16] output. It also made a model appear to change size once a forward had run.
     [Scratch]
+    [KeepsActivation("Gated on ShouldCacheForBackward; else-branch resets to empty [0,0,0,0] sentinel for non-null Shape access")]
     private Tensor<T> _lastInput;
 
     /// <summary>
@@ -606,6 +607,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
     // 37,120 against its true 3,584, the extra 33,536 being a cached [1,3,16,16] input and a
     // [1,128,16,16] output. It also made a model appear to change size once a forward had run.
     [Scratch]
+    [KeepsActivation("Gated on ShouldCacheForBackward; else-branch resets to empty [0,0,0,0] sentinel for non-null Shape access")]
     private Tensor<T> _lastOutput;
     [Scratch]
     private Tensor<T>? _lastOutputGpu;
@@ -1507,8 +1509,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // denoise-loop arena — aliasing scratch recycled by the per-step Reset (#1668).
         // ShouldCacheForBackward is additionally false in eval mode and inside an
         // InferenceMode scope.
-        bool cacheBwd = ShouldCacheForBackward;
-        if (cacheBwd)
+        if (ShouldCacheForBackward)
         {
             _lastInput = input4D;
         }
@@ -1775,7 +1776,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // for the entire inference branch). When the tape IS active, clear
         // the cache so a prior non-tape step's output can't keep its tensor
         // rooted in parallel with the tape's intermediates.
-        if (cacheBwd)
+        if (ShouldCacheForBackward)
         {
             _lastOutput = result;
         }

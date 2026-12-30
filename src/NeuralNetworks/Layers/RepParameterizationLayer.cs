@@ -281,22 +281,34 @@ public partial class RepParameterizationLayer<T> : LayerBase<T>, IShapeContract
         }
 
         // Use Engine.TensorSlice to split mean and logvar
-        _lastMean = Engine.TensorSlice(processInput, [0, 0], [batchSize, latentSize]);
-        _lastLogVar = Engine.TensorSlice(processInput, [0, latentSize], [batchSize, latentSize]);
+        var mean = Engine.TensorSlice(processInput, [0, 0], [batchSize, latentSize]);
+        var logVar = Engine.TensorSlice(processInput, [0, latentSize], [batchSize, latentSize]);
+        if (IsTrainingMode && !InferenceMode.IsActive)
+        {
+            // Keep mean/logvar live during training forwards (including under GradientTape) so
+            // VariationalAutoencoder.ForwardForTraining can read LastMean/LastLogVariance for KL.
+            _lastMean = mean;
+            _lastLogVar = logVar;
+        }
+        else
+        {
+            SaveForBackward(ref _lastMean, mean);
+            SaveForBackward(ref _lastLogVar, logVar);
+        }
 
         Tensor<T> output;
         if (IsTrainingMode)
         {
             // z = mean + exp(0.5 * logvar) * epsilon, epsilon ~ N(0, I) (Kingma & Welling 2014, eq. 10). The noise
             // carries no gradient; mean and logvar receive theirs through the engine ops.
-            var stdDev = Engine.TensorExp(Engine.TensorMultiplyScalar(_lastLogVar, NumOps.FromDouble(0.5)));
-            output = Engine.TensorAdd(_lastMean, ScaleByStandardNormalNoise(stdDev));
+            var stdDev = Engine.TensorExp(Engine.TensorMultiplyScalar(logVar, NumOps.FromDouble(0.5)));
+            output = Engine.TensorAdd(mean, ScaleByStandardNormalNoise(stdDev));
         }
         else
         {
             // Deterministic inference uses the posterior mean (no sampling).
             _lastEpsilon = null;
-            output = _lastMean;
+            output = mean;
         }
 
         // Restore original shape for any-rank support (output is half the input size)

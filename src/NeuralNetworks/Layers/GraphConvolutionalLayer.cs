@@ -844,7 +844,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
                 ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, [1, outFeatures2d]))
                 : prop2d;
             var out2d = ApplyActivation(biased2d);
-            if (IsTrainingMode)
+            if (IsTrainingMode && !InferenceMode.IsActive)
             {
                 _lastNodeFeatures = Engine.Reshape(out2d, [1, nodes2d, outFeatures2d]);
             }
@@ -941,7 +941,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
 
         // Only store for backward pass during training - skip during inference
-        if (IsTrainingMode)
+        if (IsTrainingMode && !InferenceMode.IsActive)
         {
             // Store node features for auxiliary loss computation
             _lastNodeFeatures = result;

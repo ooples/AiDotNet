@@ -61,8 +61,10 @@ public sealed partial class RecurrentPolicyAgent<T> : IPortfolioAgent<T>, IDispo
 
     // Per-episode recurrent state (eager act path).
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Persistent LSTM hidden state across sequential time steps")]
     private Tensor<T> _h;
     [AiDotNet.Attributes.Scratch]
+    [AiDotNet.Attributes.KeepsActivation("Persistent LSTM cell state across sequential time steps")]
     private Tensor<T> _c;
 
     // Current-episode rollout.

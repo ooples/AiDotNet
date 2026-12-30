@@ -851,30 +851,19 @@ internal class YOLOv8Head<T> : CvParameterModule<T>
 
     /// <inheritdoc />
     /// <remarks>
-    /// The batch norms' scale and shift of every Conv block. Their running statistics are not parameters
-    /// (<c>Detect.parameters()</c> leaves them out, as <see cref="GetParameterCount"/> does): exposing each block
-    /// whole put them in this head's vector and handed them to the optimizer. <see cref="WriteParameters"/> persists them.
+    /// Exposes every child layer of each Conv block, including its <see cref="AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer{T}"/>.
+    /// BatchNorm registers <c>gamma</c>/<c>beta</c> as <see cref="AiDotNet.Models.Parameters.ParameterSlotRole.Trainable"/> and
+    /// <c>running_mean</c>/<c>running_variance</c> as <see cref="AiDotNet.Models.Parameters.ParameterSlotRole.Buffer"/>, so the
+    /// optimizer updates only the trainable parameters while <c>Serialize</c>/<c>Deserialize</c> and <c>DeepCopy</c> persist
+    /// and restore the running statistics for exact inference parity after training.
     /// </remarks>
-    protected override IEnumerable<Tensor<T>> OwnParameterTensors()
-    {
-        foreach (var block in _clsConvs.SelectMany(level => level).Concat(_regConvs.SelectMany(level => level)))
-        {
-            foreach (var norm in block.Children().OfType<AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>>())
-            {
-                yield return norm.GetGamma();
-                yield return norm.GetBeta();
-            }
-        }
-    }
-
-    /// <inheritdoc />
     protected override IEnumerable<IParameterSource<T>?> ParameterChildren()
     {
         foreach (var block in _clsConvs.SelectMany(level => level).Concat(_regConvs.SelectMany(level => level)))
         {
             foreach (var child in block.Children())
             {
-                if (child is not AiDotNet.NeuralNetworks.Layers.BatchNormalizationLayer<T>) yield return child;
+                yield return child;
             }
         }
         foreach (var child in _clsHeads) yield return child;

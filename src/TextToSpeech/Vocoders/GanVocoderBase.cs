@@ -33,11 +33,14 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
 {
     private readonly VocoderOptions _vocoder;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
+    // Named Optimizer so ClonePlanGenerator matches derived constructors' `optimizer` parameter directly
+    // without triggering TrainingContractGenerator's `_optimizer` override emission.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer => _suppliedOptimizer;
+    [AiDotNet.Attributes.Scratch]
     private readonly Dictionary<string, IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>> _optimizers = new();
     private readonly bool _useNativeMode;
     private bool _disposed;
     private readonly int _samplingSeed;
-    private Random _trainingRandom;
 
     // Both seeds decide the weights: the model-wide Seed as it does for every other model, and SamplingSeed (which also
     // seeds the segment crops). A run that sets only SamplingSeed is unchanged; the multiplier keeps (Seed, SamplingSeed)
@@ -67,7 +70,6 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         _useNativeMode = true;
         _suppliedOptimizer = optimizer;
         _samplingSeed = samplingSeed;
-        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(samplingSeed);
         ApplyAudioSettings();
         InitializeLayers();
     }
@@ -82,7 +84,6 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         Options = _vocoder;
         _useNativeMode = false;
         _samplingSeed = samplingSeed;
-        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(samplingSeed);
         ApplyAudioSettings();
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path required.", nameof(modelPath));
@@ -295,7 +296,21 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             return c;
         }
         using var _ = new NoGradScope<T>();
-        return GenerateForInference(MelInput(input));
+        var melAll = MelInput(input);
+        if (melAll.Shape[0] > 1)
+        {
+            int batch = melAll.Shape[0];
+            var outputs = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var singleMel = Engine.TensorSlice(melAll, new[] { b, 0, 0 }, new[] { 1, melAll.Shape[1], melAll.Shape[2] });
+                outputs[b] = GenerateForInference(singleMel);
+            }
+            return outputs[0].Rank > 1 && outputs[0].Shape[0] == 1
+                ? Engine.TensorConcatenate(outputs, 0)
+                : Engine.TensorStack(outputs, 0);
+        }
+        return GenerateForInference(melAll);
     }
 
     /// <summary>The generation at synthesis; by default <see cref="Generate"/>.</summary>
@@ -320,10 +335,22 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             TrainWithTape(input, expectedOutput, _suppliedOptimizer);
             return;
         }
+        var melAll = MelInput(input);
+        if (melAll.Shape[0] > 1)
+        {
+            int batch = melAll.Shape[0];
+            for (int b = 0; b < batch; b++)
+            {
+                var singleMel = Engine.TensorSlice(melAll, new[] { b, 0, 0 }, new[] { 1, melAll.Shape[1], melAll.Shape[2] });
+                var singleAudio = SliceBatchItem(expectedOutput, b, batch);
+                Train(singleMel, singleAudio);
+            }
+            return;
+        }
         EnterGanStep();
         try
         {
-            var (mel, audio) = AlignedSegment(MelInput(input), expectedOutput, _trainingRandom);
+            var (mel, audio) = AlignedSegment(melAll, expectedOutput, StepRandom());
             if (!_ownedTrainingInputLifetimes) { TrainStep(mel, audio); return; }
             try
             {
@@ -354,7 +381,7 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         EnterGanStep();
         try
         {
-            var pair = RecordingPair(audio, _trainingRandom);
+            var pair = RecordingPair(audio, StepRandom());
             TrainStep(pair.Mel, pair.Audio);
         }
         finally { ExitGanStep(); }
@@ -416,6 +443,8 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
             throw new ArgumentException($"Expected a mel spectrogram [1, {_vocoder.MelChannels}, frames], got [{string.Join(", ", input.Shape)}].", nameof(input));
         return mel;
     }
+
+    private Random StepRandom() => CreateVocoderStepRandom(_samplingSeed, _trainingSteps);
 
     // A segment of SegmentSize samples (rounded down to whole frames) and its frames, from a random frame on.
     private (Tensor<T> Mel, Tensor<T> Audio) AlignedSegment(Tensor<T> mel, Tensor<T> audio, Random random)

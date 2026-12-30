@@ -2153,7 +2153,7 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         // that's 360 dead permute/tape entries per Train_ShouldReduceLoss
         // run, each one tracked + walked by the gradient tape backward.
         // Training only: an inference forward never asks for the auxiliary loss.
-        if (UseAuxiliaryLoss && IsTrainingMode)
+        if (UseAuxiliaryLoss && IsTrainingMode && !InferenceMode.IsActive)
         {
             // via Engine so the tape records the transpose
             var permutedForCache = Engine.TensorPermute(context_4D, new[] { 1, 0, 2, 3 }); // [H, B, S, D]

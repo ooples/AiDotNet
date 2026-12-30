@@ -112,6 +112,7 @@ public partial class DGCNN<T> : NeuralNetworkBase<T>, IPointCloudModel<T>, IPoin
     private readonly List<EdgeConvLayer<T>> _edgeConvLayers;
     private readonly List<ILayer<T>> _classificationHeadLayers;
     [Scratch]
+    [KeepsActivation("Retained for public ExtractGlobalFeatures API")]
     private Vector<T>? _globalFeatures;
 
     /// <summary>

@@ -161,6 +161,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     /// </summary>
     public override bool SupportsTraining => !IsOnnxMode;
 
+    [AiDotNet.Attributes.Scratch]
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _vocoderBaseOptimizer;
 
     /// <summary>

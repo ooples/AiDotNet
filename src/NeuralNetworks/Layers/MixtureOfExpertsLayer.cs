@@ -252,6 +252,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
     /// </para>
     /// </remarks>
     [Scratch]
+    [KeepsActivation("Read by ComputeAuxiliaryLoss() after forward passes when auxiliary load-balancing loss is enabled")]
     private Tensor<T>? _lastRoutingWeights;
 
     /// <summary>
@@ -935,7 +936,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             _lastTopKMask = null;
         }
 
-        _lastRoutingWeights = routingWeights;
+        _lastRoutingWeights = (IsTrainingMode || _useAuxiliaryLoss) && !InferenceMode.IsActive ? routingWeights : null;
 
         // The Switch/GShard load-balancing loss (load balancing on, no auxiliary-loss-free routing bias) joins the
         // training objective through TakeSequenceBalanceLoss, as the sequence-wise loss above does. It must be

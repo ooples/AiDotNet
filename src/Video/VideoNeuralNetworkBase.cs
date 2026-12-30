@@ -212,6 +212,21 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         throw new InvalidOperationException("No ONNX model is loaded.");
     }
 
+    private Tensor<T> PostProcessBatchedClips(Tensor<T> flatInput, Tensor<T> flatOutput, int batch, int frames)
+    {
+        if (batch <= 1)
+            return PostProcessForward(flatInput, flatOutput);
+
+        var clipOutputs = new Tensor<T>[batch];
+        for (int i = 0; i < batch; i++)
+        {
+            var clipIn = Engine.TensorNarrow(flatInput, 0, i * frames, frames);
+            var clipOut = Engine.TensorNarrow(flatOutput, 0, i * frames, frames);
+            clipOutputs[i] = PostProcessForward(clipIn, clipOut);
+        }
+        return Engine.TensorConcatenate(clipOutputs, 0);
+    }
+
     /// <summary>
     /// Performs a forward pass through the native neural network layers.
     /// </summary>
@@ -219,6 +234,20 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <returns>Model output tensor.</returns>
     protected virtual Tensor<T> Forward(Tensor<T> input)
     {
+        if (input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, [b * t, input.Shape[2], input.Shape[3], input.Shape[4]]);
+            Tensor<T> flatOut = flat;
+            foreach (var layer in Layers)
+            {
+                flatOut = layer.Forward(flatOut);
+            }
+            flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            return Engine.Reshape(flatOut, [b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3]]);
+        }
+
         Tensor<T> output = input;
         foreach (var layer in Layers)
         {
@@ -230,6 +259,16 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
+        if (input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>)
+        {
+            int b = input.Shape[0];
+            int t = input.Shape[1];
+            var flat = Engine.Reshape(input, [b * t, input.Shape[2], input.Shape[3], input.Shape[4]]);
+            var flatOut = base.ForwardForTraining(flat);
+            flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            return Engine.Reshape(flatOut, [b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3]]);
+        }
+
         var output = base.ForwardForTraining(input);
         return PostProcessForward(input, output);
     }

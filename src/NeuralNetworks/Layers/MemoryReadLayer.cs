@@ -438,7 +438,7 @@ public partial class MemoryReadLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, 
         var softmaxActivation = new SoftmaxActivation<T>();
         var attentionWeights = softmaxActivation.Activate(attentionScores);
         // Read only by ComputeAuxiliaryLoss, so it is kept only while that loss can be asked for.
-        _lastAttentionScores = IsTrainingMode && UseAuxiliaryLoss ? attentionWeights : null;
+        _lastAttentionScores = IsTrainingMode && !InferenceMode.IsActive && UseAuxiliaryLoss ? attentionWeights : null;
 
         // Read from memory: attentionWeights × memory
         var readValues = Engine.TensorMatMul(attentionWeights, memory);
