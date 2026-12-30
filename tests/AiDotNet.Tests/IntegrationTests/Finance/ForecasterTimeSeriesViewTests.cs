@@ -505,15 +505,17 @@ public class ForecasterTimeSeriesViewTests
     {
         var (times, series) = Data();
         var sampling = new ForecastSamplingOptions { Samples = 50, Seed = 8 };
-        var view = new QuantileNetwork().AsTimeSeriesModel();
+        var view = new QuantileNetwork().AsTimeSeriesModel(
+            new TimeSeriesRegressionOptions<double> { ForecastSampling = sampling });
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureForecastSampling(sampling).ConfigureModel(view).BuildAsync(times, series);
+            .ConfigureModel(view).BuildAsync(times, series);
         Assert.Equal((50, 8), (view.ForecastSampling.Samples, view.ForecastSampling.Seed));
         Assert.Equal(5, result.ForecastQuantiles(series, 5).Rows);
 
+        Assert.Throws<InvalidOperationException>(() =>
+            Network(epochs: 1).AsTimeSeriesModel(
+                new TimeSeriesRegressionOptions<double> { ForecastSampling = sampling }));
         var pointOnly = Network(epochs: 1).AsTimeSeriesModel();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureForecastSampling(sampling).ConfigureModel(pointOnly).BuildAsync(times, series));
         Assert.Contains("TCN", Assert.Throws<NotSupportedException>(() => pointOnly.ForecastQuantiles(series, 2)).Message);
     }
 

@@ -239,7 +239,7 @@ public partial class ParallelWaveGAN<T> : GanVocoderBase<T>
         var o = PaperOptions;
         double rate = group == "discriminator" ? o.DiscriminatorLearningRate : o.LearningRate;
         int halving = Math.Max(1, o.LearningRateHalvingSteps);
-        var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(rate, step => Math.Pow(0.5, Math.Truncate(step / (double)halving)));
+        var scheduler = new AiDotNet.LearningRateSchedulers.StepLRScheduler(rate, halving, 0.5);
         var settings = new RAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
         {
             InitialLearningRate = rate,

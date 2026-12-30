@@ -103,6 +103,15 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
             throw new ArgumentException(
                 $"{nameof(options.SeasonalPeriod)} only helps to fit the trend, and here no trend is taken out of the series.",
                 nameof(options));
+        if (options.ForecastSampling is not null)
+        {
+            options.ForecastSampling.Validate();
+            if (network.ForecastQuantileLevels.Count == 0)
+                throw new InvalidOperationException(
+                    $"ForecastSampling requires a model that forecasts quantiles, used through AsTimeSeriesModel(); the " +
+                    $"configured model is {network.GetType().Name}.");
+            _sampling = new ForecastSamplingOptions(options.ForecastSampling);
+        }
         _network = network;
     }
 

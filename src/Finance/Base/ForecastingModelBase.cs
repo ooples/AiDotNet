@@ -1584,11 +1584,11 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         int features,
         int quantileCount)
     {
-        if (horizon < 2)
+        if (horizon < 2 || input.Length == 0)
             return work;
 
         ResolveInputSeriesLayout(input, batch, out int inBatch, out int historySteps, out int inFeatures);
-        if (historySteps < 3)
+        if (historySteps < 3 || inBatch <= 0 || inFeatures <= 0 || inBatch * historySteps * inFeatures != input.Length)
             return work;
 
         // Pure engine-op lag-1 sample autocorrelation so compiled training traces never read
@@ -1609,15 +1609,9 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
         // When den == 0 all prev entries are 0 so num == 0 and num / (den + eps) == 0.
         var safeDen = Engine.TensorAddScalar(den, eps);
-        var rawRho = Engine.TensorDivide(num, safeDen);
-        var minRho = new Tensor<T>(rawRho._shape);
-        minRho.Fill(NumOps.FromDouble(-0.5));
-        var maxRho = new Tensor<T>(rawRho._shape);
-        maxRho.Fill(NumOps.FromDouble(0.5));
-        var rho = Engine.TensorMin(Engine.TensorMax(rawRho, minRho), maxRho);
+        var rho = Engine.TensorClamp(Engine.TensorDivide(num, safeDen), NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
         var coeff = Engine.TensorMultiplyScalar(rho, NumOps.FromDouble(0.05)); // [inBatch, 1, inFeatures]
 
-        // Align [inBatch, 1, inFeatures] to [batch, 1, features] using the same clamped indexing as before.
         if (inBatch > batch)
         {
             coeff = Engine.TensorNarrow(coeff, 0, 0, batch);
@@ -1656,12 +1650,12 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             }
         }
 
-        var zeros = new Tensor<T>(new[] { batch, 1, features, quantileCount });
+        var coeff4D = Engine.Reshape(coeff, new[] { batch, 1, features, 1 });
+        var coeffTensor = Engine.TensorBroadcastTo(coeff4D, work._shape);
+        var firstSlice = Engine.TensorNarrow(work, 1, 0, 1);
+        var zeros = Engine.TensorMultiplyScalar(firstSlice, NumOps.Zero);
         var previousSteps = Engine.TensorNarrow(work, 1, 0, horizon - 1);
         var lagged = Engine.TensorConcatenate(new[] { zeros, previousSteps }, 1);
-        var coeffTensor = Engine.TensorBroadcastTo(
-            Engine.Reshape(coeff, new[] { batch, 1, features, 1 }),
-            work._shape);
         return Engine.TensorAdd(work, Engine.TensorMultiply(coeffTensor, lagged));
     }
 }

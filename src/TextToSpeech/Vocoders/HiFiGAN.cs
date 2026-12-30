@@ -191,8 +191,7 @@ public partial class HiFiGAN<T> : GanVocoderBase<T>
     {
         var o = PaperOptions;
         int perEpoch = Math.Max(1, o.UpdatesPerEpoch);
-        var scheduler = new AiDotNet.LearningRateSchedulers.LambdaLRScheduler(o.LearningRate,
-            step => Math.Pow(o.LearningRateDecay, Math.Truncate(step / (double)perEpoch)));
+        var scheduler = new AiDotNet.LearningRateSchedulers.StepLRScheduler(o.LearningRate, perEpoch, o.LearningRateDecay);
         var optimizer = PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, component: group,
             learningRateOverride: o.LearningRate, weightDecayOverride: o.WeightDecay,
             learningRateSchedulerOverride: scheduler)

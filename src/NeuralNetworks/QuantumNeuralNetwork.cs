@@ -207,17 +207,26 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
     /// </remarks>
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
-
-        // Handle any-rank input by reshaping to match expected shape
+        // Handle single-sample (any rank with matching total elements) and batched [batchSize, ...] inputs.
         var expectedShape = Architecture.GetInputShape();
         var workingInput = input;
 
-        // Calculate total expected elements
         int expectedElements = expectedShape.Aggregate(1, (a, b) => a * b);
         int inputElements = input.Length;
+        bool isBatched = input.Rank >= 2
+            && input.Shape[0] > 0
+            && inputElements == input.Shape[0] * expectedElements
+            && (input.Shape[0] > 1 || input.Rank == expectedShape.Length + 1);
 
-        // If element counts match, reshape to expected shape
-        if (inputElements == expectedElements && !input._shape.SequenceEqual(expectedShape))
+        if (isBatched)
+        {
+            int batchSize = input.Shape[0];
+            if (input.Rank != 2 || input.Shape[1] != expectedElements)
+            {
+                workingInput = input.Reshape([batchSize, expectedElements]);
+            }
+        }
+        else if (inputElements == expectedElements && !input._shape.SequenceEqual(expectedShape))
         {
             workingInput = input.Reshape(expectedShape);
         }
@@ -236,6 +245,13 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
             foreach (var layer in Layers)
             {
                 output = layer.Forward(output);
+            }
+
+            if (isBatched)
+            {
+                int batchSize = workingInput.Shape[0];
+                int perSample = Math.Max(1, output.Length / batchSize);
+                return Engine.Reshape(output, new[] { batchSize, perSample });
             }
 
             return Engine.Reshape(output, new[] { output.Length });
@@ -314,13 +330,49 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
             ? _preprocessingPipeline.Transform(workingInput)
             : workingInput;
 
-        // Flatten back to 1D for quantum state preparation
+        if (processedInput.Length == 0)
+            throw new ArgumentException("Quantum state input must contain at least one value.", nameof(input));
+
+        // Batched [batchSize, features] path: amplitude-encode each sample independently so batch rows
+        // do not leak into each other's L2 normalization and preserve [batchSize, features] shape.
+        // Do not treat an input whose shape matches the single-sample Architecture input shape as a batch.
+        var archInputShape = Architecture.GetInputShape();
+        bool matchesSingleSampleShape = archInputShape is { Length: >= 2 }
+            && archInputShape.Length == input.Rank
+            && archInputShape.SequenceEqual(input.Shape.ToArray());
+        if (input.Rank >= 2 && processedInput.Rank >= 2 && processedInput.Shape[0] > 1 && !matchesSingleSampleShape)
+        {
+            int batchSize = processedInput.Shape[0];
+            int features = processedInput.Length / batchSize;
+            using var batchNoGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+            var flatAll = Engine.Reshape(processedInput, new[] { processedInput.Length });
+            var batchNonFinite = Engine.TensorAddScalar(
+                Engine.TensorNegate(Engine.TensorEquals(Engine.TensorSubtract(flatAll, flatAll), NumOps.Zero)), NumOps.One);
+            if (NumOps.GreaterThan(Engine.TensorMaxValue(batchNonFinite), NumOps.Zero))
+            {
+                int firstBad = Engine.TensorArgMax(batchNonFinite, 0).ToArray()[0];
+                throw new ArgumentException(
+                    $"Quantum state input contains a non-finite value at index {firstBad}.",
+                    nameof(input));
+            }
+
+            var rows2D = Engine.Reshape(processedInput, new[] { batchSize, features });
+            var encodedRows = new Tensor<T>[batchSize];
+            var uniformVal = NumOps.Divide(NumOps.One, NumOps.Sqrt(NumOps.FromDouble(features)));
+            for (int b = 0; b < batchSize; b++)
+            {
+                var row = Engine.TensorSlice(rows2D, new[] { b, 0 }, new[] { 1, features });
+                encodedRows[b] = NormalizeAmplitudeRow(row, features, uniformVal);
+            }
+
+            var batchAmplitudes = Engine.TensorConcatenate(encodedRows, axis: 0);
+            return Engine.TensorComplex(batchAmplitudes, new Tensor<T>(new[] { batchSize, features }));
+        }
+
+        // Flatten back to 1D for single-sample quantum state preparation
         var flatInput = processedInput.Shape.Length > 1
             ? processedInput.Reshape([processedInput.Length])
             : processedInput;
-
-        if (flatInput.Length == 0)
-            throw new ArgumentException("Quantum state input must contain at least one value.", nameof(input));
 
         // AMPLITUDE ENCODING, NORMALIZED. This previously took Sqrt of the raw feature value, which
         // is only defined when every feature is non-negative AND already sums to one. Neither holds
@@ -363,6 +415,21 @@ public partial class QuantumNeuralNetwork<T> : VectorModelLayoutBase<T>
         var scaledNorm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorMultiply(scaled, scaled)));
         var amplitudes = Engine.TensorDivideScalar(scaled, scaledNorm);
         return Engine.TensorComplex(amplitudes, new Tensor<T>(new[] { length }));
+    }
+
+    private Tensor<T> NormalizeAmplitudeRow(Tensor<T> row, int features, T uniformVal)
+    {
+        var rowMax = Engine.TensorMaxValue(Engine.TensorAbs(row));
+        if (!NumOps.GreaterThan(rowMax, NumOps.Zero))
+        {
+            var uniformRow = new Tensor<T>(new[] { 1, features });
+            uniformRow.Fill(uniformVal);
+            return uniformRow;
+        }
+
+        var rowScaled = Engine.TensorDivide(row, Engine.TensorFullLike(row, rowMax));
+        var rowNorm = NumOps.Sqrt(Engine.TensorSum(Engine.TensorMultiply(rowScaled, rowScaled)));
+        return Engine.TensorDivideScalar(rowScaled, rowNorm);
     }
 
     private Tensor<Complex<T>> CreateUniformQuantumState(int length)

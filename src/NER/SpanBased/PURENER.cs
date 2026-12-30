@@ -107,8 +107,9 @@ public class PURENER<T> : SpanBasedNERBase<T>
     {
         foreach (var layer in CreateTokenEncoderLayers()) yield return layer;
         int maxWidth = NEROptions.MaxSpanLength > 0 ? NEROptions.MaxSpanLength : 8;
+        int spanDim = NEROptions.SpanEmbeddingDimension > 0 ? NEROptions.SpanEmbeddingDimension : 150;
         yield return new SpanRepresentationScorerLayer<T>(SpanRepresentationKind.Endpoints, NEROptions.HiddenDimension,
-            widthDim: 150, maxWidth: maxWidth, hiddenDim: 150, numCategories: NEROptions.NumLabels);
+            widthDim: spanDim, maxWidth: maxWidth, hiddenDim: spanDim, numCategories: NEROptions.NumLabels);
     }
 
     /// <inheritdoc />

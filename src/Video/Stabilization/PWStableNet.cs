@@ -125,7 +125,7 @@ public partial class PWStableNet<T> : VideoStabilizationBase<T>
                 LayerHelper<T>.CreateSynthesisVideoStabilizationLayers(
                     inputChannels: ch, inputHeight: h, inputWidth: w, numFeatures: features),
                 bottleneckChannels: bottleneckChannels,
-                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks)));
+                extraBottleneckLayers: Math.Max(1, _options.NumResBlocks + Math.Max(0, _options.NumRefinementIters - 1))));
         }
     }
 
