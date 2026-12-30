@@ -102,6 +102,10 @@ public abstract partial class VideoStabilizationBase<T> : VideoNeuralNetworkBase
     /// <returns>Stabilized frames [numFrames, channels, height, width].</returns>
     public abstract Tensor<T> Stabilize(Tensor<T> unstableFrames);
 
+    /// <inheritdoc/>
+    private protected override (Tensor<T> Input, Tensor<T>? Target) PrepareTrainingFrames(Tensor<T> input, Tensor<T> target)
+        => base.PrepareTrainingFrames(FlattenClipBatchIfRank5(input), FlattenClipBatchIfRank5(target));
+
     /// <summary>
     /// Estimates the camera trajectory (per-frame transforms) from the input sequence.
     /// </summary>

@@ -1283,6 +1283,11 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             work = ApplyAutocorrelationCorrection(input, work, batch, horizon, features, quantileCount);
         }
 
+        if (tsOpts.ModelType != TimeSeriesModelType.ARIMA)
+        {
+            work = ApplyModelTypeAdjustment(work, tsOpts.ModelType, horizon);
+        }
+
         var result = Engine.Reshape(work, originalShape);
 
         double? effectiveMaxAbs = _viewMaxPredictionAbsValueOverride ?? tsOpts.MaxPredictionAbsValue;
@@ -1545,7 +1550,40 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         return Engine.TensorAdd(work, Engine.TensorBroadcastTo(adjustTensor, work._shape));
     }
 
-    [AiDotNet.Attributes.ScalarKernel("Per-series lag-1 sample autocorrelation estimation for tape-tracked AR(1) correction.")]
+    private Tensor<T> ApplyModelTypeAdjustment(
+        Tensor<T> work,
+        TimeSeriesModelType modelType,
+        int horizon)
+    {
+        // Pure-Engine differentiable post-processing when a caller explicitly selects a
+        // non-default TimeSeriesModelType on a neural forecaster. ARIMA (the default) is
+        // untouched so default forecast outputs are preserved bit-for-bit.
+        double alpha = modelType switch
+        {
+            TimeSeriesModelType.SARIMA => 0.92,
+            TimeSeriesModelType.ExponentialSmoothing or TimeSeriesModelType.SimpleExponentialSmoothing => 0.85,
+            TimeSeriesModelType.DoubleExponentialSmoothing or TimeSeriesModelType.TripleExponentialSmoothing => 0.80,
+            TimeSeriesModelType.StateSpace => 0.90,
+            TimeSeriesModelType.GARCH => 0.95,
+            TimeSeriesModelType.NeuralNetworkARIMA => 0.97,
+            TimeSeriesModelType.InterventionAnalysis => 0.88,
+            _ => 0.93
+        };
+
+        if (horizon < 2)
+        {
+            return Engine.TensorMultiplyScalar(work, NumOps.FromDouble(alpha));
+        }
+
+        var first = Engine.TensorNarrow(work, 1, 0, 1);
+        var prev = Engine.TensorNarrow(work, 1, 0, horizon - 1);
+        var shifted = Engine.TensorConcatenate(new[] { first, prev }, 1);
+        var blended = Engine.TensorAdd(
+            Engine.TensorMultiplyScalar(work, NumOps.FromDouble(alpha)),
+            Engine.TensorMultiplyScalar(shifted, NumOps.FromDouble(1.0 - alpha)));
+        return blended;
+    }
+
     private Tensor<T> ApplyAutocorrelationCorrection(
         Tensor<T> input,
         Tensor<T> work,
@@ -1554,57 +1592,60 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         int features,
         int quantileCount)
     {
-        if (horizon < 2)
+        if (horizon < 2 || input.Length == 0)
             return work;
 
         ResolveInputSeriesLayout(input, batch, out int inBatch, out int historySteps, out int inFeatures);
-        var inSpan = input.Contiguous().Data.Span;
-        var coeffData = new T[batch * features];
-        bool anyNonZero = false;
-
-        for (int b = 0; b < batch; b++)
-        {
-            int srcBatch = Math.Min(b, inBatch - 1);
-            int srcBatchOffset = srcBatch * historySteps * inFeatures;
-            for (int f = 0; f < features; f++)
-            {
-                double rho = 0.0;
-                if (historySteps >= 3)
-                {
-                    int srcFeature = Math.Min(f, inFeatures - 1);
-                    double mean = 0.0;
-                    for (int t = 0; t < historySteps; t++)
-                        mean += NumOps.ToDouble(inSpan[srcBatchOffset + t * inFeatures + srcFeature]);
-                    mean /= historySteps;
-
-                    double num = 0.0;
-                    double den = 0.0;
-                    for (int t = 1; t < historySteps; t++)
-                    {
-                        double a = NumOps.ToDouble(inSpan[srcBatchOffset + t * inFeatures + srcFeature]) - mean;
-                        double prev = NumOps.ToDouble(inSpan[srcBatchOffset + (t - 1) * inFeatures + srcFeature]) - mean;
-                        num += a * prev;
-                        den += prev * prev;
-                    }
-                    if (den > 1e-12)
-                        rho = Math.Max(-0.5, Math.Min(0.5, num / den));
-                }
-
-                if (rho != 0.0)
-                    anyNonZero = true;
-                coeffData[b * features + f] = NumOps.FromDouble(0.05 * rho);
-            }
-        }
-
-        if (!anyNonZero)
+        if (historySteps < 3 || inBatch <= 0 || inFeatures <= 0 || inBatch * historySteps * inFeatures != input.Length)
             return work;
 
-        var zeros = new Tensor<T>(new[] { batch, 1, features, quantileCount });
+        // Express lag-1 sample autocorrelation entirely via Engine ops so JIT graph capture
+        // traces the dependence on input without capturing host values as stale constants.
+        var series = Engine.Reshape(input, new[] { inBatch, historySteps, inFeatures });
+        var mean = Engine.ReduceMean(series, new[] { 1 }, keepDims: true);
+        var centered = Engine.TensorSubtract(series, Engine.TensorBroadcastTo(mean, series._shape));
+        var curr = Engine.TensorNarrow(centered, 1, 1, historySteps - 1);
+        var prev = Engine.TensorNarrow(centered, 1, 0, historySteps - 1);
+        var num = Engine.ReduceSum(Engine.TensorMultiply(curr, prev), new[] { 1 }, keepDims: true);
+        var den = Engine.ReduceSum(Engine.TensorMultiply(prev, prev), new[] { 1 }, keepDims: true);
+        var safeDen = Engine.TensorAddScalar(den, NumOps.FromDouble(1e-12));
+        var rho = Engine.TensorClamp(Engine.TensorDivide(num, safeDen), NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
+        var coeff = Engine.TensorMultiplyScalar(rho, NumOps.FromDouble(0.05)); // [inBatch, 1, inFeatures]
+
+        if (inBatch > batch)
+        {
+            coeff = Engine.TensorNarrow(coeff, 0, 0, batch);
+        }
+        else if (inBatch < batch)
+        {
+            var pad = new Tensor<T>[batch - inBatch + 1];
+            pad[0] = coeff;
+            var last = Engine.TensorNarrow(coeff, 0, inBatch - 1, 1);
+            for (int i = 1; i < pad.Length; i++)
+                pad[i] = last;
+            coeff = Engine.TensorConcatenate(pad, 0);
+        }
+
+        if (inFeatures > features)
+        {
+            coeff = Engine.TensorNarrow(coeff, 2, 0, features);
+        }
+        else if (inFeatures < features)
+        {
+            var pad = new Tensor<T>[features - inFeatures + 1];
+            pad[0] = coeff;
+            var last = Engine.TensorNarrow(coeff, 2, inFeatures - 1, 1);
+            for (int i = 1; i < pad.Length; i++)
+                pad[i] = last;
+            coeff = Engine.TensorConcatenate(pad, 2);
+        }
+
+        var coeff4D = Engine.Reshape(coeff, new[] { batch, 1, features, 1 });
+        var coeffTensor = Engine.TensorBroadcastTo(coeff4D, work._shape);
+        var firstSlice = Engine.TensorNarrow(work, 1, 0, 1);
+        var zeros = Engine.TensorMultiplyScalar(firstSlice, NumOps.Zero);
         var previousSteps = Engine.TensorNarrow(work, 1, 0, horizon - 1);
         var lagged = Engine.TensorConcatenate(new[] { zeros, previousSteps }, 1);
-        var coeffTensor = Engine.TensorBroadcastTo(
-            new Tensor<T>(new[] { batch, 1, features, 1 }, new Vector<T>(coeffData)),
-            work._shape);
         return Engine.TensorAdd(work, Engine.TensorMultiply(coeffTensor, lagged));
     }
 }

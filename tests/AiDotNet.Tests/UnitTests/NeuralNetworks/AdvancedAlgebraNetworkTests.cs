@@ -178,6 +178,31 @@ public class AdvancedAlgebraNetworkTests
         }
     }
 
+    [Fact]
+    public void OctonionNeuralNetwork_NonMultipleOfEightDimensions_TrainsAndPredictsBatches()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            inputType: InputType.OneDimensional,
+            taskType: NeuralNetworkTaskType.MultiClassClassification,
+            inputSize: 10,
+            outputSize: 3);
+        using var network = new OctonionNeuralNetwork<double>(architecture);
+
+        var batchInput = new Tensor<double>([4, 10]);
+        var batchTarget = new Tensor<double>([4, 3]);
+        for (int r = 0; r < 4; r++)
+        {
+            for (int c = 0; c < 10; c++) batchInput[r, c] = (r + 1) * 0.1 + c * 0.05;
+            batchTarget[r, r % 3] = 1.0;
+        }
+
+        network.Train(batchInput, batchTarget);
+        var output = network.Predict(batchInput);
+
+        Assert.Equal([4, 3], output.Shape.ToArray());
+        Assert.All(output.ToArray(), v => Assert.True(!double.IsNaN(v) && !double.IsInfinity(v)));
+    }
+
     #endregion
 
     #region HyperbolicNeuralNetwork Tests

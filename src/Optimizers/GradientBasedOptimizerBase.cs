@@ -3774,6 +3774,34 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     }
 
     /// <summary>
+    /// Restores serialized scheduler state in-place into the existing <see cref="_learningRateScheduler"/> when its
+    /// runtime type matches (preserving non-serializable delegates such as <see cref="LambdaLRScheduler"/> and recipe hooks).
+    /// </summary>
+    internal bool TryRestoreScheduleStateInPlace(string typeName, Dictionary<string, object> stateDict, Action<Action> onUndo)
+    {
+        if (_learningRateScheduler is not { } existing)
+            return false;
+
+        string existingName = existing.GetType().FullName ?? existing.GetType().Name;
+        if (!string.Equals(existingName, typeName, StringComparison.Ordinal))
+            return false;
+
+        var previousState = existing.GetState();
+        var previousLr = CurrentLearningRate;
+        onUndo(() =>
+        {
+            existing.LoadState(previousState);
+            CurrentLearningRate = previousLr;
+            RefreshPendingFusedPlanSchedules();
+        });
+
+        existing.LoadState(stateDict);
+        SetLearningRate(existing.CurrentLearningRate);
+        RefreshPendingFusedPlanSchedules();
+        return true;
+    }
+
+    /// <summary>
     /// Fits the paper recipe's schedule to a training run, before its first step: warmup and decay span the steps already
     /// taken and the ones this run adds.
     /// </summary>

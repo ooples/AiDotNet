@@ -124,9 +124,16 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     public override Tensor<T> Denoise(Tensor<T> noisyFrames)
     {
         ThrowIfDisposed();
-        var preprocessed = PreprocessFrames(noisyFrames);
+        bool batched = noisyFrames.Rank == 5;
+        var flat = batched
+            ? Engine.Reshape(noisyFrames, new[] { noisyFrames.Shape[0] * noisyFrames.Shape[1], noisyFrames.Shape[2], noisyFrames.Shape[3], noisyFrames.Shape[4] })
+            : noisyFrames;
+        var preprocessed = PreprocessFrames(flat);
         var output = IsOnnxMode ? RunOnnxInference(preprocessed) : Forward(preprocessed);
-        return PostprocessOutput(output);
+        var restored = PostprocessOutput(output);
+        return batched
+            ? Engine.Reshape(restored, new[] { noisyFrames.Shape[0], noisyFrames.Shape[1], restored.Shape[1], restored.Shape[2], restored.Shape[3] })
+            : restored;
     }
 
     /// <inheritdoc/>
@@ -173,7 +180,7 @@ public partial class BSVD<T> : VideoDenoisingBase<T>
     /// </summary>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        var preprocessed = PreprocessFrames(input);
+        var preprocessed = PreprocessFrames(FlattenClipBatchIfRank5(input));
         var modelOutput = ForwardPreprocessedForTraining(preprocessed);
 
         // Keep the public output contract during tape-based training as well
