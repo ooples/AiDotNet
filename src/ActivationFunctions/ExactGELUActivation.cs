@@ -51,6 +51,27 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
     /// <returns>The derivative at the value.</returns>
     public override T Derivative(T input) => Derivative(Scalar(input)).Data.Span[0];
 
+    internal static bool TryActivateCpu(Tensor<T> input, IEngine engine, out Tensor<T> result)
+    {
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && input.IsContiguous && input.Length > 0)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                result = ActivateDouble(input);
+                return true;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                result = ActivateFloat(input);
+                return true;
+            }
+        }
+
+        result = null!;
+        return false;
+    }
+
     /// <summary>Computes 0.5·x·erfc(−x/√2) elementwise, through engine operations the gradient tape records.</summary>
     /// <param name="input">The values.</param>
     /// <returns>GELU of each value.</returns>
@@ -58,17 +79,9 @@ public class ExactGELUActivation<T> : ActivationFunctionBase<T>
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
 
-        if (GetType() == typeof(ExactGELUActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
-            && input.IsContiguous && input.Length > 0)
+        if (GetType() == typeof(ExactGELUActivation<T>) && TryActivateCpu(input, Engine, out var fast))
         {
-            if (typeof(T) == typeof(double))
-            {
-                return ActivateDouble(input);
-            }
-            if (typeof(T) == typeof(float))
-            {
-                return ActivateFloat(input);
-            }
+            return fast;
         }
 
         return ActivationHelper.ExactGelu(input, Engine);

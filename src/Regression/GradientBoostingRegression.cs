@@ -225,8 +225,7 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             trees.Add(tree);
 
             // Every row moves, sampled or not.
-            var step = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
-            for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
+            tree.AddPredictionsFromColumns(columns, -_options.LearningRate, residuals);
         }
 
         _initialPrediction = initialPrediction;
@@ -269,8 +268,60 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// ```
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[_trees.Count];
+            bool allFlat = true;
+            for (int t = 0; t < _trees.Count; t++)
+            {
+                var flat = _trees[t].Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                int rows = input.Rows;
+                int cols = input.Columns;
+                var result = new T[rows];
+                double init = NumOps.ToDouble(_initialPrediction);
+                double lr = _options.LearningRate;
+#if NET7_0_OR_GREATER
+                bool isDouble = typeof(T) == typeof(double);
+#else
+                bool isDouble = false;
+#endif
+                double[]? rowBuf = isDouble ? null : new double[cols];
+                for (int i = 0; i < rows; i++)
+                {
+                    ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+                    if (isDouble)
+                    {
+                        var src = input.GetRowReadOnlySpan(i);
+                        rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+                    }
+                    else
+#endif
+                    {
+                        var src = input.GetRowReadOnlySpan(i);
+                        for (int c = 0; c < cols; c++) rowBuf![c] = NumOps.ToDouble(src[c]);
+                        rowSpan = rowBuf;
+                    }
+
+                    double acc = init;
+                    for (int t = 0; t < flatTrees.Length; t++) acc += lr * flatTrees[t].PredictRow(rowSpan);
+                    result[i] = NumOps.FromDouble(acc);
+                }
+
+                return new Vector<T>(result);
+            }
+        }
 
         var predictions = Vector<T>.CreateDefault(input.Rows, _initialPrediction);
 

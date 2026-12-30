@@ -414,7 +414,7 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
     /// <inheritdoc/>
     public Tensor<T> Enhance(Tensor<T> audio)
     {
-        var samples = audio.ToVector().ToArray();
+        var samples = audio.ToArray();
         var enhanced = ProcessOverlapAdd(samples);
 
         return new Tensor<T>(enhanced, [enhanced.Length]);
@@ -620,9 +620,15 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
             InitializeStreamingBuffers();
 
         int numFrames = (input.Length - _fftSize) / _hopSize + 1;
+        if (numFrames <= 0)
+            return new T[input.Length];
+
+        if (!IsOnnxMode && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+            return ProcessOverlapAddBatched(input, numFrames);
+
         var signal = new Tensor<T>(input, [input.Length]);
-        var synthesized = new List<Tensor<T>>();
-        var starts = new List<int>();
+        var synthesized = new List<Tensor<T>>(numFrames);
+        var starts = new List<int>(numFrames);
 
         for (int frame = 0; frame < numFrames; frame++)
         {
@@ -646,6 +652,205 @@ public partial class NeuralNoiseReducer<T> : AudioNeuralNetworkBase<T>, IAudioEn
         }
 
         return AudioEngineOps.OverlapAdd(Engine, synthesized, starts, input.Length).ToArray();
+    }
+
+    /// <summary>
+    /// Batched overlap-add STFT enhancement for native mode (float/double): computes all frame spectra into a single
+    /// [numFrames, freqBins] tensor, runs the neural network once across all frames, and synthesizes
+    /// directly into the output buffer using reusable FFT scratch buffers.
+    /// </summary>
+    private T[] ProcessOverlapAddBatched(T[] input, int numFrames)
+    {
+        int fftSize = _fftSize;
+        int hopSize = _hopSize;
+        int freqBins = fftSize / 2 + 1;
+        int mirrored = Math.Max(0, freqBins - 2);
+        bool isFloat = typeof(T) == typeof(float);
+
+        var frameBuf = new Tensor<T>([fftSize]);
+        var frameSpan = frameBuf.AsWritableSpan();
+        var magBatch = new Tensor<T>([numFrames, freqBins]);
+        var phaseBatch = new Tensor<T>([numFrames, freqBins]);
+        var magBatchSpan = magBatch.AsWritableSpan();
+        var phaseBatchSpan = phaseBatch.AsWritableSpan();
+        var windowSpan = _window.AsSpan();
+
+        // 1. Window + FFT all frames into contiguous [numFrames, freqBins] magnitude/phase tensors.
+        for (int frame = 0; frame < numFrames; frame++)
+        {
+            int start = frame * hopSize;
+            int available = Math.Max(0, Math.Min(fftSize, input.Length - start));
+            if (isFloat)
+            {
+                ref float inp = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref input[start]);
+                ref float win = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(windowSpan));
+                ref float dst = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(frameSpan));
+                for (int i = 0; i < available; i++)
+                    System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) =
+                        System.Runtime.CompilerServices.Unsafe.Add(ref inp, i) * System.Runtime.CompilerServices.Unsafe.Add(ref win, i);
+            }
+            else
+            {
+                ref double inp = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref input[start]);
+                ref double win = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(windowSpan));
+                ref double dst = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(frameSpan));
+                for (int i = 0; i < available; i++)
+                    System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) =
+                        System.Runtime.CompilerServices.Unsafe.Add(ref inp, i) * System.Runtime.CompilerServices.Unsafe.Add(ref win, i);
+            }
+            if (available < fftSize)
+                frameSpan.Slice(available, fftSize - available).Clear();
+
+            var spectrum = Engine.NativeComplexFFT(frameBuf);
+            var mag = Engine.NativeMagnitudeAndPhase(spectrum, out var phase);
+            mag.AsSpan().Slice(0, freqBins).CopyTo(magBatchSpan.Slice(frame * freqBins, freqBins));
+            phase.AsSpan().Slice(0, freqBins).CopyTo(phaseBatchSpan.Slice(frame * freqBins, freqBins));
+        }
+
+        // 2. Optional spectral subtraction using estimated noise profile.
+        double strengthD = EnhancementStrength;
+        if (_noiseProfile is not null && _noiseProfile.Length == freqBins)
+        {
+            if (isFloat)
+            {
+                float sf = (float)strengthD;
+                ref float mRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(magBatchSpan));
+                ref float nRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref _noiseProfile[0]);
+                for (int frame = 0; frame < numFrames; frame++)
+                {
+                    int rowOff = frame * freqBins;
+                    for (int k = 0; k < freqBins; k++)
+                    {
+                        float v = System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) - System.Runtime.CompilerServices.Unsafe.Add(ref nRef, k) * sf;
+                        System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) = v < 0f ? 0f : v;
+                    }
+                }
+            }
+            else
+            {
+                ref double mRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(magBatchSpan));
+                ref double nRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref _noiseProfile[0]);
+                for (int frame = 0; frame < numFrames; frame++)
+                {
+                    int rowOff = frame * freqBins;
+                    for (int k = 0; k < freqBins; k++)
+                    {
+                        double v = System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) - System.Runtime.CompilerServices.Unsafe.Add(ref nRef, k) * strengthD;
+                        System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) = v < 0.0 ? 0.0 : v;
+                    }
+                }
+            }
+        }
+
+        // 3. Batched neural network forward pass: [numFrames, freqBins, 1] -> [numFrames, outBins].
+        using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
+        var netInput = Engine.Reshape(magBatch, [numFrames, freqBins, 1]);
+        var maskTensor = Forward(netInput);
+        var maskSpan = maskTensor.AsSpan();
+        int maskStride = maskTensor.Length / numFrames;
+        int copyBins = Math.Min(freqBins, maskStride);
+
+        // 4. Apply softened mask in-place: softened = (1 - strength) + strength * mask.
+        if (isFloat)
+        {
+            float sf = (float)strengthD;
+            float oms = 1f - sf;
+            ref float mRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(magBatchSpan));
+            ref float mkRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(maskSpan));
+            for (int frame = 0; frame < numFrames; frame++)
+            {
+                int rowOff = frame * freqBins;
+                int maskOff = frame * maskStride;
+                for (int k = 0; k < copyBins; k++)
+                {
+                    float softened = oms + sf * System.Runtime.CompilerServices.Unsafe.Add(ref mkRef, maskOff + k);
+                    System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) *= softened;
+                }
+            }
+        }
+        else
+        {
+            double oms = 1.0 - strengthD;
+            ref double mRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(magBatchSpan));
+            ref double mkRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(maskSpan));
+            for (int frame = 0; frame < numFrames; frame++)
+            {
+                int rowOff = frame * freqBins;
+                int maskOff = frame * maskStride;
+                for (int k = 0; k < copyBins; k++)
+                {
+                    double softened = oms + strengthD * System.Runtime.CompilerServices.Unsafe.Add(ref mkRef, maskOff + k);
+                    System.Runtime.CompilerServices.Unsafe.Add(ref mRef, rowOff + k) *= softened;
+                }
+            }
+        }
+
+        // 5. Batched ISTFT + window + overlap-add using two reusable full-spectrum buffers.
+        var fullMag = new Tensor<T>([fftSize]);
+        var fullPhase = new Tensor<T>([fftSize]);
+        var fullMagSpan = fullMag.AsWritableSpan();
+        var fullPhaseSpan = fullPhase.AsWritableSpan();
+        var output = new T[input.Length];
+
+        for (int frame = 0; frame < numFrames; frame++)
+        {
+            int rowOff = frame * freqBins;
+            var rowMag = magBatchSpan.Slice(rowOff, freqBins);
+            var rowPhase = phaseBatchSpan.Slice(rowOff, freqBins);
+
+            rowMag.CopyTo(fullMagSpan.Slice(0, freqBins));
+            rowPhase.CopyTo(fullPhaseSpan.Slice(0, freqBins));
+
+            if (isFloat)
+            {
+                ref float rm = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rowMag));
+                ref float rp = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rowPhase));
+                ref float fm = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(fullMagSpan));
+                ref float fp = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(fullPhaseSpan));
+                for (int k = 1; k <= mirrored; k++)
+                {
+                    System.Runtime.CompilerServices.Unsafe.Add(ref fm, fftSize - k) = System.Runtime.CompilerServices.Unsafe.Add(ref rm, k);
+                    System.Runtime.CompilerServices.Unsafe.Add(ref fp, fftSize - k) = -System.Runtime.CompilerServices.Unsafe.Add(ref rp, k);
+                }
+            }
+            else
+            {
+                ref double rm = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rowMag));
+                ref double rp = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rowPhase));
+                ref double fm = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(fullMagSpan));
+                ref double fp = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(fullPhaseSpan));
+                for (int k = 1; k <= mirrored; k++)
+                {
+                    System.Runtime.CompilerServices.Unsafe.Add(ref fm, fftSize - k) = System.Runtime.CompilerServices.Unsafe.Add(ref rm, k);
+                    System.Runtime.CompilerServices.Unsafe.Add(ref fp, fftSize - k) = -System.Runtime.CompilerServices.Unsafe.Add(ref rp, k);
+                }
+            }
+
+            var timeFrame = Engine.NativeComplexIFFTReal(Engine.NativeComplexFromPolar(fullMag, fullPhase));
+            var timeSpan = timeFrame.AsSpan();
+            int start = frame * hopSize;
+            int count = Math.Min(fftSize, input.Length - start);
+            if (isFloat)
+            {
+                ref float outRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref output[start]);
+                ref float tRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(timeSpan));
+                ref float wRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(windowSpan));
+                for (int i = 0; i < count; i++)
+                    System.Runtime.CompilerServices.Unsafe.Add(ref outRef, i) +=
+                        System.Runtime.CompilerServices.Unsafe.Add(ref tRef, i) * System.Runtime.CompilerServices.Unsafe.Add(ref wRef, i);
+            }
+            else
+            {
+                ref double outRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref output[start]);
+                ref double tRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(timeSpan));
+                ref double wRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(windowSpan));
+                for (int i = 0; i < count; i++)
+                    System.Runtime.CompilerServices.Unsafe.Add(ref outRef, i) +=
+                        System.Runtime.CompilerServices.Unsafe.Add(ref tRef, i) * System.Runtime.CompilerServices.Unsafe.Add(ref wRef, i);
+            }
+        }
+
+        return output;
     }
 
     /// <summary>

@@ -63,8 +63,12 @@ public partial class DecisionTreeRegression<T>
         }
 
         // Both public fits and ensemble members enter here. Keep one seeded stream for this build only.
-        var random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
+        // TreeFit is strictly single-threaded per tree, so a plain System.Random avoids LockedRandom lock overhead.
+        int usedSeed = AiDotNet.Helpers.FitSeed.Choose(_options.Seed);
         UsedSeed = usedSeed;
+#pragma warning disable AIDN072
+        var random = new Random(usedSeed);
+#pragma warning restore AIDN072
 
         // Rows of weight zero take no part in the fit: they fill no leaf and place no threshold.
         int[] used = weights is null ? (int[])rows.Clone() : Array.FindAll(rows, row => weights[row] > 0.0);
@@ -380,6 +384,41 @@ public partial class DecisionTreeRegression<T>
         int count = observed + missing;
         var keys = fit.Keys;
         var order = fit.Order;
+
+        // Fast path for unweighted MSE/Friedman without missing values (the common case).
+        if (fit.Weights is null && fit.Absolute is null && missing == 0)
+        {
+            double totalSum = totals.Sum;
+            double invN = 1.0 / count;
+            double totalTerm = totalSum * totalSum * invN;
+            double origin = totals.Origin;
+            var target = fit.Target;
+            double fastLeftSum = 0.0;
+            double bestScore = best.Feature == -1 ? double.NegativeInfinity : (best.Reduction * count) + totalTerm;
+            int maxP = count - minLeaf;
+            for (int p = 0; p < maxP; p++)
+            {
+                fastLeftSum += target[order[p]] - origin;
+                int nextP = p + 1;
+                if (nextP >= minLeaf && keys[nextP] != keys[p])
+                {
+                    double rightSum = totalSum - fastLeftSum;
+                    double score = (fastLeftSum * fastLeftSum / nextP) + (rightSum * rightSum / (count - nextP));
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best.Reduction = (score - totalTerm) * invN;
+                        best.Feature = feature;
+                        best.Threshold = SplitBetween(keys[p], keys[nextP]);
+                        best.MissingLeft = false;
+                        best.SawMissing = false;
+                    }
+                }
+            }
+
+            return;
+        }
+
         fit.Absolute?.Scan(fit, count);
 
         double leftWeight = 0.0, leftSum = 0.0, leftSquares = 0.0;

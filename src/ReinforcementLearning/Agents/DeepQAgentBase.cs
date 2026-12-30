@@ -166,7 +166,29 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
     /// <summary>The action after every transition of the batch: the target network's best, or with double Q the online one's.</summary>
     private protected List<int> NextActions(Tensor<T> onlineValues, int count)
-        => RLTensorOps.Rows(onlineValues, count).Select(RLTensorOps.ArgMax).ToList();
+    {
+        int actions = _qOptions.ActionSize;
+        var span = onlineValues.AsSpan();
+        var result = new List<int>(count);
+        var comparer = Comparer<T>.Default;
+        for (int row = 0; row < count; row++)
+        {
+            int offset = row * actions;
+            int best = 0;
+            T bestVal = span[offset];
+            for (int a = 1; a < actions; a++)
+            {
+                T val = span[offset + a];
+                if (comparer.Compare(val, bestVal) > 0)
+                {
+                    bestVal = val;
+                    best = a;
+                }
+            }
+            result.Add(best);
+        }
+        return result;
+    }
 
     /// <inheritdoc/>
     private protected override T Update(ReplaySample<T> sample)
@@ -182,9 +204,19 @@ public abstract partial class DeepQAgentBase<T> : OffPolicyAgentBase<T>, IAction
 
         // One tensor of per-step data, so that a compiled step can bind it: taken-action mask, target, weight.
         bool weighted = sample.Weights is not null;
-        var columns = new List<Tensor<T>> { TakenActionMask(taken, actions), Engine.Reshape(targets.AsTensor(), [count, 1]) };
-        if (sample.Weights is { } weights) columns.Add(Engine.Reshape(weights.AsTensor(), [count, 1]));
-        var packed = Engine.Concat(columns, 1);
+        int packedCols = actions + (weighted ? 2 : 1);
+        var packed = new Tensor<T>([count, packedCols]);
+        var packedSpan = packed.AsWritableSpan();
+        var targetSpan = targets.AsSpan();
+        var weightSpan = weighted ? sample.Weights!.AsSpan() : default;
+        for (int row = 0; row < count; row++)
+        {
+            int baseIdx = row * packedCols;
+            packedSpan[baseIdx + taken[row]] = NumOps.One;
+            packedSpan[baseIdx + actions] = targetSpan[row];
+            if (weighted)
+                packedSpan[baseIdx + actions + 1] = weightSpan[row];
+        }
         var loss = _qOptions.LossFunction;
         bool sum = _qOptions.SumLossOverBatch;
         return _onlineNetwork.TrainCustomTapeStep(sample.States, packed, _onlineNetwork.ForwardForTraining, (output, data) =>

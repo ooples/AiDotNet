@@ -484,6 +484,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             pending.Push((node.Right, start + leftCount, count - leftCount));
             pending.Push((node.Left, start, leftCount));
         }
+
+        _flatCache = null;
     }
 
     private int RefitNode(
@@ -689,6 +691,124 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         NormalizeFeatureImportances();
         // Copy to the public property from base class so ensemble methods can access it
         FeatureImportances = _featureImportances;
+    }
+
+    /// <summary>
+    /// Flat array layout of a hard regression tree for cache-friendly, allocation-free prediction.
+    /// </summary>
+    internal sealed class FlatRegressionTree
+    {
+        public readonly int[] FeatureIndex;
+        public readonly double[] Threshold;
+        public readonly int[] Left;
+        public readonly int[] Right;
+        public readonly bool[] MissingLeft;
+        public readonly double[] LeafValue;
+
+        public FlatRegressionTree(int[] featureIndex, double[] threshold, int[] left, int[] right, bool[] missingLeft, double[] leafValue)
+        {
+            FeatureIndex = featureIndex;
+            Threshold = threshold;
+            Left = left;
+            Right = right;
+            MissingLeft = missingLeft;
+            LeafValue = leafValue;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public double PredictRow(ReadOnlySpan<double> row)
+        {
+            int idx = 0;
+            var features = FeatureIndex;
+            int f = features[0];
+            while (f >= 0)
+            {
+                double v = row[f];
+                idx = (v < Threshold[idx] || (MissingLeft[idx] && double.IsNaN(v))) ? Left[idx] : Right[idx];
+                f = features[idx];
+            }
+            return LeafValue[idx];
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public double PredictColumnRow(double[][] columns, int row)
+        {
+            int idx = 0;
+            var features = FeatureIndex;
+            int f = features[0];
+            while (f >= 0)
+            {
+                double v = columns[f][row];
+                idx = (v < Threshold[idx] || (MissingLeft[idx] && double.IsNaN(v))) ? Left[idx] : Right[idx];
+                f = features[idx];
+            }
+            return LeafValue[idx];
+        }
+    }
+
+    private (DecisionTreeNode<T> Root, FlatRegressionTree Flat)? _flatCache;
+
+    /// <summary>
+    /// Returns a cached flat array representation of this tree for fast hard-split double prediction,
+    /// or null if the tree is not fitted.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Flattens tree nodes once per tree into cache-friendly double arrays for fast prediction.")]
+    internal FlatRegressionTree? Flatten()
+    {
+        var root = Root;
+        if (root is null) return null;
+        var cached = _flatCache;
+        if (cached is { } c && ReferenceEquals(c.Root, root)) return c.Flat;
+
+        int nodeCount = CountNodes();
+        var features = new int[nodeCount];
+        var thresholds = new double[nodeCount];
+        var left = new int[nodeCount];
+        var right = new int[nodeCount];
+        var missingLeft = new bool[nodeCount];
+        var leafValues = new double[nodeCount];
+
+        int next = 0;
+        var stack = new Stack<(DecisionTreeNode<T> Node, int Index)>(nodeCount);
+        stack.Push((root, next++));
+        while (stack.Count > 0)
+        {
+            var (node, idx) = stack.Pop();
+            if (node.IsLeaf || node.Left is null || node.Right is null)
+            {
+                features[idx] = -1;
+                leafValues[idx] = NumOps.ToDouble(node.Prediction);
+                continue;
+            }
+
+            features[idx] = node.FeatureIndex;
+            thresholds[idx] = NumOps.ToDouble(node.SplitValue);
+            missingLeft[idx] = node.MissingGoesLeft;
+            int leftIdx = next++;
+            int rightIdx = next++;
+            left[idx] = leftIdx;
+            right[idx] = rightIdx;
+            stack.Push((node.Right, rightIdx));
+            stack.Push((node.Left, leftIdx));
+        }
+
+        var flat = new FlatRegressionTree(features, thresholds, left, right, missingLeft, leafValues);
+        _flatCache = (root, flat);
+        return flat;
+    }
+
+    /// <summary>
+    /// Adds <c>scale * prediction[row]</c> into <paramref name="destination"/> directly from feature-major columns,
+    /// avoiding any Matrix or Vector allocations during boosting.
+    /// </summary>
+    internal void AddPredictionsFromColumns(double[][] columns, double scale, double[] destination)
+    {
+        var flat = Flatten();
+        if (flat is null) return;
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] += scale * flat.PredictColumnRow(columns, i);
+        }
     }
 
     /// <summary>

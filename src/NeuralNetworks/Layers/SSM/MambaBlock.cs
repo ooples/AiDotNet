@@ -1,6 +1,9 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Buffers;
+using System.Runtime.CompilerServices;
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using SimdVec = System.Numerics.Vector<float>;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -730,6 +733,70 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
     /// </remarks>
     private Tensor<T> DepthwiseConv1DForward(Tensor<T> input, int seqLen)
     {
+        if (!IsTrainingMode
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && typeof(T) == typeof(float))
+        {
+            int batchSize = input.Shape[0];
+            int dim = _innerDimension;
+            int kSize = _convKernelSize;
+            var output = new Tensor<T>(new[] { batchSize, seqLen, dim });
+            ReadOnlySpan<float> inSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref input).Contiguous().Data.Span;
+            ReadOnlySpan<float> wSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _convWeights).Data.Span;
+            ReadOnlySpan<float> bSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _convBias).Data.Span;
+            Span<float> outSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref output).Data.Span;
+
+            float[] wT = ArrayPool<float>.Shared.Rent(kSize * dim);
+            try
+            {
+                for (int d = 0; d < dim; d++)
+                    for (int k = 0; k < kSize; k++)
+                        wT[k * dim + d] = wSpan[d * kSize + k];
+
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                int vecLen = SimdVec.Count;
+#endif
+                int batchStride = seqLen * dim;
+
+                for (int bi = 0; bi < batchSize; bi++)
+                {
+                    int bBase = bi * batchStride;
+                    for (int t = 0; t < seqLen; t++)
+                    {
+                        int outOff = bBase + t * dim;
+                        bSpan.Slice(0, dim).CopyTo(outSpan.Slice(outOff, dim));
+
+                        int maxK = Math.Min(kSize, t + 1);
+                        for (int k = 0; k < maxK; k++)
+                        {
+                            int inOff = bBase + (t - k) * dim;
+                            int wOff = k * dim;
+                            int d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                            for (; d <= dim - vecLen; d += vecLen)
+                            {
+                                var vo = new SimdVec(outSpan.Slice(outOff + d, vecLen));
+                                var vi = new SimdVec(inSpan.Slice(inOff + d, vecLen));
+                                var vw = new SimdVec(wT.AsSpan(wOff + d, vecLen));
+                                (vo + vi * vw).CopyTo(outSpan.Slice(outOff + d, vecLen));
+                            }
+#endif
+                            for (; d < dim; d++)
+                            {
+                                outSpan[outOff + d] += inSpan[inOff + d] * wT[wOff + d];
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<float>.Shared.Return(wT);
+            }
+
+            return output;
+        }
+
         var inputNcl = Engine.TensorPermute(input, new[] { 0, 2, 1 }).Contiguous();
         var reversedWeights = Engine.TensorFlip(_convWeights, new[] { 1 });
         var kernel = Engine.Reshape(reversedWeights, new[] { _innerDimension, 1, _convKernelSize });

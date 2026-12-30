@@ -277,6 +277,32 @@ internal sealed class InformerNetwork<T>
         return Dense(a.Output, merged);
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(int Rows, int Cols), Tensor<T>> s_causalMaskCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>[]> s_distilPickCache = new();
+
+    private static Tensor<T> GetCausalMask(int rows, int columns)
+    {
+        return s_causalMaskCache.GetOrAdd((rows, columns), static key => CausalMask(key.Rows, key.Cols, static i => i));
+    }
+
+    private static Tensor<T>[] GetDistilPickMatrices(int length)
+    {
+        return s_distilPickCache.GetOrAdd(length, static len =>
+        {
+            int pooled = (len - 1) / 2 + 1;
+            int cols = len + 2;
+            var picks = new Tensor<T>[3];
+            for (int w = 0; w < 3; w++)
+            {
+                var pick = new Tensor<T>(new[] { 1, pooled, cols });
+                var span = pick.AsWritableSpan();
+                for (int i = 0; i < pooled; i++) span[i * cols + (2 * i + w)] = NumOps.One;
+                picks[w] = pick;
+            }
+            return picks;
+        });
+    }
+
     private static Tensor<T> CausalMask(int rows, int columns, Func<int, int> position)
     {
         var mask = new Tensor<T>(new[] { 1, rows, columns });
@@ -291,7 +317,7 @@ internal sealed class InformerNetwork<T>
     {
         int bh = q.Shape[0], lq = q.Shape[1], lk = k.Shape[1];
         var scores = _engine.BatchMatMul(q, _engine.TensorPermute(k, new[] { 0, 2, 1 }));
-        if (masked) scores = _engine.TensorAdd(scores, _engine.TensorTile(CausalMask(lq, lk, i => i), new[] { bh, 1, 1 }));
+        if (masked) scores = _engine.TensorAdd(scores, _engine.TensorTile(GetCausalMask(lq, lk), new[] { bh, 1, 1 }));
         var weights = _engine.Softmax(_engine.TensorMultiplyScalar(scores, NumOps.FromDouble(1.0 / Math.Sqrt(q.Shape[2]))), axis: 2);
         return _engine.BatchMatMul(Drop(weights, training, random), v);
     }
@@ -465,12 +491,11 @@ internal sealed class InformerNetwork<T>
         var padding = new Tensor<T>(new[] { batch, 1, d });
         padding.Fill(NumOps.FromDouble(-2.0));
         var padded = _engine.TensorConcatenate(new[] { padding, activated, padding }, 1);                       // [B, L + 2, D]
+        var picks = GetDistilPickMatrices(length);
         var windows = new Tensor<T>[3];
         for (int w = 0; w < 3; w++)
         {
-            var pick = new Tensor<T>(new[] { 1, pooled, length + 2 });
-            for (int i = 0; i < pooled; i++) pick[0, i, 2 * i + w] = NumOps.One;
-            windows[w] = _engine.Reshape(_engine.BatchMatMul(_engine.TensorTile(pick, new[] { batch, 1, 1 }), padded), new[] { batch, pooled, 1, d });
+            windows[w] = _engine.Reshape(_engine.BatchMatMul(_engine.TensorTile(picks[w], new[] { batch, 1, 1 }), padded), new[] { batch, pooled, 1, d });
         }
         return _engine.ReduceMax(_engine.TensorConcatenate(windows, 2), new[] { 2 }, false, out _);
     }

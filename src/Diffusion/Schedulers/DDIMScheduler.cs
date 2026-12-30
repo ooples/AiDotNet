@@ -115,9 +115,6 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 
         T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
 
-        // Step 1: Convert the model output to (x_0, epsilon) according to the prediction type.
-        var (predictedOriginal, predictedEpsilon) = PredictOriginalAndEpsilon(modelOutput, t, sample);
-
         // Step 2: Compute DDIM variance (sigma)
         // sigma = eta * sqrt((1 - alpha_prev) / (1 - alpha) * (1 - alpha / alpha_prev))
         T sigma = NumOps.Zero;
@@ -156,7 +153,78 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
             sigma = NumOps.Zero;
         }
 
-        // Step 4: Compute the previous sample (VECTORIZED)
+        // Step 4: Compute the previous sample in a single fused pass (1 allocation instead of 6-7)
+        // when using standard Epsilon prediction without sample clipping.
+        if (Config.PredictionType == DiffusionPredictionType.Epsilon && !Config.ClipSample)
+        {
+            T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
+            T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(oneMinusAlphaCumprod);
+            T cSample = NumOps.Divide(sqrtAlphaCumprodPrev, sqrtAlphaCumprod);
+            T cEps = NumOps.Subtract(coeffEps, NumOps.Multiply(cSample, sqrtOneMinusAlphaCumprod));
+            bool hasNoise = NumOps.GreaterThan(sigma, NumOps.Zero) && noise != null;
+
+            int len = sample.Length;
+            if (typeof(T) == typeof(float))
+            {
+                var result = new Vector<T>(len);
+                if (len == 0) return result;
+                float cs = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref cSample);
+                float ce = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref cEps);
+                ref float sf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(sample.AsSpan()));
+                ref float ef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(modelOutput.AsSpan()));
+                ref float rf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan()));
+                if (hasNoise && noise is not null)
+                {
+                    float sg = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref sigma);
+                    ref float nf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(noise.AsSpan()));
+                    for (int i = 0; i < len; i++)
+                        System.Runtime.CompilerServices.Unsafe.Add(ref rf, i) =
+                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sf, i)
+                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ef, i)
+                            + sg * System.Runtime.CompilerServices.Unsafe.Add(ref nf, i);
+                }
+                else
+                {
+                    for (int i = 0; i < len; i++)
+                        System.Runtime.CompilerServices.Unsafe.Add(ref rf, i) =
+                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sf, i)
+                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ef, i);
+                }
+                return result;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                var result = new Vector<T>(len);
+                if (len == 0) return result;
+                double cs = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref cSample);
+                double ce = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref cEps);
+                ref double sd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(sample.AsSpan()));
+                ref double ed = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(modelOutput.AsSpan()));
+                ref double rd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan()));
+                if (hasNoise && noise is not null)
+                {
+                    double sg = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref sigma);
+                    ref double nd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(noise.AsSpan()));
+                    for (int i = 0; i < len; i++)
+                        System.Runtime.CompilerServices.Unsafe.Add(ref rd, i) =
+                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sd, i)
+                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ed, i)
+                            + sg * System.Runtime.CompilerServices.Unsafe.Add(ref nd, i);
+                }
+                else
+                {
+                    for (int i = 0; i < len; i++)
+                        System.Runtime.CompilerServices.Unsafe.Add(ref rd, i) =
+                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sd, i)
+                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ed, i);
+                }
+                return result;
+            }
+        }
+
+        // Fallback for non-Epsilon prediction types, ClipSample, or non-float/double T.
+        var (predictedOriginal, predictedEpsilon) = PredictOriginalAndEpsilon(modelOutput, t, sample);
+
         // x_{t-1} = sqrt(alpha_prev) * x_0 + coeffEps * epsilon + sigma * noise
         var originalTerm = Engine.Multiply(predictedOriginal, sqrtAlphaCumprodPrev);
         var epsTerm = Engine.Multiply(predictedEpsilon, coeffEps);

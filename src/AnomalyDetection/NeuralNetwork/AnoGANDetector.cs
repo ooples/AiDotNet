@@ -274,15 +274,22 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         return matrix;
     }
 
+    private static readonly int[] Axis0 = { 0 };
+    private static readonly int[] Axis1 = { 1 };
+
     private void TrainGAN(Matrix<T> data)
     {
         int n = data.Rows;
         int batchSize = Math.Min(32, n);
         var values = AnomalyTensorOps.ToTensor(data);
+        var valuesSpan = values.AsSpan();
         T lr = NumOps.FromDouble(_learningRate);
         var w = LoadWeights();
         // DCGAN trains both networks with Adam; a plain gradient step at Adam's 0.0002 barely moved the weights.
         w.Moments = new AdamMoments();
+
+        var discPair = new Tensor<T>(new[] { 2, _inputDim });
+        var zRow = new Tensor<T>(new[] { 1, _latentDim });
 
         for (int epoch = 0; epoch < _epochs; epoch++)
         {
@@ -296,18 +303,22 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
                 // fresh latent code). The generator does not change during this phase, so the fakes are
                 // generated together from latent codes drawn in sample order.
                 var (_, _, fakeBatch) = Generate(w, SampleLatent(actualBatchSize));
+                var fakeSpan = fakeBatch.AsSpan();
                 for (int b = 0; b < actualBatchSize; b++)
                 {
-                    var realData = AnomalyTensorOps.SelectRows(values, new[] { indices[batch + b] });
-                    var fakeData = AnomalyTensorOps.SelectRows(fakeBatch, new[] { b });
-                    UpdateDiscriminator(w, realData, fakeData, lr);
+                    var pairSpan = discPair.AsWritableSpan();
+                    valuesSpan.Slice(indices[batch + b] * _inputDim, _inputDim).CopyTo(pairSpan.Slice(0, _inputDim));
+                    fakeSpan.Slice(b * _inputDim, _inputDim).CopyTo(pairSpan.Slice(_inputDim, _inputDim));
+                    UpdateDiscriminatorPair(w, discPair, lr);
                 }
 
                 // Train Generator: one SGD step per sample, latent codes drawn in sample order
                 var latentBatch = SampleLatent(actualBatchSize);
+                var latentSpan = latentBatch.AsSpan();
                 for (int b = 0; b < actualBatchSize; b++)
                 {
-                    UpdateGenerator(w, AnomalyTensorOps.SelectRows(latentBatch, new[] { b }), lr);
+                    latentSpan.Slice(b * _latentDim, _latentDim).CopyTo(zRow.AsWritableSpan());
+                    UpdateGenerator(w, zRow, lr);
                 }
             }
         }
@@ -441,67 +452,177 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         return (h1, h2, output);
     }
 
-    // input W + b (bias broadcast over the rows)
+#if NET5_0_OR_GREATER
+    private static Span<double> AsDoubleSpan(Span<T> span)
+        => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span)),
+            span.Length);
+
+    private static ReadOnlySpan<double> AsReadOnlyDoubleSpan(ReadOnlySpan<T> span)
+        => System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span)),
+            span.Length);
+#endif
+
+    // input W + b (bias added in-place to each row of the freshly allocated MatMul output)
+    [AiDotNet.Attributes.ScalarKernel("In-place row bias addition on freshly allocated MatMul output")]
     private Tensor<T> Affine(Tensor<T> input, Tensor<T> weights, Tensor<T> bias)
-        => Engine.TensorAdd(Engine.TensorMatMul(input, weights),
-            AnomalyTensorOps.BroadcastRow(bias, input.Shape[0]));
+    {
+        var result = Engine.TensorMatMul(input, weights);
+        int rows = result.Shape[0];
+        int cols = result.Shape[1];
+        var dst = result.AsWritableSpan();
+        var b = bias.AsSpan();
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var dstD = AsDoubleSpan(dst);
+            var bD = AsReadOnlyDoubleSpan(b);
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                for (int c = 0; c < cols; c++)
+                    dstD[rowOff + c] += bD[c];
+            }
+            return result;
+        }
+#endif
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOff = r * cols;
+            for (int c = 0; c < cols; c++)
+                dst[rowOff + c] = NumOps.Add(dst[rowOff + c], b[c]);
+        }
+        return result;
+    }
 
-    // LeakyReLU derivative from the activation (post-activation sign == pre-activation sign): 0.2 where
-    // negative, 1 elsewhere.
-    private Tensor<T> LeakySlope(Tensor<T> activation)
-        => Engine.TensorAddScalar(Engine.TensorMultiplyScalar(
-            Engine.TensorLessThan(activation, NumOps.Zero), NumOps.FromDouble(-0.8)), NumOps.One);
+    // Fused in-place LeakyReLU derivative: grad *= (activation < 0 ? 0.2 : 1.0).
+    [AiDotNet.Attributes.ScalarKernel("In-place fused LeakyReLU backward pass")]
+    private Tensor<T> ApplyLeakySlopeInPlace(Tensor<T> grad, Tensor<T> activation)
+    {
+        var g = grad.AsWritableSpan();
+        var a = activation.AsSpan();
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var gD = AsDoubleSpan(g);
+            var aD = AsReadOnlyDoubleSpan(a);
+            for (int i = 0; i < gD.Length; i++)
+            {
+                if (aD[i] < 0.0) gD[i] *= 0.2;
+            }
+            return grad;
+        }
+#endif
+        T alpha = NumOps.FromDouble(0.2);
+        T zero = NumOps.Zero;
+        for (int i = 0; i < g.Length; i++)
+        {
+            if (NumOps.LessThan(a[i], zero)) g[i] = NumOps.Multiply(g[i], alpha);
+        }
+        return grad;
+    }
 
-    // One update of the weight tensor in a slot (see AdamMoments): Adam (torch.optim.Adam) when the weights carry
+    // One in-place update of the weight tensor in a slot (see AdamMoments): Adam (torch.optim.Adam) when the weights carry
     // optimizer moments, as training's do, otherwise weights - lr * gradients.
+    [AiDotNet.Attributes.ScalarKernel("In-place fused Adam/SGD parameter update")]
     private Tensor<T> Step(Weights w, int slot, int step, Tensor<T> weights, Tensor<T> gradients, T lr)
     {
-        var engine = Engine;
         if (w.Moments is not { } moments)
-            return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(gradients, lr));
+        {
+            var wSpan = weights.AsWritableSpan();
+            var gSpan = gradients.AsSpan();
+#if NET5_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                double lrD = NumOps.ToDouble(lr);
+                var wD = AsDoubleSpan(wSpan);
+                var gD = AsReadOnlyDoubleSpan(gSpan);
+                for (int i = 0; i < wD.Length; i++) wD[i] -= lrD * gD[i];
+                return weights;
+            }
+#endif
+            for (int i = 0; i < wSpan.Length; i++)
+                wSpan[i] = NumOps.Subtract(wSpan[i], NumOps.Multiply(gSpan[i], lr));
+            return weights;
+        }
 
-        var scaledGradient = engine.TensorMultiplyScalar(gradients, NumOps.FromDouble(1.0 - AdamBeta1));
-        var first = moments.First[slot] is { } previousFirst
-            ? engine.TensorAdd(engine.TensorMultiplyScalar(previousFirst, NumOps.FromDouble(AdamBeta1)), scaledGradient)
-            : scaledGradient;
-        var scaledSquare = engine.TensorMultiplyScalar(engine.TensorMultiply(gradients, gradients), NumOps.FromDouble(1.0 - AdamBeta2));
-        var second = moments.Second[slot] is { } previousSecond
-            ? engine.TensorAdd(engine.TensorMultiplyScalar(previousSecond, NumOps.FromDouble(AdamBeta2)), scaledSquare)
-            : scaledSquare;
-        moments.First[slot] = first;
-        moments.Second[slot] = second;
+        var first = moments.First[slot];
+        var second = moments.Second[slot];
+        bool isFirstStep = first is null || second is null;
+        if (isFirstStep)
+        {
+            first = new Tensor<T>(weights.Shape.ToArray());
+            second = new Tensor<T>(weights.Shape.ToArray());
+            moments.First[slot] = first;
+            moments.Second[slot] = second;
+        }
 
-        // w -= lr * m_hat / (sqrt(v_hat) + eps), with the bias corrections 1 - beta^t.
-        double firstCorrection = 1.0 - Math.Pow(AdamBeta1, step);
-        double secondCorrection = 1.0 - Math.Pow(AdamBeta2, step);
-        var firstHat = engine.TensorMultiplyScalar(first, NumOps.FromDouble(1.0 / firstCorrection));
-        var denominator = engine.TensorAddScalar(
-            engine.TensorSqrt(engine.TensorMultiplyScalar(second, NumOps.FromDouble(1.0 / secondCorrection))),
-            NumOps.FromDouble(AdamEpsilon));
-        return engine.TensorSubtract(weights, engine.TensorMultiplyScalar(engine.TensorDivide(firstHat, denominator), lr));
+        double invFirstCorr = 1.0 / (1.0 - Math.Pow(AdamBeta1, step));
+        double invSecondCorr = 1.0 / (1.0 - Math.Pow(AdamBeta2, step));
+        double oneMinusB1 = 1.0 - AdamBeta1;
+        double oneMinusB2 = 1.0 - AdamBeta2;
+        double lrVal = NumOps.ToDouble(lr);
+
+        var wS = weights.AsWritableSpan();
+        var gS = gradients.AsSpan();
+        var mS = first!.AsWritableSpan();
+        var vS = second!.AsWritableSpan();
+
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var wD = AsDoubleSpan(wS);
+            var gD = AsReadOnlyDoubleSpan(gS);
+            var mD = AsDoubleSpan(mS);
+            var vD = AsDoubleSpan(vS);
+            for (int i = 0; i < wD.Length; i++)
+            {
+                double g = gD[i];
+                double m = isFirstStep ? oneMinusB1 * g : AdamBeta1 * mD[i] + oneMinusB1 * g;
+                double v = isFirstStep ? oneMinusB2 * g * g : AdamBeta2 * vD[i] + oneMinusB2 * g * g;
+                mD[i] = m;
+                vD[i] = v;
+                double mHat = m * invFirstCorr;
+                double vHat = v * invSecondCorr;
+                wD[i] -= lrVal * (mHat / (Math.Sqrt(vHat) + AdamEpsilon));
+            }
+            return weights;
+        }
+#endif
+        for (int i = 0; i < wS.Length; i++)
+        {
+            double g = NumOps.ToDouble(gS[i]);
+            double m = isFirstStep ? oneMinusB1 * g : AdamBeta1 * NumOps.ToDouble(mS[i]) + oneMinusB1 * g;
+            double v = isFirstStep ? oneMinusB2 * g * g : AdamBeta2 * NumOps.ToDouble(vS[i]) + oneMinusB2 * g * g;
+            mS[i] = NumOps.FromDouble(m);
+            vS[i] = NumOps.FromDouble(v);
+            double mHat = m * invFirstCorr;
+            double vHat = v * invSecondCorr;
+            wS[i] = NumOps.FromDouble(NumOps.ToDouble(wS[i]) - lrVal * (mHat / (Math.Sqrt(vHat) + AdamEpsilon)));
+        }
+
+        return weights;
     }
 
     private void UpdateDiscriminator(Weights w, Tensor<T> realData, Tensor<T> fakeData, T lr)
     {
-        // Forward pass for real data with cache
-        var (realH1, realH2, realOut) = Discriminate(w, realData);
-        // Forward pass for fake data with cache
-        var (fakeH1, fakeH2, fakeOut) = Discriminate(w, fakeData);
+        var pair = Engine.TensorConcatenate(new[] { realData, fakeData }, 0);
+        UpdateDiscriminatorPair(w, pair, lr);
+    }
 
-        // Binary cross-entropy gradients
-        var dRealOut = Engine.TensorSubtractScalar(realOut, NumOps.One);
-        var dFakeOut = fakeOut;
+    private void UpdateDiscriminatorPair(Weights w, Tensor<T> pairData, T lr)
+    {
+        // Forward pass for [real; fake] in one batched call
+        var (h1, h2, pairOut) = Discriminate(w, pairData);
 
-        // DCGAN's step (errD_real.backward(); errD_fake.backward(); optimizerD.step()): both rows' gradients at the
-        // same weights, summed, one step. Backpropagating the fake row after the real row's step used the new W3
-        // with activations from the old weights.
-        var engine = Engine;
-        BackpropDiscriminator(w,
-            engine.TensorConcatenate(new[] { realData, fakeData }, 0),
-            engine.TensorConcatenate(new[] { realH1, fakeH1 }, 0),
-            engine.TensorConcatenate(new[] { realH2, fakeH2 }, 0),
-            engine.TensorConcatenate(new[] { dRealOut, dFakeOut }, 0),
-            lr);
+        // Binary cross-entropy gradients: dRealOut = realOut - 1, dFakeOut = fakeOut
+        var dOutSpan = pairOut.AsWritableSpan();
+        dOutSpan[0] = NumOps.Subtract(dOutSpan[0], NumOps.One);
+
+        BackpropDiscriminator(w, pairData, h1, h2, pairOut, lr);
     }
 
     // Gradients of the discriminator output (seed dOut, [rows, 1]) computed with the current weights,
@@ -509,22 +630,22 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private void BackpropDiscriminator(Weights w, Tensor<T> x, Tensor<T> h1, Tensor<T> h2, Tensor<T> dOut, T lr)
     {
         var engine = Engine;
-        var axis0 = new[] { 0 };
 
         // === Phase 1: Compute ALL gradients using original weights ===
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOut, engine.TensorTranspose(w.DiscW3)), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), LeakySlope(h1));
+        var dH2 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dOut, engine.TensorTranspose(w.DiscW3)), h2);
+        var dH1 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), h1);
 
         // === Phase 2: Compute weight gradients and apply updates ===
         int step = w.Moments is { } moments ? ++moments.DiscriminatorSteps : 0;
         w.DiscW3 = Step(w, 10, step, w.DiscW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOut), lr);
-        w.DiscB3 = Step(w, 11, step, w.DiscB3, engine.ReduceSum(dOut, axis0, false), lr);
+        w.DiscB3 = Step(w, 11, step, w.DiscB3, engine.ReduceSum(dOut, Axis0, false), lr);
         w.DiscW2 = Step(w, 8, step, w.DiscW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
-        w.DiscB2 = Step(w, 9, step, w.DiscB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.DiscB2 = Step(w, 9, step, w.DiscB2, engine.ReduceSum(dH2, Axis0, false), lr);
         w.DiscW1 = Step(w, 6, step, w.DiscW1, engine.TensorMatMul(engine.TensorTranspose(x), dH1), lr);
-        w.DiscB1 = Step(w, 7, step, w.DiscB1, engine.ReduceSum(dH1, axis0, false), lr);
+        w.DiscB1 = Step(w, 7, step, w.DiscB1, engine.ReduceSum(dH1, Axis0, false), lr);
     }
 
+    [AiDotNet.Attributes.ScalarKernel("In-place scalar subtract 1 on [1,1] generator output gradient")]
     private void UpdateGenerator(Weights w, Tensor<T> z, T lr)
     {
         // Forward pass through generator with cache
@@ -534,11 +655,13 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         var (discH1, discH2, fakeOut) = Discriminate(w, fakeData);
 
         // Generator wants discriminator to output 1 for fake
-        var dOut = Engine.TensorSubtractScalar(fakeOut, NumOps.One);
+        var dOutSpan = fakeOut.AsWritableSpan();
+        for (int i = 0; i < dOutSpan.Length; i++)
+            dOutSpan[i] = NumOps.Subtract(dOutSpan[i], NumOps.One);
 
         // Backprop through discriminator to get gradient w.r.t. fakeData
         var dFakeData = DiscriminatorInputGradient(w, discH1, discH2,
-            Engine.TensorMatMul(dOut, Engine.TensorTranspose(w.DiscW3)));
+            Engine.TensorMatMul(fakeOut, Engine.TensorTranspose(w.DiscW3)));
 
         // Backprop through generator
         BackpropGenerator(w, z, h1, h2, fakeData, dFakeData, lr);
@@ -549,38 +672,61 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     private void BackpropGenerator(Weights w, Tensor<T> z, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput, T lr)
     {
         var engine = Engine;
-        var axis0 = new[] { 0 };
 
         // === Phase 1: Compute ALL gradients using original weights ===
-        var dOutputPre = TanhGradient(output, dOutput);
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dOutputPre, engine.TensorTranspose(w.GenW3)), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), LeakySlope(h1));
+        var dOutputPre = ApplyTanhGradientInPlace(output, dOutput);
+        var dH2 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dOutputPre, engine.TensorTranspose(w.GenW3)), h2);
+        var dH1 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), h1);
 
         // === Phase 2: Compute weight gradients and apply updates ===
         int step = w.Moments is { } moments ? ++moments.GeneratorSteps : 0;
         w.GenW3 = Step(w, 4, step, w.GenW3, engine.TensorMatMul(engine.TensorTranspose(h2), dOutputPre), lr);
-        w.GenB3 = Step(w, 5, step, w.GenB3, engine.ReduceSum(dOutputPre, axis0, false), lr);
+        w.GenB3 = Step(w, 5, step, w.GenB3, engine.ReduceSum(dOutputPre, Axis0, false), lr);
         w.GenW2 = Step(w, 2, step, w.GenW2, engine.TensorMatMul(engine.TensorTranspose(h1), dH2), lr);
-        w.GenB2 = Step(w, 3, step, w.GenB2, engine.ReduceSum(dH2, axis0, false), lr);
+        w.GenB2 = Step(w, 3, step, w.GenB2, engine.ReduceSum(dH2, Axis0, false), lr);
         w.GenW1 = Step(w, 0, step, w.GenW1, engine.TensorMatMul(engine.TensorTranspose(z), dH1), lr);
-        w.GenB1 = Step(w, 1, step, w.GenB1, engine.ReduceSum(dH1, axis0, false), lr);
+        w.GenB1 = Step(w, 1, step, w.GenB1, engine.ReduceSum(dH1, Axis0, false), lr);
     }
 
-    // Gradient through the tanh output layer: dOutput * (1 - output^2).
-    private Tensor<T> TanhGradient(Tensor<T> output, Tensor<T> dOutput)
-        => Engine.TensorMultiply(dOutput, Engine.ScalarMinusTensor(NumOps.One, Engine.TensorSquare(output)));
+    // Gradient through the tanh output layer in-place on dOutput: dOutput *= (1 - output^2).
+    [AiDotNet.Attributes.ScalarKernel("In-place fused tanh backward pass")]
+    private Tensor<T> ApplyTanhGradientInPlace(Tensor<T> output, Tensor<T> dOutput)
+    {
+        var o = output.AsSpan();
+        var d = dOutput.AsWritableSpan();
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var oD = AsReadOnlyDoubleSpan(o);
+            var dD = AsDoubleSpan(d);
+            for (int i = 0; i < dD.Length; i++)
+            {
+                double v = oD[i];
+                dD[i] *= 1.0 - v * v;
+            }
+            return dOutput;
+        }
+#endif
+        T one = NumOps.One;
+        for (int i = 0; i < d.Length; i++)
+        {
+            T v = o[i];
+            d[i] = NumOps.Multiply(d[i], NumOps.Subtract(one, NumOps.Multiply(v, v)));
+        }
+        return dOutput;
+    }
 
     /// <summary>
     /// Gradient of a loss w.r.t. the generator input z, given its gradient <paramref name="dOutput"/> w.r.t.
     /// the generator output: h1 = LeakyReLU(z·W1+b1), h2 = LeakyReLU(h1·W2+b2), out = tanh(h2·W3+b3).
     /// </summary>
-    private Tensor<T> GeneratorInputGradient(Weights w, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput)
+    private Tensor<T> GeneratorInputGradient(Tensor<T> genW1T, Tensor<T> genW2T, Tensor<T> genW3T, Tensor<T> h1, Tensor<T> h2, Tensor<T> output, Tensor<T> dOutput)
     {
         var engine = Engine;
-        var dPre3 = TanhGradient(output, dOutput);
-        var dH2 = engine.TensorMultiply(engine.TensorMatMul(dPre3, engine.TensorTranspose(w.GenW3)), LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.GenW2)), LeakySlope(h1));
-        return engine.TensorMatMul(dH1, engine.TensorTranspose(w.GenW1));
+        var dPre3 = ApplyTanhGradientInPlace(output, dOutput);
+        var dH2 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dPre3, genW3T), h2);
+        var dH1 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dH2, genW2T), h1);
+        return engine.TensorMatMul(dH1, genW1T);
     }
 
     /// <summary>
@@ -588,11 +734,14 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
     /// post-activation features h2 (LeakyReLU derivatives on h2 and h1, then through W2 and W1).
     /// </summary>
     private Tensor<T> DiscriminatorInputGradient(Weights w, Tensor<T> h1, Tensor<T> h2, Tensor<T> dH2Seed)
+        => DiscriminatorInputGradient(Engine.TensorTranspose(w.DiscW1), Engine.TensorTranspose(w.DiscW2), h1, h2, dH2Seed);
+
+    private Tensor<T> DiscriminatorInputGradient(Tensor<T> discW1T, Tensor<T> discW2T, Tensor<T> h1, Tensor<T> h2, Tensor<T> dH2Seed)
     {
         var engine = Engine;
-        var dH2 = engine.TensorMultiply(dH2Seed, LeakySlope(h2));
-        var dH1 = engine.TensorMultiply(engine.TensorMatMul(dH2, engine.TensorTranspose(w.DiscW2)), LeakySlope(h1));
-        return engine.TensorMatMul(dH1, engine.TensorTranspose(w.DiscW1));
+        var dH2 = ApplyLeakySlopeInPlace(dH2Seed, h2);
+        var dH1 = ApplyLeakySlopeInPlace(engine.TensorMatMul(dH2, discW2T), h1);
+        return engine.TensorMatMul(dH1, discW1T);
     }
 
     /// <inheritdoc/>
@@ -652,8 +801,20 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
         T residualWeight = NumOps.FromDouble(1.0 - _discriminationWeight);
         T discriminationWeight = NumOps.FromDouble(_discriminationWeight);
 
+        // Pre-transpose fixed weights once for all inference steps.
+        var discW1T = engine.TensorTranspose(w.DiscW1);
+        var discW2T = engine.TensorTranspose(w.DiscW2);
+        var genW1T = engine.TensorTranspose(w.GenW1);
+        var genW2T = engine.TensorTranspose(w.GenW2);
+        var genW3T = engine.TensorTranspose(w.GenW3);
+
         // Discriminator features of the real input are constant across steps (x is fixed).
         var (_, featReal, _) = Discriminate(w, x);
+        var featRealSpan = featReal.AsSpan();
+        var xSpan = x.AsSpan();
+        double resW = 1.0 - _discriminationWeight;
+        double discW = _discriminationWeight;
+        var dFeatBuf = new Tensor<T>(featReal.Shape.ToArray());
 
         for (int step = 0; step < _inferenceSteps; step++)
         {
@@ -664,22 +825,95 @@ public partial class AnoGANDetector<T> : AnomalyDetectorBase<T>
             // Subgradient of L in ONE backward pass: d/dxGen of (1 - λ) Σ|xGen - x| is (1 - λ) sign(xGen - x), and the
             // discrimination term's (λ sign(featGen - featReal)) flows back through the discriminator's hidden
             // layers to xGen.
-            var dxGen = engine.TensorAdd(
-                engine.TensorMultiplyScalar(engine.TensorSign(engine.TensorSubtract(xGen, x)), residualWeight),
-                DiscriminatorInputGradient(w, discH1, featGen,
-                    engine.TensorMultiplyScalar(engine.TensorSign(engine.TensorSubtract(featGen, featReal)), discriminationWeight)));
+            FillWeightedSignDiff(featGen.AsSpan(), featRealSpan, discW, dFeatBuf.AsWritableSpan());
+            var dxGen = DiscriminatorInputGradient(discW1T, discW2T, discH1, featGen, dFeatBuf);
+            AddWeightedSignDiffInPlace(xGen.AsSpan(), xSpan, resW, dxGen.AsWritableSpan());
 
             // Backprop dxGen through the generator to obtain dL/dz.
-            var dz = GeneratorInputGradient(w, gH1, gH2, xGen, dxGen);
+            var dz = GeneratorInputGradient(genW1T, genW2T, genW3T, gH1, gH2, xGen, dxGen);
 
-            // Gradient descent on z with L2 regularization.
-            z = engine.TensorSubtract(z, engine.TensorMultiplyScalar(
-                engine.TensorAdd(dz, engine.TensorMultiplyScalar(z, regularization)), zLr));
+            // Gradient descent on z with L2 regularization in-place.
+            UpdateLatentInPlace(z.AsWritableSpan(), dz.AsSpan(), 0.1, 0.001);
         }
 
         // A(x) = L(z_Γ): the loss at the final code.
         var loss = AnomalyLoss(w, x, z, featReal, residualWeight, discriminationWeight);
-        return engine.TensorAmin(engine.Reshape(loss, new[] { queries, restartCount }), new[] { 1 }, false);
+        return engine.TensorAmin(engine.Reshape(loss, new[] { queries, restartCount }), Axis1, false);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("In-place fused L1 subgradient computation")]
+    private void FillWeightedSignDiff(ReadOnlySpan<T> a, ReadOnlySpan<T> b, double weight, Span<T> dst)
+    {
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var aD = AsReadOnlyDoubleSpan(a);
+            var bD = AsReadOnlyDoubleSpan(b);
+            var dD = AsDoubleSpan(dst);
+            for (int i = 0; i < dD.Length; i++)
+            {
+                double diff = aD[i] - bD[i];
+                dD[i] = diff > 0.0 ? weight : (diff < 0.0 ? -weight : 0.0);
+            }
+            return;
+        }
+#endif
+        T wPos = NumOps.FromDouble(weight);
+        T wNeg = NumOps.FromDouble(-weight);
+        T zero = NumOps.Zero;
+        for (int i = 0; i < dst.Length; i++)
+        {
+            T diff = NumOps.Subtract(a[i], b[i]);
+            dst[i] = NumOps.GreaterThan(diff, zero) ? wPos : (NumOps.LessThan(diff, zero) ? wNeg : zero);
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("In-place fused L1 subgradient accumulation")]
+    private void AddWeightedSignDiffInPlace(ReadOnlySpan<T> a, ReadOnlySpan<T> b, double weight, Span<T> dst)
+    {
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var aD = AsReadOnlyDoubleSpan(a);
+            var bD = AsReadOnlyDoubleSpan(b);
+            var dD = AsDoubleSpan(dst);
+            for (int i = 0; i < dD.Length; i++)
+            {
+                double diff = aD[i] - bD[i];
+                if (diff > 0.0) dD[i] += weight;
+                else if (diff < 0.0) dD[i] -= weight;
+            }
+            return;
+        }
+#endif
+        T wPos = NumOps.FromDouble(weight);
+        T zero = NumOps.Zero;
+        for (int i = 0; i < dst.Length; i++)
+        {
+            T diff = NumOps.Subtract(a[i], b[i]);
+            if (NumOps.GreaterThan(diff, zero)) dst[i] = NumOps.Add(dst[i], wPos);
+            else if (NumOps.LessThan(diff, zero)) dst[i] = NumOps.Subtract(dst[i], wPos);
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("In-place fused latent gradient descent with L2 regularization")]
+    private void UpdateLatentInPlace(Span<T> z, ReadOnlySpan<T> dz, double zLr, double reg)
+    {
+#if NET5_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var zD = AsDoubleSpan(z);
+            var dzD = AsReadOnlyDoubleSpan(dz);
+            double decay = 1.0 - zLr * reg;
+            for (int i = 0; i < zD.Length; i++)
+                zD[i] = zD[i] * decay - zLr * dzD[i];
+            return;
+        }
+#endif
+        T lrT = NumOps.FromDouble(zLr);
+        T regT = NumOps.FromDouble(reg);
+        for (int i = 0; i < z.Length; i++)
+            z[i] = NumOps.Subtract(z[i], NumOps.Multiply(NumOps.Add(dz[i], NumOps.Multiply(z[i], regT)), lrT));
     }
 
     // (1 - λ) Σ|x - G(z)| + λ Σ|f(x) - f(G(z))| per row.

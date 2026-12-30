@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -147,6 +152,42 @@ public class MaternKernel<T> : IKernelFunction<T>
         if (Math.Abs(_nu - 0.5) < 0.01 || Math.Abs(_nu - 1.5) < 0.01 || Math.Abs(_nu - 2.5) < 0.01)
         {
             var engine = AiDotNetEngine.Current;
+            if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && typeof(T) == typeof(double))
+            {
+                int n = x1.Length;
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                double sq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                double dist = Math.Sqrt(sq);
+                double res;
+                if (dist < 1e-10)
+                {
+                    res = _variance;
+                }
+                else
+                {
+                    double scaled = dist / _lengthScale;
+                    if (Math.Abs(_nu - 0.5) < 0.01)
+                        res = _variance * Math.Exp(-scaled);
+                    else if (Math.Abs(_nu - 1.5) < 0.01)
+                    {
+                        double s3 = Math.Sqrt(3.0) * scaled;
+                        res = _variance * (1.0 + s3) * Math.Exp(-s3);
+                    }
+                    else
+                    {
+                        double s5 = Math.Sqrt(5.0) * scaled;
+                        res = _variance * (1.0 + s5 + (s5 * s5) / 3.0) * Math.Exp(-s5);
+                    }
+                }
+                return Unsafe.As<double, T>(ref res);
+            }
+
             var diffVector = engine.Subtract(x1, x2);
             return ComputeClosedFormMatern(_numOps.Sqrt(engine.DotProduct(diffVector, diffVector)));
         }

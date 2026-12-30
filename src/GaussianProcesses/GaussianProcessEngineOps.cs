@@ -487,14 +487,489 @@ internal static class GaussianProcessEngineOps
     /// </summary>
     internal static Vector<T> SolveCholesky<T>(Matrix<T> lowerCholesky, Vector<T> rhs)
     {
-        if (rhs.Length == 0)
+        int n = rhs.Length;
+        if (n == 0)
             return new Vector<T>(0);
+
+        if (IsDirectCpu<T>() && lowerCholesky.Rows == n && lowerCholesky.Columns == n
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var result = new Vector<T>(n);
+            if (typeof(T) == typeof(double))
+            {
+                ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lowerCholesky.AsSpan()));
+                ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                // Forward substitution: L * y = b (stored in xRef)
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOffset = i * n;
+                    double sum = Unsafe.Add(ref bRef, i);
+                    for (int j = 0; j < i; j++)
+                        sum -= Unsafe.Add(ref lRef, rowOffset + j) * Unsafe.Add(ref xRef, j);
+                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, rowOffset + i);
+                }
+
+                // Back substitution: L^T * x = y (in-place in xRef, reading L column-wise via L[j, i])
+                for (int i = n - 1; i >= 0; i--)
+                {
+                    double sum = Unsafe.Add(ref xRef, i);
+                    for (int j = i + 1; j < n; j++)
+                        sum -= Unsafe.Add(ref lRef, j * n + i) * Unsafe.Add(ref xRef, j);
+                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, i * n + i);
+                }
+
+                return result;
+            }
+            else
+            {
+                ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lowerCholesky.AsSpan()));
+                ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rowOffset = i * n;
+                    float sum = Unsafe.Add(ref bRef, i);
+                    for (int j = 0; j < i; j++)
+                        sum -= Unsafe.Add(ref lRef, rowOffset + j) * Unsafe.Add(ref xRef, j);
+                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, rowOffset + i);
+                }
+
+                for (int i = n - 1; i >= 0; i--)
+                {
+                    float sum = Unsafe.Add(ref xRef, i);
+                    for (int j = i + 1; j < n; j++)
+                        sum -= Unsafe.Add(ref lRef, j * n + i) * Unsafe.Add(ref xRef, j);
+                    Unsafe.Add(ref xRef, i) = sum / Unsafe.Add(ref lRef, i * n + i);
+                }
+
+                return result;
+            }
+        }
 
         var engine = AiDotNetEngine.Current;
         var L = Tensor<T>.FromMatrix(lowerCholesky);
-        var b = Tensor<T>.FromVector(rhs).Reshape(rhs.Length, 1);
+        var b = Tensor<T>.FromVector(rhs).Reshape(n, 1);
         var y = LinalgDispatch<T>.SolveTriangular(L, b, upper: false);
         var x = LinalgDispatch<T>.SolveTriangular(engine.TensorTranspose(L), y, upper: true);
-        return x.Reshape(rhs.Length).ToVector();
+        return x.Reshape(n).ToVector();
+    }
+
+    /// <summary>
+    /// Computes the pairwise kernel matrix K[i, j] = kernel(X1[i], X2[j]) without O(N^2) row allocations.
+    /// Uses direct span fast paths for GaussianKernel and closed-form MaternKernel on CPU.
+    /// </summary>
+    internal static Matrix<T> CalculateKernelMatrix<T>(
+        IKernelFunction<T> kernel,
+        Matrix<T> X1,
+        Matrix<T> X2,
+        bool symmetric = false)
+    {
+        int n1 = X1.Rows;
+        int n2 = X2.Rows;
+        int d = X1.Columns;
+        var K = new Matrix<T>(n1, n2);
+        if (n1 == 0 || n2 == 0)
+            return K;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && X1.Columns == X2.Columns)
+        {
+            if (kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
+            {
+                double invTwoSigmaSq = 1.0 / (2.0 * gk.Sigma * gk.Sigma);
+                if (typeof(T) == typeof(double))
+                {
+                    ComputeGaussianMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, invTwoSigmaSq, symmetric);
+                    return K;
+                }
+                else
+                {
+                    ComputeGaussianMatrixFloat(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, (float)invTwoSigmaSq, symmetric);
+                    return K;
+                }
+            }
+
+            if (kernel is AiDotNet.Kernels.MaternKernel<T> mk
+                && (Math.Abs(mk.Nu - 0.5) < 0.01 || Math.Abs(mk.Nu - 1.5) < 0.01 || Math.Abs(mk.Nu - 2.5) < 0.01))
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    ComputeMaternMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, mk.Nu, mk.LengthScale, mk.Variance, symmetric);
+                    return K;
+                }
+            }
+        }
+
+        // General fallback: extract rows once O(N1 + N2) instead of O(N1 * N2).
+        var rows1 = new Vector<T>[n1];
+        for (int i = 0; i < n1; i++) rows1[i] = X1.GetRow(i);
+
+        if (symmetric && n1 == n2)
+        {
+            ref T dst = ref MemoryMarshal.GetReference(K.AsWritableSpan());
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                Vector<T> ri = rows1[i];
+                int rowOffset = i * n2;
+                Unsafe.Add(ref dst, rowOffset + i) = kernel.Calculate(ri, ri);
+                for (int j = i + 1; j < n2; j++)
+                {
+                    T val = kernel.Calculate(ri, rows1[j]);
+                    Unsafe.Add(ref dst, rowOffset + j) = val;
+                    Unsafe.Add(ref dst, j * n2 + i) = val;
+                }
+            }
+
+            return K;
+        }
+
+        var rows2 = ReferenceEquals(X1, X2) ? rows1 : new Vector<T>[n2];
+        if (!ReferenceEquals(X1, X2))
+        {
+            for (int j = 0; j < n2; j++) rows2[j] = X2.GetRow(j);
+        }
+
+        ref T dstAll = ref MemoryMarshal.GetReference(K.AsWritableSpan());
+        for (int i = 0; i < n1; i++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            Vector<T> ri = rows1[i];
+            int rowOffset = i * n2;
+            for (int j = 0; j < n2; j++)
+            {
+                Unsafe.Add(ref dstAll, rowOffset + j) = kernel.Calculate(ri, rows2[j]);
+            }
+        }
+
+        return K;
+    }
+
+    /// <summary>
+    /// Computes the kernel vector k[i] = kernel(X[i], x) without per-row allocations for common kernels.
+    /// </summary>
+    internal static Vector<T> CalculateKernelVector<T>(IKernelFunction<T> kernel, Matrix<T> X, Vector<T> x)
+    {
+        int n = X.Rows;
+        int d = X.Columns;
+        var k = new Vector<T>(n);
+        if (n == 0)
+            return k;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && d == x.Length)
+        {
+            if (kernel is AiDotNet.Kernels.GaussianKernel<T> gk)
+            {
+                double invTwoSigmaSq = 1.0 / (2.0 * gk.Sigma * gk.Sigma);
+                if (typeof(T) == typeof(double))
+                {
+                    ref double xSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(X.AsSpan()));
+                    ref double qSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(k.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        ref double row = ref Unsafe.Add(ref xSrc, i * d);
+                        double sq = 0.0;
+                        for (int c = 0; c < d; c++)
+                        {
+                            double diff = Unsafe.Add(ref row, c) - Unsafe.Add(ref qSrc, c);
+                            sq += diff * diff;
+                        }
+                        Unsafe.Add(ref dst, i) = Math.Exp(-sq * invTwoSigmaSq);
+                    }
+                    return k;
+                }
+                else
+                {
+                    float fInv = (float)invTwoSigmaSq;
+                    ref float xSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(X.AsSpan()));
+                    ref float qSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                    ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(k.AsWritableSpan()));
+                    for (int i = 0; i < n; i++)
+                    {
+                        ref float row = ref Unsafe.Add(ref xSrc, i * d);
+                        float sq = 0.0f;
+                        for (int c = 0; c < d; c++)
+                        {
+                            float diff = Unsafe.Add(ref row, c) - Unsafe.Add(ref qSrc, c);
+                            sq += diff * diff;
+                        }
+                        Unsafe.Add(ref dst, i) = (float)Math.Exp(-sq * fInv);
+                    }
+                    return k;
+                }
+            }
+        }
+
+        Span<T> kSpan = k.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            kSpan[i] = kernel.Calculate(X.GetRow(i), x);
+        }
+
+        return k;
+    }
+
+    /// <summary>
+    /// Computes the self-similarity diagonal diag[i] = kernel(X[i], X[i]).
+    /// </summary>
+    internal static Vector<T> CalculateKernelDiagonal<T>(IKernelFunction<T> kernel, Matrix<T> X)
+    {
+        int n = X.Rows;
+        var diag = new Vector<T>(n);
+        if (n == 0)
+            return diag;
+
+        if (kernel is AiDotNet.Kernels.GaussianKernel<T>)
+        {
+            T one = MathHelper.GetNumericOperations<T>().One;
+            diag.AsWritableSpan().Fill(one);
+            return diag;
+        }
+
+        if (kernel is AiDotNet.Kernels.MaternKernel<T> mk)
+        {
+            T variance = MathHelper.GetNumericOperations<T>().FromDouble(mk.Variance);
+            diag.AsWritableSpan().Fill(variance);
+            return diag;
+        }
+
+        Span<T> diagSpan = diag.AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            var row = X.GetRow(i);
+            diagSpan[i] = kernel.Calculate(row, row);
+        }
+
+        return diag;
+    }
+
+    /// <summary>
+    /// Returns a new matrix where column j is scaled by <paramref name="columnScales"/>[j]
+    /// (equivalent to <paramref name="matrix"/> * diag(<paramref name="columnScales"/>) in O(rows * cols) without allocating a dense diagonal matrix).
+    /// </summary>
+    internal static Matrix<T> ScaleColumns<T>(Matrix<T> matrix, Vector<T> columnScales)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        var result = new Matrix<T>(rows, cols);
+        if (rows == 0 || cols == 0)
+            return result;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                ref double scale = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(columnScales.AsSpan()));
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowOffset = i * cols;
+                    for (int j = 0; j < cols; j++)
+                        Unsafe.Add(ref dst, rowOffset + j) = Unsafe.Add(ref src, rowOffset + j) * Unsafe.Add(ref scale, j);
+                }
+                return result;
+            }
+            else
+            {
+                ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
+                ref float scale = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(columnScales.AsSpan()));
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < rows; i++)
+                {
+                    int rowOffset = i * cols;
+                    for (int j = 0; j < cols; j++)
+                        Unsafe.Add(ref dst, rowOffset + j) = Unsafe.Add(ref src, rowOffset + j) * Unsafe.Add(ref scale, j);
+                }
+                return result;
+            }
+        }
+
+        return matrix.Multiply(columnScales.CreateDiagonal());
+    }
+
+    private static void ComputeGaussianMatrixDouble<T>(
+        ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
+        int n1, int n2, int d, double invTwoSigmaSq, bool symmetric)
+    {
+        ref double s1 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1Span));
+        ref double s2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2Span));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+
+        if (symmetric && n1 == n2)
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref double r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                Unsafe.Add(ref dst, rowOffset + i) = 1.0;
+                for (int j = i + 1; j < n2; j++)
+                {
+                    ref double r2 = ref Unsafe.Add(ref s2, j * d);
+                    double sq = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    double val = Math.Exp(-sq * invTwoSigmaSq);
+                    Unsafe.Add(ref dst, rowOffset + j) = val;
+                    Unsafe.Add(ref dst, j * n2 + i) = val;
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref double r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                for (int j = 0; j < n2; j++)
+                {
+                    ref double r2 = ref Unsafe.Add(ref s2, j * d);
+                    double sq = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    Unsafe.Add(ref dst, rowOffset + j) = Math.Exp(-sq * invTwoSigmaSq);
+                }
+            }
+        }
+    }
+
+    private static void ComputeGaussianMatrixFloat<T>(
+        ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
+        int n1, int n2, int d, float invTwoSigmaSq, bool symmetric)
+    {
+        ref float s1 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1Span));
+        ref float s2 = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2Span));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+
+        if (symmetric && n1 == n2)
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref float r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                Unsafe.Add(ref dst, rowOffset + i) = 1.0f;
+                for (int j = i + 1; j < n2; j++)
+                {
+                    ref float r2 = ref Unsafe.Add(ref s2, j * d);
+                    float sq = 0.0f;
+                    for (int c = 0; c < d; c++)
+                    {
+                        float diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    float val = (float)Math.Exp(-sq * invTwoSigmaSq);
+                    Unsafe.Add(ref dst, rowOffset + j) = val;
+                    Unsafe.Add(ref dst, j * n2 + i) = val;
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref float r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                for (int j = 0; j < n2; j++)
+                {
+                    ref float r2 = ref Unsafe.Add(ref s2, j * d);
+                    float sq = 0.0f;
+                    for (int c = 0; c < d; c++)
+                    {
+                        float diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    Unsafe.Add(ref dst, rowOffset + j) = (float)Math.Exp(-sq * invTwoSigmaSq);
+                }
+            }
+        }
+    }
+
+    private static void ComputeMaternMatrixDouble<T>(
+        ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
+        int n1, int n2, int d, double nu, double lengthScale, double variance, bool symmetric)
+    {
+        ref double s1 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1Span));
+        ref double s2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2Span));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+
+        double invL = 1.0 / lengthScale;
+        int kind = Math.Abs(nu - 0.5) < 0.01 ? 0 : (Math.Abs(nu - 1.5) < 0.01 ? 1 : 2);
+        double sqrt3 = Math.Sqrt(3.0);
+        double sqrt5 = Math.Sqrt(5.0);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        double Eval(double sq)
+        {
+            double r = Math.Sqrt(sq);
+            if (r < 1e-10) return variance;
+            double scaled = r * invL;
+            if (kind == 0) return variance * Math.Exp(-scaled);
+            if (kind == 1)
+            {
+                double s3 = sqrt3 * scaled;
+                return variance * (1.0 + s3) * Math.Exp(-s3);
+            }
+            double s5 = sqrt5 * scaled;
+            return variance * (1.0 + s5 + (s5 * s5) / 3.0) * Math.Exp(-s5);
+        }
+
+        if (symmetric && n1 == n2)
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref double r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                Unsafe.Add(ref dst, rowOffset + i) = variance;
+                for (int j = i + 1; j < n2; j++)
+                {
+                    ref double r2 = ref Unsafe.Add(ref s2, j * d);
+                    double sq = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    double val = Eval(sq);
+                    Unsafe.Add(ref dst, rowOffset + j) = val;
+                    Unsafe.Add(ref dst, j * n2 + i) = val;
+                }
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n1; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                ref double r1 = ref Unsafe.Add(ref s1, i * d);
+                int rowOffset = i * n2;
+                for (int j = 0; j < n2; j++)
+                {
+                    ref double r2 = ref Unsafe.Add(ref s2, j * d);
+                    double sq = 0.0;
+                    for (int c = 0; c < d; c++)
+                    {
+                        double diff = Unsafe.Add(ref r1, c) - Unsafe.Add(ref r2, c);
+                        sq += diff * diff;
+                    }
+                    Unsafe.Add(ref dst, rowOffset + j) = Eval(sq);
+                }
+            }
+        }
     }
 }
