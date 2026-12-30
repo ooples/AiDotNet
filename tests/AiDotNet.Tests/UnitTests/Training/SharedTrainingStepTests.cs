@@ -295,7 +295,13 @@ public class SharedTrainingStepTests
         {
             var output = of.Forward(x);
             var noise = CompiledStepRandom<float>.StandardNormal(output._shape, generator);
-            if (declineOnTrace) return engine.TensorAdd(output, noise);
+            if (declineOnTrace)
+            {
+                // Differ between the eager check and the compiled trace so step 0 declines on trace
+                // while still exercising CompiledStepRandom replay on the eager fallback.
+                float traceOffset = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive ? 5f : 0f;
+                return engine.TensorAdd(engine.TensorAddScalar(output, traceOffset), noise);
+            }
             float scale = 1f + 10f * Math.Abs(x[0]);
             return engine.TensorAdd(engine.TensorMultiplyScalar(output, scale), engine.TensorMultiplyScalar(noise, 0f));
         };

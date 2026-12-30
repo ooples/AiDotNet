@@ -340,6 +340,7 @@ internal sealed partial class ForecasterTimeSeriesView<T> : TimeSeriesModelBase<
         var order = Enumerable.Range(0, samples).ToArray();
         try
         {
+            using var viewScope = Network.EnterTimeSeriesViewScope(Options.MaxPredictionAbsValue);
             for (int epoch = 0; epoch < epochs && stepsLeft > 0; epoch++)
             {
                 for (int i = samples - 1; i > 0; i--)

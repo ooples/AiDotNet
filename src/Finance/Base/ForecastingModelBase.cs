@@ -1608,8 +1608,14 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         var den = Engine.ReduceSum(Engine.TensorMultiply(prev, prev), new[] { 1 }, keepDims: true);
 
         // When den == 0 all prev entries are 0 so num == 0 and num / (den + eps) == 0.
+        // If input contains NaN missing-value markers (ReadsMissingValues), rawRho is NaN; mask non-finite
+        // entries to zero using pure engine ops so missing values never poison the forecast.
         var safeDen = Engine.TensorAddScalar(den, eps);
-        var rho = Engine.TensorClamp(Engine.TensorDivide(num, safeDen), NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
+        var rawRho = Engine.TensorDivide(num, safeDen);
+        var zeroRho = new Tensor<T>(rawRho._shape);
+        var finiteMask = Engine.TensorEquals(rawRho, rawRho);
+        var safeRho = Engine.TensorWhere(finiteMask, rawRho, zeroRho);
+        var rho = Engine.TensorClamp(safeRho, NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
         var coeff = Engine.TensorMultiplyScalar(rho, NumOps.FromDouble(0.05)); // [inBatch, 1, inFeatures]
 
         if (inBatch > batch)

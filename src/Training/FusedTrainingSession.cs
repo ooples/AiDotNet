@@ -1193,27 +1193,29 @@ internal sealed class FusedTrainingSession<T>
     private double? TryEagerLossForCheckWithCapture(FusedTrainingStepRequest<T> request, out CompiledStepRandom<T>.CaptureScope? captured)
     {
         captured = null;
+        using var scope = CompiledStepRandom<T>.CaptureDraws();
         try
         {
-            using var scope = CompiledStepRandom<T>.CaptureDraws();
-            double value = WithoutAdvancingStepState(request, () =>
+            return WithoutAdvancingStepState(request, () =>
             {
                 using var noGrad = new NoGradScope<T>();
                 var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
                 return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
             });
-            if (scope.Draws.Count > 0 || scope.Counters.Count > 0)
-            {
-                using var suspend = TensorArena.Suspend();
-                captured = scope.Detached();
-            }
-            return value;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             WarnWithException("the compiled plan's traced step is not checked against the eager forward, which failed "
                 + "outside a tape; its first replay is", ex);
             return null;
+        }
+        finally
+        {
+            if (scope.Draws.Count > 0 || scope.Counters.Count > 0)
+            {
+                using var suspend = TensorArena.Suspend();
+                captured = scope.Detached();
+            }
         }
     }
     // The step's loss as a scalar: the deferred tensor's value when the step returned one, else the scalar it produced.

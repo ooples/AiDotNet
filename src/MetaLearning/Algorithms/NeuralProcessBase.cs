@@ -546,8 +546,20 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
 
     void AiDotNet.Models.IInternalStateRegistrar<T>.RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        state.Declare("NpEncoder", () => _encoder, v => { _encoder = v; _context = null; });
-        state.Declare("NpDecoder", () => _decoder, v => { _decoder = v; _context = null; });
+        state.Declare("NpEncoder", () => _encoder, v =>
+        {
+            if (_head is not null && v is not null && v.Length != _head.EncoderLength)
+                throw new ArgumentException($"Restored NpEncoder length {v.Length} does not match head encoder length {_head.EncoderLength}.", nameof(v));
+            _encoder = v;
+            _context = null;
+        });
+        state.Declare("NpDecoder", () => _decoder, v =>
+        {
+            if (_head is not null && v is not null && v.Length != _head.DecoderLength)
+                throw new ArgumentException($"Restored NpDecoder length {v.Length} does not match head decoder length {_head.DecoderLength}.", nameof(v));
+            _decoder = v;
+            _context = null;
+        });
         state.Declare("NpSeed", () => new[] { _seed }, v => { if (v is { Length: > 0 }) _seed = v[0]; });
         if (typeof(TInput) == typeof(Matrix<T>))
             state.Declare("NpSupportInputMatrix", () => _supportInput as Matrix<T>, v => { _supportInput = (TInput?)(object?)v; _context = null; });

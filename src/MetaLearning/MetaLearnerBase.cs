@@ -1755,10 +1755,26 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             return;
 
         // Average gradient estimates over the valid finite samples only (so dropped non-finite perturbations do not
-        // attenuate the effective step size) and apply the update.
-        double scale = learningRate / validSamples;
+        // attenuate the effective step size), then enforce the configured L2 gradient norm clip on the averaged vector.
+        double invSamples = 1.0 / validSamples;
+        double gradNormSq = 0.0;
         for (int i = 0; i < auxParams.Length; i++)
-            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(scale * gradientAccum[i]));
+        {
+            gradientAccum[i] *= invSamples;
+            gradNormSq += gradientAccum[i] * gradientAccum[i];
+        }
+
+        double clipScale = 1.0;
+        if (Options.GradientClipThreshold.HasValue && Options.GradientClipThreshold.Value > 0.0)
+        {
+            double gradNorm = Math.Sqrt(gradNormSq);
+            if (gradNorm > Options.GradientClipThreshold.Value)
+                clipScale = Options.GradientClipThreshold.Value / gradNorm;
+        }
+
+        double stepScale = learningRate * clipScale;
+        for (int i = 0; i < auxParams.Length; i++)
+            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(stepScale * gradientAccum[i]));
     }
 
     #endregion
