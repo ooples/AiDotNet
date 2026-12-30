@@ -21,7 +21,8 @@
         "DropRate",
         "IgnoreIndex",
         "MaxGradNorm",
-        "NumClasses"
+        "NumClasses",
+        "Visualization"
       ]
     },
     "features": {

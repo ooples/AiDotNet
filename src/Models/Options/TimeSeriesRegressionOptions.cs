@@ -372,6 +372,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// <para><b>For Beginners:</b> Supply a decomposition method to report the series trend,
     /// seasonal pattern, and remaining variation after the build.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Post-build decomposition diagnostic audit; does not alter model training or Predict outputs. Covered by TimeSeriesDecompositionTests.")]
     public AiDotNet.Interfaces.ITimeSeriesDecomposition<T>? TimeSeriesDecomposition { get; set; }
 
     /// <summary>
@@ -383,6 +384,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// <para><b>For Beginners:</b> Supply a metric to add a financial performance measure to the
     /// model's automatic financial evaluation. This does not replace the default metrics.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Adds an extra post-build financial evaluation metric to AiModelResult.FinancialEvaluation; does not alter model training or Predict outputs. Covered by FinancialAutoEvaluationBuildTests.")]
     public AiDotNet.Finance.Evaluation.IFinancialMetric<T>? FinancialMetric { get; set; }
 
     /// <summary>Initializes a new instance with default settings.</summary>
