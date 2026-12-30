@@ -1198,12 +1198,6 @@ public sealed class ModelStateRegistry<T>
     public void DeclareInPlace(string name, Func<Dictionary<int, Vector<T>>?> get)
         => Declare(name, get, new StagedSetter<Dictionary<int, Vector<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
 
-    internal void DeclareInPlaceTensorMap(string name, Func<Dictionary<string, Tensor<T>>?> get)
-        => DeclareTensorMap(name, get, new StagedSetter<Dictionary<string, Tensor<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
-
-    internal void DeclareInPlaceTensorMap(string name, Func<Dictionary<int, Tensor<T>>?> get)
-        => DeclareTensorMap(name, get, new StagedSetter<Dictionary<int, Tensor<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
-
     private static Action PrepareCollectionInPlace<TState>(
         string name,
         Func<TState?> get,
@@ -1671,18 +1665,79 @@ public sealed class ModelStateRegistry<T>
             => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value);
     }
 
+    private const byte ObjectStateNullMarker = 0;
+    private const byte ObjectStateJsonMarker = 1;
+    private const byte ObjectStateBinaryTensorMapMarker = 2;
+
     private static void WriteObjectState<TState>(BinaryWriter writer, TState? value)
         where TState : class
     {
-        if (value is null) { writer.Write(false); return; }
-        writer.Write(true);
+        if (value is null) { writer.Write(ObjectStateNullMarker); return; }
+        if (value is Dictionary<string, Tensor<T>> stringTensorMap)
+        {
+            writer.Write(ObjectStateBinaryTensorMapMarker);
+            writer.Write(stringTensorMap.Count);
+            foreach (var pair in stringTensorMap.OrderBy(p => p.Key, StringComparer.Ordinal))
+            {
+                writer.Write(pair.Key);
+                WriteTensor(writer, pair.Value);
+            }
+            return;
+        }
+        if (value is Dictionary<int, Tensor<T>> intTensorMap)
+        {
+            writer.Write(ObjectStateBinaryTensorMapMarker);
+            writer.Write(intTensorMap.Count);
+            foreach (var pair in intTensorMap.OrderBy(p => p.Key))
+            {
+                writer.Write(pair.Key);
+                WriteTensor(writer, pair.Value);
+            }
+            return;
+        }
+        writer.Write(ObjectStateJsonMarker);
         writer.Write(DeepJson.Write(value, ObjectStateSettings));
     }
 
     private static TState? ReadObjectState<TState>(BinaryReader reader, string name)
         where TState : class
     {
-        if (!reader.ReadBoolean()) return null;
+        byte marker = reader.ReadByte();
+        if (marker == ObjectStateNullMarker) return null;
+        if (marker == ObjectStateBinaryTensorMapMarker)
+        {
+            if (typeof(TState) == typeof(Dictionary<string, Tensor<T>>))
+            {
+                int count = reader.ReadInt32();
+                if (count < 0) return null;
+                var map = new Dictionary<string, Tensor<T>>(StringComparer.Ordinal);
+                for (int i = 0; i < count; i++)
+                {
+                    string key = reader.ReadString();
+                    map[key] = ReadTensor(reader) ?? new Tensor<T>([0]);
+                }
+                return (TState)(object)map;
+            }
+            if (typeof(TState) == typeof(Dictionary<int, Tensor<T>>))
+            {
+                int count = reader.ReadInt32();
+                if (count < 0) return null;
+                var map = new Dictionary<int, Tensor<T>>();
+                for (int i = 0; i < count; i++)
+                {
+                    int key = reader.ReadInt32();
+                    map[key] = ReadTensor(reader) ?? new Tensor<T>([0]);
+                }
+                return (TState)(object)map;
+            }
+            throw new InvalidDataException(
+                $"State '{name}' uses binary tensor-map encoding, which is not supported for '{typeof(TState).FullName}'.");
+        }
+        if (marker != ObjectStateJsonMarker)
+        {
+            throw new InvalidDataException(
+                $"State '{name}' has unsupported object-state format marker {marker} for '{typeof(TState).FullName}'.");
+        }
         string json = reader.ReadString();
         try
         {
@@ -3601,58 +3656,6 @@ public sealed class ModelStateRegistry<T>
                 {
                     int key = r.ReadInt32();
                     map[key] = ReadVector(r) ?? new Vector<T>(0);
-                }
-                return Assign(set, map);
-            });
-
-    internal void DeclareTensorMap(string name, Func<Dictionary<string, Tensor<T>>?> get, Action<Dictionary<string, Tensor<T>>?> set)
-        => Add(name,
-            w =>
-            {
-                var map = get();
-                if (map is null) { w.Write(-1); return; }
-                w.Write(map.Count);
-                foreach (var pair in map.OrderBy(p => p.Key, StringComparer.Ordinal))
-                {
-                    w.Write(pair.Key);
-                    WriteTensor(w, pair.Value);
-                }
-            },
-            r =>
-            {
-                int count = r.ReadInt32();
-                if (count < 0) return Assign(set, null);
-                var map = new Dictionary<string, Tensor<T>>(count, StringComparer.Ordinal);
-                for (int i = 0; i < count; i++)
-                {
-                    string key = r.ReadString();
-                    map[key] = ReadTensor(r) ?? new Tensor<T>([0]);
-                }
-                return Assign(set, map);
-            });
-
-    internal void DeclareTensorMap(string name, Func<Dictionary<int, Tensor<T>>?> get, Action<Dictionary<int, Tensor<T>>?> set)
-        => Add(name,
-            w =>
-            {
-                var map = get();
-                if (map is null) { w.Write(-1); return; }
-                w.Write(map.Count);
-                foreach (var pair in map.OrderBy(p => p.Key))
-                {
-                    w.Write(pair.Key);
-                    WriteTensor(w, pair.Value);
-                }
-            },
-            r =>
-            {
-                int count = r.ReadInt32();
-                if (count < 0) return Assign(set, null);
-                var map = new Dictionary<int, Tensor<T>>(count);
-                for (int i = 0; i < count; i++)
-                {
-                    int key = r.ReadInt32();
-                    map[key] = ReadTensor(r) ?? new Tensor<T>([0]);
                 }
                 return Assign(set, map);
             });

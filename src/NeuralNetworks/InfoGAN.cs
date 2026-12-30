@@ -267,11 +267,22 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
             return architecture;
 
         int channels = Math.Max(1, architecture.InputDepth);
-        int height = Math.Max(1, architecture.InputHeight);
-        int width = Math.Max(1, architecture.InputWidth);
-        int flatSize = channels * height * width;
-        int latentIn = Math.Max(1, options.LatentSize + options.LatentCodeSize);
-        int hidden = Math.Max(32, Math.Min(256, flatSize));
+        if (architecture.InputHeight <= 0 || architecture.InputWidth <= 0)
+            throw new ArgumentException(
+                "The convenience generator requires concrete positive image dimensions.",
+                nameof(architecture));
+        int height = architecture.InputHeight;
+        int width = architecture.InputWidth;
+        int flatSize = checked(channels * height * width);
+        if (options.LatentSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(options), "LatentSize must be positive.");
+        int latentIn = checked(options.LatentSize + options.LatentCodeSize);
+        // Bounds for the convenience MLP generator's hidden layer width.
+        const int MinimumGeneratorHiddenWidth = 32;
+        const int MaximumGeneratorHiddenWidth = 256;
+        int hidden = Math.Max(
+            MinimumGeneratorHiddenWidth,
+            Math.Min(MaximumGeneratorHiddenWidth, flatSize));
         var layers = new List<ILayer<T>>
         {
             new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>()),
@@ -763,6 +774,8 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     {
         // InfoGAN doesn't use layers directly
     }
+
+    internal override int[]? GetOutputShapeOverride() => Generator.GetOutputShape();
 
     /// <summary>
     /// Surfaces named activations from each sub-network so introspection

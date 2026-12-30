@@ -28,7 +28,10 @@ public partial class OpenVoice<T>
         ComponentLayers.AddRange(graph.AdditionalLayers); _options.Training.IncludeTrainingComponents = true;
         InvalidateParameterCountCache();
         var effectiveTraining = EffectiveTrainingOptions();
-        return _training = new OpenVoiceTrainingController<T>(this, graph, effectiveTraining, _usesDefaultOptimizer ? null : _optimizer);
+        return _training = new OpenVoiceTrainingController<T>(
+            this, graph, _options.Training,
+            _usesDefaultOptimizer ? null : _optimizer,
+            optimizerSettings: effectiveTraining);
     }
 
     private OpenVoiceTrainingOptions EffectiveTrainingOptions()

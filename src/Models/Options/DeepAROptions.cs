@@ -38,6 +38,9 @@ public class DeepAROptions<T> : TimeSeriesRegressionOptions<T>
     /// </summary>
     public DeepAROptions()
     {
+        // Neural DeepAR models autocorrelation directly through its recurrent state rather than
+        // post-hoc AR(1) residual smoothing; opt in by setting AutocorrelationCorrection = true.
+        AutocorrelationCorrection = false;
     }
 
     /// <summary>

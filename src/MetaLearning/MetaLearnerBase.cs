@@ -1936,6 +1936,10 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (lossFunction is CrossEntropyWithLogitsLoss<T>)
             return expectedOutput;
 
+        // MbPAHeadLoss encodes class indices itself. Its model width is the embedding width.
+        if (lossFunction is AiDotNet.MetaLearning.Algorithms.MbPAHeadLoss<T>)
+            return expectedOutput;
+
         if (expectedOutput is not Tensor<T> targetTensor)
             return expectedOutput;
 
@@ -1943,6 +1947,14 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             || (targetTensor.Shape.Length == 2 && targetTensor.Shape[1] == 1);
         if (!isClassIndexCandidate)
             return expectedOutput;
+
+        if (input is Tensor<T> inputTensor)
+        {
+            // Only expand when the target's leading axis is the input's batch axis.
+            // An unbatched 1D input with a rank-1 one-hot target (e.g. [0, 1, 0]) must stay unchanged.
+            if (inputTensor.Rank < 2 || targetTensor.Shape[0] != inputTensor.Shape[0])
+                return expectedOutput;
+        }
 
         if (model is NeuralNetworkBase<T> nn && nn.Architecture.OutputSize > 1)
         {

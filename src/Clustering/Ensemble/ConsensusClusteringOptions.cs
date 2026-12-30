@@ -36,7 +36,7 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// Gets or sets the number of base clusterings to generate.
     /// </summary>
     /// <value>Number of base clusterings. Default is 10.</value>
-    [PaperDefault(10, Source = "Strehl & Ghosh 2003 (Cluster Ensembles, JMLR 3:583-617): default ensemble size")]
+    [PaperDefault(10, Source = "AiDotNet library default: base clustering ensemble size (Strehl & Ghosh 2003 evaluate varying ensemble sizes across experiments)")]
     public int NumBaseClusterings { get; set; } = 10;
 
     /// <summary>

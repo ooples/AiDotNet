@@ -953,8 +953,6 @@ public class ModelStateGenerator : IIncrementalGenerator
                 "List<Vector<T>>" or "List<Matrix<T>>" or "List<Tensor<T>>"
                     or "Dictionary<string, Vector<T>>" or "Dictionary<int, Vector<T>>" =>
                     $"state.DeclareInPlace(\"{id}\", {getter});",
-                "Dictionary<string, Tensor<T>>" or "Dictionary<int, Tensor<T>>" =>
-                    $"state.DeclareInPlaceTensorMap(\"{id}\", {getter});",
                 "double[]" or "double[][]" =>
                     $"state.DeclareInPlace(\"{id}\", {getter});",
                 _ => null,
@@ -1016,8 +1014,6 @@ public class ModelStateGenerator : IIncrementalGenerator
             "Vector<int>" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "Dictionary<string, Vector<T>>" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "Dictionary<int, Vector<T>>" => $"state.Declare(\"{id}\", {getter}, {setter});",
-            "Dictionary<string, Tensor<T>>" => $"state.DeclareTensorMap(\"{id}\", {getter}, {setter});",
-            "Dictionary<int, Tensor<T>>" => $"state.DeclareTensorMap(\"{id}\", {getter}, {setter});",
             "Vector<T>[]" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "int[]" => $"state.Declare(\"{id}\", {getter}, {setter});",
             "double[]" => $"state.Declare(\"{id}\", {getter}, {setter});",

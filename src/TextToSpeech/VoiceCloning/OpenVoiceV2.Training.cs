@@ -30,8 +30,11 @@ public partial class OpenVoiceV2<T>
         // The optimizer exposed to the builder must drive a real step. Keep the default discriminator
         // independent, while honoring a caller-supplied optimizer for both steps as before.
         var effectiveTraining = EffectiveTrainingOptions();
-        return _training = new OpenVoiceTrainingController<T>(this, graph, effectiveTraining,
-            _usesDefaultOptimizer ? null : _optimizer, _usesDefaultOptimizer ? _optimizer : null);
+        return _training = new OpenVoiceTrainingController<T>(
+            this, graph, _options.Training,
+            _usesDefaultOptimizer ? null : _optimizer,
+            _usesDefaultOptimizer ? _optimizer : null,
+            optimizerSettings: effectiveTraining);
     }
 
     private OpenVoiceTrainingOptions EffectiveTrainingOptions()

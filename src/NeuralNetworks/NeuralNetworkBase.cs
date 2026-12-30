@@ -5474,8 +5474,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         return new InputContractManifest(
             GetType().Name,
             ports,
-            shapeConstraint: GetInputShapeConstraint());
+            shapeConstraint: GetInputShapeConstraintForShape(inputShape));
     }
+
+    internal virtual ModelInputShapeConstraint GetInputShapeConstraintForShape(int[]? inputShape)
+        => GetInputShapeConstraint();
 
     /// <summary>Binds external input semantics and geometry to concrete instance configuration.</summary>
     public BoundInputContract BindInputContract(int[] inputShape, string variant = "default")
@@ -29883,6 +29886,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// <inheritdoc/>
     public virtual int[] GetOutputShape()
     {
+        if (GetOutputShapeOverride() is { } overrideShape)
+        {
+            return overrideShape;
+        }
+
         if (Layers.Count > 0)
         {
             return Layers[Layers.Count - 1].GetOutputShape();
@@ -29890,6 +29898,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         return new[] { Architecture.OutputSize };
     }
+
+    internal virtual int[]? GetOutputShapeOverride() => null;
 
     /// <inheritdoc/>
     public virtual DynamicShapeInfo GetDynamicShapeInfo()
@@ -30830,7 +30840,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                     if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
                     {
                         try { gradientOptimizer.DisposeGpuState(); }
-                        catch (Exception) { }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Trace.TraceWarning(
+                                $"[AiDotNet] GPU state cleanup failed for {gradientOptimizer.GetType().Name}: {ex}");
+                        }
                     }
                 },
                 _ => { },

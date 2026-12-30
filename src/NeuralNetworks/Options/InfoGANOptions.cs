@@ -20,6 +20,8 @@ public class InfoGANOptions : GanOptions
     /// </remarks>
     public InfoGANOptions()
     {
+        const int defaultLatentSize = 100;
+        LatentSize = defaultLatentSize;
         NumCategoricalCodes = 1;
         CategoricalCodeDimension = 10;
         NumContinuousCodes = 2;

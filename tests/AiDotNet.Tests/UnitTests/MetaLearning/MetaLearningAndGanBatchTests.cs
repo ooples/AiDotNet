@@ -149,7 +149,10 @@ public sealed class MetaLearningAndGanBatchTests
         restored.Deserialize(bytes);
         restored.SetTrainingMode(false);
         var pred2 = restored.Predict(predNoise);
-        Assert.Equal(pred.Length, pred2.Length);
+        Assert.Equal(pred.Shape, pred2.Shape);
+        Assert.Equal(
+            model.GetParameters().ToArray(),
+            restored.GetParameters().ToArray());
     }
 
     private static MetaLearningTask<double, Tensor<double>, Tensor<double>> BuildFewShotTask(int features, int ways, int shots, int queries)

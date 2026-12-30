@@ -2118,7 +2118,10 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
     {
         if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
             return;
-        LearningRate = NumOps.FromDouble(learningRate);
+        var converted = NumOps.FromDouble(learningRate);
+        if (EqualityComparer<T>.Default.Equals(LearningRate, converted))
+            return;
+        LearningRate = converted;
         _trainingOptimizer = null;
     }
 

@@ -173,6 +173,23 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             ExactAxisSizes: new[] { _numNodes == 1 ? 0 : _numNodes, _sequenceLength, _numFeatures });
     }
 
+    internal override ModelInputShapeConstraint GetInputShapeConstraintForShape(int[]? inputShape)
+    {
+        if (inputShape is { Length: 4 } && _numNodes > 1 && _sequenceLength >= 1 && _numFeatures >= 1)
+        {
+            return new ModelInputShapeConstraint(
+                MinimumRank: 0,
+                MinimumElementCount: 0,
+                ExactRank: 4,
+                MaximumRank: 0,
+                MinimumAxisSizes: null,
+                AxisDivisors: null,
+                ExactAxisSizes: new[] { 0, _numNodes, _sequenceLength, _numFeatures });
+        }
+
+        return GetInputShapeConstraint();
+    }
+
     /// <inheritdoc/>
     public override int PredictionHorizon => _forecastHorizon;
 
@@ -1059,7 +1076,15 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     private Tensor<T> ExtractSingleSampleTarget(Tensor<T> target, int? batchIndex)
     {
         if (batchIndex is not int rowIdx)
-            return target;
+        {
+            if (target.Rank != 3)
+                return target;
+            if (target.Shape[0] != 1)
+                throw new ArgumentException(
+                    "A single graph requires exactly one target sample.", nameof(target));
+            return Engine.Reshape(target.Contiguous(),
+                new[] { _numNodes, target.Shape[2] });
+        }
 
         var source = target.IsContiguous ? target : target.Contiguous();
         if (source.Rank == 3)

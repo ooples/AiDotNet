@@ -111,17 +111,46 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     /// </summary>
     /// <param name="options">The DBSCAN configuration options.</param>
     public DBSCAN(DBSCANOptions<T>? options = null)
-        : base(options ??= new DBSCANOptions<T>())
+        : this(CloneOptions(options), cloned: true)
     {
-        _fittedEpsilon = NumOps.Zero;
-        _options = options;
+    }
 
-        if (_options.DistanceMetric is null)
+    private DBSCAN(DBSCANOptions<T> clonedOptions, bool cloned)
+        : base(clonedOptions)
+    {
+        _ = cloned;
+        _fittedEpsilon = NumOps.Zero;
+        _options = clonedOptions;
+    }
+
+    private static DBSCANOptions<T> CloneOptions(DBSCANOptions<T>? options)
+    {
+        var copy = options is null
+            ? new DBSCANOptions<T>()
+            : new DBSCANOptions<T>
+            {
+                Seed = options.Seed,
+                MaxIterations = options.MaxIterations,
+                Tolerance = options.Tolerance,
+                NumInitializations = options.NumInitializations,
+                DistanceMetric = options.DistanceMetric,
+                SaveTrainingRows = options.SaveTrainingRows,
+                Epsilon = options.Epsilon,
+                AutoEpsilon = options.AutoEpsilon,
+                MinPoints = options.MinPoints,
+                Algorithm = options.Algorithm,
+                LeafSize = options.LeafSize,
+                P = options.P,
+            };
+
+        if (copy.DistanceMetric is null)
         {
-            _options.DistanceMetric = Math.Abs(_options.P - 2.0) > 1e-12
-                ? new MinkowskiDistance<T>(_options.P)
+            copy.DistanceMetric = Math.Abs(copy.P - 2.0) > 1e-12
+                ? new MinkowskiDistance<T>(copy.P)
                 : new EuclideanDistance<T>();
         }
+
+        return copy;
     }
 
     /// <summary>

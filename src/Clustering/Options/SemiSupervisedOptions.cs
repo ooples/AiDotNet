@@ -41,7 +41,7 @@ public class COPKMeansOptions<T> : ClusteringOptions<T>
     /// Gets or sets the number of clusters.
     /// </summary>
     /// <value>Number of clusters. Default is 3.</value>
-    [PaperDefault(3, Source = "Wagstaff et al. 2001 (COP-KMeans): default k=3 clusters")]
+    [PaperDefault(3, Source = "AiDotNet library default: target cluster count")]
     public int NumClusters { get; set; } = 3;
 
     /// <summary>
