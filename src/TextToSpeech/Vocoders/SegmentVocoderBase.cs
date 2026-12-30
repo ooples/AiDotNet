@@ -353,21 +353,7 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         return ((ITrainingObjectiveProvider<T>)this).EvaluateTrainingObjective(input, target);
     }
 
-    private Random StepRandom()
-        => AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(_samplingSeed + (int)TrainingSteps * 7919));
-
-    private Tensor<T> SliceBatchItem(Tensor<T> tensor, int index, int batch)
-    {
-        if (tensor.Rank >= 2 && tensor.Shape[0] == batch)
-        {
-            var starts = new int[tensor.Rank];
-            starts[0] = index;
-            var sizes = (int[])tensor._shape.Clone();
-            sizes[0] = 1;
-            return Engine.TensorSlice(tensor, starts, sizes);
-        }
-        return tensor;
-    }
+    private Random StepRandom() => CreateVocoderStepRandom(_samplingSeed, TrainingSteps);
 
     // A segment of SegmentSize samples (rounded down to whole frames) and its frames, from a random frame on.
     private (Tensor<T> Mel, Tensor<T> Audio) AlignedSegment(Tensor<T> mel, Tensor<T> audio, Random random)
@@ -397,10 +383,9 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
     {
         SetTrainingMode(true);
         MaxGradNorm = NumOps.FromDouble(GradientClipNorm);
-        int seed = unchecked(_samplingSeed + (int)TrainingSteps * 7919 + 17);
         var flat = Flat(audio);
         TrainWithCustomObjective(mel, audio,
-            (_, _) => TrainingObjective(mel, flat, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)), OptimizerFor());
+            (_, _) => TrainingObjective(mel, flat, CreateVocoderStepRandom(_samplingSeed, TrainingSteps, 17)), OptimizerFor());
         TrainingSteps++;
         AfterTrainingStep(TrainingSteps);
     }

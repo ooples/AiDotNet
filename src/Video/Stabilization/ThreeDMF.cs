@@ -137,15 +137,6 @@ public partial class ThreeDMF<T> : VideoStabilizationBase<T>
     }
 
     /// <inheritdoc/>
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        // Iterative 3D motion refinement damping according to NumMotionIters (pure Engine ops).
-        int iters = Math.Max(1, _options.NumMotionIters);
-        double alpha = 1.0 - (1.0 / (iters + 1.0));
-        return Engine.TensorMultiplyScalar(output, NumOps.FromDouble(alpha));
-    }
-
-    /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeFrames(rawFrames);
 
     /// <inheritdoc/>

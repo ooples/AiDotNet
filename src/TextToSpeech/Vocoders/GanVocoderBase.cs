@@ -444,21 +444,7 @@ public abstract partial class GanVocoderBase<T> : VocoderBase<T>, ITrainingObjec
         return mel;
     }
 
-    private Random StepRandom()
-        => AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(_samplingSeed + (int)_trainingSteps * 7919));
-
-    private Tensor<T> SliceBatchItem(Tensor<T> tensor, int index, int batch)
-    {
-        if (tensor.Rank >= 2 && tensor.Shape[0] == batch)
-        {
-            var starts = new int[tensor.Rank];
-            starts[0] = index;
-            var sizes = (int[])tensor._shape.Clone();
-            sizes[0] = 1;
-            return Engine.TensorSlice(tensor, starts, sizes);
-        }
-        return tensor;
-    }
+    private Random StepRandom() => CreateVocoderStepRandom(_samplingSeed, _trainingSteps);
 
     // A segment of SegmentSize samples (rounded down to whole frames) and its frames, from a random frame on.
     private (Tensor<T> Mel, Tensor<T> Audio) AlignedSegment(Tensor<T> mel, Tensor<T> audio, Random random)

@@ -75,11 +75,6 @@ public abstract partial class TabMBase<T>
     private readonly List<BatchEnsembleLayer<T>> _hiddenLayers;
     private readonly DropoutLayer<T>? _dropout;
 
-    // Cache for backward pass
-    [Scratch]
-    [KeepsActivation("Retained for manual backward pass in TabMBase")]
-    private readonly List<Tensor<T>> _hiddenOutputsCache;
-
     /// <summary>
     /// Gets the number of ensemble members.
     /// </summary>
@@ -180,8 +175,6 @@ public abstract partial class TabMBase<T>
             _dropout = new DropoutLayer<T>(Options.DropoutRate);
             _dropout.SetTrainingMode(false);
         }
-
-        _hiddenOutputsCache = new List<Tensor<T>>();
     }
 
     /// <summary>The output layer: separate weights for each member, as in the paper.</summary>
@@ -226,7 +219,6 @@ public abstract partial class TabMBase<T>
     /// <returns>Hidden representation [batch_size * num_members, last_hidden_dim].</returns>
     protected Tensor<T> ForwardBackbone(Tensor<T> features)
     {
-        _hiddenOutputsCache.Clear();
         int batchSize = features.Shape[0];
 
         // Step 1: Apply feature embeddings if enabled
@@ -251,7 +243,6 @@ public abstract partial class TabMBase<T>
         bool expanded = false;
         foreach (var layer in _hiddenLayers)
         {
-            _hiddenOutputsCache.Add(x);
             var output = expanded ? layer.ForwardExpanded(x) : layer.Forward(x);
             expanded = true;
 
@@ -438,7 +429,6 @@ public abstract partial class TabMBase<T>
     public virtual void ResetState()
     {
         _featureEmbeddingsGrad = null;
-        _hiddenOutputsCache.Clear();
 
         foreach (var layer in _hiddenLayers)
         {

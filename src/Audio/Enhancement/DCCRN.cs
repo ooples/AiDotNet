@@ -206,15 +206,6 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// </summary>
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _optimizer;
 
-    /// <summary>
-    /// Cached encoder outputs for skip connections.
-    /// </summary>
-    /// <remarks>Per-pass working state: cleared and refilled by every forward, read only by that forward's decoder,
-    /// never persisted. Its entries are often the step's TensorArena memory.</remarks>
-    [AiDotNet.Attributes.Scratch]
-    [KeepsActivation("Per-pass U-Net encoder skip connections consumed by decoder in the same forward pass")]
-    private readonly List<Tensor<T>> _encoderOutputs = [];
-
     #endregion
 
     #region IAudioEnhancer Properties
@@ -642,7 +633,7 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// </summary>
     private Tensor<T> ForwardNative(Tensor<T> stft)
     {
-        _encoderOutputs.Clear();
+        var encoderOutputs = new List<Tensor<T>>(_numStages);
         var x = stft; // [B, 2, F, T] — one complex channel (real=ch0, imag=ch1)
         var leaky = NumOps.FromDouble(0.2);
 
@@ -656,7 +647,7 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
             x = ComplexConv2D(x, _encWr, _encWi, i, EncoderComplexChannels(i), transpose: false);
             x = Engine.LeakyReLU(x, leaky);
             if (i < _encBN.Count) x = _encBN[i].Forward(x);
-            _encoderOutputs.Add(x);
+            encoderOutputs.Add(x);
         }
 
         // Bottleneck LSTM over time. x is [B, 2*C, F', T]; the LSTM models the TIME axis with (2*C*F')
@@ -699,9 +690,9 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
         for (int d = 0; d < _numStages; d++)
         {
             int e = _numStages - 1 - d;
-            if (e < _encoderOutputs.Count)
+            if (e < encoderOutputs.Count)
             {
-                var skip = _encoderOutputs[e];
+                var skip = encoderOutputs[e];
                 x = MatchSpatial(x, skip.Shape[2], skip.Shape[3]);
                 // Both x and skip use the [all-real, all-imag] channel layout that ComplexConv2D expects
                 // (it splits input at Cin/2). Concatenating the whole complex tensors would produce

@@ -144,27 +144,8 @@ public partial class AVID<T> : VideoInpaintingBase<T>
 
 
     /// <inheritdoc/>
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        // Diffusion-step schedule scaling: more denoising steps sharpen the denoised prediction
-        // relative to the input prior (pure differentiable Engine ops, JIT-compilable).
-        int steps = Math.Max(1, _options.NumDiffusionSteps);
-        double stepScale = 1.0 - (1.0 / (steps + 1.0));
-        return Engine.TensorMultiplyScalar(output, NumOps.FromDouble(stepScale));
-    }
-
-    /// <inheritdoc/>
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        if (input.Rank == 5)
-        {
-            int b = input.Shape[0];
-            int t = input.Shape[1];
-            var flat = Engine.Reshape(input, [b * t, input.Shape[2], input.Shape[3], input.Shape[4]]);
-            var flatOut = ForwardForTraining(flat);
-            return Engine.Reshape(flatOut, [b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3]]);
-        }
-
         // Training must apply the SAME transform inference does (Inpaint): normalize the frames,
         // concatenate a 1-channel mask (InputDepth -> InputDepth+1 so the encoder conv matches),
         // run the layer stack, then denormalize. Feeding the raw InputDepth frames straight through

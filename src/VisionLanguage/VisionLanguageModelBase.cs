@@ -459,11 +459,39 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         return image;
     }
 
+    private static readonly double[] s_clipDefaultMean = [0.48145466, 0.4578275, 0.40821073];
+    private static readonly double[] s_clipDefaultStd = [0.26862954, 0.26130258, 0.27577711];
+    private static readonly double[] s_imageNetDefaultMean = [0.485, 0.456, 0.406];
+    private static readonly double[] s_imageNetDefaultStd = [0.229, 0.224, 0.225];
+
+    private static bool SequenceAlmostEqual(double[]? values, double[] expected)
+    {
+        if (values is null || values.Length != expected.Length)
+            return false;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (Math.Abs(values[i] - expected[i]) > 1e-12)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsUntouchedDefaultNormalization(double[]? mean, double[]? std)
+    {
+        bool defaultClip = (mean is null || SequenceAlmostEqual(mean, s_clipDefaultMean))
+            && (std is null || SequenceAlmostEqual(std, s_clipDefaultStd));
+        bool defaultImageNet = (mean is null || SequenceAlmostEqual(mean, s_imageNetDefaultMean))
+            && (std is null || SequenceAlmostEqual(std, s_imageNetDefaultStd));
+        return defaultClip || defaultImageNet;
+    }
+
     /// <summary>
     /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
     /// for 3D image inputs (<see cref="InputType.ThreeDimensional"/>) and <paramref name="input"/> matches
-    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Models configured for non-image
-    /// inputs (such as post-patch-embedding token sequences) and non-image tensors are forwarded unchanged.
+    /// <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>. Non-image tensors (such as
+    /// post-patch-embedding token sequences) are forwarded unchanged when <paramref name="mean"/> and
+    /// <paramref name="std"/> carry untouched CLIP/ImageNet defaults, and normalized feature-wise along the
+    /// last axis only when the caller explicitly configures custom statistics.
     /// </summary>
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
@@ -475,6 +503,9 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         {
             return NormalizeImage(input, mean, std);
         }
+
+        if (IsUntouchedDefaultNormalization(mean, std))
+            return input;
 
         if (input.Length > 0 && input.Rank >= 1
             && mean is { Length: > 0 } && std is { Length: > 0 } && mean.Length == std.Length)

@@ -158,17 +158,6 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
-    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
-    {
-        // Momentum-guided diffusion refinement schedule: scales the denoised flow residual
-        // according to NumDiffusionSteps and MomentumCoefficient (pure Engine ops).
-        int steps = Math.Max(1, _options.NumDiffusionSteps);
-        double mu = MathHelper.Clamp(_options.MomentumCoefficient, 0.0, 0.999);
-        double gain = 1.0 - (1.0 - mu) / (steps + 1.0);
-        return Engine.TensorMultiplyScalar(output, NumOps.FromDouble(gain));
-    }
-
-    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

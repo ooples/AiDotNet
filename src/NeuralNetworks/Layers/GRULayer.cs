@@ -1266,11 +1266,31 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
-        if (ShouldCacheForBackward)
+        if (lastZ is not null)
         {
-            _lastZ = lastZ;
-            _lastR = lastR;
-            _lastH = lastH_candidate;
+            SaveForBackward(ref _lastZ, lastZ);
+        }
+        else
+        {
+            _lastZ = null;
+        }
+
+        if (lastR is not null)
+        {
+            SaveForBackward(ref _lastR, lastR);
+        }
+        else
+        {
+            _lastR = null;
+        }
+
+        if (lastH_candidate is not null)
+        {
+            SaveForBackward(ref _lastH, lastH_candidate);
+        }
+        else
+        {
+            _lastH = null;
         }
 
         if (IsTrainingMode)

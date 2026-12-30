@@ -283,8 +283,18 @@ public partial class RepParameterizationLayer<T> : LayerBase<T>, IShapeContract
         // Use Engine.TensorSlice to split mean and logvar
         var mean = Engine.TensorSlice(processInput, [0, 0], [batchSize, latentSize]);
         var logVar = Engine.TensorSlice(processInput, [0, latentSize], [batchSize, latentSize]);
-        SaveForBackward(ref _lastMean, mean);
-        SaveForBackward(ref _lastLogVar, logVar);
+        if (IsTrainingMode && !InferenceMode.IsActive)
+        {
+            // Keep mean/logvar live during training forwards (including under GradientTape) so
+            // VariationalAutoencoder.ForwardForTraining can read LastMean/LastLogVariance for KL.
+            _lastMean = mean;
+            _lastLogVar = logVar;
+        }
+        else
+        {
+            SaveForBackward(ref _lastMean, mean);
+            SaveForBackward(ref _lastLogVar, logVar);
+        }
 
         Tensor<T> output;
         if (IsTrainingMode)

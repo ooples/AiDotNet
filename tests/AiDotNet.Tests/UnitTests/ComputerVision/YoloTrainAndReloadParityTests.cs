@@ -62,10 +62,10 @@ public sealed class YoloTrainAndReloadParityTests(ITestOutputHelper output)
             float cy = 0.25f + (float)rng.NextDouble() * 0.50f;
             float w = 0.30f;
             float h = 0.30f;
-            int x0 = Math.Clamp((int)((cx - w / 2f) * Side), 0, Side - 1);
-            int x1 = Math.Clamp((int)((cx + w / 2f) * Side), x0 + 1, Side);
-            int y0 = Math.Clamp((int)((cy - h / 2f) * Side), 0, Side - 1);
-            int y1 = Math.Clamp((int)((cy + h / 2f) * Side), y0 + 1, Side);
+            int x0 = MathHelper.Clamp((int)((cx - w / 2f) * Side), 0, Side - 1);
+            int x1 = MathHelper.Clamp((int)((cx + w / 2f) * Side), x0 + 1, Side);
+            int y0 = MathHelper.Clamp((int)((cy - h / 2f) * Side), 0, Side - 1);
+            int y1 = MathHelper.Clamp((int)((cy + h / 2f) * Side), y0 + 1, Side);
 
             int baseOffset = i * 3 * area;
             for (int y = 0; y < Side; y++)
@@ -128,6 +128,8 @@ public sealed class YoloTrainAndReloadParityTests(ITestOutputHelper output)
         var predAfter = reloaded.Predict(singleNet).ToArray();
         var detAfter = reloaded.Detect(pixels0, 0.001, 0.45);
 
+        Assert.True(predBefore.Length > 0, $"{family}: Predict returned an empty tensor.");
+        Assert.Equal(predBefore.Length, predAfter.Length);
         float maxDiff = 0f;
         for (int i = 0; i < predBefore.Length; i++)
             maxDiff = MathF.Max(maxDiff, MathF.Abs(predBefore[i] - predAfter[i]));
