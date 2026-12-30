@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.Clustering.Ensemble;
@@ -35,6 +36,7 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// Gets or sets the number of base clusterings to generate.
     /// </summary>
     /// <value>Number of base clusterings. Default is 10.</value>
+    [PaperDefault(10, Source = "Strehl & Ghosh 2003 (Cluster Ensembles, JMLR 3:583-617): default ensemble size")]
     public int NumBaseClusterings { get; set; } = 10;
 
     /// <summary>
@@ -46,6 +48,7 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// with a random k in [2, sqrt(n)) and partition it with FinalAlgorithm. Voting runs k-means with k =
     /// NumClusters (which it requires), relabels each run onto the running votes and ignores FinalAlgorithm.
     /// </remarks>
+    [PaperDefault(ConsensusMethod.CoAssociation, Source = "Fred & Jain 2005 (IEEE TPAMI 27(6):835-850): co-association matrix consensus")]
     public ConsensusMethod Method { get; set; } = ConsensusMethod.CoAssociation;
 
     /// <summary>
@@ -53,6 +56,7 @@ public class ConsensusClusteringOptions<T> : ModelOptions
     /// </summary>
     /// <value>Final algorithm. Default is Hierarchical.</value>
     /// <remarks>Not used by ConsensusMethod.Voting.</remarks>
+    [PaperDefault(FinalClusteringAlgorithm.Hierarchical, Source = "Fred & Jain 2005 (IEEE TPAMI 27(6):835-850): hierarchical clustering on 1 - C")]
     public FinalClusteringAlgorithm FinalAlgorithm { get; set; } = FinalClusteringAlgorithm.Hierarchical;
 
     /// <summary>

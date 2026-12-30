@@ -15,6 +15,7 @@ namespace AiDotNet.Audio.LanguageIdentification;
 internal sealed class EcapaTdnnLanguageClassifier<T>
 {
     private readonly EcapaTdnnBackbone<T> _backbone;
+    private readonly int _embeddingDimension;
     private BatchNormalizationLayer<T> _embeddingNorm;
     private DenseLayer<T> _classifier;
     private readonly List<ILayer<T>> _layers;
@@ -61,6 +62,7 @@ internal sealed class EcapaTdnnLanguageClassifier<T>
         for (int i = 0; i < channels.Length - 1; i++) channels[i] = tdnnChannels;
         channels[channels.Length - 1] = tdnnChannels * blocks;
 
+        _embeddingDimension = embeddingDimension;
         _backbone = new EcapaTdnnBackbone<T>(
             channels, kernelSizes, dilations, res2NetScale, seChannels, attentionChannels, embeddingDimension);
         _embeddingNorm = new BatchNormalizationLayer<T>();
@@ -83,6 +85,14 @@ internal sealed class EcapaTdnnLanguageClassifier<T>
 
     /// <summary>Every layer of the network, in a fixed order, for the owning model to publish.</summary>
     public IReadOnlyList<ILayer<T>> Layers => _layers;
+
+    /// <summary>Resolves all lazy layer shapes analytically from the mel feature width without a dummy forward.</summary>
+    internal void ResolveParameters(int melChannels)
+    {
+        _backbone.ResolveParameters(melChannels);
+        _embeddingNorm.ResolveFromShape(new[] { 1, _embeddingDimension });
+        _classifier.ResolveFromShape(new[] { 1, _embeddingDimension });
+    }
 
     /// <summary>
     /// Points the network at the model's current layer graph after a deserialize or eager clone

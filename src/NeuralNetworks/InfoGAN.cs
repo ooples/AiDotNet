@@ -249,9 +249,81 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
     public InfoGAN(
         NeuralNetworkArchitecture<T> architecture,
         InfoGANOptions? options = null)
-        : this(architecture, architecture, architecture, (options ?? new InfoGANOptions()).LatentCodeSize, architecture.InputType,
-               options: options ?? new InfoGANOptions())
+        : this(
+            BuildConvenienceGeneratorArchitecture(architecture, options ?? new InfoGANOptions()),
+            BuildConvenienceDiscriminatorArchitecture(architecture),
+            BuildConvenienceQArchitecture(architecture, options ?? new InfoGANOptions()),
+            (options ?? new InfoGANOptions()).LatentCodeSize,
+            architecture.InputType,
+            options: options ?? new InfoGANOptions())
     {
+    }
+
+    private static NeuralNetworkArchitecture<T> BuildConvenienceGeneratorArchitecture(
+        NeuralNetworkArchitecture<T> architecture,
+        InfoGANOptions options)
+    {
+        if (architecture.InputType != InputType.ThreeDimensional || architecture.Layers is { Count: > 0 })
+            return architecture;
+
+        int channels = Math.Max(1, architecture.InputDepth);
+        int height = Math.Max(1, architecture.InputHeight);
+        int width = Math.Max(1, architecture.InputWidth);
+        int flatSize = channels * height * width;
+        int latentIn = Math.Max(1, options.LatentSize + options.LatentCodeSize);
+        int hidden = Math.Max(32, Math.Min(256, flatSize));
+        var layers = new List<ILayer<T>>
+        {
+            new DenseLayer<T>(hidden, (IActivationFunction<T>)new ReLUActivation<T>()),
+            new DenseLayer<T>(flatSize, (IActivationFunction<T>)new TanhActivation<T>()),
+            new ReshapeLayer<T>(new[] { channels, height, width })
+        };
+        return new NeuralNetworkArchitecture<T>(
+            InputType.OneDimensional,
+            NeuralNetworkTaskType.Generative,
+            inputSize: latentIn,
+            outputSize: flatSize,
+            layers: layers)
+        {
+            RandomSeed = architecture.RandomSeed
+        };
+    }
+
+    private static NeuralNetworkArchitecture<T> BuildConvenienceDiscriminatorArchitecture(
+        NeuralNetworkArchitecture<T> architecture)
+    {
+        if (architecture.InputType != InputType.ThreeDimensional || architecture.Layers is { Count: > 0 })
+            return architecture;
+
+        return new NeuralNetworkArchitecture<T>(
+            InputType.ThreeDimensional,
+            NeuralNetworkTaskType.BinaryClassification,
+            inputHeight: architecture.InputHeight,
+            inputWidth: architecture.InputWidth,
+            inputDepth: architecture.InputDepth,
+            outputSize: 1)
+        {
+            RandomSeed = architecture.RandomSeed
+        };
+    }
+
+    private static NeuralNetworkArchitecture<T> BuildConvenienceQArchitecture(
+        NeuralNetworkArchitecture<T> architecture,
+        InfoGANOptions options)
+    {
+        if (architecture.InputType != InputType.ThreeDimensional || architecture.Layers is { Count: > 0 })
+            return architecture;
+
+        return new NeuralNetworkArchitecture<T>(
+            InputType.ThreeDimensional,
+            NeuralNetworkTaskType.Regression,
+            inputHeight: architecture.InputHeight,
+            inputWidth: architecture.InputWidth,
+            inputDepth: architecture.InputDepth,
+            outputSize: Math.Max(1, options.LatentCodeSize))
+        {
+            RandomSeed = architecture.RandomSeed
+        };
     }
 
     /// <summary>

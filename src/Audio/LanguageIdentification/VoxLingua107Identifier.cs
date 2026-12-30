@@ -504,25 +504,15 @@ public partial class VoxLingua107Identifier<T> : AudioNeuralNetworkBase<T>, ILan
         if (_lazyShapesProbed || _lazyShapesProbing) return;
 
         _lazyShapesProbing = true;
-        bool wasTraining = IsTrainingMode;
         try
         {
-            if (wasTraining) SetTrainingMode(false);
-            _ = ForwardNative(PreprocessAudio(EcapaTdnnLanguageClassifier<T>.CreateProbeClip(_options)));
-            // Set only once the probe succeeded: set before it, a throwing probe made every later call return early
-            // with the lazy layers still unresolved and the original error lost.
+            _network.BindTo(Layers);
+            _network.ResolveParameters(_options.NumMels);
             _lazyShapesProbed = true;
         }
         finally
         {
-            try
-            {
-                if (wasTraining) SetTrainingMode(true);
-            }
-            finally
-            {
-                _lazyShapesProbing = false;
-            }
+            _lazyShapesProbing = false;
         }
     }
 

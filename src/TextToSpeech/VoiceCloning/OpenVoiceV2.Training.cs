@@ -29,8 +29,20 @@ public partial class OpenVoiceV2<T>
         InvalidateParameterCountCache();
         // The optimizer exposed to the builder must drive a real step. Keep the default discriminator
         // independent, while honoring a caller-supplied optimizer for both steps as before.
-        return _training = new OpenVoiceTrainingController<T>(this, graph, _options.Training,
+        var effectiveTraining = EffectiveTrainingOptions();
+        return _training = new OpenVoiceTrainingController<T>(this, graph, effectiveTraining,
             _usesDefaultOptimizer ? null : _optimizer, _usesDefaultOptimizer ? _optimizer : null);
+    }
+
+    private OpenVoiceTrainingOptions EffectiveTrainingOptions()
+    {
+        var copy = new OpenVoiceTrainingOptions(_options.Training);
+        var defaults = new OpenVoiceV2Options();
+        if (_options.LearningRate != defaults.LearningRate)
+            copy.LearningRate = _options.LearningRate;
+        if (_options.WeightDecay != defaults.WeightDecay)
+            copy.WeightDecay = _options.WeightDecay;
+        return copy;
     }
 
     /// <inheritdoc/>

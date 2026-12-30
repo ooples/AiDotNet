@@ -2114,6 +2114,14 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             ?? CreateDefaultTrainingOptimizer();
     }
 
+    internal void SetTrainingLearningRate(double learningRate)
+    {
+        if (learningRate <= 0 || double.IsNaN(learningRate) || double.IsInfinity(learningRate))
+            return;
+        LearningRate = NumOps.FromDouble(learningRate);
+        _trainingOptimizer = null;
+    }
+
     /// <summary>The optimizer of a model whose options name none.</summary>
     /// <remarks>A model whose paper trains with another optimizer overrides this rather than setting the factory in its
     /// default options: a file cannot hold a factory, so such a model could not be loaded from its file alone.</remarks>

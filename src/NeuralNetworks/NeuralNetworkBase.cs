@@ -25868,7 +25868,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         // Copies each constructor-owned layer just before the load first writes it, when the load can be rolled back.
         BinaryWriter? layerBackup = null;
-        var backedUpLayers = new List<int>();
+        var backedUpLayers = new List<(int Index, bool Compact)>();
+        var backupEncoding = ParameterEncodingForT;
         if (rollback is not null)
         {
             var layerStore = rollback.Own(new AiDotNet.Helpers.ChunkedMemoryStream());
@@ -25879,7 +25880,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 {
                     layerStore.Position = 0;
                     using var restore = new BinaryReader(layerStore, System.Text.Encoding.UTF8, leaveOpen: true);
-                    foreach (int i in backedUpLayers) ((LayerBase<T>)previousLayers[i]).Deserialize(restore);
+                    foreach (var (idx, compact) in backedUpLayers)
+                    {
+                        var targetLayer = (LayerBase<T>)previousLayers[idx];
+                        if (compact)
+                        {
+                            targetLayer.DeserializeWithoutValues(restore);
+                            int count = restore.ReadInt32();
+                            if (count > 0)
+                                targetLayer.SetParameters(ReadParameterVector(restore, backupEncoding, count));
+                        }
+                        else
+                        {
+                            targetLayer.Deserialize(restore);
+                        }
+                    }
                     if (!inPlace)
                     {
                         foreach (var added in _layers)
@@ -25900,9 +25915,22 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         bool BeforeLayerWrite(int i)
         {
             if (layerBackup is null) return true;
-            ((LayerBase<T>)previousLayers[i]).Serialize(layerBackup);
+            var prev = (LayerBase<T>)previousLayers[i];
+            if (prev is AiDotNet.Serialization.INestedLayerState nested && nested.CanSaveWithoutValues)
+            {
+                nested.SerializeWithoutValues(layerBackup);
+                var vals = prev.GetParameters();
+                var valsSpan = vals.AsSpan();
+                layerBackup.Write(valsSpan.Length);
+                for (int k = 0; k < valsSpan.Length; k++)
+                    WriteParameterValue(layerBackup, NumOps, valsSpan[k], backupEncoding);
+                layerBackup.Flush();
+                backedUpLayers.Add((i, true));
+                return true;
+            }
+            prev.Serialize(layerBackup);
             layerBackup.Flush();
-            backedUpLayers.Add(i);
+            backedUpLayers.Add((i, false));
             return true;
         }
         if (inPlace && layerCount != previousLayers.Length)
@@ -28438,6 +28466,31 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
 
         try
         {
+            // When both layers use the base persistence contract, avoid serializing every parameter to 8-byte
+            // doubles through a ChunkedMemoryStream just to deserialize it back into the same process:
+            // round-trip only the small structure/layout/buffer header and copy parameters directly.
+            if (source is AiDotNet.Serialization.INestedLayerState sourceState
+                && destination is AiDotNet.Serialization.INestedLayerState destState
+                && sourceState.CanSaveWithoutValues && destState.CanSaveWithoutValues)
+            {
+                using var headerStream = new System.IO.MemoryStream();
+                using (var headerWriter = new System.IO.BinaryWriter(headerStream, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    sourceState.SerializeWithoutValues(headerWriter);
+                    headerWriter.Flush();
+                }
+
+                headerStream.Position = 0;
+                using var headerReader = new System.IO.BinaryReader(headerStream, System.Text.Encoding.UTF8, leaveOpen: true);
+                destination.DeserializeWithoutValues(headerReader);
+                if (headerStream.Position != headerStream.Length) return false;
+
+                var values = source.GetParameters();
+                if (values.Length > 0)
+                    destination.SetParameters(values);
+                return HasEquivalentLayerMetadata(source, destination);
+            }
+
             // Not a MemoryStream: a large layer's serialized state passes its 2 GB cap and the clone failed with
             // "Array dimensions exceeded supported range" (UnifiedMultimodalNetwork).
             using var stream = new AiDotNet.Helpers.ChunkedMemoryStream();
@@ -30769,6 +30822,23 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // materializes) the layers of the model it is tearing down.
             Training.CompiledTapeTrainingStep<T>.Forget(this);
             Training.TapeTrainingStep<T>.InvalidateCache();
+            // Release GPU-resident state (recorded step graphs, staging/gradient buffers, compressed slots)
+            // on every optimizer this network already owns without materializing lazy defaults.
+            VisitOwnedOptimizers(
+                optimizer =>
+                {
+                    if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> gradientOptimizer)
+                    {
+                        try { gradientOptimizer.DisposeGpuState(); }
+                        catch (Exception) { }
+                    }
+                },
+                _ => { },
+                NewReferenceSet(),
+                NewReferenceSet());
+            _fusedSession = null;
+            _objectiveSessions?.Clear();
+            _objectiveSessions = null;
             // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
             _compiledGradients?.Dispose();
             _compiledGradients = null;

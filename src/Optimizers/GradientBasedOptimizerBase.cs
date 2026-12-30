@@ -7927,6 +7927,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     /// </remarks>
     public virtual void DisposeGpuState()
     {
+        ReleaseStepGraphs();
         _gpuScalarBuffer.Dispose();
         DisposeCachedGpuBuffersCore();
         SetLastDeviceGradientNorm(null);
@@ -8251,6 +8252,8 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             foreach (var graph in _stepGraphs.Values) DestroyStepGraph(gpuEngine, graph);
         _stepGraphs.Clear();
         // The staging buffers existed for the graphs to read at fixed addresses; with the graphs gone nothing names them.
+        foreach (var staged in _stepStaging.Values)
+            staged.Dispose();
         _stepStaging.Clear();
     }
 

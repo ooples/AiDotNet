@@ -1198,6 +1198,12 @@ public sealed class ModelStateRegistry<T>
     public void DeclareInPlace(string name, Func<Dictionary<int, Vector<T>>?> get)
         => Declare(name, get, new StagedSetter<Dictionary<int, Vector<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
 
+    internal void DeclareInPlaceTensorMap(string name, Func<Dictionary<string, Tensor<T>>?> get)
+        => DeclareTensorMap(name, get, new StagedSetter<Dictionary<string, Tensor<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
+
+    internal void DeclareInPlaceTensorMap(string name, Func<Dictionary<int, Tensor<T>>?> get)
+        => DeclareTensorMap(name, get, new StagedSetter<Dictionary<int, Tensor<T>>?>(restored => PrepareCollectionInPlace(name, get, restored)).Set);
+
     private static Action PrepareCollectionInPlace<TState>(
         string name,
         Func<TState?> get,
@@ -3599,6 +3605,58 @@ public sealed class ModelStateRegistry<T>
                 return Assign(set, map);
             });
 
+    internal void DeclareTensorMap(string name, Func<Dictionary<string, Tensor<T>>?> get, Action<Dictionary<string, Tensor<T>>?> set)
+        => Add(name,
+            w =>
+            {
+                var map = get();
+                if (map is null) { w.Write(-1); return; }
+                w.Write(map.Count);
+                foreach (var pair in map.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    w.Write(pair.Key);
+                    WriteTensor(w, pair.Value);
+                }
+            },
+            r =>
+            {
+                int count = r.ReadInt32();
+                if (count < 0) return Assign(set, null);
+                var map = new Dictionary<string, Tensor<T>>(count, StringComparer.Ordinal);
+                for (int i = 0; i < count; i++)
+                {
+                    string key = r.ReadString();
+                    map[key] = ReadTensor(r) ?? new Tensor<T>([0]);
+                }
+                return Assign(set, map);
+            });
+
+    internal void DeclareTensorMap(string name, Func<Dictionary<int, Tensor<T>>?> get, Action<Dictionary<int, Tensor<T>>?> set)
+        => Add(name,
+            w =>
+            {
+                var map = get();
+                if (map is null) { w.Write(-1); return; }
+                w.Write(map.Count);
+                foreach (var pair in map.OrderBy(p => p.Key))
+                {
+                    w.Write(pair.Key);
+                    WriteTensor(w, pair.Value);
+                }
+            },
+            r =>
+            {
+                int count = r.ReadInt32();
+                if (count < 0) return Assign(set, null);
+                var map = new Dictionary<int, Tensor<T>>(count);
+                for (int i = 0; i < count; i++)
+                {
+                    int key = r.ReadInt32();
+                    map[key] = ReadTensor(r) ?? new Tensor<T>([0]);
+                }
+                return Assign(set, map);
+            });
+
     /// <summary>Declares an array of vectors, such as per-feature sorted values or per-point distances.</summary>
     /// <param name="name">A stable name, unique within the model.</param>
     /// <param name="get">Reads the current value.</param>
@@ -4155,9 +4213,75 @@ public sealed class ModelStateRegistry<T>
 
     private static void WriteNumericValues(BinaryWriter writer, ReadOnlySpan<T> values)
     {
+        if (values.Length == 0) return;
+        const int blockSize = 4096;
+        if (typeof(T) == typeof(double))
+        {
+            ref double src = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values));
+            var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+            var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+            try
+            {
+                for (int offset = 0; offset < values.Length; offset += blockSize)
+                {
+                    int count = Math.Min(blockSize, values.Length - offset);
+                    for (int i = 0; i < count; i++)
+                        dblBuf[i] = System.Runtime.CompilerServices.Unsafe.Add(ref src, offset + i);
+                    if (BitConverter.IsLittleEndian)
+                    {
+                        int byteCount = count * sizeof(double);
+                        Buffer.BlockCopy(dblBuf, 0, byteBuf, 0, byteCount);
+                        writer.Write(byteBuf, 0, byteCount);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < count; i++) writer.Write(dblBuf[i]);
+                    }
+                }
+                return;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+            }
+        }
+        if (typeof(T) == typeof(float))
+        {
+            ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values));
+            var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+            var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+            try
+            {
+                for (int offset = 0; offset < values.Length; offset += blockSize)
+                {
+                    int count = Math.Min(blockSize, values.Length - offset);
+                    for (int i = 0; i < count; i++)
+                        dblBuf[i] = System.Runtime.CompilerServices.Unsafe.Add(ref src, offset + i);
+                    if (BitConverter.IsLittleEndian)
+                    {
+                        int byteCount = count * sizeof(double);
+                        Buffer.BlockCopy(dblBuf, 0, byteBuf, 0, byteCount);
+                        writer.Write(byteBuf, 0, byteCount);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < count; i++) writer.Write(dblBuf[i]);
+                    }
+                }
+                return;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+            }
+        }
+
         using var noGradSource = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         using var noGradDouble = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<double>();
-        const int blockSize = 4096;
         for (int offset = 0; offset < values.Length; offset += blockSize)
         {
             int count = Math.Min(blockSize, values.Length - offset);
@@ -4179,13 +4303,95 @@ public sealed class ModelStateRegistry<T>
         {
             if (length != t.Length)
                 throw new InvalidDataException("Stored tensor length does not match its declared shape.");
-            FromDoubles(ReadDoubleValues(r, length)).AsSpan().CopyTo(t.AsWritableSpan());
+            ReadNumericValuesInto(r, t.AsWritableSpan());
             return t;
         }
         catch
         {
             t.Dispose();
             throw;
+        }
+    }
+
+    private static void ReadNumericValuesInto(BinaryReader r, Span<T> destination)
+    {
+        if (destination.Length == 0) return;
+        const int blockSize = 4096;
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            if (BitConverter.IsLittleEndian)
+            {
+                var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+                var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += blockSize)
+                    {
+                        int count = Math.Min(blockSize, destination.Length - offset);
+                        int byteCount = count * sizeof(double);
+                        ReadExactBytes(r, byteBuf, byteCount);
+                        Buffer.BlockCopy(byteBuf, 0, dblBuf, 0, byteCount);
+                        for (int i = 0; i < count; i++)
+                            System.Runtime.CompilerServices.Unsafe.Add(ref dst, offset + i) = dblBuf[i];
+                    }
+                    return;
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+                    System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                }
+            }
+            for (int i = 0; i < destination.Length; i++)
+                System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) = r.ReadDouble();
+            return;
+        }
+        if (typeof(T) == typeof(float))
+        {
+            ref float dst = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            if (BitConverter.IsLittleEndian)
+            {
+                var byteBuf = System.Buffers.ArrayPool<byte>.Shared.Rent(blockSize * sizeof(double));
+                var dblBuf = System.Buffers.ArrayPool<double>.Shared.Rent(blockSize);
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += blockSize)
+                    {
+                        int count = Math.Min(blockSize, destination.Length - offset);
+                        int byteCount = count * sizeof(double);
+                        ReadExactBytes(r, byteBuf, byteCount);
+                        Buffer.BlockCopy(byteBuf, 0, dblBuf, 0, byteCount);
+                        for (int i = 0; i < count; i++)
+                            System.Runtime.CompilerServices.Unsafe.Add(ref dst, offset + i) = (float)dblBuf[i];
+                    }
+                    return;
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<double>.Shared.Return(dblBuf);
+                    System.Buffers.ArrayPool<byte>.Shared.Return(byteBuf);
+                }
+            }
+            for (int i = 0; i < destination.Length; i++)
+                System.Runtime.CompilerServices.Unsafe.Add(ref dst, i) = (float)r.ReadDouble();
+            return;
+        }
+
+        FromDoubles(ReadDoubleValues(r, destination.Length)).AsSpan().CopyTo(destination);
+    }
+
+    private static void ReadExactBytes(BinaryReader r, byte[] buffer, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int read = r.Read(buffer, total, count - total);
+            if (read == 0)
+                throw new EndOfStreamException("Unexpected end of stream while reading serialized numeric state.");
+            total += read;
         }
     }
 

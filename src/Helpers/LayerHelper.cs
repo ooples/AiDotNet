@@ -10771,8 +10771,12 @@ public static partial class LayerHelper<T>
         IActivationFunction<T> identityActivation = new IdentityActivation<T>();
         int intermediateSize = hiddenDim * 4;
 
-        // Patch embedding
-        yield return new ConvolutionalLayer<T>(hiddenDim, 16, 16, 0);
+        // Dessurt's ViT-style patch embedding: non-overlapping 16x16 patches projected to hiddenDim and
+        // flattened into a [batch, patches, hiddenDim] token sequence before LayerNorm, positional embedding,
+        // and self-attention. A plain ConvolutionalLayer leaves the tensor channel-first as
+        // [batch, hiddenDim, patchRows, patchColumns], causing LayerNormalizationLayer (gamma [hiddenDim])
+        // to mismatch the last spatial axis (patchColumns) during forward/training.
+        yield return new PatchEmbeddingLayer<T>(16, hiddenDim);
         yield return new LayerNormalizationLayer<T>();
 
         // Dessurt's encoder had NO positional signal at all: _encoderPositionEmbeddings

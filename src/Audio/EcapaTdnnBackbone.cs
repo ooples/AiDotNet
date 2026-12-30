@@ -152,14 +152,29 @@ internal sealed class EcapaTdnnBackbone<T>
     internal void ResolveSparkFrameParameters(int melChannels)
     {
         if (!_sparkLayout) throw new InvalidOperationException("Spark frame parameters require the Spark ECAPA layout.");
+        ResolveFrameParameters(melChannels);
+    }
+
+    /// <summary>Resolves all ECAPA-TDNN layer shapes analytically from the mel feature width, without a dummy forward.</summary>
+    internal void ResolveParameters(int melChannels)
+    {
+        int mfaWidth = ResolveFrameParameters(melChannels);
+        _attentionTdnn.ResolveChannels(3 * mfaWidth);
+        _attentionScore.ResolveFromShape(new[] { 1, _attentionChannels, 1 });
+        _embedding.ResolveFromShape(new[] { 1, 2 * mfaWidth });
+    }
+
+    private int ResolveFrameParameters(int melChannels)
+    {
         _frameBlock.ResolveChannels(melChannels);
         int aggregatedChannels = 0;
         for (int i = 0; i < _blocks.Count; i++)
         {
-            _blocks[i].ResolveChannels(_channels[i], _channels[i + 1], _res2NetScale);
+            _blocks[i].ResolveChannels(_channels[i], _channels[i + 1], _res2NetScale, _seChannels);
             aggregatedChannels += _channels[i + 1];
         }
         _mfaBlock.ResolveChannels(aggregatedChannels);
+        return _channels[_channels.Length - 1];
     }
 
     /// <summary>Loads the frame encoder under Spark-TTS's original ECAPA names.</summary>
@@ -577,12 +592,14 @@ internal sealed class EcapaTdnnBackbone<T>
             _shortcut = shortcut;
         }
 
-        internal void ResolveChannels(int inputChannels, int width, int scale)
+        internal void ResolveChannels(int inputChannels, int width, int scale, int seChannels)
         {
             _shortcut?.ResolveFromShape(new[] { 1, inputChannels, 1 });
             _reduce.ResolveChannels(inputChannels);
             foreach (var branch in _branches) branch.ResolveChannels(width / scale);
             _expand.ResolveChannels(width);
+            _squeeze.ResolveFromShape(new[] { 1, width });
+            _excite.ResolveFromShape(new[] { 1, seChannels });
         }
 
         public Tensor<T> Forward(IEngine engine, Tensor<T> x, int scale, bool sparkLayout)
@@ -669,19 +686,13 @@ internal sealed class EcapaTdnnBackbone<T>
 
     /// <summary>
     /// BatchNorm1d over <c>[B, C, T]</c>: statistics per channel across every batch item and frame.
-    /// BatchNormalizationLayer reads a rank-3 tensor as an unbatched image <c>[C, H, W]</c>, so the
-    /// activations are presented to it as <c>[B * T, C]</c> rows.
+    /// Viewing <c>[B, C, T]</c> as <c>[B, C, T, 1]</c> uses <see cref="BatchNormalizationLayer{T}"/>'s
+    /// native NCHW path directly with zero permutes and zero intermediate copies.
     /// </summary>
     private static Tensor<T> BatchNorm1d(IEngine engine, BatchNormalizationLayer<T> norm, Tensor<T> x)
     {
         int batch = x.Shape[0], channels = x.Shape[1], frames = x.Shape[2];
-        var rows = engine.Reshape(engine.TensorPermute(x, new[] { 0, 2, 1 }), new[] { batch * frames, channels });
-        var normalized = engine.Reshape(norm.Forward(rows), new[] { batch, frames, channels });
-
-        // Materialize the permuted view (Reshape of a non-contiguous tensor copies it, on the tape).
-        // The next convolution would copy it anyway, and the engine's strided elementwise paths are
-        // not safe for every op: its strided Tanh returned NaN above |x| ~44 in float
-        // (ooples/AiDotNet.Tensors#1087), which is exactly what the attentive pooling's tanh fed it.
-        return engine.Reshape(engine.TensorPermute(normalized, new[] { 0, 2, 1 }), new[] { batch, channels, frames });
+        var x4d = engine.Reshape(x, new[] { batch, channels, frames, 1 });
+        return engine.Reshape(norm.Forward(x4d), new[] { batch, channels, frames });
     }
 }

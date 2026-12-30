@@ -170,7 +170,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
             MaximumRank: 0,
             MinimumAxisSizes: null,
             AxisDivisors: null,
-            ExactAxisSizes: new[] { _numNodes, _sequenceLength, _numFeatures });
+            ExactAxisSizes: new[] { _numNodes == 1 ? 0 : _numNodes, _sequenceLength, _numFeatures });
     }
 
     /// <inheritdoc/>
@@ -883,8 +883,30 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     /// </remarks>
     public Tensor<T> Forward(Tensor<T> input)
     {
+        int batch = GraphSampleCount(input, _numNodes, _numFeatures);
+        if (batch > 1)
+        {
+            var source = input.IsContiguous ? input : input.Contiguous();
+            var samples = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var row = Engine.TensorNarrow(source, 0, b, 1).Contiguous();
+                samples[b] = _encoderDCGRUs.Count > 0
+                    ? ForwardPaperArchitecture(row, b)
+                    : ForwardLegacySingleSample(row);
+            }
+
+            return ShapeGraphBatchOutput(Engine.TensorConcatenate(samples, 0), batch, _numNodes);
+        }
+
         if (_encoderDCGRUs.Count > 0)
             return ForwardPaperArchitecture(input);
+
+        return ForwardLegacySingleSample(input);
+    }
+
+    private Tensor<T> ForwardLegacySingleSample(Tensor<T> input)
+    {
         // Paper-faithful per-node DCRNN (Li et al. 2018): organize the input as
         // [numNodes, seqLen, numFeatures] with numNodes as the batch dimension, so
         // every GRULayer is a per-node DCGRU and every DenseLayer a per-node MLP, all
@@ -937,7 +959,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
         return current;
     }
 
-    private Tensor<T> ForwardPaperArchitecture(Tensor<T> input)
+    private Tensor<T> ForwardPaperArchitecture(Tensor<T> input, int? batchIndex = null)
     {
         if (_outputLayer is null
             || _encoderDCGRUs.Count != _numEncoderLayers
@@ -967,7 +989,9 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
 
         var decoderInput = Tensor<T>.CreateDefault([_numNodes, 1], NumOps.Zero);
         var predictions = new List<Tensor<T>>(_forecastHorizon);
-        (Tensor<T> Taught, Tensor<T> UsePrediction)? teacher = _teacherForcingTarget is null ? null : DrawTeacherForcing(_teacherForcingTarget);
+        (Tensor<T> Taught, Tensor<T> UsePrediction)? teacher = _teacherForcingTarget is null
+            ? null
+            : DrawTeacherForcing(_teacherForcingTarget, batchIndex);
 
         for (int step = 0; step < _forecastHorizon; step++)
         {
@@ -1001,7 +1025,7 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
     /// Both are data of the step, not constants of the graph: a compiled step refills them from the current target and
     /// the current sampling ratio before every replay. A branch in the forward kept the first batch's choice and target.
     /// </remarks>
-    private (Tensor<T> Taught, Tensor<T> UsePrediction) DrawTeacherForcing(Tensor<T> target)
+    private (Tensor<T> Taught, Tensor<T> UsePrediction) DrawTeacherForcing(Tensor<T> target, int? batchIndex = null)
     {
         ValidateTeacherForcingTarget(target);
         var usePrediction = CompiledStepRandom<T>.Draw([1, _forecastHorizon], FillUsePrediction);
@@ -1025,20 +1049,44 @@ public partial class DCRNN<T> : ForecastingModelBase<T>
                 ?? throw new InvalidOperationException("DCRNN scheduled sampling needs the step's target.");
             using var noGrad = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
             using var suspension = AiDotNet.Tensors.Engines.Compilation.GraphMode.SuspendRecording();
+            var sampleTarget = ExtractSingleSampleTarget(current, batchIndex);
             var useTarget = Engine.ScalarMinusTensor(NumOps.One, usePrediction);
-            Engine.TensorMultiply(Engine.TensorNarrow(current, 1, 0, _forecastHorizon), useTarget)
+            Engine.TensorMultiply(Engine.TensorNarrow(sampleTarget, 1, 0, _forecastHorizon), useTarget)
                 .Contiguous().AsSpan().CopyTo(destination.AsWritableSpan());
         }
     }
 
+    private Tensor<T> ExtractSingleSampleTarget(Tensor<T> target, int? batchIndex)
+    {
+        if (batchIndex is not int rowIdx)
+            return target;
+
+        var source = target.IsContiguous ? target : target.Contiguous();
+        if (source.Rank == 3)
+            return Engine.Reshape(Engine.TensorNarrow(source, 0, rowIdx, 1), new[] { _numNodes, source.Shape[2] });
+
+        return Engine.TensorNarrow(source, 0, rowIdx, 1);
+    }
+
     private void ValidateTeacherForcingTarget(Tensor<T> target)
     {
-        if (target.Rank != 2
-            || target.Shape[0] != _numNodes
-            || target.Shape[1] < _forecastHorizon)
+        bool singleSample = target.Rank == 2
+            && target.Shape[0] == _numNodes
+            && target.Shape[1] >= _forecastHorizon;
+        bool batchedSingleNode = _numNodes == 1
+            && target.Rank == 2
+            && target.Shape[0] >= 1
+            && target.Shape[1] >= _forecastHorizon;
+        bool batchedMultiNode = target.Rank == 3
+            && target.Shape[0] >= 1
+            && target.Shape[1] == _numNodes
+            && target.Shape[2] >= _forecastHorizon;
+
+        if (!singleSample && !batchedSingleNode && !batchedMultiNode)
         {
             throw new ArgumentException(
-                $"DCRNN scheduled sampling requires a target of shape [{_numNodes}, >= {_forecastHorizon}], "
+                $"DCRNN scheduled sampling requires a target of shape [{_numNodes}, >= {_forecastHorizon}] "
+                + $"or [batch, {_numNodes}, >= {_forecastHorizon}], "
                 + $"but received rank {target.Rank} with shape [{string.Join(", ", target.Shape)}].",
                 nameof(target));
         }

@@ -366,7 +366,14 @@ public partial class CLIQUE<T> : ClusteringBase<T>
     private List<DenseUnit> GenerateCandidates(List<DenseUnit> previousLevel, int k)
     {
         var candidates = new List<DenseUnit>();
-        var seen = new HashSet<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string>? previousKeys = null;
+        if (_options.UseAprioriPruning && k >= 3)
+        {
+            previousKeys = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var u in previousLevel)
+                previousKeys.Add(string.Join(",", u.Dimensions) + "|" + string.Join(",", u.Cells));
+        }
 
         for (int i = 0; i < previousLevel.Count; i++)
         {
@@ -402,9 +409,12 @@ public partial class CLIQUE<T> : ClusteringBase<T>
 
                     // Avoid duplicates
                     string key = string.Join(",", mergedDims) + "|" + string.Join(",", cells);
-                    if (!seen.Contains(key))
+                    if (seen.Add(key))
                     {
-                        seen.Add(key);
+                        // Apriori pruning (Agrawal et al. 1998): every (k-1)-D projection of a dense k-D unit must be dense.
+                        if (previousKeys is not null && !AllSubfacesDense(mergedDims, cells, previousKeys))
+                            continue;
+
                         candidates.Add(new DenseUnit
                         {
                             Dimensions = mergedDims,
@@ -416,6 +426,27 @@ public partial class CLIQUE<T> : ClusteringBase<T>
         }
 
         return candidates;
+    }
+
+    private static bool AllSubfacesDense(int[] dims, int[] cells, HashSet<string> previousKeys)
+    {
+        int k = dims.Length;
+        var subDims = new int[k - 1];
+        var subCells = new int[k - 1];
+        for (int drop = 0; drop < k; drop++)
+        {
+            int dst = 0;
+            for (int m = 0; m < k; m++)
+            {
+                if (m == drop) continue;
+                subDims[dst] = dims[m];
+                subCells[dst] = cells[m];
+                dst++;
+            }
+            if (!previousKeys.Contains(string.Join(",", subDims) + "|" + string.Join(",", subCells)))
+                return false;
+        }
+        return true;
     }
 
     private List<SubspaceClusterInternal> MergeIntoSubspaceClusters(List<DenseUnit> denseUnits)

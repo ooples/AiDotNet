@@ -118,7 +118,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         if (_options.DistanceMetric is null)
         {
-            _options.DistanceMetric = new EuclideanDistance<T>();
+            _options.DistanceMetric = Math.Abs(_options.P - 2.0) > 1e-12
+                ? new MinkowskiDistance<T>(_options.P)
+                : new EuclideanDistance<T>();
         }
     }
 
