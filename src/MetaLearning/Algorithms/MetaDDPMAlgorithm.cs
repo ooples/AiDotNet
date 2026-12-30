@@ -366,8 +366,12 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return NumOps.Divide(Engine.DotProduct(diff, diff), NumOps.FromDouble(diff.Length));
     }
 
+    /// <summary>Per-element cap applied to compressed parameter deltas during sampling and adaptation.</summary>
+    private const double MaxCompressedDelta = 1.0;
+
     /// <summary>
-    /// theta + delta_i over [i * stride, (i + 1) * stride) for each compressed entry; the tail beyond
+    /// Broadcasts the compressed delta over the parameter vector:
+    /// theta + clamp(delta_i, -1, 1) over [i * stride, (i + 1) * stride) for each compressed entry; the tail beyond
     /// compressedDim * stride is unchanged.
     /// </summary>
     private Vector<T> ApplyCompressedDelta(Vector<T> baseParams, Vector<T> delta)
@@ -376,8 +380,8 @@ public partial class MetaDDPMAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         int covered = _compressedDim * stride;
         var bounded = Engine.TensorClamp(
             Tensor<T>.FromVector(delta.GetSubVector(0, _compressedDim), new[] { _compressedDim, 1 }),
-            NumOps.FromDouble(-1.0),
-            NumOps.FromDouble(1.0));
+            NumOps.FromDouble(-MaxCompressedDelta),
+            NumOps.FromDouble(MaxCompressedDelta));
         var expanded = Engine.Reshape(Engine.TensorBroadcastTo(
             bounded,
             new[] { _compressedDim, stride }), new[] { covered }).ToVector();

@@ -19211,7 +19211,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
-            var attemptScope = !session.IsCommitted ? BeginObjectiveEvaluation() : null;
+            var attemptScope = !session.IsCommitted ? BeginObjectiveEvaluation(holdStepState: false) : null;
             try
             {
                 using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
@@ -30218,17 +30218,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
     /// every component that holds the same instance sees the rewind.
     /// </remarks>
-    internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation(bool holdStepState = true) => new ObjectiveEvaluationScope(this, holdStepState);
 
     /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
     internal sealed class ObjectiveEvaluationScope : IDisposable
     {
-        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope _hold;
+        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope? _hold;
         private readonly List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)> _layers;
         private readonly List<(Random Live, Random Saved)> _generators = new();
         private bool _disposed;
 
-        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model)
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model, bool holdStepState = true)
         {
             _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
             for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
@@ -30243,21 +30243,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
             }
 
-            _hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+            _hold = holdStepState ? AiDotNet.Training.CompiledStepRandom<T>.HoldStepState() : null;
         }
 
         internal void Commit()
         {
             if (_disposed) return;
             _disposed = true;
-            _hold.Dispose();
+            _hold?.Dispose();
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            _hold.Dispose();
+            _hold?.Dispose();
             foreach (var (layer, state) in _layers) layer.RestoreRandomState(state);
             foreach (var (live, saved) in _generators) LayerCloning.RestoreRandomInPlace(live, saved);
         }

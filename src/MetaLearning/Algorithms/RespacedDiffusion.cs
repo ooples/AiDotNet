@@ -48,8 +48,9 @@ internal static class RespacedDiffusion<T>
 
         T noiseScale = Ops.FromDouble(beta / Math.Sqrt(Math.Max(1.0 - alphaBar, 1e-20)));
         var mean = engine.Divide(engine.Subtract(xt, engine.Multiply(predictedNoise, noiseScale)), Ops.FromDouble(Math.Sqrt(alpha)));
-        var bound = Ops.FromDouble(10.0);
-        var negBound = Ops.FromDouble(-10.0);
+        const double MaxStateMagnitude = 10.0;
+        var bound = Ops.FromDouble(MaxStateMagnitude);
+        var negBound = Ops.FromDouble(-MaxStateMagnitude);
         mean = engine.TensorClamp(Tensor<T>.FromVector(mean), negBound, bound).ToVector();
         if (previous < 0) return mean;
 

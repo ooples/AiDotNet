@@ -1754,7 +1754,8 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         if (validSamples == 0)
             return;
 
-        // Average gradient estimates and apply update
+        // Average gradient estimates over the valid finite samples only (so dropped non-finite perturbations do not
+        // attenuate the effective step size) and apply the update.
         double scale = learningRate / validSamples;
         for (int i = 0; i < auxParams.Length; i++)
             auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(scale * gradientAccum[i]));

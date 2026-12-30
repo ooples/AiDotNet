@@ -75,8 +75,12 @@ public sealed class PointCloudSegmentationAndSplattingTests
         var target = MakeOneHotTarget(probe.Shape.ToArray());
 
         // Three steps ensure compiled-tape compilation on step 1 and replay on steps 2-3.
+        var paramsBefore = model.GetParameters().ToArray();
         for (int step = 0; step < 3; step++)
             model.Train(input, target);
+        var paramsAfter = model.GetParameters().ToArray();
+        Assert.Equal(paramsBefore.Length, paramsAfter.Length);
+        Assert.Contains(System.Linq.Enumerable.Zip(paramsBefore, paramsAfter, (a, b) => a != b), changed => changed);
 
         model.SetTrainingMode(false);
         var before = model.Predict(input).ToArray();
@@ -118,8 +122,12 @@ public sealed class PointCloudSegmentationAndSplattingTests
         var probe = model.Predict(input);
         var target = MakeOneHotTarget(probe.Shape.ToArray());
 
+        var paramsBefore = model.GetParameters().ToArray();
         for (int step = 0; step < 3; step++)
             model.Train(input, target);
+        var paramsAfter = model.GetParameters().ToArray();
+        Assert.Equal(paramsBefore.Length, paramsAfter.Length);
+        Assert.Contains(System.Linq.Enumerable.Zip(paramsBefore, paramsAfter, (a, b) => a != b), changed => changed);
 
         model.SetTrainingMode(false);
         var before = model.Predict(input).ToArray();
@@ -162,8 +170,12 @@ public sealed class PointCloudSegmentationAndSplattingTests
         var probe = model.Predict(input);
         var target = MakeOneHotTarget(probe.Shape.ToArray());
 
+        var paramsBefore = model.GetParameters().ToArray();
         for (int step = 0; step < 3; step++)
             model.Train(input, target);
+        var paramsAfter = model.GetParameters().ToArray();
+        Assert.Equal(paramsBefore.Length, paramsAfter.Length);
+        Assert.Contains(System.Linq.Enumerable.Zip(paramsBefore, paramsAfter, (a, b) => a != b), changed => changed);
 
         model.SetTrainingMode(false);
         var before = model.Predict(input).ToArray();
@@ -236,6 +248,7 @@ public sealed class PointCloudSegmentationAndSplattingTests
         for (int i = 0; i < targetImg.Length; i++) targetImg[i] = 0.5f;
         model.Train(camera, targetImg);
 
+        var rayPredBeforeSave = model.Predict(rays).ToArray();
         var camPredBefore = model.Predict(camera).ToArray();
         Assert.Equal(8 * 8 * 3, camPredBefore.Length);
         Assert.All(camPredBefore, v => Assert.True(!float.IsNaN(v) && !float.IsInfinity(v)));
@@ -247,9 +260,9 @@ public sealed class PointCloudSegmentationAndSplattingTests
         reloaded.Deserialize(bytes);
 
         var rayPredAfter = reloaded.Predict(rays).ToArray();
-        Assert.Equal(rayPredBefore.Length, rayPredAfter.Length);
-        for (int i = 0; i < rayPredBefore.Length; i++)
-            Assert.Equal(rayPredBefore[i], rayPredAfter[i], precision: 5);
+        Assert.Equal(rayPredBeforeSave.Length, rayPredAfter.Length);
+        for (int i = 0; i < rayPredBeforeSave.Length; i++)
+            Assert.Equal(rayPredBeforeSave[i], rayPredAfter[i], precision: 5);
 
         var camPredAfter = reloaded.Predict(camera).ToArray();
         Assert.Equal(camPredBefore.Length, camPredAfter.Length);

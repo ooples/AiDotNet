@@ -424,7 +424,27 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
     protected IModel<TInput, TOutput, ModelMetadata<T>> StandardNPAdapt(IMetaLearningTask<T, TInput, TOutput> task)
     {
         if (task == null) throw new ArgumentNullException(nameof(task));
-        var head = ProcessHeadFor(ProcessWidths(task));
+        var widths = ProcessWidths(task);
+        var head = ProcessHeadFor(widths);
+        if (EncoderParams.Length != head.EncoderLength || DecoderParams.Length != head.DecoderLength)
+        {
+            // Support checkpoints saved before a derived NP (such as TNP) added cross-attention blocks by
+            // falling back to the legacy mean-pooling spec when its parameter lengths match exactly.
+            var legacyHead = new NeuralProcessHead<T>(
+                widths[0], widths[1], new NeuralProcessSpec(RepresentationDim),
+                widths[2] == ClassificationHead ? ClassScoreLoss() : null);
+            if (EncoderParams.Length == legacyHead.EncoderLength && DecoderParams.Length == legacyHead.DecoderLength)
+            {
+                head = legacyHead;
+                _processHead = legacyHead;
+            }
+            else
+            {
+                throw new System.IO.InvalidDataException(
+                    $"Saved neural process head parameters (encoder={EncoderParams.Length}, decoder={DecoderParams.Length}) " +
+                    $"do not match the current head specification (encoder={head.EncoderLength}, decoder={head.DecoderLength}).");
+            }
+        }
         return new NeuralProcessModel<T, TInput, TOutput>(
             MetaModel, ParamModel.GetParameters(), head, EncoderParams, DecoderParams,
             task.SupportInput, task.SupportOutput, RandomGenerator.Next());
@@ -465,7 +485,7 @@ public abstract partial class NeuralProcessBase<T, TInput, TOutput> : MetaLearne
 [ModelInput(typeof(Matrix<>), typeof(Vector<>))]
 [ResearchPaper("Neural Processes", "https://arxiv.org/abs/1807.01622")]
 public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelBase<T, TInput, TOutput>, IAdaptedMetaModel<T>,
-    IPredictiveDistributionModel<T, TInput>
+    IPredictiveDistributionModel<T, TInput>, AiDotNet.Models.IInternalStateRegistrar<T>
 {
 
     /// <inheritdoc />
@@ -524,7 +544,7 @@ public partial class NeuralProcessModel<T, TInput, TOutput> : MetaLearningModelB
     [ExternalState] private TOutput? _supportOutput;
     [ExternalState] private int _seed;
 
-    internal override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    void AiDotNet.Models.IInternalStateRegistrar<T>.RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
         state.Declare("NpEncoder", () => _encoder, v => { _encoder = v; _context = null; });
         state.Declare("NpDecoder", () => _decoder, v => { _decoder = v; _context = null; });

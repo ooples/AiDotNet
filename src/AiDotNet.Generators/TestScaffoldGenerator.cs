@@ -16799,8 +16799,6 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // 258.08 -> 103.63 and OpenVoiceV2 drops 199.08 -> 46.22 in 5 steps under the
                 // unchanged 1% memorization threshold, instead of hitting the 120s budget cap).
                 sb.AppendLine("    protected override int[] InputShape => new[] { 1024 };");
-                if (model.ClassName == "OpenVoice")
-                    sb.AppendLine("    protected override string? SynthesisUnavailableReason => \"OpenVoice V1 uses VITS without a configured TextPhonemizer in the fixture.\";");
                 sb.AppendLine("    protected override int[] OutputShape => new[] { 1024 };");
                 sb.AppendLine("    protected override int TrainingIterations => 2;");
                 sb.AppendLine("    protected override int MoreDataShortIterations => 1;");

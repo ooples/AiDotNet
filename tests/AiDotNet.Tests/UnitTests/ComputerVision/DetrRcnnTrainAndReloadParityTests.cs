@@ -146,8 +146,20 @@ public sealed class DetrRcnnTrainAndReloadParityTests(ITestOutputHelper output)
             maxDiff = MathF.Max(maxDiff, MathF.Abs(predBefore[i] - predAfter[i]));
 
         output.WriteLine($"{family} | params={model.GetParameterCount():N0} trainable={model.TrainableParameterCount:N0} total={model.ParameterCount:N0} | L={l1:F3}->{l2:F3} | bytes={bytes.Length:N0} | maxPredDiff={maxDiff:E4} | det={detBefore.Count}/{detAfter.Count} | ms={sw.ElapsedMilliseconds}");
+        Assert.NotEmpty(predBefore);
         Assert.Equal(predBefore.Length, predAfter.Length);
         Assert.True(maxDiff < 1e-4f, $"{family}: Predict mismatch after Serialize/Deserialize: maxDiff={maxDiff}");
         Assert.Equal(detBefore.Count, detAfter.Count);
+        for (int i = 0; i < detBefore.Count; i++)
+        {
+            var beforeDet = detBefore.Detections[i];
+            var afterDet = detAfter.Detections[i];
+            Assert.Equal(beforeDet.ClassId, afterDet.ClassId);
+            Assert.Equal(beforeDet.Confidence, afterDet.Confidence, precision: 4);
+            Assert.Equal(beforeDet.Box.X1, afterDet.Box.X1, precision: 4);
+            Assert.Equal(beforeDet.Box.Y1, afterDet.Box.Y1, precision: 4);
+            Assert.Equal(beforeDet.Box.X2, afterDet.Box.X2, precision: 4);
+            Assert.Equal(beforeDet.Box.Y2, afterDet.Box.Y2, precision: 4);
+        }
     }
 }

@@ -783,7 +783,8 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         && TryGetTensorUniformMasks(out _, out _);
 
     /// <summary>
-    /// Identity token for the current mask configuration so compiled parameter-group caches notice mask changes.
+    /// Value-sensitive signature for the current mask configuration so compiled and distributed parameter-group caches
+    /// notice in-place mask value mutations as well as mask reference changes.
     /// </summary>
     internal int MaskPolicySignature
     {
@@ -791,13 +792,28 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         {
             unchecked
             {
-                int hash = _options.WeightDecayMask is null
-                    ? 0
-                    : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_options.WeightDecayMask);
-                hash = (hash * 397) ^ (_options.LearningRateMask is null
-                    ? 0
-                    : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_options.LearningRateMask));
-                return (hash * 397) ^ (_options.MaskParameters?.Count ?? 0);
+                int hash = 17;
+                if (!TryGetTensorUniformMasks(out var rates, out var decays))
+                    return 0;
+
+                var maskParameters = _options.MaskParameters;
+                if (maskParameters is null)
+                    return 0;
+
+                hash = (hash * 397) ^ maskParameters.Count;
+                hash = (hash * 397) ^ (rates is not null ? 1 : 0);
+                hash = (hash * 397) ^ (decays is not null ? 2 : 0);
+                for (int i = 0; i < maskParameters.Count; i++)
+                {
+                    var tensor = maskParameters[i];
+                    hash = (hash * 397) ^ System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(tensor);
+                    if (rates is not null && rates.TryGetValue(tensor, out double rate))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(rate).GetHashCode();
+                    if (decays is not null && decays.TryGetValue(tensor, out double decay))
+                        hash = (hash * 397) ^ BitConverter.DoubleToInt64Bits(decay).GetHashCode();
+                }
+
+                return hash == 0 ? 1 : hash;
             }
         }
     }
@@ -846,14 +862,14 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             if (rates is not null)
             {
-                if (!TryReadUniformMaskValue(rateSpan.Slice(offset, count), out double rateValue))
+                if (!TryReadUniformMaskValue(rateSpan.Slice(offset, count), maxAllowed: double.PositiveInfinity, out double rateValue))
                     return false;
                 rates[tensor] = rateValue;
             }
 
             if (decays is not null)
             {
-                if (!TryReadUniformMaskValue(decaySpan.Slice(offset, count), out double decayValue))
+                if (!TryReadUniformMaskValue(decaySpan.Slice(offset, count), maxAllowed: 1.0, out double decayValue))
                     return false;
                 decays[tensor] = decayValue;
             }
@@ -866,11 +882,11 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
         return true;
     }
 
-    private bool TryReadUniformMaskValue(ReadOnlySpan<T> slice, out double value)
+    private bool TryReadUniformMaskValue(ReadOnlySpan<T> slice, double maxAllowed, out double value)
     {
         T first = slice[0];
         value = NumOps.ToDouble(first);
-        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0)
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0.0 || value > maxAllowed)
             return false;
 
         var eq = EqualityComparer<T>.Default;

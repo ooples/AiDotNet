@@ -175,7 +175,8 @@ public partial class GraphAttentionPortfolio<T> : PortfolioOptimizerBase<T>
         if (Layers.Count > 0 && Layers[Layers.Count - 1] is DenseLayer<T> scoreHead
             && scoreHead.GetBiases() is { Length: > 0 } scoreBias)
         {
-            scoreBias.Fill(NumOps.FromDouble(1.0));
+            const double InitialScoreBias = 1.0;
+            scoreBias.Fill(NumOps.FromDouble(InitialScoreBias));
         }
     }
 

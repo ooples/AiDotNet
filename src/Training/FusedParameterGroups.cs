@@ -125,9 +125,27 @@ internal sealed class FusedParameterGroupPolicy<T>
     internal FusedParameterGroups? Resolve(IReadOnlyList<Tensor<T>> parameters)
     {
         var factors = RateFactors();
+        Dictionary<Tensor<T>, double>? maskRates = null;
         Dictionary<Tensor<T>, double>? maskDecays = null;
         if (_optimizer is Optimizers.AdamWOptimizer<T, Tensor<T>, Tensor<T>> adamW)
-            adamW.TryGetTensorUniformMasks(out _, out maskDecays);
+        {
+            adamW.TryGetTensorUniformMasks(out maskRates, out maskDecays);
+            if (maskRates is not null || maskDecays is not null)
+            {
+                for (int i = 0; i < parameters.Count; i++)
+                {
+                    var stepped = parameters[i];
+                    if (stepped.Length <= 0)
+                        continue;
+                    if ((maskRates is not null && !maskRates.ContainsKey(stepped))
+                        || (maskDecays is not null && !maskDecays.ContainsKey(stepped)))
+                    {
+                        throw new InvalidOperationException(
+                            "AdamW mask configuration omits a stepped parameter tensor from MaskParameters.");
+                    }
+                }
+            }
+        }
         // Only ask the network for its layer exclusions. Re-reading the optimizer's live
         // vector exemption here could give this key the policy of a later step.
         var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(null) : null;

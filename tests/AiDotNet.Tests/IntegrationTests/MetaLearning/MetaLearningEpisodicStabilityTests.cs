@@ -206,7 +206,7 @@ public sealed class MetaLearningEpisodicStabilityTests
         {
             int bestClass = 0;
             double bestVal = vals[r * stride];
-            for (int c = 1; c < numWays; c++)
+            for (int c = 1; c < stride; c++)
             {
                 if (vals[r * stride + c] > bestVal)
                 {

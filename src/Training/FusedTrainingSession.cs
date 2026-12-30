@@ -907,30 +907,42 @@ internal sealed class FusedTrainingSession<T>
                 : null;
             Restore(snapshot);
             InvalidateDerivedWeightCaches();
+            bool restoreAfterStep2 = true;
             try
             {
-                eagerLoss = EagerLossForCheckWithDraws(request, replayDrawsDetached);
+                try
+                {
+                    eagerLoss = EagerLossForCheckWithDraws(request, replayDrawsDetached);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    restoreAfterStep2 = false;
+                    WarnWithException("the replay check's eager forward failed outside a tape", ex);
+                    return UndoTraceAndDecline(optimizer, null, stepDraws, "the replay check's eager forward failed ("
+                        + ex.GetType().Name + ": " + ex.Message + "), so the compiled plan's replay cannot be checked", request);
+                }
+
+                // Relative to the losses themselves, with no floor: floored at 1, a loss below 1e-3 (a small-magnitude
+                // regression target, a model near convergence) passed whatever the plan had frozen, and the stale plan
+                // was committed for the rest of the run.
+                if (!LossesAgree(eagerLoss, replayLoss))
+                {
+                    restoreAfterStep2 = false;
+                    return UndoTraceAndDecline(optimizer, snapshot, stepDraws, "the compiled plan's loss on new data ("
+                        + replayLoss.ToString("G6") + ") disagrees with the eager forward (" + eagerLoss.ToString("G6")
+                        + "): the training forward depends on more than its input tensor (a host-side read or captured "
+                        + "per-step state)", request);
+                }
             }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
+            finally
             {
-                WarnWithException("the replay check's eager forward failed outside a tape", ex);
-                return UndoTraceAndDecline(optimizer, null, stepDraws, "the replay check's eager forward failed ("
-                    + ex.GetType().Name + ": " + ex.Message + "), so the compiled plan's replay cannot be checked", request);
+                if (restoreAfterStep2)
+                {
+                    Restore(afterStep2);
+                    InvalidateDerivedWeightCaches();
+                }
             }
 
-            // Relative to the losses themselves, with no floor: floored at 1, a loss below 1e-3 (a small-magnitude
-            // regression target, a model near convergence) passed whatever the plan had frozen, and the stale plan
-            // was committed for the rest of the run.
-            if (!LossesAgree(eagerLoss, replayLoss))
-            {
-                return UndoTraceAndDecline(optimizer, snapshot, stepDraws, "the compiled plan's loss on new data ("
-                    + replayLoss.ToString("G6") + ") disagrees with the eager forward (" + eagerLoss.ToString("G6")
-                    + "): the training forward depends on more than its input tensor (a host-side read or captured "
-                    + "per-step state)", request);
-            }
-
-            Restore(afterStep2);
-            InvalidateDerivedWeightCaches();
             _replayAgreementVerified = true;
             _pendingTrace = null;
         }

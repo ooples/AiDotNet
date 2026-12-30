@@ -320,25 +320,29 @@ internal sealed class Sam2VideoTraining<T>
         var maxScore = _engine.ReduceMax(scores, new[] { 0 }, keepDims: true);
         var isMax = _engine.TensorEquals(scores, _engine.TensorBroadcastTo(maxScore, new[] { pixels }));
         var hasAny = _engine.TensorGreaterThan(_engine.ReduceSum(mask, new[] { 0 }, keepDims: true), NumOps.Zero);
-        var rawIsMaxSum = _engine.ReduceSum(isMax, new[] { 0 }, keepDims: true);
-        var isMaxSum = _engine.TensorMax(rawIsMaxSum, _engine.TensorFullLike(rawIsMaxSum, NumOps.One));
         var colData = new double[pixels];
         var rowData = new double[pixels];
+        var tieBreakData = new double[pixels];
         for (int i = 0; i < pixels; i++)
         {
             int r = Math.DivRem(i, size, out int c);
             colData[i] = c;
             rowData[i] = r;
+            // Strictly decreasing positive weights guarantee a unique winner when two candidates tie.
+            tieBreakData[i] = pixels - i;
         }
+        var tieBreakGrid = new Tensor<double>(tieBreakData, new[] { pixels }).Cast<T>();
+        var tieRanked = _engine.TensorMultiply(isMax, tieBreakGrid);
+        var maxTieRank = _engine.ReduceMax(tieRanked, new[] { 0 }, keepDims: true);
+        var uniqueMax = _engine.TensorMultiply(
+            isMax,
+            _engine.TensorEquals(tieRanked, _engine.TensorBroadcastTo(maxTieRank, new[] { pixels })));
         var colGrid = new Tensor<double>(colData, new[] { pixels }).Cast<T>();
         var rowGrid = new Tensor<double>(rowData, new[] { pixels }).Cast<T>();
-        var col = _engine.TensorMultiply(hasAny,
-            _engine.TensorDivide(_engine.ReduceSum(_engine.TensorMultiply(isMax, colGrid), new[] { 0 }, keepDims: true), isMaxSum));
-        var row = _engine.TensorMultiply(hasAny,
-            _engine.TensorDivide(_engine.ReduceSum(_engine.TensorMultiply(isMax, rowGrid), new[] { 0 }, keepDims: true), isMaxSum));
+        var col = _engine.TensorMultiply(hasAny, _engine.ReduceSum(_engine.TensorMultiply(uniqueMax, colGrid), new[] { 0 }, keepDims: true));
+        var row = _engine.TensorMultiply(hasAny, _engine.ReduceSum(_engine.TensorMultiply(uniqueMax, rowGrid), new[] { 0 }, keepDims: true));
         var missPos = _engine.TensorMultiply(truthBin, _engine.ScalarMinusTensor(NumOps.One, predBin));
-        var pos = _engine.TensorMultiply(hasAny,
-            _engine.TensorDivide(_engine.ReduceSum(_engine.TensorMultiply(isMax, missPos), new[] { 0 }, keepDims: true), isMaxSum));
+        var pos = _engine.TensorMultiply(hasAny, _engine.ReduceSum(_engine.TensorMultiply(uniqueMax, missPos), new[] { 0 }, keepDims: true));
         var clickCoords = _engine.Reshape(_engine.TensorConcatenate(new[] { col, row }, 0), new[] { 1, 1, 2 });
         var clickLabel = _engine.Reshape(pos, new[] { 1, 1 });
         return (clickCoords, clickLabel);

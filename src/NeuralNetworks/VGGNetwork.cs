@@ -468,7 +468,7 @@ public partial class VGGNetwork<T> : ImageClassifierModelLayoutBase<T>
                 { "Variant", _options.Variant.ToString() },
                 { "NumClasses", _options.NumClasses },
                 { "UseBatchNormalization", _options.UseBatchNormalization },
-                { "InputShape", _options.InputShape },
+                { "InputShape", Architecture.GetInputShape() },
                 { "OutputShape", Layers.Count > 0 ? Layers[Layers.Count - 1].GetOutputShape() : Array.Empty<int>() },
                 { "LayerCount", Layers.Count },
                 { "LayerTypes", Layers.Select(l => l.GetType().Name).ToArray() },
