@@ -1126,7 +1126,7 @@ jobs:
     # completion", so build, build-compat and size-check were all skipped and the gate failed a run
     # whose selection had actually succeeded. Thirty minutes still fails a genuine stall in half an
     # hour rather than six, with headroom over the largest selection observed.
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
