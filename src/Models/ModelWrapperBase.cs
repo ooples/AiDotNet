@@ -356,9 +356,14 @@ public abstract partial class ModelWrapperBase<T, TInput, TOutput> : IFullModel<
         // A wrapper that declares nothing writes no block of its own, so a block at the end is the wrapped model's.
         // Older checkpoints written before a wrapper declared state also carry only the child's trailer; leave any
         // trailer containing none of this wrapper's declared keys intact for BaseModel.Deserialize.
+        // Defer applying the wrapper's declared state (including __WrapperParameters) until after BaseModel has
+        // deserialized so variable-structure wrapped models (e.g., tree ensembles) have their restored parameter
+        // layout before SetParameters validates the length, and wrapper-owned state is not overwritten by BaseModel.
+        Action? applyWrapperState = null;
         if (DeclaredState.Count > 0)
-            data = AiDotNet.Models.ModelStateEnvelope.ExtractOwnedIfRecognized(DeclaredState, data);
+            applyWrapperState = AiDotNet.Models.ModelStateEnvelope.DeferOwnedIfRecognized(DeclaredState, data, out data);
         BaseModel.Deserialize(data);
+        applyWrapperState?.Invoke();
     }
 
     /// <inheritdoc/>
