@@ -94,13 +94,15 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
         if (optimizer is not null) _optimizer = optimizer;
         else if (_options.UseScaledAdam)
         {
-            _scaledAdamOptions = new ScaledAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-            {
-                InitialLearningRate = _options.LearningRate,
-                Beta1 = 0.9,
-                Beta2 = 0.98,
-                ClippingUpdatePeriod = 1000
-            };
+            _scaledAdamOptions = PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, ScaledAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(
+                new ScaledAdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+                {
+                    InitialLearningRate = _options.LearningRate,
+                    Beta1 = 0.9,
+                    Beta2 = 0.98,
+                    ClippingUpdatePeriod = 1000
+                },
+                _options.WeightDecay);
             _optimizer = new ScaledAdamOptimizer<T, Tensor<T>, Tensor<T>>(this, _scaledAdamOptions);
         }
         else
@@ -109,7 +111,7 @@ public partial class VoiceCraft<T> : TtsModelBase<T>, ICodecTts<T>
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = _options.LearningRate,
-                    WeightDecay = 0
+                    WeightDecay = _options.WeightDecay
                 });
         }
         ConfigureBaseProperties();

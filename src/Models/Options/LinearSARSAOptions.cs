@@ -34,6 +34,15 @@ namespace AiDotNet.Models.Options;
 public class LinearSARSAOptions<T> : ReinforcementLearningOptions<T>
 {
     /// <summary>
+    /// Initializes a new instance with unclipped semi-gradient SARSA defaults (Sutton &amp; Barto 2018, Sec. 10.1).
+    /// Set <see cref="ReinforcementLearningOptions{T}.MaxGradientNorm"/> to a positive value to enable TD-error clipping.
+    /// </summary>
+    public LinearSARSAOptions()
+    {
+        MaxGradientNorm = 0.0;
+    }
+
+    /// <summary>
     /// Number of features in the state representation.
     /// </summary>
     public int FeatureSize { get; init; }

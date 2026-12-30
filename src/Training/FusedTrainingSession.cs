@@ -925,7 +925,10 @@ internal sealed class FusedTrainingSession<T>
                     + "per-step state)");
             }
             _replayAgreementVerified = true;
+            DisposeSnapshot(_pendingTrace?.Before);
             _pendingTrace = null;
+            DisposeSnapshot(snapshot);
+            snapshot = null;
         }
 
         if (structuralRecheck)
@@ -1415,6 +1418,13 @@ internal sealed class FusedTrainingSession<T>
         foreach (var layer in layers)
             if (layer is ILayer<T> composite) Walk(composite);
         return state.ToArray();
+    }
+
+    private static void DisposeSnapshot(StepSnapshot? snapshot)
+    {
+        if (snapshot is null) return;
+        foreach (var (_, saved) in snapshot.Weights) saved?.Dispose();
+        foreach (var (_, saved) in snapshot.State) saved?.Dispose();
     }
 
     private static StepSnapshot TakeSnapshot(FusedTrainingStepRequest<T> request)

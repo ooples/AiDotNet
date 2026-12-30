@@ -53,7 +53,6 @@
 1	ChangedSettings|AiDotNet.NeuralNetworks.SelfOrganizingMap`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NeuralNetworks.SiameseNetwork`1|Single.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.NeuralNetworks.SpiralNet`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NeuralNetworks.VariationalAutoencoder`1|Single.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.PositionLearningRate
@@ -122,7 +121,6 @@
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Stabilization.FuSta`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Video.Stabilization.StabStitch`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
@@ -687,12 +685,7 @@
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.ConvergenceThreshold=1E-06
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.Density.Denclue`1|Options.MinDensity=0.01
-1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.AllowSingleCluster=False
-1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.Alpha=1
-1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.ClusterSelection=EOM
-1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.ClusterSelectionEpsilon=0
 1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.DistanceMetric=null
-1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.MinClusterSize=5
 1	Defaults|AiDotNet.Clustering.Density.HDBSCAN`1|Options.MinSamples=null
 1	Defaults|AiDotNet.Clustering.Density.MeanShift`1|Options.Algorithm=Auto
 1	Defaults|AiDotNet.Clustering.Density.MeanShift`1|Options.Bandwidth=null
@@ -715,9 +708,6 @@
 1	Defaults|AiDotNet.Clustering.Density.OPTICS`1|Options.NumInitializations=10
 1	Defaults|AiDotNet.Clustering.Density.OPTICS`1|Options.PredecessorCorrection=True
 1	Defaults|AiDotNet.Clustering.Density.OPTICS`1|Options.Xi=0.05
-1	Defaults|AiDotNet.Clustering.Ensemble.ConsensusClustering`1|Options.FinalAlgorithm=Hierarchical
-1	Defaults|AiDotNet.Clustering.Ensemble.ConsensusClustering`1|Options.Method=CoAssociation
-1	Defaults|AiDotNet.Clustering.Ensemble.ConsensusClustering`1|Options.NumBaseClusterings=10
 1	Defaults|AiDotNet.Clustering.Ensemble.ConsensusClustering`1|Options.NumClusters=null
 1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.ComputeDistances=False
 1	Defaults|AiDotNet.Clustering.Hierarchical.AgglomerativeClustering`1|Options.ComputeFullTree=False
@@ -804,9 +794,7 @@
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.CannotLink=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.MustLink=null
-1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.NumClusters=3
 1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.NumInitializations=10
-1	Defaults|AiDotNet.Clustering.SemiSupervised.COPKMeans`1|Options.UseTransitiveClosure=True
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.ConstrainSeeds=False
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.DistanceMetric=null
 1	Defaults|AiDotNet.Clustering.SemiSupervised.SeededKMeans`1|Options.NumClusters=-1
@@ -1435,11 +1423,9 @@
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Options.BatchSize=32
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Optimizer=ScheduleFreeAdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Options.DropoutRate=0.1
-1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1|Options.WeightDecay=1E-05
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=ExponentialLRScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Options.BatchNormalizationMomentum=0.02
 1	Defaults|AiDotNet.NeuralNetworks.Tabular.TabNetNetwork`1|Options.DropoutRate=0
@@ -4645,9 +4631,6 @@
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.VideoLanguage.VideoLLaVA`1|Options.WeightDecay=null
 1	Lifecycle|AiDotNet.Audio.Classification.AudioLDMClassifier`1|Builder.Single.TrainAfterLoad.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Builder.Single.Reload.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.Audio.Classification.AudioSep`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Audio.Effects.DAC`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Audio.Fingerprinting.GraFPrint`1|Builder.Double.Train.Error
 1	Lifecycle|AiDotNet.Audio.Fingerprinting.PeakNetFP`1|Builder.Single.Train.Error
@@ -4681,14 +4664,12 @@
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Interactive.SegGPT`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Copy.Rounding
 1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Reload.Rounding
-1	Lifecycle|AiDotNet.Finance.Forecasting.Foundation.CSDI`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.DCRNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.GraphWaveNet`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.MTGNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.RelationalGCN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.STGNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.TemporalGCN`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.NeuralNetworks.UNet3D`1|Builder.Single.Train.Error
@@ -4710,7 +4691,6 @@
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.CIFEncoder`1|Builder.Single.TrainAfterLoad.Rounding
 1	Lifecycle|AiDotNet.SpeechRecognition.ConformerFamily.RWKVTransducer`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.SpeechRecognition.LLMIntegrated.SambaASR`1|Builder.Single.TrainAfterLoad.Different
-1	Lifecycle|AiDotNet.Video.ActionRecognition.VideoMAE`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Enhancement.RVRT`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Video.Understanding.VideoCLIP`1|Builder.Single.Train.Error
 1	Uncompiled|AiDotNet.Audio.Classification.CLAP`1|Single.HeterogeneousInput
@@ -4799,7 +4779,6 @@
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TSMixer`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TimesNet`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Finance.Probabilistic.DiffusionTS`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Probabilistic.ScoreGrad`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Trading.Factors.Stockformer`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NER.SequenceLabeling.BiLSTMCRF`1|Double.MixedElementTypes
@@ -4884,7 +4863,6 @@
 1	Uncompiled|AiDotNet.Video.Enhancement.MIAVSR`1|Single.DataDependentOutputShape
 1	Uncompiled|AiDotNet.Video.Enhancement.PSRT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.RVRT`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.Enhancement.RealBasicVSRSharp`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.RealESRGANVideo`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.TTVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.ABME`1|Single.HeterogeneousInput

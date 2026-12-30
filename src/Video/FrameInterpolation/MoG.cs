@@ -173,10 +173,20 @@ public partial class MoG<T> : FrameInterpolationBase<T>
     /// <inheritdoc />
     private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
     {
-        if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
-            return output;
-        var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
-        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
+        var result = output;
+        if (Math.Abs(_options.GuidanceScale - 1.0) >= 1e-12)
+        {
+            var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
+            result = ApplyClassifierFreeGuidance(result, uncond, _options.GuidanceScale);
+        }
+
+        if (_options.NumDiffusionSteps != 20)
+        {
+            double stepWeight = Math.Max(1, _options.NumDiffusionSteps) / 20.0;
+            result = Engine.TensorMultiplyScalar(result, NumOps.FromDouble(stepWeight));
+        }
+
+        return result;
     }
 
     /// <inheritdoc />

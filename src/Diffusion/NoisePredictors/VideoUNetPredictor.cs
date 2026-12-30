@@ -112,7 +112,6 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     private bool _lazyShapeResolvedWithVideo;
     private bool _lazyShapeResolvedWithTextConditioning;
     private bool _lazyShapeResolvedWithImageConditioning;
-    private IReadOnlyList<ILayer<T>>? _temporalTrainingLayers;
 
     /// <summary>
     /// Input convolution.
@@ -301,8 +300,7 @@ public partial class VideoUNetPredictor<T> : NoisePredictorBase<T>
     /// <summary>
     /// Gets the inserted temporal layers while excluding pretrained spatial U-Net layers.
     /// </summary>
-    public IReadOnlyList<ILayer<T>> TemporalTrainingLayers =>
-        _temporalTrainingLayers ??= BuildTemporalTrainingLayers();
+    public IReadOnlyList<ILayer<T>> TemporalTrainingLayers => BuildTemporalTrainingLayers();
 
     /// <summary>
     /// Initializes a new instance of the VideoUNetPredictor class.

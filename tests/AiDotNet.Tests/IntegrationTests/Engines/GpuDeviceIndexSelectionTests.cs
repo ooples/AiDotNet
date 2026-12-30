@@ -975,5 +975,42 @@ public class ModelEngineOutputTests
 
         Assert.Equal(new double[] { 1, 2, 3 }, output.ToArray());
     }
+
+    private sealed class TrackingGpuStateOptimizer : AiDotNet.Optimizers.AdamWOptimizer<float, Tensor<float>, Tensor<float>>
+    {
+        internal int DisposeGpuStateCalls;
+
+        public TrackingGpuStateOptimizer(IFullModel<float, Tensor<float>, Tensor<float>>? model)
+            : base(model) { }
+
+        public override void DisposeGpuState()
+        {
+            Interlocked.Increment(ref DisposeGpuStateCalls);
+            base.DisposeGpuState();
+        }
+    }
+
+    [Fact]
+    public void DisposingNeuralNetwork_ReleasesOwnedOptimizerGpuState()
+    {
+        var layers = new List<ILayer<float>>
+        {
+            new DenseLayer<float>(4, (IActivationFunction<float>)new TanhActivation<float>()),
+            new DenseLayer<float>(2, (IActivationFunction<float>)new IdentityActivation<float>())
+        };
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.OneDimensional, taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple, inputSize: 3, outputSize: 2, layers: layers);
+        var optimizer = new TrackingGpuStateOptimizer(null);
+        var model = new NeuralNetwork<float>(arch, optimizer: optimizer, lossFunction: new MeanSquaredErrorLoss<float>());
+        var result = new AiModelBuilder<float, Tensor<float>, Tensor<float>>()
+            .ConfigureModel(model)
+            .ConfigureGpuAcceleration(new GpuAccelerationConfig { UsageLevel = GpuUsageLevel.AlwaysCpu })
+            .BuildForInference();
+
+        Assert.Equal(0, optimizer.DisposeGpuStateCalls);
+        result.Dispose();
+        Assert.Equal(1, optimizer.DisposeGpuStateCalls);
+    }
 }
 #endif

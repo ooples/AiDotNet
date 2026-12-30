@@ -241,20 +241,35 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// </summary>
     /// <param name="input">Preprocessed input tensor.</param>
     /// <returns>Model output tensor.</returns>
+    /// <summary>
+    /// When true, rank-5 batched clip tensors <c>[B, T, C, H, W]</c> are folded to <c>[B * T, C, H, W]</c>
+    /// before running 2D convolutional layers and reshaped back to <c>[B, T, outC, outH, outW]</c>.
+    /// </summary>
+    private protected virtual bool FoldsFiveDimClipsToFourDim => false;
+
+    /// <inheritdoc />
     protected virtual Tensor<T> Forward(Tensor<T> input)
     {
-        if (input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>)
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
         {
             int b = input.Shape[0];
             int t = input.Shape[1];
-            var flat = Engine.Reshape(input, [b * t, input.Shape[2], input.Shape[3], input.Shape[4]]);
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
             Tensor<T> flatOut = flat;
             foreach (var layer in Layers)
             {
                 flatOut = layer.Forward(flatOut);
             }
-            flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
-            return Engine.Reshape(flatOut, [b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3]]);
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            Tensor<T> unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
         }
 
         Tensor<T> output = input;
@@ -268,14 +283,22 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     /// <inheritdoc />
     public override Tensor<T> ForwardForTraining(Tensor<T> input)
     {
-        if (input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>)
+        bool isConvFiveDim = input.Rank == 5 && Layers.Count > 0 && Layers[0] is AiDotNet.NeuralNetworks.Layers.ConvolutionalLayer<T>;
+        bool folded = (FoldsFiveDimClipsToFourDim || isConvFiveDim) && input.Rank == 5;
+        if (folded)
         {
             int b = input.Shape[0];
             int t = input.Shape[1];
-            var flat = Engine.Reshape(input, [b * t, input.Shape[2], input.Shape[3], input.Shape[4]]);
+            var flat = Engine.Reshape(input, new[] { b * t, input.Shape[2], input.Shape[3], input.Shape[4] });
             var flatOut = base.ForwardForTraining(flat);
-            flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
-            return Engine.Reshape(flatOut, [b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3]]);
+            if (isConvFiveDim)
+            {
+                flatOut = PostProcessBatchedClips(flat, flatOut, b, t);
+            }
+            var unflattened = flatOut.Rank == 4 && flatOut.Shape[0] == b * t
+                ? Engine.Reshape(flatOut, new[] { b, t, flatOut.Shape[1], flatOut.Shape[2], flatOut.Shape[3] })
+                : flatOut;
+            return isConvFiveDim ? unflattened : PostProcessForward(input, unflattened);
         }
 
         var output = base.ForwardForTraining(input);
@@ -677,13 +700,18 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         {
             VideoModelVariant.Tiny => 0,
             VideoModelVariant.Small => 1,
-            VideoModelVariant.Base => 2,
+            VideoModelVariant.Base => 0,
             VideoModelVariant.Large => 3,
             VideoModelVariant.XLarge => 4,
             VideoModelVariant.Pro => 5,
-            _ => 2
+            _ => 0
         };
-        return Math.Min(256, Math.Max(4, scaled + variantOffset));
+        int result = Math.Min(256, Math.Max(4, scaled + variantOffset));
+        if (variant != VideoModelVariant.Base && result == clampedBase)
+        {
+            result = Math.Min(256, clampedBase + 1);
+        }
+        return result;
     }
 
     /// <summary>

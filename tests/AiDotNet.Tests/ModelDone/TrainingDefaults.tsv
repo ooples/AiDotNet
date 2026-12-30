@@ -47,6 +47,7 @@ AiDotNet.Clustering.SemiSupervised.SeededKMeans`1	Options.NumInitializations	1	s
 AiDotNet.Clustering.Streaming.OnlineKMeans`1	Options.NumInitializations	1	River 0.22.0, river/cluster/k_means.py, KMeans.__init__ creates one set of centers and learn_one updates it online
 AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0.05, MaxGradientNorm=0.01, LearningRateScheduler=LinearWarmupScheduler)	Xu et al., arXiv:2404.04469, section 4, AdamW lr=1e-4, weight_decay=0.05, grad clip=0.01, linear warmup (detectron2 Mask DINO solver)
 AiDotNet.ComputerVision.Segmentation.Interactive.SEEM`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.001)	Zou et al., arXiv:2304.06718, section 4, AdamW optimizer default
+AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=PolynomialLRScheduler)	Roy et al., arXiv:2303.09975, MIC-DKFZ/MedNeXt nnUNetTrainerV2_Optim_and_LR, AdamW with polynomial decay (1 - epoch / max)^0.9
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0003, WeightDecay=0.1, MaxGradientNorm=0.1, LearningRateScheduler=LinearWarmupScheduler)	Zhu et al., Medical SAM 2, arXiv 2408.00874v2, section 4.3, AdamW and linear warmup then cosine decay. Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.ImageEncoderLearningRate	6E-05	Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.LearningRate	0.0003	Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
@@ -54,15 +55,14 @@ AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.MaxGradientNo
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.TrainingSteps	150000	Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.WarmupSteps	7500	Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
 AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1	Options.WeightDecay	0.1	Ravi et al., SAM 2, arXiv 2408.00714v2, Table 12b (full training, used for settings not specified by Medical SAM 2)
-AiDotNet.ComputerVision.Segmentation.Medical.MedNeXt`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=PolynomialLRScheduler)	Roy et al., arXiv:2303.09975, MIC-DKFZ/MedNeXt nnUNetTrainerV2_Optim_and_LR, AdamW with polynomial decay (1 - epoch / max)^0.9
 AiDotNet.ComputerVision.Segmentation.Semantic.InternImage`1	Optimizer	AdamWOptimizer(InitialLearningRate=6E-05, WeightDecay=0.05, EnableGradientClipping=False, MaxGradientNorm=0.1)	Wang et al., CVPR 2023, Table 1 and OpenGVLab/InternImage segmentation configs, AdamW lr=6e-5, weight_decay=0.05
 AiDotNet.ComputerVision.Segmentation.Video.UniVS`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	Li et al., arXiv:2402.18115, table 5, AdamW with linear warmup and step drop
 AiDotNet.Finance.Base.ForecasterTimeSeriesView`1	Options.DecompositionMethod	null	Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 3, no decomposition applied by default
 AiDotNet.Finance.Base.ForecasterTimeSeriesView`1	Options.LossFunction	null	Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 5, default MSE loss when unspecified
 AiDotNet.Finance.Base.ForecasterTimeSeriesView`1	Options.MaxPredictionAbsValue	null	Hyndman & Athanasopoulos (2021), Forecasting: Principles and Practice, Ch. 5, unbounded forecast output by default
+AiDotNet.Finance.Forecasting.Foundation.CSDI`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=MultiStepLRScheduler)	ermongroup/CSDI 7f24a436f08d, utils.py, Adam with MultiStepLR milestones at 75% and 90% of training
 AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	Ansari et al., arXiv:2403.07815 and amazon-science/chronos-forecasting scripts/training/train.py, AdamW with linear schedule
 AiDotNet.Finance.Forecasting.Foundation.ChronosBolt`1	Options.WarmupSteps	0	amazon-science/chronos-forecasting scripts/training/train.py, warmup_ratio=0 (zero warmup steps)
-AiDotNet.Finance.Forecasting.Foundation.CSDI`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=MultiStepLRScheduler)	ermongroup/CSDI 7f24a436f08d, utils.py, Adam with MultiStepLR milestones at 75% and 90% of training
 AiDotNet.Finance.Forecasting.Foundation.TS2Vec`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.001, EnableGradientClipping=False)	zhihanyue/ts2vec b0088e14a997, ts2vec.py, TS2Vec.__init__ and fit (AdamW step directly after backward)
 AiDotNet.Finance.Forecasting.Neural.LSTNet`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, BatchSize=128, MaxGradientNorm=10)	laiguokun/LSTNet 093c4dced7b7, main.py and Optim.py, Adam with fixed default betas, batch_size 128, global gradient norm clip 10
 AiDotNet.Finance.Forecasting.Neural.MQCNN`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, UseAdaptiveBetas=False)	GluonTS 0.14.4, mx/model/seq2seq/_mq_dnn_estimator.py, mx/block/encoder.py and decoder.py (no dropout), mx/trainer/_base.py (Adam at 1e-3)
@@ -112,10 +112,11 @@ AiDotNet.NeuralNetworks.DCGAN`1	Options.Beta1	0.5	Radford et al., arXiv:1511.064
 AiDotNet.NeuralNetworks.DCGAN`1	Options.Beta2	0.999	Radford et al., arXiv:1511.06434, section 4, Adam beta2=0.999
 AiDotNet.NeuralNetworks.DCGAN`1	Options.InitialLearningRate	0.0002	Radford et al., arXiv:1511.06434, section 4, initial learning rate 0.0002
 AiDotNet.NeuralNetworks.DCGAN`1	Options.WeightDecay	1E-05	Radford et al., arXiv:1511.06434, Newmu/dcgan_code, l2 weight decay 1e-5
-AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Optimizer	AdamOptimizer(InitialLearningRate=0.01)	Hamilton et al., arXiv:1706.02216, section 4, Adam optimizer with initial learning rate 0.01
-AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Options.GradientClipValue	5	williamleif/GraphSAGE, graphsage/models.py, clip_by_value at 5.0
 AiDotNet.NeuralNetworks.GRUNeuralNetwork`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True, EnableGradientClipping=False)	Cho et al., arXiv:1406.1078 and PyTorch 2.9.0 torch/optim/adam.py, Adam lr=1e-3 with amsgrad=True and no clipping
 AiDotNet.NeuralNetworks.GRUNeuralNetwork`1	Options.DropoutRate	0.2	Cho et al., arXiv:1406.1078 and PyTorch seq2seq RNN convention, dropout 0.2
+AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Optimizer	AdamOptimizer(InitialLearningRate=0.01)	Hamilton et al., arXiv:1706.02216, section 4, Adam optimizer with initial learning rate 0.01
+AiDotNet.NeuralNetworks.GraphSAGENetwork`1	Options.GradientClipValue	5	williamleif/GraphSAGE, graphsage/models.py, clip_by_value at 5.0
+AiDotNet.NeuralNetworks.InfoGAN`1	Options.InitialLearningRate	0.0002	Chen et al. 2016, arXiv:1606.03657, Appendix C: Adam with lr 2e-4 for discriminator and Q-network
 AiDotNet.NeuralNetworks.LSTMNeuralNetwork`1	Options.DropoutRate	0	PyTorch 2.9.0, torch/nn/modules/rnn.py, LSTM dropout
 AiDotNet.NeuralNetworks.LSTMNeuralNetwork`1	Options.LearningRate	0.001	PyTorch 2.9.0, torch/optim/adam.py, Adam learning rate
 AiDotNet.NeuralNetworks.LSTMNeuralNetwork`1	Options.MaxGradNorm	1	bentrevett/pytorch-seq2seq b3cd54c72cd6, 1 - Sequence to Sequence Learning with Neural Networks.ipynb, stacked LSTM Adam training loop clip_grad_norm_ with clip=1.0
@@ -145,9 +146,13 @@ AiDotNet.NeuralNetworks.SAGAN`1	Options.InitialLearningRate	0.0001	Zhang et al.,
 AiDotNet.NeuralNetworks.StyleGAN`1	Optimizer	AdamOptimizer(InitialLearningRate=1E-05, Beta1=0, Beta2=0.99)	Karras et al., arXiv:1812.04948, section 2 and NVlabs/stylegan training/training_loop.py, Adam with beta1=0, beta2=0.99 and 0.01x mapping network learning rate
 AiDotNet.NeuralNetworks.StyleGAN`1	Options.InitialLearningRate	0.001	Karras et al., arXiv:1812.04948, NVlabs/stylegan training/training_loop.py, base learning rate 0.001
 AiDotNet.NeuralNetworks.StyleGAN`1	Options.MappingLearningRateMultiplier	0.01	Karras et al., arXiv:1812.04948, appendix B, mapping network learning rate multiplier 0.01
+AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, EnableGradientClipping=False)	Song et al. 2019 (CIKM), Sec. 5.1.4 and DeepGraphLearning/AutoInt train.py, TensorFlow Adam with fixed default betas and no global gradient norm clipping
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, EnableGradientClipping=False)	Song et al., arXiv:1810.11921, section 5.1.4 and DeepGraphLearning/RecommenderSystems AutoInt, Adam with fixed default betas and no grad clip
+AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.AttentionDropoutRate	0	Song et al. 2019 (CIKM), Sec. 5.1.4 and DeepGraphLearning/AutoInt model.py, default attention keep_prob=1.0 (0 dropout)
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.AttentionDropoutRate	0	Song et al., arXiv:1810.11921 and DeepGraphLearning/RecommenderSystems AutoInt, attention dropout 0.0
+AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.DeepDropoutRate	0.5	Song et al. 2019 (CIKM), Sec. 5.1.4 and DeepGraphLearning/AutoInt model.py, optional AutoInt+ MLP branch dropout_deep=0.5
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.DeepDropoutRate	0.5	Song et al., arXiv:1810.11921, section 5.1.4, deep MLP dropout rate 0.5
+AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.EmbeddingDropoutRate	0	Song et al. 2019 (CIKM), Sec. 5.1.4 and DeepGraphLearning/AutoInt model.py, default embedding keep_prob=1.0 (0 dropout)
 AiDotNet.NeuralNetworks.Tabular.AutoIntNetwork`1	Options.EmbeddingDropoutRate	0	Song et al., arXiv:1810.11921 and DeepGraphLearning/RecommenderSystems AutoInt, embedding dropout 0.0
 AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(WeightDecay=1E-05, EnableGradientClipping=False)	yandex-research/rtdl 4ca77be57aae, rtdl/modules.py make_default_optimizer AdamW weight_decay=1e-5; rtdl-revisiting-models e3ed46cac385, bin/ft_transformer.py and lib/deep.py train_with_auto_virtual_batch steps without norm clipping
 AiDotNet.NeuralNetworks.Tabular.FTTransformerNetwork`1	Options.MaxGradNorm	0	yandex-research/rtdl 4ca77be57aae, rtdl/modules.py make_default_optimizer AdamW weight_decay=1e-5; rtdl-revisiting-models e3ed46cac385, bin/ft_transformer.py and lib/deep.py train_with_auto_virtual_batch steps without norm clipping
@@ -157,6 +162,7 @@ AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	Options.MaxGradNorm	0	pytorch_t
 AiDotNet.NeuralNetworks.Tabular.GANDALFNetwork`1	Options.VirtualBatchSize	null	pytorch_tabular 826a4c002b43, src/pytorch_tabular/config/config.py, ModelConfig, TrainerConfig and OptimizerConfig (PyTorch Adam has fixed betas)
 AiDotNet.NeuralNetworks.Tabular.SAINTNetwork`1	Options.MaxGradNorm	0	somepago/saint e288e84c77a5, train.py, the supervised training loop calls optimizer.step directly after backward without clipping
 AiDotNet.NeuralNetworks.Tabular.TabDPTNetwork`1	Optimizer	ScheduleFreeAdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.05)	Ma et al., arXiv:2410.18164, section 4, Schedule-Free AdamW with weight_decay=0.05
+AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1	Options.WeightDecay	0.0003	Gorishniy et al., arXiv:2410.24210, Sec. 4 and yandex-research/tabm example.ipynb, AdamW weight_decay=3e-4
 AiDotNet.NeuralNetworks.Tabular.TabMNetwork`1	Options.WeightDecay	0.0003	Gorishniy et al., arXiv:2410.24210, section 4, AdamW weight decay 3e-4
 AiDotNet.NeuralNetworks.VGGNetwork`1	Optimizer	MomentumOptimizer(InitialLearningRate=0.01, UseAdaptiveMomentum=False, EnableGradientClipping=False, MaxGradientNorm=0, LearningRateScheduler=ReduceOnPlateauScheduler)	Simonyan and Zisserman, arXiv:1409.1556, section 3.1, SGD with momentum 0.9, lr=0.01 divided by 10 on validation plateau and no gradient clipping
 AiDotNet.NeuralNetworks.VGGNetwork`1	Options.DropoutRate	0.5	Simonyan and Zisserman, arXiv:1409.1556, section 3.1, dropout 0.5 on first two fully-connected layers
@@ -164,13 +170,20 @@ AiDotNet.NeuralNetworks.VisionTransformer`1	OptimizerSettingsWithoutDeclaration	
 AiDotNet.NeuralNetworks.VisionTransformer`1	Options.DropoutRate	0.1	Dosovitskiy et al., ICLR 2021, App. B.1 Table 3, ViT-B/16 dropout 0.1
 AiDotNet.NeuralNetworks.WGAN`1	Optimizer	RootMeanSquarePropagationOptimizer(InitialLearningRate=5E-05, Decay=0.99, EnableGradientClipping=False, MaxGradientNorm=0)	Arjovsky et al., arXiv:1701.07875, Algorithm 1 applies RMSProp and clips only critic weights. martinarjovsky/WassersteinGAN main.py uses torch.optim.RMSprop with the default alpha=0.99 (pytorch/pytorch v0.1.12, torch/optim/rmsprop.py).
 AiDotNet.NeuralRadianceFields.Models.InstantNGP`1	Optimizer	AdamOptimizer(InitialLearningRate=0.01)	Mueller et al., arXiv:2201.05989, section 4, Adam with 1e-2 for neural radiance fields
+AiDotNet.Optimizers.AMSGradOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/adam.py
+AiDotNet.Optimizers.AMSGradOptimizer`3	Beta2	0.999	PyTorch 2.9.0, torch/optim/adam.py
+AiDotNet.Optimizers.AMSGradOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/adam.py
+AiDotNet.Optimizers.AMSGradOptimizer`3	InitialLearningRate	0.001	PyTorch 2.9.0, torch/optim/adam.py
+AiDotNet.Optimizers.ASGDOptimizer`3	Alpha	0.75	PyTorch 2.9.0, torch/optim/asgd.py
+AiDotNet.Optimizers.ASGDOptimizer`3	InitialLearningRate	0.01	PyTorch 2.9.0, torch/optim/asgd.py
+AiDotNet.Optimizers.ASGDOptimizer`3	WeightDecay	0	PyTorch 2.9.0, torch/optim/asgd.py
 AiDotNet.Optimizers.AdaDeltaOptimizer`3	Epsilon	1E-06	PyTorch 2.9.0, torch/optim/adadelta.py
 AiDotNet.Optimizers.AdaDeltaOptimizer`3	InitialLearningRate	1	PyTorch 2.9.0, torch/optim/adadelta.py
-AiDotNet.Optimizers.AdagradOptimizer`3	InitialLearningRate	0.01	PyTorch 2.9.0, torch/optim/adagrad.py
 AiDotNet.Optimizers.AdaMaxOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/adamax.py
 AiDotNet.Optimizers.AdaMaxOptimizer`3	Beta2	0.999	PyTorch 2.9.0, torch/optim/adamax.py
 AiDotNet.Optimizers.AdaMaxOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/adamax.py
 AiDotNet.Optimizers.AdaMaxOptimizer`3	InitialLearningRate	0.002	PyTorch 2.9.0, torch/optim/adamax.py
+AiDotNet.Optimizers.AdagradOptimizer`3	InitialLearningRate	0.01	PyTorch 2.9.0, torch/optim/adagrad.py
 AiDotNet.Optimizers.AdamOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/adam.py
 AiDotNet.Optimizers.AdamOptimizer`3	Beta2	0.999	PyTorch 2.9.0, torch/optim/adam.py
 AiDotNet.Optimizers.AdamOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/adam.py
@@ -182,13 +195,6 @@ AiDotNet.Optimizers.AdamWOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/ad
 AiDotNet.Optimizers.AdamWOptimizer`3	InitialLearningRate	0.001	PyTorch 2.9.0, torch/optim/adamw.py
 AiDotNet.Optimizers.AdamWOptimizer`3	UseAMSGrad	False	PyTorch 2.9.0, torch/optim/adamw.py
 AiDotNet.Optimizers.AdamWOptimizer`3	WeightDecay	0.01	PyTorch 2.9.0, torch/optim/adamw.py
-AiDotNet.Optimizers.AMSGradOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/adam.py
-AiDotNet.Optimizers.AMSGradOptimizer`3	Beta2	0.999	PyTorch 2.9.0, torch/optim/adam.py
-AiDotNet.Optimizers.AMSGradOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/adam.py
-AiDotNet.Optimizers.AMSGradOptimizer`3	InitialLearningRate	0.001	PyTorch 2.9.0, torch/optim/adam.py
-AiDotNet.Optimizers.ASGDOptimizer`3	Alpha	0.75	PyTorch 2.9.0, torch/optim/asgd.py
-AiDotNet.Optimizers.ASGDOptimizer`3	InitialLearningRate	0.01	PyTorch 2.9.0, torch/optim/asgd.py
-AiDotNet.Optimizers.ASGDOptimizer`3	WeightDecay	0	PyTorch 2.9.0, torch/optim/asgd.py
 AiDotNet.Optimizers.NadamOptimizer`3	Beta1	0.9	PyTorch 2.9.0, torch/optim/nadam.py
 AiDotNet.Optimizers.NadamOptimizer`3	Beta2	0.999	PyTorch 2.9.0, torch/optim/nadam.py
 AiDotNet.Optimizers.NadamOptimizer`3	Epsilon	1E-08	PyTorch 2.9.0, torch/optim/nadam.py
@@ -216,12 +222,12 @@ AiDotNet.Regression.SuperLearner`1	Options.NumFolds	10	van der Laan et al. (2007
 AiDotNet.Regression.SuperLearner`1	Options.UseStratifiedFolds	False	van der Laan et al. (2007), Super Learner for continuous regression targets uses standard unstratified K-fold CV
 AiDotNet.Regression.ZeroInflatedRegression`1	Options.CountL2Regularization	0	statsmodels 0.14.5, statsmodels/discrete/count_model.py, ZeroInflatedNegativeBinomialP inherits GenericZeroInflated.fit, unpenalized joint maximum likelihood
 AiDotNet.Regression.ZeroInflatedRegression`1	Options.ZeroInflationL2Regularization	0	statsmodels 0.14.5, statsmodels/discrete/count_model.py, ZeroInflatedNegativeBinomialP inherits GenericZeroInflated.fit, unpenalized joint maximum likelihood
-AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=NoamSchedule)	Gao et al., arXiv:2206.08317, FunASR paraformer_conformer_12e_6d_2048_256, Adam with Noam schedule and gradient clip norm 5
 AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLarge`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=NoamSchedule)	Gao et al., arXiv:2305.11013, FunASR Paraformer-large recipe, Adam with Noam schedule and gradient clip norm 5
+AiDotNet.SpeechRecognition.AlibabaASR.Paraformer`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=NoamSchedule)	Gao et al., arXiv:2206.08317, FunASR paraformer_conformer_12e_6d_2048_256, Adam with Noam schedule and gradient clip norm 5
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerCTC`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Gulati et al., arXiv:2005.08100, section 3.1, Adam beta1=0.9, beta2=0.98, eps=1e-9 with Transformer Noam schedule
 AiDotNet.SpeechRecognition.ConformerFamily.ConformerTransducer`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Gulati et al., arXiv:2005.08100, section 3.1, Adam with beta1=0.9, beta2=0.98, eps=1e-9 and Transformer Noam schedule
-AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASR`1	Options.DropoutRate	0.1	Xu et al., arXiv:2501.14350, Conformer encoder dropout=0.1
 AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASRLLM`1	Options.DropoutRate	0.1	NVIDIA/NeMo v2.3.0, examples/asr/conf/conformer/conformer_transducer_bpe.yaml, Conformer encoder dropout and dropout_att 0.1
+AiDotNet.SpeechRecognition.LLMIntegrated.FireRedASR`1	Options.DropoutRate	0.1	Xu et al., arXiv:2501.14350, Conformer encoder dropout=0.1
 AiDotNet.SpeechRecognition.LLMIntegrated.SALM`1	Options.DropoutRate	0.1	Chen et al., arXiv:2310.09424, NVIDIA NeMo modular_speechllm ConformerEncoder default dropout 0.1
 AiDotNet.SpeechRecognition.NeMo.CanaryFlash`1	Options.DropoutRate	0.1	Rekesh et al., arXiv:2305.05084 and NVIDIA/NeMo FastConformer, dropout=0.1
 AiDotNet.SpeechRecognition.NeMo.CanaryQwen`1	Options.DropoutRate	0.1	NVIDIA/NeMo v2.3.0, examples/asr/conf/conformer/conformer_transducer_bpe.yaml, Conformer encoder dropout and dropout_att 0.1
@@ -241,26 +247,26 @@ AiDotNet.SpeechRecognition.Streaming.FastEmit`1	Options.DropoutRate	0.1	Yu et al
 AiDotNet.SpeechRecognition.Streaming.StreamingConformer`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Gulati et al., arXiv:2005.08100, section 3.1, Adam with beta1=0.9, beta2=0.98, eps=1e-9 and Transformer Noam schedule
 AiDotNet.SpeechRecognition.Streaming.StreamingConformer`1	Options.DropoutRate	0.1	Gulati et al. 2020, arXiv:2005.08100, section 3.2, residual dropout P_drop = 0.1
 AiDotNet.SpeechRecognition.Streaming.TDTDecoder`1	Options.DropoutRate	0.1	NVIDIA/NeMo v2.3.0, examples/asr/conf/conformer/conformer_transducer_bpe.yaml, Conformer encoder dropout and dropout_att 0.1
-AiDotNet.TextToSpeech.Classic.AdaSpeech`1	Options.WeightDecay	0	Chen et al., arXiv:2103.00993, section 3 specifies standard Adam. PyTorch 2.9.0, torch/optim/adam.py, default weight_decay=0
 AiDotNet.TextToSpeech.Classic.AdaSpeech2`1	Options.WeightDecay	0	Chen et al., arXiv:2104.09715, training uses standard Adam. PyTorch 2.9.0, torch/optim/adam.py, default weight_decay=0
+AiDotNet.TextToSpeech.Classic.AdaSpeech`1	Options.WeightDecay	0	Chen et al., arXiv:2103.00993, section 3 specifies standard Adam. PyTorch 2.9.0, torch/optim/adam.py, default weight_decay=0
 AiDotNet.TextToSpeech.Classic.FastSpeech2`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Ren et al., arXiv:2006.04558, section 4.1, Adam with beta1=0.9, beta2=0.98, eps=1e-9 and Vaswani et al. 2017 Noam schedule
 AiDotNet.TextToSpeech.CodecBased.ChatTTS`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0)	2noise/ChatTTS (2024), inference-only release with no published training recipe; default AdamW lr=1e-4, weight_decay=0
-AiDotNet.TextToSpeech.CodecBased.CosyVoice`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	FunAudioLLM/CosyVoice 06becc8476ae, examples/libritts/cosyvoice/conf/cosyvoice.yaml and cosyvoice/utils/scheduler.py, Adam fixed betas and WarmupLR linear ramp then inverse square root
 AiDotNet.TextToSpeech.CodecBased.CosyVoice2`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False)	FunAudioLLM/CosyVoice 06becc8476ae, examples/libritts/cosyvoice2/conf/cosyvoice2.yaml and cosyvoice/utils/train_utils.py, torch.optim.Adam with fixed default betas
+AiDotNet.TextToSpeech.CodecBased.CosyVoice`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	FunAudioLLM/CosyVoice 06becc8476ae, examples/libritts/cosyvoice/conf/cosyvoice.yaml and cosyvoice/utils/scheduler.py, Adam fixed betas and WarmupLR linear ramp then inverse square root
 AiDotNet.TextToSpeech.CodecBased.FireRedTTS`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=MultiStepLRScheduler)	coqui-ai/TTS v0.22.0, recipes/ljspeech/xtts_v2/train_gpt_xtts.py, XTTS GPT component reference uses AdamW with MultiStepLR
-AiDotNet.TextToSpeech.CodecBased.FishSpeech`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	fishaudio/fish-speech v1.4.3, fish_speech/configs/text2semantic_finetune.yaml, AdamW and LambdaLR
 AiDotNet.TextToSpeech.CodecBased.FishSpeechV15`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	fishaudio/fish-speech v1.5.1, fish_speech/configs/text2semantic_finetune.yaml, AdamW and LambdaLR
+AiDotNet.TextToSpeech.CodecBased.FishSpeech`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	fishaudio/fish-speech v1.4.3, fish_speech/configs/text2semantic_finetune.yaml, AdamW and LambdaLR
 AiDotNet.TextToSpeech.CodecBased.IndexTTS`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=MultiStepLRScheduler)	coqui-ai/TTS v0.22.0, recipes/ljspeech/xtts_v2/train_gpt_xtts.py, XTTS GPT component reference uses AdamW with MultiStepLR
 AiDotNet.TextToSpeech.CodecBased.MARS5TTS`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Camb.ai MARS5-TTS (github.com/Camb-ai/MARS5-TTS), AdamW with warmup-cosine lambda schedule
-AiDotNet.TextToSpeech.CodecBased.NaturalSpeech`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(Epsilon=1E-09, EnableGradientClipping=False, LearningRateScheduler=LambdaLRScheduler)	Tan et al., NeurIPS 2022, Training Details, AdamW with eps=1e-9 and epoch decay 0.999875
 AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Shen et al., arXiv:2304.09116, section 5.1, AdamW with 32k warmup inverse-sqrt LambdaLR schedule
 AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Ju et al., arXiv:2403.03100, appendix A.2, AdamW with 5k warmup inverse-sqrt LambdaLR schedule
-AiDotNet.TextToSpeech.CodecBased.SoundStorm`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=LambdaLRScheduler)	lucidrains/soundstorm-pytorch 8119522e45fd, soundstorm_pytorch/trainer.py (linear warmup then cosine, expressed as a lambda), audiolm-pytorch d65fd151075d audiolm_pytorch/optimizer.py (Adam at zero weight decay)
+AiDotNet.TextToSpeech.CodecBased.NaturalSpeech`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(Epsilon=1E-09, EnableGradientClipping=False, LearningRateScheduler=LambdaLRScheduler)	Tan et al., NeurIPS 2022, Training Details, AdamW with eps=1e-9 and epoch decay 0.999875
 AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1	Optimizer	AdafactorOptimizer(InitialLearningRate=0)	Kharitonov et al., arXiv:2302.03540, section 4, Adafactor with relative step size (InitialLearningRate=0)
+AiDotNet.TextToSpeech.CodecBased.SoundStorm`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=LambdaLRScheduler)	lucidrains/soundstorm-pytorch 8119522e45fd, soundstorm_pytorch/trainer.py (linear warmup then cosine, expressed as a lambda), audiolm-pytorch d65fd151075d audiolm_pytorch/optimizer.py (Adam at zero weight decay)
 AiDotNet.TextToSpeech.CodecBased.UniAudio`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=NoamSchedule)	Yang et al., arXiv:2310.00704, App. A.3, 10k warmup under Noam decay
-AiDotNet.TextToSpeech.CodecBased.VALLE`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Wang et al., arXiv:2301.02111, section 4.1, AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TextToSpeech.CodecBased.VALLE2`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Chen et al., arXiv:2406.05370, AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TextToSpeech.CodecBased.VALLEX`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Zhang et al., arXiv:2303.03926, AdamW with warmup-cosine lambda LR schedule
+AiDotNet.TextToSpeech.CodecBased.VALLE`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Wang et al., arXiv:2301.02111, section 4.1, AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Guo et al., arXiv:2211.12171, section 4.2, Adam beta1=0.9, beta2=0.98, eps=1e-9 with Noam schedule
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, EnableGradientClipping=False)	Ye et al., arXiv:2305.06908, section 4.1, Adam lr=1e-4 with fixed default betas and no gradient clipping
 AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTS`1	Optimizer	AdamWOptimizer(InitialLearningRate=1E-05)	Lee et al., arXiv:2406.11427, section 4, AdamW optimizer
@@ -269,6 +275,7 @@ AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1	Options.LearningRate	0.0001	Wang e
 AiDotNet.TextToSpeech.FlowDiffusion.MaskGCT`1	Options.WarmupSteps	32000	Wang et al., MaskGCT (arXiv:2409.00750), section 4.1, Training
 AiDotNet.TextToSpeech.FlowDiffusion.VoiceFlow`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False)	X-LANCE/VoiceFlow-TTS a12597af67d4, train.py, torch.optim.Adam with fixed default betas (PyTorch 2.9.0, torch/optim/adam.py)
 AiDotNet.TextToSpeech.MultiModal.AudioPaLM`1	OptimizerSettingsWithoutDeclaration	AdafactorOptimizer(Beta1=0.9, EnableGradientClipping=True)	AudioPaLM arXiv:2306.12925 section 3.6 follows PaLM arXiv:2204.02311, Optimization hyperparameters, Adafactor beta1=0.9 and global gradient clipping
+AiDotNet.TextToSpeech.MultiModal.GLM4Voice`1	Optimizer	AdamWOptimizer(InitialLearningRate=6E-05, Beta2=0.95, WeightDecay=0.1, LearningRateScheduler=PolynomialLRScheduler)	Zeng et al. 2024, arXiv:2412.02612, Sec. 4.1.1 & 4.2.2: AdamW with beta1 0.9, beta2 0.95, weight decay 0.1, lr 6e-5 with polynomial decay
 AiDotNet.TextToSpeech.MultiModal.LlamaOmni`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	Fang et al., arXiv:2409.06666, section 4.1, AdamW with 3% linear warmup and cosine decay
 AiDotNet.TextToSpeech.MultiModal.Moshi`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	Defossez et al., arXiv:2410.00037, section 4.4 and table 1, AdamW with linear warmup
 AiDotNet.TextToSpeech.MultiModal.SpeechGPT`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LinearWarmupScheduler)	Zhang et al., arXiv:2305.11000, App. D Table 3, cosine schedule with 3% linear warmup
@@ -277,6 +284,7 @@ AiDotNet.TextToSpeech.MultiModal.StepAudio`1	Optimizer	AdamWOptimizer(InitialLea
 AiDotNet.TextToSpeech.MultiModal.WhisperSpeech`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0015, Beta1=0.95, Beta2=0.95, WeightDecay=0.1, MaxGradientNorm=0.2, LearningRateScheduler=LambdaLRScheduler)	collabora/WhisperSpeech train_multi.py, AdamW lr=1.5e-3, weight_decay=0.1, grad_clip=0.2 with LambdaLR warmup-cosine schedule
 AiDotNet.TextToSpeech.VoiceCloning.CosyVoiceClone`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	FunAudioLLM/CosyVoice 06becc8476ae, examples/libritts/cosyvoice/conf/cosyvoice.yaml and cosyvoice/utils/scheduler.py, Adam fixed betas and WarmupLR linear ramp then inverse square root
 AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95, WeightDecay=0.1)	metavoiceio/metavoice-src (2024), AdamW beta1=0.9, beta2=0.95, weight_decay=0.1
+AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0002, Beta1=0.8, Beta2=0.99, Epsilon=1E-09, EnableGradientClipping=False, LearningRateScheduler=LambdaLRScheduler)	Qin et al. 2024, arXiv:2312.01479 (OpenVoice v2 / VITS2 backbone): AdamW with lr 2e-4, betas (0.8, 0.99), eps 1e-9, exponential decay schedule
 AiDotNet.TextToSpeech.VoiceCloning.VALLEXClone`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Zhang et al., arXiv:2303.03926, VALL-E X AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TimeSeries.ARIMAModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, simple_differencing=False forecasts on the original series
 AiDotNet.TimeSeries.ARIMAXModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, simple_differencing=False forecasts the original series with exogenous regressors
@@ -290,13 +298,13 @@ AiDotNet.TimeSeries.InformerModel`1	Options.Target	Value	zhouhaoyi/Informer2020 
 AiDotNet.TimeSeries.InterventionAnalysisModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, regression with ARMA errors and simple_differencing=False forecasts in levels
 AiDotNet.TimeSeries.MAModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/arima/model.py, ARIMA(0,0,q) models the endogenous series in levels
 AiDotNet.TimeSeries.NBEATSModel`1	Options.Target	Value	Nixtla/neuralforecast 1.7.7, neuralforecast/models/nbeats.py, forward adds block forecasts to the last observed level
-AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, ARIMA forecasts on the original series when simple_differencing=False
 AiDotNet.TimeSeries.NHiTSModel`1	Options.Target	Value	Nixtla/neuralforecast 1.7.7, neuralforecast/models/nhits.py, forward accumulates forecasts on the last observed value
 AiDotNet.TimeSeries.NLinearModel`1	Options.Target	Value	cure-lab/LTSF-Linear 0c113668a3b8, models/NLinear.py forward adds the last value back
+AiDotNet.TimeSeries.NeuralNetworkARIMAModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, ARIMA forecasts on the original series when simple_differencing=False
 AiDotNet.TimeSeries.ProphetModel`3	Options.Target	Value	facebook/prophet 1.1.7, python/prophet/forecaster.py, Prophet.predict returns yhat in original units
 AiDotNet.TimeSeries.SARIMAModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/statespace/sarimax.py, simple_differencing=False forecasts the original series
-AiDotNet.TimeSeries.SpectralAnalysisModel`1	Options.Target	Value	unit8co/darts 0.36.0, darts/models/forecasting/fft.py, FFT.predict returns values from the periodic forecast plus trend
 AiDotNet.TimeSeries.STLDecomposition`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/forecasting/stl.py, STLForecastResults.forecast adds the seasonal component back to the forecast
+AiDotNet.TimeSeries.SpectralAnalysisModel`1	Options.Target	Value	unit8co/darts 0.36.0, darts/models/forecasting/fft.py, FFT.predict returns values from the periodic forecast plus trend
 AiDotNet.TimeSeries.VectorAutoRegressionModel`1	Options.Target	Value	statsmodels 0.14.5, statsmodels/tsa/vector_ar/var_model.py, VARProcess.forecast recursively predicts the endogenous series from observed lags
 AiDotNet.Video.ActionRecognition.TimeSformer`1	Optimizer	MomentumOptimizer(InitialLearningRate=0.001, UseAdaptiveMomentum=False, LearningRateScheduler=MultiStepLRScheduler)	Bertasius et al., arXiv:2102.05095, section 4, SGD with fixed momentum and MultiStepLR decay
 AiDotNet.Video.Enhancement.DOVE`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(MaxGradientNorm=0.1, LearningRateScheduler=LinearWarmupScheduler)	zhengchen1999/DOVE 4de0fee0a928, finetune/train_ddp_one_s1.sh and finetune/schemas/args.py, AdamW with 0.1 norm clipping and linear warmup
@@ -319,5 +327,7 @@ AiDotNet.Video.Understanding.VideoCLIP`1	OptimizerSettingsWithoutDeclaration	Ada
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0001)	Xiao et al., arXiv:2311.06242, section 3.3, AdamW optimizer
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Options.LearningRate	1E-05	Xiao et al., arXiv:2311.06242, section 3.3, fine-tuning learning rate 1e-5
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Options.WeightDecay	0.01	Xiao et al., arXiv:2311.06242, section 3.3, AdamW weight decay 0.01
+AiDotNet.VisionLanguage.Generative.Emu2`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.001, Beta2=0.95, Epsilon=1E-06, LearningRateScheduler=ConstantLRScheduler)	Sun et al. 2023, arXiv:2312.13286, Sec. 4: AdamW with beta1 0.9, beta2 0.95 and epsilon 1e-6
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1	Options.DropoutRate	0	Liu et al., Grounding DINO, arXiv:2303.05499, table 8, pretrained base model dropout 0.0 and weight decay 0.0001
 AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1	Options.WeightDecay	0.0001	Liu et al., Grounding DINO, arXiv:2303.05499, table 8, pretrained base model dropout 0.0 and weight decay 0.0001
+AiDotNet.VisionLanguage.Robotics.Octo`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.1, LearningRateScheduler=NoamSchedule)	Octo Model Team 2024, arXiv:2405.12213, Table IV: AdamW with weight decay 0.1 and Noam warmup/cosine schedule

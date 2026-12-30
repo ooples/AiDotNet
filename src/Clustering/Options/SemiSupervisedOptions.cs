@@ -41,6 +41,7 @@ public class COPKMeansOptions<T> : ClusteringOptions<T>
     /// Gets or sets the number of clusters.
     /// </summary>
     /// <value>Number of clusters. Default is 3.</value>
+    [PaperDefault(3, Source = "AiDotNet library default: target cluster count")]
     public int NumClusters { get; set; } = 3;
 
     /// <summary>
@@ -65,6 +66,7 @@ public class COPKMeansOptions<T> : ClusteringOptions<T>
     /// Enabling this computes all implied must-links automatically.
     /// </para>
     /// </remarks>
+    [PaperDefault(true, Source = "Wagstaff et al. 2001 (COP-KMeans): Section 2 transitive closure of must-link constraints")]
     public bool UseTransitiveClosure { get; set; } = true;
 }
 
