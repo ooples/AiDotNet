@@ -385,7 +385,7 @@ public class SampleObjectiveFacadeTrainingTests
             Assert.Equal(own, Trained(SmallGlow(), Descent()));
             Assert.NotEqual(own, Trained(SmallGlow(), null));
 
-            var refused = Assert.Throws<InvalidOperationException>(() => Trained(SmallGlow(),
+            var refused = Assert.Throws<NotSupportedException>(() => Trained(SmallGlow(),
                 new AiDotNet.Optimizers.GeneticAlgorithmOptimizer<double, Tensor<double>, Tensor<double>>(null)));
             Assert.Contains("gradient-based", refused.Message);
         });
