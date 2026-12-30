@@ -843,17 +843,20 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
     {
         BuildCancellation.ThrowIfRequested();
 
+        var effectiveLoss = lossOverride ?? LossFunction;
+        var alignedExpected = AlignTargetsForLoss(model, input, expectedOutput, effectiveLoss);
+
         // PRODUCTION PATH: Use model's built-in gradient computation (IGradientComputable)
         // This is the preferred method as it uses proper backpropagation with GPU acceleration
         if (model is IGradientComputable<T, TInput, TOutput> gradientModel)
         {
-            return gradientModel.ComputeGradients(input, expectedOutput, lossOverride ?? LossFunction);
+            return gradientModel.ComputeGradients(input, alignedExpected, effectiveLoss);
         }
 
         // FALLBACK PATH: Manual gradient computation using loss function derivative
         // This should only be used for simple models that don't implement IGradientComputable
         // WARNING: This is less efficient and may not work correctly for all model architectures
-        return ComputeGradientsFallback(model, input, expectedOutput, lossOverride);
+        return ComputeGradientsFallback(model, input, alignedExpected, lossOverride);
     }
 
     /// <summary>
@@ -1949,8 +1952,142 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             return false;
         }
 
+        if (predictedVector.Length != expectedVector.Length
+            && TryExpandClassIndicesToOneHot(predictions, expectedOutput, out var expandedTargets)
+            && ConvertToVector(expandedTargets) is { } expandedVector
+            && expandedVector.Length == predictedVector.Length)
+        {
+            loss = lossFunction.CalculateLoss(predictedVector, expandedVector);
+            return true;
+        }
+
         loss = lossFunction.CalculateLoss(predictedVector, expectedVector);
         return true;
+    }
+
+    private protected TOutput AlignTargetsForLoss(
+        IFullModel<T, TInput, TOutput> model,
+        TInput input,
+        TOutput expectedOutput,
+        ILossFunction<T> lossFunction)
+    {
+        if (lossFunction is CrossEntropyWithLogitsLoss<T>)
+            return expectedOutput;
+
+        // MbPAHeadLoss and EmbeddingClassificationLoss encode class indices themselves;
+        // their backbone output width is the embedding width rather than the head class count.
+        if (lossFunction is AiDotNet.MetaLearning.Algorithms.MbPAHeadLoss<T>
+            || lossFunction is AiDotNet.MetaLearning.Algorithms.EmbeddingClassificationLoss<T>)
+            return expectedOutput;
+
+        if (expectedOutput is not Tensor<T> targetTensor)
+            return expectedOutput;
+
+        bool isClassIndexCandidate = targetTensor.Shape.Length == 1
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[1] == 1);
+        if (!isClassIndexCandidate)
+            return expectedOutput;
+
+        if (input is Tensor<T> inputTensor)
+        {
+            // Only expand when the target's leading axis is the input's batch axis.
+            // An unbatched 1D input with a rank-1 one-hot target (e.g. [0, 1, 0]) must stay unchanged.
+            if (inputTensor.Rank < 2 || targetTensor.Shape[0] != inputTensor.Shape[0])
+                return expectedOutput;
+        }
+
+        // Always inspect the model's actual prediction shape rather than Architecture.OutputSize:
+        // algorithms like BOIL can adapt or project through heads whose live output width differs
+        // from the declared architecture output size.
+        var samplePred = model.Predict(input);
+        return TryExpandClassIndicesToOneHot(samplePred, expectedOutput, out var expanded)
+            ? expanded
+            : expectedOutput;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Converts a batch of scalar class-index targets into a one-hot target tensor for meta-learning loss alignment")]
+    private bool TryExpandClassIndicesToWidth(Tensor<T> targetTensor, int width, TOutput fallback, out TOutput expanded)
+    {
+        expanded = fallback;
+        if (width <= 1)
+            return false;
+
+        int batch = targetTensor.Shape[0];
+        if (batch <= 0)
+            return false;
+
+        bool validTargetShape = (targetTensor.Shape.Length == 1 && targetTensor.Shape[0] == batch)
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[0] == batch && targetTensor.Shape[1] == 1);
+        if (!validTargetShape)
+            return false;
+
+        var targetSpan = targetTensor.AsSpan();
+        var oneHot = new Tensor<T>(new[] { batch, width });
+        var outSpan = oneHot.AsWritableSpan();
+        for (int b = 0; b < batch; b++)
+        {
+            double raw = NumOps.ToDouble(targetSpan[b]);
+            if (double.IsNaN(raw) || double.IsInfinity(raw))
+                return false;
+            int idx = (int)Math.Round(raw);
+            if (Math.Abs(raw - idx) > 1e-6 || idx < 0 || idx >= width)
+                return false;
+            outSpan[b * width + idx] = NumOps.One;
+        }
+
+        if (oneHot is TOutput typed)
+        {
+            expanded = typed;
+            return true;
+        }
+
+        return false;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Converts a batch of scalar class-index targets into a one-hot target tensor for meta-learning loss alignment")]
+    private bool TryExpandClassIndicesToOneHot(TOutput predictions, TOutput expectedOutput, out TOutput expanded)
+    {
+        expanded = expectedOutput;
+        if (predictions is not Tensor<T> predTensor || expectedOutput is not Tensor<T> targetTensor)
+            return false;
+
+        if (predTensor.Shape.Length < 2)
+            return false;
+
+        int batch = predTensor.Shape[0];
+        if (batch <= 0 || predTensor.Length % batch != 0)
+            return false;
+
+        int width = predTensor.Length / batch;
+        if (width <= 1)
+            return false;
+
+        bool validTargetShape = (targetTensor.Shape.Length == 1 && targetTensor.Shape[0] == batch)
+            || (targetTensor.Shape.Length == 2 && targetTensor.Shape[0] == batch && targetTensor.Shape[1] == 1);
+        if (!validTargetShape)
+            return false;
+
+        var targetSpan = targetTensor.AsSpan();
+        var oneHot = new Tensor<T>(predTensor.Shape.ToArray());
+        var outSpan = oneHot.AsWritableSpan();
+        for (int b = 0; b < batch; b++)
+        {
+            double raw = NumOps.ToDouble(targetSpan[b]);
+            if (double.IsNaN(raw) || double.IsInfinity(raw))
+                return false;
+            int idx = (int)Math.Round(raw);
+            if (Math.Abs(raw - idx) > 1e-6 || idx < 0 || idx >= width)
+                return false;
+            outSpan[b * width + idx] = NumOps.One;
+        }
+
+        if (oneHot is TOutput typed)
+        {
+            expanded = typed;
+            return true;
+        }
+
+        return false;
     }
 
     // A prediction with a batch axis (a matrix or a tensor of rank two or more), as a tensor; class-index targets may

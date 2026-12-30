@@ -159,6 +159,9 @@ public abstract partial class VideoStabilizationBase<T> : VideoNeuralNetworkBase
     }
 
     /// <inheritdoc />
+    private protected override bool FoldsFiveDimClipsToFourDim => true;
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         return Stabilize(input);

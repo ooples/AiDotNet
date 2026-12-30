@@ -784,6 +784,58 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         return true;
     }
 
+    /// <summary>
+    /// Returns the number of independent graph samples in <paramref name="input"/>: its leading axis when that axis
+    /// holds whole samples of <c>numNodes * SequenceLength * featuresPerNode</c> values and there is more than one,
+    /// otherwise 1.
+    /// </summary>
+    private protected int GraphSampleCount(Tensor<T> input, int numNodes, int featuresPerNode)
+    {
+        if (input is null) throw new ArgumentNullException(nameof(input));
+        long perSample = (long)numNodes * SequenceLength * Math.Max(1, featuresPerNode);
+        if (input.Rank < 2 || input.Shape[0] <= 1 || perSample <= 0)
+            return 1;
+        return input.Length == input.Shape[0] * perSample ? input.Shape[0] : 1;
+    }
+
+    /// <summary>
+    /// Applies a single-graph spatial operator independently to each sample of a <c>[batch * numNodes, width]</c>
+    /// node-feature matrix so graph mixing never leaks across batch rows.
+    /// </summary>
+    private protected Tensor<T> ApplyPerGraphSample(
+        Tensor<T> nodeFeatures,
+        int batch,
+        int numNodes,
+        Func<Tensor<T>, Tensor<T>> applySingleGraph)
+    {
+        if (batch <= 1)
+            return applySingleGraph(nodeFeatures);
+
+        int width = nodeFeatures.Length / (batch * numNodes);
+        var nodes = Engine.Reshape(
+            nodeFeatures.IsContiguous ? nodeFeatures : nodeFeatures.Contiguous(),
+            new[] { batch * numNodes, width });
+        var samples = new Tensor<T>[batch];
+        for (int b = 0; b < batch; b++)
+            samples[b] = applySingleGraph(Engine.TensorNarrow(nodes, 0, b * numNodes, numNodes));
+        return Engine.TensorConcatenate(samples, 0);
+    }
+
+    /// <summary>
+    /// Restores the leading batch axis on a stacked <c>[batch * numNodes, width]</c> graph output when
+    /// <paramref name="batch"/> &gt; 1, while leaving single-sample outputs unchanged.
+    /// </summary>
+    private protected Tensor<T> ShapeGraphBatchOutput(Tensor<T> output, int batch, int numNodes)
+    {
+        if (batch <= 1)
+            return output;
+
+        int outputWidth = output.Length / (batch * numNodes);
+        return Engine.Reshape(
+            output.IsContiguous ? output : output.Contiguous(),
+            numNodes == 1 ? new[] { batch, outputWidth } : new[] { batch, numNodes, outputWidth });
+    }
+
     /// <summary>Normalizes each row of a [rows, cols] tensor over its columns, on the tape.</summary>
     private Tensor<T> NormalizeAlongLastAxis(
         Tensor<T> flat, double epsilon, out Tensor<T> mean, out Tensor<T> std)
@@ -1307,7 +1359,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             work = ApplySeasonalAdjustment(input, work, tsOpts.SeasonalPeriod, batch, horizon, features, quantileCount);
         }
 
-        if (tsOpts.AutocorrelationCorrection && horizon >= 2)
+        if (!tsOpts.AutocorrelationCorrection && horizon >= 2)
         {
             work = ApplyAutocorrelationCorrection(input, work, batch, horizon, features, quantileCount);
         }

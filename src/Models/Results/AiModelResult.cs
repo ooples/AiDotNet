@@ -6598,6 +6598,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 JitCompiledFunction = null;
                 _compiledPredictor?.Dispose();
                 _compiledPredictor = null;
+                _loadedProgram?.ClearTargets();
                 _loadedProgram = LoadCompiledProgram(CompiledProgram);
                 _inferenceOptimizer = null;
                 ReleaseInferenceOptimizedModel();
@@ -8507,6 +8508,7 @@ public partial class AiModelResult<T, TInput, TOutput> : IFullModel<T, TInput, T
                 {
                     owned.Insert(0, _compiledPredictor);
                     _compiledPredictor = null;
+                    _loadedProgram?.ClearTargets();
                     _loadedProgram = null;
                 }
                 AiDotNet.Helpers.DisposeOnceGuard.DisposeAll(owned, nameof(AiModelResult<T, TInput, TOutput>));

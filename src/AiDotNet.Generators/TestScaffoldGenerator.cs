@@ -6957,7 +6957,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // A multi-class classifier, so the harness builds one-hot targets for its
                 // cross-entropy head (a Regression task type would hand it continuous ones).
                 // Four languages, so outputSize 4 is the head the list sizes. All five stages (TDNN, three SE-Res2Blocks, MFA)
-                // stay; only widths are bounded (16 TDNN channels with Res2Net scale 8, 16 mel coefficients, embedding 8).
+                // stay; only widths are bounded (16 TDNN channels with Res2Net scale 4 matching ECAPATDNNSpeaker, 16 mel coefficients, embedding 8).
                 constructorExpr = $"new {typeName}<double>(" +
                     "new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
@@ -6965,7 +6965,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputHeight: 64, inputWidth: 32, inputDepth: 1, outputSize: 4), " +
                     "new[] { \"en\", \"es\", \"fr\", \"de\" }, " +
                     "new AiDotNet.Audio.LanguageIdentification.ECAPATDNNOptions { NumMels = 16, " +
-                    "TdnnChannels = 16, EmbeddingDimension = 8 })";
+                    "TdnnChannels = 16, Res2NetScale = 4, EmbeddingDimension = 8 })";
             }
             else if (model.ClassName == "Wav2Vec2LanguageIdentifier" && model.TypeParameterCount == 1)
             {

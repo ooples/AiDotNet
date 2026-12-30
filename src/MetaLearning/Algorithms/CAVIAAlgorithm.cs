@@ -499,7 +499,8 @@ public partial class CAVIAAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, TIn
     /// </summary>
     private double TrainingObjectiveLoss(TInput input, TOutput expectedOutput)
     {
-        if (MetaModel is NeuralNetworkBase<T> network && input is Tensor<T> inputTensor && expectedOutput is Tensor<T> target)
+        var alignedExpected = AlignTargetsForLoss(MetaModel, input, expectedOutput, LossFunction);
+        if (MetaModel is NeuralNetworkBase<T> network && input is Tensor<T> inputTensor && alignedExpected is Tensor<T> target)
         {
             // A support step consumes a dropout draw. Its finite differences replay that
             // draw, just like the analytical body gradient. The side-effect-free evaluator

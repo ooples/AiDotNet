@@ -123,7 +123,7 @@ public partial class TabDPTNetwork<T> : TabularNeuralNetworkBase<T>
         // 50 iterations landed at 7.43e-05 while 200 landed at 1.83e-04, i.e. more training made it
         // mildly worse rather than settling. A decaying rate lets it settle instead.
         _optimizer = optimizer
-            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this)
+            ?? PaperOptimizerFactory.CreateFor<T, Tensor<T>, Tensor<T>>(this, learningRateOverride: 5e-4)
             ?? new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this,
             new AiDotNet.Models.Options.AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {

@@ -493,48 +493,61 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// <paramref name="std"/> carry untouched CLIP/ImageNet defaults, and normalized feature-wise along the
     /// last axis only when the caller explicitly configures custom statistics.
     /// </summary>
+    private static readonly double[] s_clipMean = [0.48145466, 0.4578275, 0.40821073];
+    private static readonly double[] s_clipStd = [0.26862954, 0.26130258, 0.27577711];
+    private static readonly double[] s_imageNetMean = [0.485, 0.456, 0.406];
+    private static readonly double[] s_imageNetStd = [0.229, 0.224, 0.225];
+
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
+        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
+        // defaults; apply normalization when the caller configures custom ImageMean / ImageStd.
+        if (IsUntouchedDefaultNormalization(mean, std) || input.Length == 0)
+            return input;
+
         int channels = ImageChannels;
         if (Architecture.InputType == InputType.ThreeDimensional
-            && channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
+            && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
             return NormalizeImage(input, mean, std);
         }
 
-        if (IsUntouchedDefaultNormalization(mean, std))
-            return input;
-
-        if (input.Length > 0 && input.Rank >= 1
-            && mean is { Length: > 0 } && std is { Length: > 0 } && mean.Length == std.Length)
+        var resolvedMean = mean ?? s_clipMean;
+        var resolvedStd = std ?? s_clipStd;
+        if (input.Rank >= 1 && resolvedMean.Length > 0 && resolvedStd.Length > 0)
         {
-            for (int c = 0; c < mean.Length; c++)
+            for (int c = 0; c < resolvedMean.Length; c++)
             {
-                if (double.IsNaN(mean[c]) || double.IsInfinity(mean[c]))
+                if (double.IsNaN(resolvedMean[c]) || double.IsInfinity(resolvedMean[c]))
                     throw new ArgumentOutOfRangeException(nameof(mean), "Channel means must be finite.");
-                if (double.IsNaN(std[c]) || double.IsInfinity(std[c]) || std[c] <= 0)
+            }
+            for (int c = 0; c < resolvedStd.Length; c++)
+            {
+                if (double.IsNaN(resolvedStd[c]) || double.IsInfinity(resolvedStd[c]) || resolvedStd[c] <= 0)
                     throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
             }
 
-            int lastDim = input.Shape[^1];
-            var expandedMean = new double[lastDim];
-            var expandedStd = new double[lastDim];
-            for (int d = 0; d < lastDim; d++)
+            int lastDim = input.Shape[input.Rank - 1];
+            if (lastDim > 0)
             {
-                int c = d % mean.Length;
-                expandedMean[d] = mean[c];
-                expandedStd[d] = std[c];
+                var expandedMean = new double[lastDim];
+                var expandedStd = new double[lastDim];
+                for (int d = 0; d < lastDim; d++)
+                {
+                    expandedMean[d] = resolvedMean[d % resolvedMean.Length];
+                    expandedStd[d] = resolvedStd[d % resolvedStd.Length];
+                }
+
+                var featureShape = new int[input.Rank];
+                for (int i = 0; i < input.Rank - 1; i++) featureShape[i] = 1;
+                featureShape[input.Rank - 1] = lastDim;
+
+                var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedMean), featureShape), input._shape);
+                var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedStd), featureShape), input._shape);
+                return Engine.TensorDivide(Engine.TensorSubtract(input, meanTensor), stdTensor);
             }
-
-            var featureShape = new int[input.Rank];
-            for (int i = 0; i < input.Rank - 1; i++) featureShape[i] = 1;
-            featureShape[input.Rank - 1] = lastDim;
-
-            var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedMean), featureShape), input._shape);
-            var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedStd), featureShape), input._shape);
-            return Engine.TensorDivide(Engine.TensorSubtract(input, meanTensor), stdTensor);
         }
 
         return input;
