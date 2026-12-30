@@ -335,6 +335,33 @@ public static class ModelStateEnvelope
         => Extract(state, payload, restoreAfterParameters: null);
 
     /// <summary>
+    /// Extracts a trailing envelope only when it contains at least one entry declared by <paramref name="state"/>,
+    /// preserving any child model's trailer when loading checkpoints written before the wrapper declared state.
+    /// </summary>
+    internal static byte[] ExtractOwnedIfRecognized<T>(ModelStateRegistry<T> state, byte[] payload)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        if (state is null)
+            return payload;
+        if (state.Count == 0 || payload.Length < TrailerLength)
+            return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
+        if (magic != Magic) return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < 0 || innerLength < 0) return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        using var buffer = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (!state.ContainsAnyDeclaredKey(reader))
+            return WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        return Extract(state, payload, restoreAfterParameters: null);
+    }
+
+    /// <summary>
     /// Applies structural state and strips the envelope, deferring exact native-precision
     /// parameter shadows until the ordinary flat parameter vector has been restored.
     /// </summary>
@@ -3999,6 +4026,32 @@ public sealed class ModelStateRegistry<T>
 
     private void ReadAll(BinaryReader reader, bool? restoreAfterParameters)
         => StageAll(reader, restoreAfterParameters, out _)();
+
+    internal bool ContainsAnyDeclaredKey(BinaryReader reader)
+    {
+        if (_entries.Count == 0)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in _entries) names.Add(entry.Name);
+
+        int count = reader.ReadInt32();
+        if (count < 0)
+            return false;
+
+        for (int i = 0; i < count; i++)
+        {
+            string name = reader.ReadString();
+            int length = reader.ReadInt32();
+            if (length < 0 || reader.BaseStream.Position + length > reader.BaseStream.Length)
+                return false;
+            if (names.Contains(name))
+                return true;
+            reader.BaseStream.Position += length;
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Reads and validates every declared entry without installing any, and returns the action that installs them.

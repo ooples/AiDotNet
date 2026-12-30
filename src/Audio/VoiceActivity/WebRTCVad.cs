@@ -323,6 +323,14 @@ public partial class WebRTCVad<T> : AudioNeuralNetworkBase<T>, IVoiceActivityDet
     public override Tensor<T> ForwardForTraining(Tensor<T> input) => Scored(input, base.ForwardForTraining);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// <see cref="BandEnergies"/> reads each batch's audio samples on the host through the 16-bit integer
+    /// WebRTC filterbank before feeding <see cref="WebRtcVadMixtureLayer{T}"/>, so a compile-once fused plan
+    /// would freeze step 1's band energies as a constant tensor on later batches.
+    /// </remarks>
+    private protected override bool HostPreprocessesTrainingInput => Network is not null;
+
+    /// <inheritdoc />
     /// <remarks>In this mode the weights belong to the loaded graph. The base refuses the
     /// write on every parameter surface, so the guard is stated once here instead of being
     /// repeated -- and cannot be applied to one surface and forgotten on another.</remarks>

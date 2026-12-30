@@ -261,12 +261,14 @@ AiDotNet.TextToSpeech.CodecBased.MARS5TTS`1	OptimizerSettingsWithoutDeclaration	
 AiDotNet.TextToSpeech.CodecBased.NaturalSpeech2`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Shen et al., arXiv:2304.09116, section 5.1, AdamW with 32k warmup inverse-sqrt LambdaLR schedule
 AiDotNet.TextToSpeech.CodecBased.NaturalSpeech3`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Ju et al., arXiv:2403.03100, appendix A.2, AdamW with 5k warmup inverse-sqrt LambdaLR schedule
 AiDotNet.TextToSpeech.CodecBased.NaturalSpeech`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(Epsilon=1E-09, EnableGradientClipping=False, LearningRateScheduler=LambdaLRScheduler)	Tan et al., NeurIPS 2022, Training Details, AdamW with eps=1e-9 and epoch decay 0.999875
+AiDotNet.TextToSpeech.CodecBased.Pheme`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	PolyAI Pheme, Section 4.1, AdamW with 10,000-step linear warmup and linear decay expressed via LambdaLR
 AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1	Optimizer	AdafactorOptimizer(InitialLearningRate=0)	Kharitonov et al., arXiv:2302.03540, section 4, Adafactor with relative step size (InitialLearningRate=0)
 AiDotNet.TextToSpeech.CodecBased.SoundStorm`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=LambdaLRScheduler)	lucidrains/soundstorm-pytorch 8119522e45fd, soundstorm_pytorch/trainer.py (linear warmup then cosine, expressed as a lambda), audiolm-pytorch d65fd151075d audiolm_pytorch/optimizer.py (Adam at zero weight decay)
 AiDotNet.TextToSpeech.CodecBased.UniAudio`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=NoamSchedule)	Yang et al., arXiv:2310.00704, App. A.3, 10k warmup under Noam decay
 AiDotNet.TextToSpeech.CodecBased.VALLE2`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Chen et al., arXiv:2406.05370, AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TextToSpeech.CodecBased.VALLEX`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Zhang et al., arXiv:2303.03926, AdamW with warmup-cosine lambda LR schedule
 AiDotNet.TextToSpeech.CodecBased.VALLE`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Wang et al., arXiv:2301.02111, section 4.1, AdamW with warmup-cosine lambda LR schedule
+AiDotNet.TextToSpeech.CodecBased.Vevo`1	OptimizerSettingsWithoutDeclaration	AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)	Amphion Vevo trainers (ar_synthesis.json, fm_contentstyle.json, base_trainer.py), AdamW with 32,000-step warmup inverse-square-root schedule expressed via LambdaLR
 AiDotNet.TextToSpeech.DescriptionBased.PromptTTS`1	Optimizer	AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=NoamSchedule)	Guo et al., arXiv:2211.12171, section 4.2, Adam beta1=0.9, beta2=0.98, eps=1e-9 with Noam schedule
 AiDotNet.TextToSpeech.FlowDiffusion.CoMoSpeech`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(UseAdaptiveBetas=False, EnableGradientClipping=False)	Ye et al., arXiv:2305.06908, section 4.1, Adam lr=1e-4 with fixed default betas and no gradient clipping
 AiDotNet.TextToSpeech.FlowDiffusion.DiTToTTS`1	Optimizer	AdamWOptimizer(InitialLearningRate=1E-05)	Lee et al., arXiv:2406.11427, section 4, AdamW optimizer
@@ -324,6 +326,13 @@ AiDotNet.Video.Motion.FlowFormer`1	Optimizer	AdamOptimizer(InitialLearningRate=0
 AiDotNet.Video.Motion.RAFT`1	Optimizer	AdamOptimizer(InitialLearningRate=0.0001)	Teed and Deng, arXiv:2003.12039, section 4, Adam optimizer at 1e-4
 AiDotNet.Video.Motion.UFM`1	Optimizer	AdamOptimizer(InitialLearningRate=0.0001)	Zhang et al., arXiv:2211.05783, section 4, Adam optimizer at 1e-4
 AiDotNet.Video.Understanding.VideoCLIP`1	OptimizerSettingsWithoutDeclaration	AdamOptimizer(LearningRateScheduler=PolynomialLRScheduler)	Xu et al., arXiv:2109.14084, Training Details, Adam with polynomial decay after warmup
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.AdaptationWeight	1	Sun & Saenko, Deep CORAL (arXiv:1607.01719), Section 3-4, CORAL loss weight lambda
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.BatchSize	32	Sun & Saenko, Deep CORAL (arXiv:1607.01719), Section 4, mini-batch size for tabular domain adaptation
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.ClassWeightMode	None	Standard unweighted cross-entropy classification loss in Sun & Saenko (arXiv:1607.01719), Eq. 5
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.ClassWeights	null	Standard unweighted cross-entropy classification loss in Sun & Saenko (arXiv:1607.01719), Eq. 5
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.Epochs	100	Standard tabular Deep CORAL training horizon
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.HiddenUnits	32	Tabular Deep CORAL feature extractor width
+AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1	Options.LearningRate	0.01	Sun & Saenko, Deep CORAL (arXiv:1607.01719), Section 4, SGD with momentum learning rate
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Optimizer	AdamWOptimizer(InitialLearningRate=0.0001)	Xiao et al., arXiv:2311.06242, section 3.3, AdamW optimizer
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Options.LearningRate	1E-05	Xiao et al., arXiv:2311.06242, section 3.3, fine-tuning learning rate 1e-5
 AiDotNet.VisionLanguage.Encoders.Florence2`1	Options.WeightDecay	0.01	Xiao et al., arXiv:2311.06242, section 3.3, AdamW weight decay 0.01

@@ -619,8 +619,11 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     {
         if (!HasPerceptualNetwork)
             throw new InvalidOperationException($"{GetType().Name} is configured without a perceptual loss, so there is nothing to load.");
-        ResolveLazyLayerShapes();
-        CopyPerceptualWeights(weights);
+        BuildFromConstructionSequence(() =>
+        {
+            ResolveLazyLayerShapes();
+            CopyPerceptualWeights(weights);
+        });
         _perceptualWeightsLoaded = true;
         // A compiled training step still leaves the term out.
         InvalidateParameterCountCache();
@@ -633,7 +636,7 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     private protected void LoadPerceptualNetworkFrom(string? path)
     {
         if (path is not { Length: > 0 } given || _perceptualWeightsLoaded || !HasPerceptualNetwork) return;
-        CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given));
+        BuildFromConstructionSequence(() => CopyPerceptualWeights(Enhancement.PerceptualWeights.Open(given)));
         _perceptualWeightsLoaded = true;
     }
 
@@ -749,8 +752,12 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
         {
             IActivationFunction<T> activation = leakyReluSlope > 0.0
                 ? new LeakyReLUActivation<T>(leakyReluSlope)
-                : new ReLUActivation<T>();
-            list.Insert(insertAt + i, new ConvolutionalLayer<T>(ch, ks, 1, pad, activation));
+                : new LeakyReLUActivation<T>(0.1);
+            ILayer<T> conv = new ConvolutionalLayer<T>(ch, ks, 1, pad, activation);
+            // Keep the first inserted layer as a channel-adapting convolution and wrap subsequent
+            // same-channel bottleneck convolutions in residual skips so deep stacks preserve signal
+            // and gradient flow instead of collapsing through 10+ plain sequential convolutions.
+            list.Insert(insertAt + i, i == 0 ? conv : new ResidualLayer<T>(conv));
         }
 
         return list;

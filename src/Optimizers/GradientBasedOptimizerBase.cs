@@ -3890,17 +3890,6 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         if (_pendingFusedPlanState is not { Length: > 8 })
             return;
-        if (!TryGetFusedLrSchedule(out var freshSchedule))
-            return;
-
-        AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleCheckpoint? freshCheckpoint = freshSchedule is null
-            ? new AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleCheckpoint(
-                AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleKind.Constant,
-                new[] { GetCurrentLearningRate() },
-                Array.Empty<int>())
-            : freshSchedule.TryCaptureCheckpoint();
-        if (freshCheckpoint is null)
-            return;
 
         using var input = _pendingFusedPlanState.OpenRead();
         using var reader = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
@@ -3917,6 +3906,38 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             hasEnrollmentMetadata: version >= FusedOptimizerStateEnrollmentVersion,
             hasRmspropAndGradValueClip: version >= FusedOptimizerStateVersion);
         if (checkpoint is null || checkpoint.Schedules.Length == 0)
+            return;
+
+        AiDotNet.Tensors.Engines.Compilation.LrSchedule? freshSchedule = null;
+        bool hasFreshSchedule = false;
+        if (_learningRateScheduler is null
+            || _learningRateScheduler.GetType() == typeof(LearningRateSchedulers.ConstantLRScheduler))
+        {
+            hasFreshSchedule = true;
+        }
+        else if (_schedulerStepMode == SchedulerStepMode.StepPerBatch
+            && LearningRateSchedulers.FusedLrScheduleMapper.TryMapAtStep(
+                _learningRateScheduler, checkpoint.OptimizerStep, out var resumedSchedule))
+        {
+            freshSchedule = resumedSchedule;
+            hasFreshSchedule = true;
+        }
+        else if (TryGetFusedLrSchedule(out var mappedSchedule))
+        {
+            freshSchedule = mappedSchedule;
+            hasFreshSchedule = true;
+        }
+
+        if (!hasFreshSchedule)
+            return;
+
+        AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleCheckpoint? freshCheckpoint = freshSchedule is null
+            ? new AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleCheckpoint(
+                AiDotNet.Tensors.Engines.Compilation.FusedLrScheduleKind.Constant,
+                new[] { GetCurrentLearningRate() },
+                Array.Empty<int>())
+            : freshSchedule.TryCaptureCheckpoint();
+        if (freshCheckpoint is null)
             return;
 
         for (int i = 0; i < checkpoint.Schedules.Length; i++)
@@ -5549,7 +5570,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     /// <summary>Whether this optimizer explicitly reports every accepted or rejected native update for output handoffs.</summary>
     protected virtual bool ReportsRetainedOutputUpdateOutcome => false;
-    internal bool HasRetainedOutputOutcomeReporting => ReportsRetainedOutputUpdateOutcome;
+    internal virtual bool HasRetainedOutputOutcomeReporting => ReportsRetainedOutputUpdateOutcome;
 
     /// <summary>Reports successful completion of a native update to an active retained-output handoff.</summary>
     protected void ReportRetainedOutputUpdateAccepted()

@@ -380,6 +380,20 @@ public class ModelInputMeetsFirstLayerTests
         return true;
     }
 
+    [Fact]
+    public void ResidualNeuralNetwork_DeclaredInputRanks_AcceptThreeDimensionalFirstLayer()
+    {
+        var architecture = new NeuralNetworkArchitecture<double>(
+            InputType.ThreeDimensional, NeuralNetworkTaskType.Regression,
+            inputDepth: 3, inputHeight: Extent, inputWidth: Extent, outputSize: 4);
+        using var model = new ResidualNeuralNetwork<double>(architecture);
+        var modelRanks = AcceptedRanks(typeof(ResidualNeuralNetwork<>));
+        Assert.NotEmpty(model.Layers);
+        var firstLayerRanks = AcceptedRanks(model.Layers[0].GetType());
+        Assert.True(modelRanks.Overlaps(firstLayerRanks),
+            $"ResidualNeuralNetwork declared [{Fmt(modelRanks)}] must overlap first layer {model.Layers[0].GetType().Name} [{Fmt(firstLayerRanks)}].");
+    }
+
     /// <summary>Unwraps reflection and task wrappers so a report names the real exception.</summary>
     private static Exception Unwrap(Exception ex)
         => ex switch

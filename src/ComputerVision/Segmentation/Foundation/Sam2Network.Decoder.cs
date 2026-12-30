@@ -56,21 +56,52 @@ internal sealed partial class Sam2Network<T>
             int k = points.Shape[1];
             bool pad = boxes is null;
             int count = k + (pad ? 1 : 0);
-            var fourier = new Tensor<T>(new[] { n, count, p });
-            // Kind 0 is padding (not-a-point), kinds 1 to 4 the point embeddings of labels 0 to 3.
+            if (labels.LazySource is null)
+            {
+                for (int b = 0; b < n; b++)
+                    for (int i = 0; i < k; i++)
+                    {
+                        int label = (int)Math.Round(NumOps.ToDouble(labels[b, i]));
+                        if (label != -1 && label is < 0 or > 3)
+                            throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
+                    }
+            }
+            // Use the same engine-op path for both eager and traced inputs so eager and compiled
+            // runs compute identical Fourier features with zero rounding drift.
+            Tensor<T> pts = points;
+            Tensor<T> lbls = labels;
+            if (pad)
+            {
+                var padPts = new Tensor<T>(new[] { n, 1, 2 });
+                var padLbls = new Tensor<T>(new[] { n, 1 });
+                padLbls.AsWritableSpan().Fill(NumOps.FromDouble(-1));
+                pts = _engine.TensorConcatenate(new[] { pts, padPts }, 1);
+                lbls = _engine.TensorConcatenate(new[] { lbls, padLbls }, 1);
+            }
+            int half = p / 2;
+            var gaussData = new double[2 * half];
+            for (int j = 0; j < half; j++)
+            {
+                gaussData[j] = 2 * Math.PI * _gaussian[0, j];
+                gaussData[half + j] = 2 * Math.PI * _gaussian[1, j];
+            }
+            var gauss = new Tensor<double>(gaussData, new[] { 2, half }).Cast<T>();
+            var norm = _engine.TensorSubtract(
+                _engine.TensorMultiplyScalar(
+                    _engine.TensorAddScalar(pts, NumOps.FromDouble(0.5)),
+                    NumOps.FromDouble(2.0 / c.ImageSize)),
+                _engine.TensorFullLike(pts, NumOps.One));
+            var angles = _engine.TensorMatMul(_engine.Reshape(norm, new[] { n * count, 2 }), gauss);
+            var sinCos = _engine.TensorConcatenate(new[] { _engine.TensorSin(angles), _engine.TensorCos(angles) }, 1);
+            var lbls3d = _engine.Reshape(lbls, new[] { n, count, 1 });
             var kinds = new Tensor<T>[5];
-            for (int i = 0; i < kinds.Length; i++) kinds[i] = new Tensor<T>(new[] { n, count, 1 });
-            for (int b = 0; b < n; b++)
-                for (int i = 0; i < count; i++)
-                {
-                    int label = i < k ? (int)Math.Round(NumOps.ToDouble(labels[b, i])) : -1;
-                    if (label == -1) { kinds[0][b, i, 0] = NumOps.One; continue; }
-                    double x = (NumOps.ToDouble(points[b, i, 0]) + 0.5) / c.ImageSize, y = (NumOps.ToDouble(points[b, i, 1]) + 0.5) / c.ImageSize;
-                    var f = Fourier(x, y);
-                    for (int j = 0; j < p; j++) fourier[(b * count + i) * p + j] = NumOps.FromDouble(f[j]);
-                    if (label is < 0 or > 3) throw new ArgumentException($"Point label {label} is not -1, 0, 1, 2 or 3.", nameof(labels));
-                    kinds[label + 1][b, i, 0] = NumOps.One;
-                }
+            kinds[0] = _engine.TensorEquals(lbls3d, NumOps.FromDouble(-1));
+            for (int kind = 1; kind < 5; kind++)
+                kinds[kind] = _engine.TensorEquals(lbls3d, NumOps.FromDouble(kind - 1));
+            var notPad = _engine.ScalarMinusTensor(NumOps.One, kinds[0]);
+            var fourier = _engine.TensorMultiply(
+                _engine.Reshape(sinCos, new[] { n, count, p }),
+                _engine.TensorBroadcastTo(notPad, new[] { n, count, p }));
             var shape = new[] { n, count, p };
             Tensor<T> Kind(Tensor<T> mask, BiasFreeLinearLayer<T> embedding) => _engine.TensorMultiply(
                 _engine.TensorBroadcastTo(mask, shape), _engine.TensorBroadcastTo(_engine.Reshape(Value(embedding), new[] { 1, 1, p }), shape));

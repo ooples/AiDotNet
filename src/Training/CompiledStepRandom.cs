@@ -247,6 +247,7 @@ public static class CompiledStepRandom<T>
         {
             ulong replayed = replay.Counters[t_replayCounterIndex++];
             DisarmWhenUsedUp(replay);
+            t_captured?.Counters.Add(replayed);
             return replayed;
         }
         ulong value = advance();

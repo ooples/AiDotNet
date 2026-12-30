@@ -395,7 +395,7 @@ public partial class DenseNetNetwork<T> : ImageClassifierModelLayoutBase<T>
                 { "Variant", _options.Variant.ToString() },
                 { "GrowthRate", _options.GrowthRate },
                 { "NumClasses", _options.NumClasses },
-                { "InputShape", $"{_options.InputChannels}x{_options.InputHeight}x{_options.InputWidth}" },
+                { "InputShape", string.Join("x", _options.InputShape) },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

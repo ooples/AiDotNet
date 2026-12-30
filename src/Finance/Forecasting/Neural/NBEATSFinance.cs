@@ -235,6 +235,9 @@ public partial class NBEATSFinance<T> : ForecastingModelBase<T>
     /// <inheritdoc/>
     public override bool UseNativeMode => _useNativeMode;
 
+    /// <inheritdoc/>
+    private protected override bool ForwardIsLayerChain => false;
+
     #endregion
 
     #region Constructors

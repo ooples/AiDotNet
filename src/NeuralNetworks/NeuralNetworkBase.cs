@@ -16943,6 +16943,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 objective.Optimizer,
                 objective.TrainedParameters,
                 sessionPerOptimizer: true,
+                verifyReplayAgreement: true,
                 eagerReason: objective.EagerReason);
         }
         finally
@@ -17056,6 +17057,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     protected virtual void OnTrainingStepStarting(Tensor<T> input, Tensor<T> target)
     {
     }
+
+    internal void NotifyTrainingStepStarting(Tensor<T> input, Tensor<T> target)
+        => OnTrainingStepStarting(input, target);
 
     /// <summary>
     /// Runs before a step whose gradient is added up over parts of the batch, outside
@@ -19244,6 +19248,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             {
                 // An objective can also run another network (e.g. a discriminator) still in training mode.
                 // A shape probe must not update its BatchNorm statistics or consume its random draws.
+                using (BeginObjectiveEvaluation())
                 using (AiDotNet.Training.CompiledStepRandom<T>.SuppressDraws())
                 {
                     if (eagerReason is null)
@@ -19319,7 +19324,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             // step) would otherwise replay the first step's draw for the whole run and descend a frozen objective.
             // Parent-owned components may run an explicit custom objective (GAN generator/discriminator steps).
             // Only their ordinary independent Train path must defer to the parent graph.
-            GraphBreakReason = !SupportsFusedCompiledTraining || StagesCompiledTrainingStep
+            GraphBreakReason = !SupportsFusedCompiledTraining || HostPreprocessesTrainingInput || StagesCompiledTrainingStep
                 ? "model opts out of fused compiled training (per-step host state)"
                 : TrainingForwardSkipsLayersPerStep ? PerStepLayerSkipReason
                 : layerGraphBreak,
@@ -19346,8 +19351,18 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
         else
         {
-            using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
-            outcome = session.TryStep(request, out lossValue, out lossTensor);
+            var attemptScope = !session.IsCommitted ? BeginObjectiveEvaluation(holdStepState: false) : null;
+            try
+            {
+                using var fusedAttemptArena = AiDotNet.Tensors.Helpers.TensorArena.Create();
+                outcome = session.TryStep(request, out lossValue, out lossTensor);
+                if (outcome == Training.FusedStepOutcome.Stepped)
+                    attemptScope?.Commit();
+            }
+            finally
+            {
+                attemptScope?.Dispose();
+            }
         }
         if (outcome == Training.FusedStepOutcome.Stepped)
         {
@@ -21092,6 +21107,12 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         "the training forward skips layers per step (LayerDrop); a skipped layer must not be stepped by the optimizer";
 
     /// <summary>
+    /// Whether <see cref="ForwardForTraining"/> preprocesses the input tensor on the host into a fresh detached tensor
+    /// per batch (such as an integer filterbank), which a compile-once fused plan would freeze as a step-1 constant.
+    /// </summary>
+    private protected virtual bool HostPreprocessesTrainingInput => false;
+
+    /// <summary>
     /// Permanently opts this network instance out of standalone fused-optimizer
     /// compilation when a parent model owns a larger stateful training graph.
     /// Unlike <see cref="IsFusedTrainingDisabled"/>, this architectural graph-break
@@ -21686,7 +21707,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         // (added as a #1328 workaround) was removed in #1331 once the
         // fused-compiled training path was fixed; the EnableCompilation
         // gate is now the single supported way to bypass fused training.
-        if (!SupportsFusedCompiledTraining || _parentOwnedTrainingGraph)
+        if (!SupportsFusedCompiledTraining || HostPreprocessesTrainingInput || _parentOwnedTrainingGraph)
         {
             if (FusedSession.IsCommitted)
                 throw new InvalidOperationException(
@@ -21966,6 +21987,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
             // A layer whose gradient is a tape step the plan cannot reproduce keeps the step on the eager tape.
             GraphBreakReason = LayerGraphBreakReason(),
+            VerifyReplayAgreement = true,
         };
 
         if (StagesCompiledTrainingStep)
@@ -22565,7 +22587,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (Volatile.Read(ref _trainInFlight) != 0 || TapeReachabilityProbe<T>.Current is not null) return false;
         // A closure step ignores the request's graph-break reason (its guard covers per-step host state), but no guard
         // makes a plan leave a skipped layer's parameters unstepped.
-        if (TrainingForwardSkipsLayersPerStep) return false;
+        if (TrainingForwardSkipsLayersPerStep || HostPreprocessesTrainingInput) return false;
         if (!AiDotNet.Tensors.Engines.Optimization.TensorCodecOptions.Current.EnableCompilation)
             return false;
         // A model that opts out of fused compiled training is not offered to the closure session either. The session
@@ -30422,17 +30444,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// reference). Layers are put back through their own snapshot; a model-owned generator is rewound in place, so
     /// every component that holds the same instance sees the rewind.
     /// </remarks>
-    internal ObjectiveEvaluationScope BeginObjectiveEvaluation() => new ObjectiveEvaluationScope(this);
+    internal ObjectiveEvaluationScope BeginObjectiveEvaluation(bool holdStepState = true) => new ObjectiveEvaluationScope(this, holdStepState);
 
     /// <summary>The scope <see cref="BeginObjectiveEvaluation"/> returns.</summary>
     internal sealed class ObjectiveEvaluationScope : IDisposable
     {
-        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope _hold;
+        private readonly AiDotNet.Training.CompiledStepRandom<T>.StateHoldScope? _hold;
         private readonly List<(LayerBase<T> Layer, (Random? SeededRandom, long? DrawCounter) State)> _layers;
         private readonly List<(Random Live, Random Saved)> _generators = new();
         private bool _disposed;
 
-        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model)
+        internal ObjectiveEvaluationScope(NeuralNetworkBase<T> model, bool holdStepState = true)
         {
             _layers = model.AllLayersPreOrder().Select(layer => (layer, layer.CaptureRandomState())).ToList();
             for (Type? type = model.GetType(); type is not null && type != typeof(object); type = type.BaseType)
@@ -30447,14 +30469,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 }
             }
 
-            _hold = AiDotNet.Training.CompiledStepRandom<T>.HoldStepState();
+            _hold = holdStepState ? AiDotNet.Training.CompiledStepRandom<T>.HoldStepState() : null;
+        }
+
+        internal void Commit()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _hold?.Dispose();
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            _hold.Dispose();
+            _hold?.Dispose();
             foreach (var (layer, state) in _layers) layer.RestoreRandomState(state);
             foreach (var (live, saved) in _generators) LayerCloning.RestoreRandomInPlace(live, saved);
         }

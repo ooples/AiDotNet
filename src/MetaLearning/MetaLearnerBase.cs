@@ -1708,9 +1708,16 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
         // Compute base loss once (shared across all samples)
         // The delegate reads the current (unperturbed) aux params
         double baseLoss = computeLoss(taskBatch);
+        if (double.IsNaN(baseLoss) || double.IsInfinity(baseLoss))
+            return;
+
+        double clipBound = Options.GradientClipThreshold.HasValue && Options.GradientClipThreshold.Value > 0
+            ? Options.GradientClipThreshold.Value
+            : 10.0;
 
         // Accumulate gradient estimates across multiple perturbation directions
         var gradientAccum = new double[auxParams.Length];
+        int validSamples = 0;
 
         for (int s = 0; s < numSamples; s++)
         {
@@ -1730,16 +1737,47 @@ public abstract partial class MetaLearnerBase<T, TInput, TOutput> : ModelBase<T,
             for (int i = 0; i < auxParams.Length; i++)
                 auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(epsilon * direction[i]));
 
+            if (double.IsNaN(perturbedLoss) || double.IsInfinity(perturbedLoss))
+                continue;
+
             // Accumulate per-component gradient estimate: g_i = (loss+ - loss0) / (epsilon * direction_i)
             double directionalGrad = (perturbedLoss - baseLoss) / epsilon;
+            if (double.IsNaN(directionalGrad) || double.IsInfinity(directionalGrad))
+                continue;
+
+            // Bound finite-difference noise when computeLoss is stochastic (e.g., diffusion or posterior sampling)
+            if (directionalGrad > clipBound) directionalGrad = clipBound;
+            else if (directionalGrad < -clipBound) directionalGrad = -clipBound;
+
             for (int i = 0; i < auxParams.Length; i++)
                 gradientAccum[i] += directionalGrad * direction[i];
+            validSamples++;
         }
 
-        // Average gradient estimates and apply update
-        double scale = learningRate / numSamples;
+        if (validSamples == 0)
+            return;
+
+        // Average gradient estimates over the valid finite samples only (so dropped non-finite perturbations do not
+        // attenuate the effective step size), then enforce the configured L2 gradient norm clip on the averaged vector.
+        double invSamples = 1.0 / validSamples;
+        double gradNormSq = 0.0;
         for (int i = 0; i < auxParams.Length; i++)
-            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(scale * gradientAccum[i]));
+        {
+            gradientAccum[i] *= invSamples;
+            gradNormSq += gradientAccum[i] * gradientAccum[i];
+        }
+
+        double clipScale = 1.0;
+        if (Options.GradientClipThreshold.HasValue && Options.GradientClipThreshold.Value > 0.0)
+        {
+            double gradNorm = Math.Sqrt(gradNormSq);
+            if (gradNorm > Options.GradientClipThreshold.Value)
+                clipScale = Options.GradientClipThreshold.Value / gradNorm;
+        }
+
+        double stepScale = learningRate * clipScale;
+        for (int i = 0; i < auxParams.Length; i++)
+            auxParams[i] = NumOps.Subtract(auxParams[i], NumOps.FromDouble(stepScale * gradientAccum[i]));
     }
 
     #endregion

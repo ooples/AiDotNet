@@ -423,9 +423,10 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet
         if (Layers.Count == 0) return;
         if (Layers[0] is ConvolutionalLayer<T> && _scaleFactor == 4)
         {
-            _grid ??= new BasicVsrPlusPlusGrid<T>(new List<ILayer<T>>(), _numFeatures, _numResidualBlocks, _numPropagations);
-            if (Layers.Count != _grid.LayerCount)
-                throw new InvalidOperationException($"BasicVSR++ needs {_grid.LayerCount} layers for its grid, found {Layers.Count}.");
+            if (_grid is null)
+                BuildFromConstructionSequence(() => _grid = new BasicVsrPlusPlusGrid<T>(new List<ILayer<T>>(), _numFeatures, _numResidualBlocks, _numPropagations));
+            if (_grid is null || Layers.Count != _grid.LayerCount)
+                throw new InvalidOperationException($"BasicVSR++ needs {_grid?.LayerCount ?? 0} layers for its grid, found {Layers.Count}.");
             return;
         }
         bool twoFold = _scaleFactor == 2 && Layers[0] is ConvolutionalLayer<T>;
@@ -447,8 +448,9 @@ public partial class BasicVSRPlusPlus<T> : VideoSuperResolutionBase<T>, AiDotNet
         if (twoFold)
         {
             _flowEstimator = null;
-            _twoFoldFlow ??= new SpyNetFlowBlock<T>(new List<ILayer<T>>());
-            idx = _twoFoldFlow.Count;
+            if (_twoFoldFlow is null)
+                BuildFromConstructionSequence(() => _twoFoldFlow = new SpyNetFlowBlock<T>(new List<ILayer<T>>()));
+            idx = _twoFoldFlow is not null ? _twoFoldFlow.Count : 0;
         }
         else
         {

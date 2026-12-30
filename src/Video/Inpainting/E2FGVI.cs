@@ -427,9 +427,12 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     /// </summary>
     internal void LoadFlowTeacher(AiDotNet.ModelLoading.TorchTensorSource weights)
     {
-        var teacher = new SpyNetTeacher<T>();
-        teacher.Load(weights);
-        _flowTeacher = teacher;
+        BuildFromConstructionSequence(() =>
+        {
+            var teacher = new SpyNetTeacher<T>();
+            teacher.Load(weights);
+            _flowTeacher = teacher;
+        });
     }
 
     /// <inheritdoc/>
@@ -437,7 +440,7 @@ public partial class E2FGVI<T> : VideoInpaintingBase<T>, ITrainingObjectiveProvi
     {
         base.RegisterState(state);
         DeclareTrainingNetwork(state, nameof(E2FGVI<T>) + ".FlowTeacher", () => _flowTeacher?.State,
-            saved => _flowTeacher = new SpyNetTeacher<T> { State = saved }, () => _flowTeacher = null);
+            saved => BuildFromConstructionSequence(() => _flowTeacher = new SpyNetTeacher<T> { State = saved }), () => _flowTeacher = null);
     }
 
     private protected override Func<Tensor<T>, Tensor<T>, Tensor<T>, Tensor<T>>? ExtraTrainingLoss()

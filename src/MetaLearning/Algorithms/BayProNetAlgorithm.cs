@@ -65,6 +65,8 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
     private int _paramDim;
 
     private const double SpsaLearningRateMultiplier = 0.1;
+    private const double MinPosteriorLogVar = -10.0;
+    private const double MaxPosteriorLogVar = 2.0;
 
     /// <summary>Meta-learned per-parameter log-variance for the posterior distribution.</summary>
     [AiDotNet.Attributes.TrainableParameter]
@@ -162,6 +164,7 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
 
         // Update posterior log-variance via SPSA
         UpdateAuxiliaryParamsSPSA(taskBatch, ref _posteriorLogVar, _algoOptions.OuterLearningRate * SpsaLearningRateMultiplier, ComputeBayProNetLoss);
+        ClampPosteriorLogVar();
 
         return ComputeMean(losses);
     }
@@ -190,6 +193,15 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
             LossFunction is AiDotNet.LossFunctions.CrossEntropyWithLogitsLoss<T>);
     }
 
+    private void ClampPosteriorLogVar()
+    {
+        var clamped = Engine.TensorClamp(
+            Tensor<T>.FromVector(_posteriorLogVar),
+            NumOps.FromDouble(MinPosteriorLogVar),
+            NumOps.FromDouble(MaxPosteriorLogVar)).ToVector();
+        clamped.CopyTo(_posteriorLogVar.AsWritableSpan());
+    }
+
     /// <summary>
     /// Samples parameters from the posterior: θ_s ~ N(θ_adapted, diag(σ²)).
     /// Uses Box-Muller transform for Gaussian noise.
@@ -199,7 +211,11 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
         var sample = new Vector<T>(_paramDim);
         for (int d = 0; d < _paramDim; d++)
         {
-            double std = Math.Sqrt(Math.Exp(NumOps.ToDouble(_posteriorLogVar[d])));
+            double lv = NumOps.ToDouble(_posteriorLogVar[d]);
+            if (double.IsNaN(lv) || double.IsInfinity(lv)) lv = _algoOptions.InitialPrototypeLogVar;
+            if (lv < MinPosteriorLogVar) lv = MinPosteriorLogVar;
+            else if (lv > MaxPosteriorLogVar) lv = MaxPosteriorLogVar;
+            double std = Math.Sqrt(Math.Exp(lv));
             sample[d] = NumOps.Add(mean[d], NumOps.FromDouble(std * SampleNormal()));
         }
         return sample;
@@ -232,7 +248,7 @@ public partial class BayProNetAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T,
             for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
             {
                 ParamModel.SetParameters(adaptedParams);
-                var grad = ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput);
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
                 adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
             }
 

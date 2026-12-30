@@ -53,6 +53,7 @@ public abstract partial class NeuralNetworkBase<T>
                 return HeldOutObjective(input, target, loss);
             }
             using var results = TensorScope.Begin();
+            using var arena = AiDotNet.Tensors.Helpers.TensorArena.Create(poolWhenNested: true);
             return HeldOutObjective(input, target, loss);
         }
         finally

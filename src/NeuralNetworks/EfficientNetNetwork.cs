@@ -379,7 +379,7 @@ public partial class EfficientNetNetwork<T> : ImageClassifierModelLayoutBase<T>
                 { "DepthCoefficient", depthCoeff },
                 { "Resolution", resolution },
                 { "NumClasses", _options.NumClasses },
-                { "InputShape", $"{_options.InputChannels}x{resolution}x{resolution}" },
+                { "InputShape", string.Join("x", _options.InputShape) },
                 { "LayerCount", Layers.Count },
                 { "ParameterCount", GetParameterCount() }
             },

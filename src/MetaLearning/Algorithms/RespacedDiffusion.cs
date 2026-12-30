@@ -43,14 +43,19 @@ internal static class RespacedDiffusion<T>
         int previous = t - stride;
         double alphaBar = Ops.ToDouble(alphasCumprod[t]);
         double alphaBarPrevious = previous >= 0 ? Ops.ToDouble(alphasCumprod[previous]) : 1.0;
-        double alpha = alphaBar / alphaBarPrevious;
-        double beta = 1.0 - alpha;
+        double alpha = Math.Max(alphaBar / Math.Max(alphaBarPrevious, 1e-12), 1e-12);
+        double beta = Math.Max(0.0, 1.0 - alpha);
 
         T noiseScale = Ops.FromDouble(beta / Math.Sqrt(Math.Max(1.0 - alphaBar, 1e-20)));
         var mean = engine.Divide(engine.Subtract(xt, engine.Multiply(predictedNoise, noiseScale)), Ops.FromDouble(Math.Sqrt(alpha)));
+        const double MaxStateMagnitude = 10.0;
+        var bound = Ops.FromDouble(MaxStateMagnitude);
+        var negBound = Ops.FromDouble(-MaxStateMagnitude);
+        mean = engine.TensorClamp(Tensor<T>.FromVector(mean), negBound, bound).ToVector();
         if (previous < 0) return mean;
 
         double variance = posteriorVariance ? beta * (1.0 - alphaBarPrevious) / Math.Max(1.0 - alphaBar, 1e-20) : beta;
-        return engine.Add(mean, engine.Multiply(sampleNoise(xt.Length), Ops.FromDouble(Math.Sqrt(Math.Max(variance, 0.0)))));
+        var next = engine.Add(mean, engine.Multiply(sampleNoise(xt.Length), Ops.FromDouble(Math.Sqrt(Math.Max(variance, 0.0)))));
+        return engine.TensorClamp(Tensor<T>.FromVector(next), negBound, bound).ToVector();
     }
 }

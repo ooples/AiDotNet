@@ -459,7 +459,8 @@ public class MoshiLmReferenceTests
             }
             var optimizer = Assert.IsType<AiDotNet.Optimizers.AdamWOptimizer<double, Tensor<double>, Tensor<double>>>(optimizerInstance);
             var optimizerType = optimizer.GetType();
-            foreach (var component in new[] { ("first_moment", "_tapeM"), ("second_moment", "_tapeV"), ("weights", "") })
+            var compiledMoments = TryReadCompiledMoments(model);
+            foreach (var component in new[] { ("first_moment", "_tapeM", true), ("second_moment", "_tapeV", false), ("weights", "", false) })
             {
                 var values = State((string)step[component.Item1]!);
                 expectedModel.LoadTorchWeights(key => values.TryGetValue(key, out var value) ? value : null);
@@ -467,16 +468,62 @@ public class MoshiLmReferenceTests
                     (IReadOnlyDictionary<Tensor<double>, Tensor<double>>)optimizerType.GetField(component.Item2, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(optimizer)!;
                 for (int p = 0; p < parameters.Length; p++)
                 {
-                    var actual = moments is null ? parameters[p] : moments[parameters[p]];
-                    for (int i = 0; i < actual.Length; i++)
+                    if (moments is null)
                     {
-                        double expected = expectedParameters[p].GetFlat(i), value = actual.GetFlat(i);
-                        Assert.True(Math.Abs(value - expected) <= 1e-10 * Math.Max(1, Math.Abs(expected)),
-                            $"{component.Item1} parameter {p}[{i}]: author {expected:R}, native {value:R}");
+                        var actual = parameters[p];
+                        for (int i = 0; i < actual.Length; i++)
+                        {
+                            double expected = expectedParameters[p].GetFlat(i), value = actual.GetFlat(i);
+                            Assert.True(Math.Abs(value - expected) <= 1e-10 * Math.Max(1, Math.Abs(expected)),
+                                $"{component.Item1} parameter {p}[{i}]: author {expected:R}, native {value:R}");
+                        }
+                    }
+                    else if (moments.TryGetValue(parameters[p], out var eagerMoment))
+                    {
+                        for (int i = 0; i < eagerMoment.Length; i++)
+                        {
+                            double expected = expectedParameters[p].GetFlat(i), value = eagerMoment.GetFlat(i);
+                            Assert.True(Math.Abs(value - expected) <= 1e-10 * Math.Max(1, Math.Abs(expected)),
+                                $"{component.Item1} parameter {p}[{i}]: author {expected:R}, native {value:R}");
+                        }
+                    }
+                    else
+                    {
+                        Assert.True(compiledMoments.TryGetValue(parameters[p], out var pair),
+                            $"Missing {component.Item1} for parameter {p} in both eager and compiled optimizer state.");
+                        var compiledValues = component.Item3 ? pair.M : pair.V;
+                        Assert.NotNull(compiledValues);
+                        Assert.Equal(expectedParameters[p].Length, compiledValues.Length);
+                        for (int i = 0; i < compiledValues.Length; i++)
+                        {
+                            double expected = expectedParameters[p].GetFlat(i), value = compiledValues[i];
+                            Assert.True(Math.Abs(value - expected) <= 1e-10 * Math.Max(1, Math.Abs(expected)),
+                                $"{component.Item1} parameter {p}[{i}]: author {expected:R}, native {value:R}");
+                        }
                     }
                 }
             }
             Assert.True(Math.Abs(optimizer.GetCurrentLearningRate() - (double)step["next_rates"]![0]!) <= 1e-14);
         }
+    }
+
+    private static Dictionary<Tensor<double>, (double[]? M, double[]? V)> TryReadCompiledMoments(object model)
+    {
+        var result = new Dictionary<Tensor<double>, (double[]? M, double[]? V)>(
+            AiDotNet.Helpers.TensorReferenceComparer<Tensor<double>>.Instance);
+        foreach (var planObj in AiDotNet.Training.CompiledTapeTrainingStep<double>.ConfiguredPlansOf(model))
+        {
+            if (planObj is not AiDotNet.Tensors.Engines.Compilation.CompiledTrainingPlan<double> plan)
+                continue;
+            var checkpoint = plan.CaptureFusedOptimizerCheckpoint();
+            if (checkpoint is null)
+                continue;
+            var planParams = plan.Parameters;
+            for (int i = 0; i < planParams.Length && i < checkpoint.Parameters.Length; i++)
+            {
+                result[planParams[i]] = (checkpoint.Parameters[i].MDouble, checkpoint.Parameters[i].VDouble);
+            }
+        }
+        return result;
     }
 }

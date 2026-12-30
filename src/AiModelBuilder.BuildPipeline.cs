@@ -967,7 +967,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             throw;
         }
         bool stopsEarly = validatedKd.UseEarlyStopping && optimizer.GetOptions()?.UseEarlyStopping != false;
-        ReportUnusedFitnessCalculator("Distillation compares its epochs by the distillation loss on the held-out rows", optimizer.GetOptions());
+        var heldOutCalculator = HeldOutCalculator(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         string? lastEpochReason = NoBestEpochReason(optimizer.GetOptions(), heldOut is not null && fullStudent is not null);
         var bestEpoch = lastEpochReason is null && fullStudent is not null ? new BestEpoch(fullStudent) : null;
         int trainedEpoch = 0;
@@ -1025,11 +1025,21 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             return numOps.FromDouble(sum / heldOutRows);
         }
 
-        // The epoch's component metrics, with the held-out loss when there is one, or null when nothing reports them.
-        Dictionary<string, T>? TakeEpochMetrics(T monitoredLoss)
+        // The epoch's component metrics, with the held-out loss or calculator score when there is one, or null when nothing reports them.
+        Dictionary<string, T>? TakeEpochMetrics(T monitoredLoss, bool hasHeldOutScore, T heldOutScore)
         {
-            var metrics = epochBridge is null ? null : componentMetrics?.TakeEpoch();
-            if (validates && metrics is not null) metrics["validation_loss"] = monitoredLoss;
+            var metrics = epochBridge is null ? null : (componentMetrics?.TakeEpoch() ?? new Dictionary<string, T>());
+            if (validates && metrics is not null)
+            {
+                if (hasHeldOutScore)
+                {
+                    metrics = WithScore(metrics, heldOutScore);
+                }
+                else
+                {
+                    metrics["validation_loss"] = monitoredLoss;
+                }
+            }
             return metrics;
         }
 
@@ -1215,18 +1225,42 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 if (reportEpochLoss || validates)
                 {
                     T epochLoss = ResolveEpochDistillationLoss(numOps, epochLossSum, batchCount, nnStudent);
-                    T monitoredLoss = validates && heldOut is { } held && fullStudent is not null
-                        ? weightAverage is null
-                            ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
-                            : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels))
-                        : epochLoss;
+                    T monitoredLoss = epochLoss;
+                    T heldOutScore = numOps.Zero;
+                    bool hasHeldOutScore = false;
+                    if (validates && heldOut is { } held && fullStudent is not null)
+                    {
+                        if (heldOutCalculator is not null && held.Inputs is TInput typedHeldIn && held.Labels is TOutput typedHeldOut)
+                        {
+                            (T Score, T Error) EvalCalculator()
+                            {
+                                var rows = new HeldOutRows(heldOutCalculator);
+                                rows.Predict(fullStudent, typedHeldIn, typedHeldOut, oneSample: false);
+                                return TryScoreHeldOut(fullStudent, rows, null, out var score, out var error)
+                                    ? (score, error)
+                                    : (epochLoss, epochLoss);
+                            }
+
+                            var evaluated = weightAverage is null ? EvalCalculator() : weightAverage.Run(EvalCalculator);
+                            heldOutScore = evaluated.Score;
+                            hasHeldOutScore = true;
+                            monitoredLoss = evaluated.Error;
+                        }
+                        else
+                        {
+                            monitoredLoss = weightAverage is null
+                                ? HeldOutLoss(fullStudent, held.Inputs, held.Labels)
+                                : weightAverage.Run(() => HeldOutLoss(fullStudent, held.Inputs, held.Labels));
+                        }
+                    }
+
                     if (fullStudent is not null)
                     {
                         bestEpoch?.Offer(firstEpoch + epoch + 1, numOps.ToDouble(monitoredLoss), fullStudent, weightAverage);
                     }
 
                     validatedKd.OnEpochComplete?.Invoke(firstEpoch + epoch, epochLoss);
-                    var epochMetrics = TakeEpochMetrics(monitoredLoss);
+                    var epochMetrics = TakeEpochMetrics(monitoredLoss, hasHeldOutScore, heldOutScore);
                     if (epochBridge is not null && !epochBridge.OnEpoch(firstEpoch + epoch, totalEpochs, epochLoss, epochMetrics))
                     {
                         // A callback, stopping criterion, cancellation or monitor issue asked to stop.
@@ -3778,6 +3812,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         T totalLoss = numOps.Zero;
         int totalBatches = 0;
         bool pipelineFitted = _preprocessingPipeline?.IsFitted ?? true;
+        // The optimizer minimizes an error; report the calculator's original score for the returned model.
+        var scoredEpochs = new List<(int Epoch, T Score)>();
+        int selectedFitnessEpoch = 0;
         bool streamingEarlyStopTriggered = false;
         string? streamingStopReason = null;
         IFullModel<T, TInput, TOutput> resultModel;
@@ -3799,7 +3836,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 streamingOptions.MaxSteps = recipeSteps;
             }
 
-            ReportUnusedFitnessCalculator("Streaming training compares its epochs by the loss on the validation loader", optimizerOptions);
+            // The chosen calculator compares the epochs. Without one the loss on the validation loader does.
+            var epochCalculator = HeldOutCalculator(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             string? lastEpochReason = NoBestEpochReason(optimizerOptions, streamingOptions?.ValidationLoader is not null);
             var bestEpoch = lastEpochReason is null ? new BestEpoch(_model) : null;
             int gradientAccumulationSteps = Math.Max(1, streamingOptions?.GradientAccumulationSteps ?? 1);
@@ -5086,25 +5124,36 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     streamingLastEpoch = epoch;
                     trainedEpoch = epoch + 1;
                     streamingLastLoss = avgEpochLoss;
+                    bool hasEpochScore = false;
+                    T epochScore = numOps.Zero;
+                    T epochError = numOps.Zero;
                     if (streamingOptions is { ValidationLoader: not null })
                     {
                         // Each generation of born-again distillation trains a new student, so only its own epochs compete.
                         if (bestEpoch is not null && epoch % generationEpochs == 0 && _model is { } generation)
                             bestEpoch = new BestEpoch(generation);
-                        if (lastValidatedStep != globalStep)
+                        if (lastValidatedStep != globalStep || epochCalculator is not null)
                         {
+                            var scoredRows = epochCalculator is null ? null : new HeldOutRows(epochCalculator);
+                            // The loss of this step may be logged already.
+                            string? lossSession = lastValidatedStep != globalStep ? streamingMonitorSessionId : null;
                             lastValidatedStep = globalStep;
                             lastValidationLoss = await EvaluateStreamingValidationAsync(
-                                streamingOptions, globalStep, streamingMonitorSessionId).ConfigureAwait(false);
+                                streamingOptions, globalStep, lossSession, scoredRows).ConfigureAwait(false);
                             hasValidationLoss = true;
+                            hasEpochScore = scoredRows is not null && _model is { } scoredModel
+                                && TryScoreHeldOut(scoredModel, scoredRows, distBackend, out epochScore, out epochError);
                         }
 
-                        if (bestEpoch is not null && lastValidationLoss is { } epochScore && _model is { } trained)
+                        if (bestEpoch is not null && lastValidationLoss is { } epochLossScore && _model is { } trained)
                         {
                             bestEpoch.Offer(
-                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, epochScore)), trained, _studentWeightAverage);
+                                trainedEpoch, numOps.ToDouble(AverageAcrossRanks(distBackend, hasEpochScore ? epochError : epochLossScore)),
+                                trained, _studentWeightAverage);
                         }
                     }
+
+                    if (hasEpochScore) scoredEpochs.Add((trainedEpoch, epochScore));
 
                     // The held-out loss when training computes one. Every rank ends the epoch on the same value, so a
                     // plateau schedule cuts the rate on all of them.
@@ -5112,6 +5161,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         distBackend, hasValidationLoss && lastValidationLoss is { } epochValidationLoss ? epochValidationLoss : avgEpochLoss));
                     _knowledgeDistillationOptions?.OnEpochComplete?.Invoke(epoch, avgEpochLoss);
                     stepReporter?.OnEpochEnd(globalStep, epoch + 1, monitorEpochs);
+
+                    var epochMetrics = streamingDistillationMetrics?.TakeEpoch();
+                    if (hasEpochScore) epochMetrics = WithScore(epochMetrics, epochScore);
 
                     // Stream this epoch's metrics to the monitor, invoke user callbacks, and evaluate
                     // the abort signals (callback veto / cancellation / monitor issue).
@@ -5124,7 +5176,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                         cancellationToken,
                         out var epochStopReason,
                         stepProgressReported: stepReporter is not null,
-                        extraMetrics: streamingDistillationMetrics?.TakeEpoch());
+                        extraMetrics: epochMetrics);
                     if (SynchronizeDistributedStopSignal(distBackend, !continueTraining))
                     {
                         streamingEarlyStopTriggered = true;
@@ -5133,9 +5185,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     }
 
                     // Check for early stopping if configured
-                    // Judge the validation loss the end of the epoch computed, or without validation data the epoch's
-                    // training loss.
-                    T monitoredLoss = hasValidationLoss && lastValidationLoss is { } heldOutLoss ? heldOutLoss : avgEpochLoss;
+                    // Judge the score of the chosen calculator or the validation loss the end of the epoch computed, or without
+                    // validation data the epoch's training loss.
+                    T monitoredLoss = hasEpochScore ? epochError : hasValidationLoss && lastValidationLoss is { } heldOutLoss ? heldOutLoss : avgEpochLoss;
                     // Every rank records the same mean, so a plateau learning-rate cut happens on all of them.
                     bool localOptimizerEarlyStop = OptimizerBase<T, TInput, TOutput>.RecordLossAndCheckEarlyStopping(
                         _optimizer,
@@ -5237,10 +5289,12 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             {
                 bestEpoch.Restore(trainedEpoch);
                 _returnedEpoch = bestEpoch.Epoch;
+                selectedFitnessEpoch = bestEpoch.Epoch;
             }
             else if (trainedEpoch > 0)
             {
                 ReportLastEpoch(trainedEpoch, lastEpochReason ?? "no epoch had a finite validation score.");
+                selectedFitnessEpoch = trainedEpoch;
             }
 
             // Structured pruning ends with training, before any post-training stage.
@@ -5283,11 +5337,15 @@ public partial class AiModelBuilder<T, TInput, TOutput>
             : numOps.Zero;
 
         // Build the result
+        // No score was computed for an unvalidated epoch. Keep the existing loss fallback in that case.
+        int selectedScore = scoredEpochs.FindIndex(entry => entry.Epoch == selectedFitnessEpoch);
         var optimizationResult = new OptimizationResult<T, TInput, TOutput>
         {
             BestSolution = resultModel,
-            BestFitnessScore = avgLoss,
-            FitnessHistory = new Vector<T>(new[] { avgLoss }),
+            BestFitnessScore = selectedScore >= 0 ? scoredEpochs[selectedScore].Score : avgLoss,
+            FitnessHistory = new Vector<T>(scoredEpochs.Count > 0
+                ? scoredEpochs.Select(entry => entry.Score).ToArray()
+                : new[] { avgLoss }),
             Iterations = totalBatches
         };
 

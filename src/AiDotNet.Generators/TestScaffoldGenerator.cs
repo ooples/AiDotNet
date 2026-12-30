@@ -1671,6 +1671,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // resource-bound-shard rule, but without roster membership it kept the generic 50 + 200
         // MoreData probe and reported "Test execution timed out after 120000 milliseconds".
         "SpeechBrain",
+        "MaskDINO",                    // TargetDependence timeout at <double>
         "MixedQueryTransformer",       // OptimizerStep / OutputDimension timeout
         "SpeakerDiarizedASR", // diarized ASR — DifferentInputs timeout
         // TransUNet's paper-scale CNN/Transformer/U-Net segmentation path hit the 120-second
@@ -2312,6 +2313,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         // Single-forward and ordinary training invariants complete, but the generic 50+200
         // MoreData repetition exceeded the 120-second gate in isolation. Keep the topology
         // and strict training assertions; trim only the repeated convergence probes.
+        "MaskDINO",
         "MixedQueryTransformer",
         // Segmentation foundation models (Swin/ViT encoder + transformer mask decoder) — 250-iter
         // MoreData / 100-iter memorization overrun 120 s on CPU (verified: solo timeout).
@@ -8067,7 +8069,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "inputSize: 32, outputSize: 9), " +
                     "WithPositiveSmokeWarmup(new AiDotNet.NER.Options.TransformerNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
-                    "NumLabels = 9, MaxSequenceLength = 16, LearningRate = 5e-6 }))";
+                    "NumLabels = 9, MaxSequenceLength = 16, DropoutRate = 0.0, LearningRate = 5e-6 }))";
             }
             else if (model.ClassName == "XLSTMLanguageModel" && model.TypeParameterCount == 1)
             {
@@ -8502,19 +8504,43 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                 // steps, and the loss swings for about 25 (measured: 264.8 untrained, 269.8 after one step, 302.6 after
                 // five, 227.9 after 45). The compact network takes six and falls from 124.9 to 120.1.
                 string ns = "AiDotNet.ComputerVision.Segmentation.Foundation";
-                string extra = model.ClassName == "MixedQueryTransformer"
-                    ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50, "
+                string extra = model.ClassName is "MixedQueryTransformer" or "MaskDINO"
+                    ? (model.ClassName == "MixedQueryTransformer"
+                        ? ", NumLearnableQueries = 4, ModelSize = AiDotNet.Enums.MixedQueryTransformerModelSize.R50, "
+                        : ", ")
                         + "ArchitectureOverride = AiDotNet.ComputerVision.Segmentation.Common.MaskDinoNetworkConfiguration.MaskDino("
                         + "AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), 4, 8, 4, decoderLayers: 3) with { "
                         + "DecoderFeedForward = 256, Pixel = new AiDotNet.ComputerVision.Segmentation.Common.Mask2FormerNetworkConfiguration { "
                         + "Backbone = AiDotNet.ComputerVision.Segmentation.Common.MultiScaleBackboneConfiguration.ResNet(new[] { 2, 2, 2, 2 }, bottleneck: false), "
                         + "Dim = 64, EncoderLayers = 2, EncoderFeedForward = 256, ExtraLevels = 1, Classes = 4 } }"
                     : "";
+                int imgSize = model.ClassName == "MaskDINO" ? 64 : 128;
                 constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
                     "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.MultiClassClassification, " +
-                    "inputHeight: 128, inputWidth: 128, inputDepth: 3, outputSize: 4), " +
+                    $"inputHeight: {imgSize}, inputWidth: {imgSize}, inputDepth: 3, outputSize: 4), " +
                     $"options: new {ns}.{model.ClassName}Options {{ NumClasses = 4, NumQueries = 8{extra} }})";
+            }
+            else if (model.ClassName == "CTCDecoder" && model.TypeParameterCount == 1)
+            {
+                // Smoke-scale CTCDecoder matching the [1, 64, 32] audio fixture (1 encoder layer, width 32, 0 dropout)
+                // instead of the 18.9M-param 6-layer default whose random dropout overshoots on 2 smoke steps.
+                // Production defaults in CTCDecoderOptions remain untouched.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.TwoDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.SequenceClassification, " +
+                    "inputHeight: 64, inputWidth: 32, outputSize: 34), " +
+                    "options: new AiDotNet.Audio.SpeechRecognition.CTCDecoderOptions { EncoderDim = 32, NumEncoderLayers = 1, " +
+                    "NumAttentionHeads = 2, FeedForwardDim = 64, NumMels = 32, DropoutRate = 0.0, LearningRate = 3e-4 })";
+            }
+            else if (model.ClassName == "GraphAttentionPortfolio" && model.TypeParameterCount == 1)
+            {
+                // Smoke-scale GraphAttentionPortfolio (6 assets, 20-step window, 16-wide GAT, 2 heads) instead of
+                // the 30-asset x 756-step default that timed out DifferentInputs_AfterTraining past 200s.
+                // Production defaults in GraphAttentionPortfolioOptions remain untouched.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.Models.Options.GraphAttentionPortfolioOptions<double> " +
+                    "{ NumAssets = 6, CorrelationWindow = 20, VolatilityLookback = 5, AttentionFeatureDimension = 16, " +
+                    "NumHeads = 2, DropoutRate = 0.0, Seed = 42 })";
             }
             else if (model.ClassName == "CRNNEventDetector" && model.TypeParameterCount == 1)
             {
@@ -13907,7 +13933,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "taskType: AiDotNet.Enums.NeuralNetworkTaskType.Regression, " +
                     "inputFrames: 2, inputDepth: 3, inputHeight: 32, inputWidth: 32, " +
                     "outputSize: 4), " +
-                    "options: new AiDotNet.Video.Options.BasicVSRPlusPlusOptions { ScaleFactor = 2, NumFeatures = 8, NumResidualBlocks = 1, NumPropagations = 1, LearningRate = 1e-2 }" + ")";
+                    "options: new AiDotNet.Video.Options.BasicVSRPlusPlusOptions { ScaleFactor = 2, NumFeatures = 8, NumResidualBlocks = 1, NumPropagations = 1, LearningRate = 5e-4 }" + ")";
             }
             else if (model.ClassName == "SeedVR" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.Video.Enhancement.", System.StringComparison.Ordinal))

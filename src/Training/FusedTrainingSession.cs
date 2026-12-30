@@ -707,27 +707,14 @@ internal sealed class FusedTrainingSession<T>
             }
             else
             {
-            try
-            {
-                eagerLoss = EagerLossForCheck(request);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                // The forward cannot run outside a tape (a gradient penalty's nested tape records nothing under the
-                // no-grad scope), so the replay cannot be checked: undo the traced step and train eagerly.
-                WarnWithException("the replay check's eager forward failed outside a tape", ex);
-                return UndoTraceAndDecline(optimizer, null, null, "the replay check's eager forward failed ("
-                    + ex.GetType().Name + ": " + ex.Message + "), so the compiled plan's replay cannot be checked");
-            }
-            snapshot = TakeSnapshot(request);
+                snapshot = TakeSnapshot(request);
             }
         }
-
-        // The trace step of a plan whose replay will be checked (against the eager forward, or by a closure
         // objective's signature): keep what it takes to redo it eagerly.
         bool wasCommitted = IsCommitted;
         PendingTrace? trace = null;
         double? eagerLossOfTracedStep = null;
+        CompiledStepRandom<T>.CaptureScope? preTraceDraws = null;
         if (request.VerifyReplayAgreement && request.ClosureObjective is null && !IsCommitted
             && optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> positioned)
         {
@@ -737,7 +724,7 @@ internal sealed class FusedTrainingSession<T>
             // while the traced step has already trained the weights on a different forward. Taken before the weights
             // are copied, so the copy holds whatever this forward sized.
             if (!isDistributed)
-                eagerLossOfTracedStep = TryEagerLossForCheck(request);
+                eagerLossOfTracedStep = TryEagerLossForCheckWithCapture(request, out preTraceDraws);
             trace = new PendingTrace
             {
                 Before = TakeSnapshot(request),
@@ -745,8 +732,6 @@ internal sealed class FusedTrainingSession<T>
                 EagerRedo = request.EagerReplay ?? EagerRedoOnCopies(request),
             };
         }
-
-        // Each step's transient activations are reclaimed when it returns, the way PyTorch's caching allocator
         // returns an iteration's blocks; the plan's moments and persistent input/target are not arena-allocated
         // (#1624 / #1640). Disposed before result handling so a fallback starts from a clean ring. It pools even nested
         // (an adversarial step runs inside the caller's arena): the step's transients are dead at its return either way,
@@ -783,10 +768,12 @@ internal sealed class FusedTrainingSession<T>
                 return sized ?? request.Layers;
             };
         }
-
         var stepArena = TensorArena.Create(poolWhenNested: true);
         try
         {
+            using var replayPreTrace = preTraceDraws is not null && (preTraceDraws.Draws.Count > 0 || preTraceDraws.Counters.Count > 0)
+                ? CompiledStepRandom<T>.ReplayDraws(preTraceDraws)
+                : null;
             ran = CompiledTapeTrainingStep<T>.TryStepWithFusedOptimizer(
                 request.Layers,
                 request.Input,
@@ -869,7 +856,7 @@ internal sealed class FusedTrainingSession<T>
             // replay): the traced step is undone and redone eagerly, as for a disagreeing replay.
             if (IsCommitted && _pendingTrace is not null)
                 return UndoTraceAndDecline(optimizer, null, null, "the compiled plan cannot replay the objective's next step ("
-                    + (LastFallbackException?.Message ?? "no reason") + ")");
+                    + (LastFallbackException?.Message ?? "no reason") + ")", request);
             if (IsCommitted)
                 return FusedStepOutcome.CommittedFailure;
             // Nothing has trained compiled yet, so the whole run can still train on the eager tape.
@@ -914,16 +901,48 @@ internal sealed class FusedTrainingSession<T>
         else if (checkReplay && snapshot is not null)
         {
             double replayLoss = NumOps.ToDouble(ReadLoss(stepLoss, deferredLoss.Value));
-            // Relative to the losses themselves, with no floor: floored at 1, a loss below 1e-3 (a small-magnitude
-            // regression target, a model near convergence) passed whatever the plan had frozen, and the stale plan
-            // was committed for the rest of the run.
-            if (!LossesAgree(eagerLoss, replayLoss))
+            var afterStep2 = TakeSnapshot(request);
+            var replayDrawsDetached = stepDraws is not null && (stepDraws.Draws.Count > 0 || stepDraws.Counters.Count > 0)
+                ? stepDraws.Detached()
+                : null;
+            Restore(snapshot);
+            InvalidateDerivedWeightCaches();
+            bool restoreAfterStep2 = true;
+            try
             {
-                return UndoTraceAndDecline(optimizer, snapshot, stepDraws, "the compiled plan's loss on new data ("
-                    + replayLoss.ToString("G6") + ") disagrees with the eager forward (" + eagerLoss.ToString("G6")
-                    + "): the training forward depends on more than its input tensor (a host-side read or captured "
-                    + "per-step state)");
+                try
+                {
+                    eagerLoss = EagerLossForCheckWithDraws(request, replayDrawsDetached);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    restoreAfterStep2 = false;
+                    WarnWithException("the replay check's eager forward failed outside a tape", ex);
+                    return UndoTraceAndDecline(optimizer, null, stepDraws, "the replay check's eager forward failed ("
+                        + ex.GetType().Name + ": " + ex.Message + "), so the compiled plan's replay cannot be checked", request);
+                }
+
+                // Relative to the losses themselves, with no floor: floored at 1, a loss below 1e-3 (a small-magnitude
+                // regression target, a model near convergence) passed whatever the plan had frozen, and the stale plan
+                // was committed for the rest of the run.
+                if (!LossesAgree(eagerLoss, replayLoss))
+                {
+                    restoreAfterStep2 = false;
+                    return UndoTraceAndDecline(optimizer, snapshot, stepDraws, "the compiled plan's loss on new data ("
+                        + replayLoss.ToString("G6") + ") disagrees with the eager forward (" + eagerLoss.ToString("G6")
+                        + "): the training forward depends on more than its input tensor (a host-side read or captured "
+                        + "per-step state)", request);
+                }
             }
+            finally
+            {
+                if (restoreAfterStep2)
+                {
+                    Restore(afterStep2);
+                    InvalidateDerivedWeightCaches();
+                }
+            }
+
             _replayAgreementVerified = true;
             DisposeSnapshot(_pendingTrace?.Before);
             _pendingTrace = null;
@@ -1081,7 +1100,8 @@ internal sealed class FusedTrainingSession<T>
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
         StepSnapshot? beforeReplay,
         CompiledStepRandom<T>.CaptureScope? replayDraws,
-        string cause)
+        string cause,
+        FusedTrainingStepRequest<T>? currentRequest = null)
     {
         var pending = _pendingTrace;
         if (pending is not null && (beforeReplay is null || SameTensors(pending.Before.Weights, beforeReplay.Weights)))
@@ -1095,6 +1115,8 @@ internal sealed class FusedTrainingSession<T>
             InvalidateDerivedWeightCaches();
             using (pending.Draws is null ? null : CompiledStepRandom<T>.ReplayDraws(pending.Draws))
                 pending.EagerRedo();
+            if (currentRequest is not null && _owner is NeuralNetworks.NeuralNetworkBase<T> ownerNet)
+                ownerNet.NotifyTrainingStepStarting(currentRequest.Input, currentRequest.Target);
             if (replayDraws is not null) CompiledStepRandom<T>.ArmReplay(replayDraws.Detached(), this);
             return Decline(redone);
         }
@@ -1114,12 +1136,12 @@ internal sealed class FusedTrainingSession<T>
 
     // Relative to the losses themselves, with no floor (see the first-replay check). Paired NaN losses agree; an
     // infinite loss never does: the relative bound scales with the larger loss, so an infinite one would otherwise
-    // accept any finite partner (|inf - x| <= tol * inf).
     private static bool LossesAgree(double eager, double compiled)
     {
         if (double.IsNaN(eager) && double.IsNaN(compiled)) return true;
         if (double.IsInfinity(eager) || double.IsInfinity(compiled)) return false;
-        return Math.Abs(eager - compiled) <= ReplayAgreementTolerance * Math.Max(Math.Abs(eager), Math.Abs(compiled));
+        double tol = typeof(T) == typeof(double) ? 1e-4 : ReplayAgreementTolerance;
+        return Math.Abs(eager - compiled) <= tol * Math.Max(Math.Abs(eager), Math.Abs(compiled));
     }
 
     /// <summary>
@@ -1158,12 +1180,31 @@ internal sealed class FusedTrainingSession<T>
     });
 
     // The eager loss for the check of the traced step. Null when the forward cannot run outside a tape: the traced step then goes unchecked, and the
-    // first replay's check, which runs the same forward, declines the plan.
-    private double? TryEagerLossForCheck(FusedTrainingStepRequest<T> request)
+    // The eager loss of the request's step using the exact draws captured from the compiled step, without recording
+    // gradients or advancing per-step state.
+    private static double EagerLossForCheckWithDraws(FusedTrainingStepRequest<T> request, CompiledStepRandom<T>.CaptureScope? draws)
+        => WithoutAdvancingStepState(request, () =>
     {
+        using var noGrad = new NoGradScope<T>();
+        using var replay = draws is not null ? CompiledStepRandom<T>.ReplayDraws(draws) : null;
+        var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
+        return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+    });
+
+    // Captures any CompiledStepRandom draws made during the pre-trace eager check so the immediately following trace
+    // replays the exact same masks/noise without advancing RNG twice.
+    private double? TryEagerLossForCheckWithCapture(FusedTrainingStepRequest<T> request, out CompiledStepRandom<T>.CaptureScope? captured)
+    {
+        captured = null;
+        using var scope = CompiledStepRandom<T>.CaptureDraws();
         try
         {
-            return EagerLossForCheck(request);
+            return WithoutAdvancingStepState(request, () =>
+            {
+                using var noGrad = new NoGradScope<T>();
+                var eager = request.ComputeLoss(request.Forward(request.Input), request.Target);
+                return eager.Length > 0 ? NumOps.ToDouble(eager[0]) : 0.0;
+            });
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -1171,8 +1212,15 @@ internal sealed class FusedTrainingSession<T>
                 + "outside a tape; its first replay is", ex);
             return null;
         }
+        finally
+        {
+            if (scope.Draws.Count > 0 || scope.Counters.Count > 0)
+            {
+                using var suspend = TensorArena.Suspend();
+                captured = scope.Detached();
+            }
+        }
     }
-
     // The step's loss as a scalar: the deferred tensor's value when the step returned one, else the scalar it produced.
     private static T ReadLoss(T scalar, Tensor<T>? deferred)
         => deferred is null ? scalar : deferred.Length > 0 ? deferred[0] : NumOps.Zero;
@@ -1467,7 +1515,7 @@ internal sealed class FusedTrainingSession<T>
 
     // The default eager redo of a trace step: the eager step on copies of its input and target, taken now, since the
     // caller may refill those tensors for later steps.
-    private static Func<T> EagerRedoOnCopies(FusedTrainingStepRequest<T> request)
+    private Func<T> EagerRedoOnCopies(FusedTrainingStepRequest<T> request)
     {
         var copies = TensorCheckpoint<T>.Capture(ReferenceEquals(request.Input, request.Target)
             ? new[] { request.Input }
@@ -1488,7 +1536,12 @@ internal sealed class FusedTrainingSession<T>
             OnGradients = request.OnGradients,
             RegularizeGradients = request.RegularizeGradients,
         };
-        return () => TapeTrainingStepper<T>.EagerStep(redo);
+        return () =>
+        {
+            if (_owner is NeuralNetworks.NeuralNetworkBase<T> ownerNet)
+                ownerNet.NotifyTrainingStepStarting(redo.Input, redo.Target);
+            return TapeTrainingStepper<T>.EagerStep(redo);
+        };
     }
 
     internal static void RestoreTrainedTensors((Tensor<T> Live, Tensor<T> Saved)[] snapshot)

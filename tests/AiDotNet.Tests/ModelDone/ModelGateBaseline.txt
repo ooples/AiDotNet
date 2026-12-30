@@ -17,8 +17,6 @@
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Foundation.SAM21`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedicalSAM2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Video.EfficientTAM`1|Single.Unchanged
@@ -2779,7 +2777,6 @@
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.MaxGradNorm=1
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.TrainingSteps=0
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.OrpheusTTS`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Pheme`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.SPEARTTS`1|Options.LabelSmoothing=0.1
@@ -2835,7 +2832,6 @@
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.TrainingSteps=800000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WarmupSteps=32000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.Vevo`1|OptimizerSettingsWithoutDeclaration=AdamWOptimizer(LearningRateScheduler=LambdaLRScheduler)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioEmbeddingDropout=0
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioPositionDropout=0.1
@@ -3684,13 +3680,6 @@
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.LearningRate=0.01
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.Momentum=0.9
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepAdaptationNetwork`1|Options.WeightDecay=0.0005
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.AdaptationWeight=1
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.BatchSize=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeightMode=None
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.ClassWeights=null
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.Epochs=100
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.HiddenUnits=32
-1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DeepCoralClassifier`1|Options.LearningRate=0.01
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.AdaptationWeight=1
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.BatchSize=32
 1	Defaults|AiDotNet.TransferLearning.DomainAdaptation.DomainAdversarialNeuralNetwork`1|Options.ClassWeightMode=None

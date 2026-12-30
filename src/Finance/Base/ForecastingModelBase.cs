@@ -271,11 +271,40 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
     /// <para><b>For Beginners:</b> Use this when your data is one column of numbers over time, such as daily sales. The
     /// model cuts it into training examples by itself.</para>
     /// </remarks>
-    private double? _viewMaxPredictionAbsValueOverride;
+    private int _activeTimeSeriesViewDepth;
+    private double? _activeViewMaxPredictionAbsValueOverride;
+
+    internal IDisposable EnterTimeSeriesViewScope(double? maxPredictionAbsValueOverride)
+    {
+        double? previousOverride = _activeViewMaxPredictionAbsValueOverride;
+        _activeTimeSeriesViewDepth++;
+        _activeViewMaxPredictionAbsValueOverride = maxPredictionAbsValueOverride;
+        return new TimeSeriesViewScope(this, previousOverride);
+    }
+
+    private sealed class TimeSeriesViewScope : IDisposable
+    {
+        private readonly ForecastingModelBase<T> _owner;
+        private readonly double? _previousOverride;
+        private bool _disposed;
+
+        public TimeSeriesViewScope(ForecastingModelBase<T> owner, double? previousOverride)
+        {
+            _owner = owner;
+            _previousOverride = previousOverride;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _owner._activeTimeSeriesViewDepth--;
+            _owner._activeViewMaxPredictionAbsValueOverride = _previousOverride;
+        }
+    }
 
     public IQuantileTimeSeriesModel<T> AsTimeSeriesModel(TimeSeriesRegressionOptions<T>? options = null)
     {
-        _viewMaxPredictionAbsValueOverride = options?.MaxPredictionAbsValue;
         return new ForecasterTimeSeriesView<T>(
             this, options is null ? OwnSeriesSettings() : new TimeSeriesRegressionOptions<T>(options));
     }
@@ -1325,7 +1354,7 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
             work = RemoveLinearTrend(work, quantileCount);
         }
 
-        if (tsOpts.SeasonalPeriod > 0 && input.Length > 0)
+        if (_activeTimeSeriesViewDepth == 0 && tsOpts.SeasonalPeriod > 0 && input.Length > 0)
         {
             work = ApplySeasonalAdjustment(input, work, tsOpts.SeasonalPeriod, batch, horizon, features, quantileCount);
         }
@@ -1337,7 +1366,9 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
 
         var result = Engine.Reshape(work, originalShape);
 
-        double? effectiveMaxAbs = _viewMaxPredictionAbsValueOverride ?? tsOpts.MaxPredictionAbsValue;
+        double? effectiveMaxAbs = _activeTimeSeriesViewDepth > 0
+            ? _activeViewMaxPredictionAbsValueOverride
+            : tsOpts.MaxPredictionAbsValue;
         if (effectiveMaxAbs is double maxAbs && maxAbs > 0 && !double.IsNaN(maxAbs) && !double.IsInfinity(maxAbs))
         {
             var maxAbsT = NumOps.FromDouble(maxAbs);
@@ -1612,17 +1643,31 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         if (historySteps < 3 || inBatch <= 0 || inFeatures <= 0 || inBatch * historySteps * inFeatures != input.Length)
             return work;
 
-        // Express lag-1 sample autocorrelation entirely via Engine ops so JIT graph capture
-        // traces the dependence on input without capturing host values as stale constants.
+        // Pure engine-op lag-1 sample autocorrelation so compiled training traces never read
+        // traced inputs on the host. Normalize centered values by their per-series peak magnitude
+        // before squaring so Half precision neither overflows on large series nor divides 0/0.
         var series = Engine.Reshape(input, new[] { inBatch, historySteps, inFeatures });
         var mean = Engine.ReduceMean(series, new[] { 1 }, keepDims: true);
         var centered = Engine.TensorSubtract(series, Engine.TensorBroadcastTo(mean, series._shape));
-        var curr = Engine.TensorNarrow(centered, 1, 1, historySteps - 1);
-        var prev = Engine.TensorNarrow(centered, 1, 0, historySteps - 1);
+        double epsValue = typeof(T) == typeof(Half) ? 1e-4 : 1e-12;
+        var eps = NumOps.FromDouble(epsValue);
+        var peakAbs = Engine.ReduceMax(Engine.TensorAbs(centered), new[] { 1 }, keepDims: true);
+        var safeScale = Engine.TensorAddScalar(peakAbs, eps);
+        var normalized = Engine.TensorDivide(centered, Engine.TensorBroadcastTo(safeScale, centered._shape));
+        var curr = Engine.TensorNarrow(normalized, 1, 1, historySteps - 1);
+        var prev = Engine.TensorNarrow(normalized, 1, 0, historySteps - 1);
         var num = Engine.ReduceSum(Engine.TensorMultiply(curr, prev), new[] { 1 }, keepDims: true);
         var den = Engine.ReduceSum(Engine.TensorMultiply(prev, prev), new[] { 1 }, keepDims: true);
-        var safeDen = Engine.TensorAddScalar(den, NumOps.FromDouble(1e-12));
-        var rho = Engine.TensorClamp(Engine.TensorDivide(num, safeDen), NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
+
+        // When den == 0 all prev entries are 0 so num == 0 and num / (den + eps) == 0.
+        // If input contains NaN missing-value markers (ReadsMissingValues), rawRho is NaN; mask non-finite
+        // entries to zero using pure engine ops so missing values never poison the forecast.
+        var safeDen = Engine.TensorAddScalar(den, eps);
+        var rawRho = Engine.TensorDivide(num, safeDen);
+        var zeroRho = new Tensor<T>(rawRho._shape);
+        var finiteMask = Engine.TensorEquals(rawRho, rawRho);
+        var safeRho = Engine.TensorWhere(finiteMask, rawRho, zeroRho);
+        var rho = Engine.TensorClamp(safeRho, NumOps.FromDouble(-0.5), NumOps.FromDouble(0.5));
         var coeff = Engine.TensorMultiplyScalar(rho, NumOps.FromDouble(0.05)); // [inBatch, 1, inFeatures]
 
         if (inBatch > batch)
@@ -1631,12 +1676,17 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         }
         else if (inBatch < batch)
         {
-            var pad = new Tensor<T>[batch - inBatch + 1];
-            pad[0] = coeff;
-            var last = Engine.TensorNarrow(coeff, 0, inBatch - 1, 1);
-            for (int i = 1; i < pad.Length; i++)
-                pad[i] = last;
-            coeff = Engine.TensorConcatenate(pad, 0);
+            if (inBatch == 1)
+            {
+                coeff = Engine.TensorBroadcastTo(coeff, new[] { batch, 1, inFeatures });
+            }
+            else
+            {
+                var lastBatch = Engine.TensorBroadcastTo(
+                    Engine.TensorNarrow(coeff, 0, inBatch - 1, 1),
+                    new[] { batch - inBatch, 1, inFeatures });
+                coeff = Engine.TensorConcatenate(new[] { coeff, lastBatch }, 0);
+            }
         }
 
         if (inFeatures > features)
@@ -1645,12 +1695,17 @@ public abstract class ForecastingModelBase<T> : FinancialModelBase<T>, IForecast
         }
         else if (inFeatures < features)
         {
-            var pad = new Tensor<T>[features - inFeatures + 1];
-            pad[0] = coeff;
-            var last = Engine.TensorNarrow(coeff, 2, inFeatures - 1, 1);
-            for (int i = 1; i < pad.Length; i++)
-                pad[i] = last;
-            coeff = Engine.TensorConcatenate(pad, 2);
+            if (inFeatures == 1)
+            {
+                coeff = Engine.TensorBroadcastTo(coeff, new[] { batch, 1, features });
+            }
+            else
+            {
+                var lastFeature = Engine.TensorBroadcastTo(
+                    Engine.TensorNarrow(coeff, 2, inFeatures - 1, 1),
+                    new[] { batch, 1, features - inFeatures });
+                coeff = Engine.TensorConcatenate(new[] { coeff, lastFeature }, 2);
+            }
         }
 
         var coeff4D = Engine.Reshape(coeff, new[] { batch, 1, features, 1 });
