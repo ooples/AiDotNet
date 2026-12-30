@@ -342,8 +342,11 @@ public partial class VideoLISA<T> : Common.ReferringSegmentationBase<T>
     /// <summary>Only the modules VideoLISA's training updates (<see cref="LisaNetwork{T}.TrainableLayers"/>).</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
     {
-        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-            TensorReferenceComparer<Tensor<T>>.Instance);
+        if (_trainable is null || (candidates.Count > 0 && !candidates.Any(_trainable.Contains)))
+        {
+            _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
+                TensorReferenceComparer<Tensor<T>>.Instance);
+        }
         return candidates.Where(_trainable.Contains).ToList();
     }
 

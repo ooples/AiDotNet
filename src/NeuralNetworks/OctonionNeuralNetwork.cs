@@ -179,56 +179,64 @@ public partial class OctonionNeuralNetwork<T> : VectorModelLayoutBase<T>
         }
         else
         {
-            // Create default octonion layers based on architecture
+            // Create default octonion layers based on architecture.
+            // OctonionLinearLayer operates on 8-component octonions; when input, hidden, or output
+            // dimensions are not multiples of 8, bridge with linear boundary projections so arbitrary
+            // feature and class counts work seamlessly while keeping pure octonion stacks unchanged
+            // whenever all dimensions are already divisible by 8.
             var inputShape = Architecture.GetInputShape();
-            var outputShape = new[] { Architecture.OutputSize };
+            int rawInput = inputShape[0];
+            int rawOutput = Architecture.OutputSize;
             var hiddenSizes = Architecture.GetHiddenLayerSizes();
 
-            // Validate dimensions are divisible by 8 for octonion representation
-            if (inputShape[0] % 8 != 0)
+            if (rawInput <= 0)
             {
                 throw new ArgumentException(
-                    $"Input dimension ({inputShape[0]}) must be divisible by 8 for octonion representation.",
+                    $"Input dimension ({rawInput}) must be positive.",
                     nameof(Architecture));
             }
-            if (outputShape[0] % 8 != 0)
+            if (rawOutput <= 0)
             {
                 throw new ArgumentException(
-                    $"Output dimension ({outputShape[0]}) must be divisible by 8 for octonion representation.",
+                    $"Output dimension ({rawOutput}) must be positive.",
                     nameof(Architecture));
-            }
-            for (int i = 0; i < hiddenSizes.Length; i++)
-            {
-                if (hiddenSizes[i] % 8 != 0)
-                {
-                    throw new ArgumentException(
-                        $"Hidden layer {i} dimension ({hiddenSizes[i]}) must be divisible by 8 for octonion representation.",
-                        nameof(Architecture));
-                }
             }
 
-            // Input features divided by 8 for octonion representation
-            int inputFeatures = inputShape[0] / 8;
-            int outputFeatures = outputShape[0] / 8;
+            int inputFeatures = Math.Max(1, (rawInput + 7) / 8);
+            int outputFeatures = Math.Max(1, (rawOutput + 7) / 8);
+
+            if (rawInput % 8 != 0)
+            {
+                Layers.Add(new DenseLayer<T>(inputFeatures * 8, (IActivationFunction<T>?)null));
+            }
 
             if (hiddenSizes.Length == 0)
             {
-                // Single layer: input -> output
+                // Single octonion layer: input -> output
                 Layers.Add(new OctonionLinearLayer<T>(inputFeatures, outputFeatures));
             }
             else
             {
-                // Input layer
-                Layers.Add(new OctonionLinearLayer<T>(inputFeatures, hiddenSizes[0] / 8));
-
-                // Hidden layers
-                for (int i = 0; i < hiddenSizes.Length - 1; i++)
+                int prevOctonions = inputFeatures;
+                for (int i = 0; i < hiddenSizes.Length; i++)
                 {
-                    Layers.Add(new OctonionLinearLayer<T>(hiddenSizes[i] / 8, hiddenSizes[i + 1] / 8));
+                    if (hiddenSizes[i] <= 0)
+                    {
+                        throw new ArgumentException(
+                            $"Hidden layer {i} dimension ({hiddenSizes[i]}) must be positive.",
+                            nameof(Architecture));
+                    }
+                    int nextOctonions = Math.Max(1, (hiddenSizes[i] + 7) / 8);
+                    Layers.Add(new OctonionLinearLayer<T>(prevOctonions, nextOctonions));
+                    prevOctonions = nextOctonions;
                 }
 
-                // Output layer
-                Layers.Add(new OctonionLinearLayer<T>(hiddenSizes[^1] / 8, outputFeatures));
+                Layers.Add(new OctonionLinearLayer<T>(prevOctonions, outputFeatures));
+            }
+
+            if (rawOutput % 8 != 0)
+            {
+                Layers.Add(new DenseLayer<T>(rawOutput, (IActivationFunction<T>?)null));
             }
         }
     }
