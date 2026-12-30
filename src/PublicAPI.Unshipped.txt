@@ -37004,3 +37004,57 @@ override AiDotNet.Video.VideoNeuralNetworkBase<T>.ForwardForTraining(AiDotNet.Te
 override AiDotNet.VisionLanguage.Document.DocPedia<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.Generative.CoCa<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
 override AiDotNet.VisionLanguage.Encoders.DINOv2<T>.ForwardForTraining(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureAudioEffect(AiDotNet.Interfaces.IAudioEffect<T>! audioEffect) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureAudioEnhancer(AiDotNet.Interfaces.IAudioEnhancer<T>! enhancer) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCausalDiscovery(AiDotNet.Models.Options.CausalDiscoveryOptions? options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCausalDiscovery(System.Action<AiDotNet.Models.Options.CausalDiscoveryOptions!>? configure = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureCuriosity(AiDotNet.ReinforcementLearning.IntrinsicMotivation.IIntrinsicRewardModule<T>? module = null, double weight = 0.5) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureEnvironment(AiDotNet.Interfaces.IEnvironment<T>! environment) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureExplorationStrategy(AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>! strategy) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureFinancialMetric(AiDotNet.Finance.Evaluation.IFinancialMetric<T>! metric) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureRAG(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureReasoning(AiDotNet.Reasoning.Models.ReasoningConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureSegmentationVisualization(AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Configuration.SpeculativeDecodingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureTimeSeriesDecomposition(AiDotNet.Interfaces.ITimeSeriesDecomposition<T>! decomposition) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.CausalDiscovery.get -> AiDotNet.Configuration.YamlPipelineSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Curiosity.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.Curiosity.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.FinancialMetric.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.FinancialMetric.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.RAG.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.RAG.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.SegmentationVisualization.get -> AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.SegmentationVisualization.set -> void
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.SpeculativeDecoding.get -> AiDotNet.Configuration.YamlTypeSection?
+*REMOVED*AiDotNet.Configuration.YamlModelConfig.SpeculativeDecoding.set -> void
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureAudioEffect(AiDotNet.Interfaces.IAudioEffect<T>! audioEffect) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureAudioEnhancer(AiDotNet.Interfaces.IAudioEnhancer<T>! enhancer) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCausalDiscovery(AiDotNet.Models.Options.CausalDiscoveryOptions? options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCausalDiscovery(System.Action<AiDotNet.Models.Options.CausalDiscoveryOptions!>? configure = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureCuriosity(AiDotNet.ReinforcementLearning.IntrinsicMotivation.IIntrinsicRewardModule<T>? module = null, double weight = 0.5) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureEnvironment(AiDotNet.Interfaces.IEnvironment<T>! environment) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureExplorationStrategy(AiDotNet.ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>! strategy) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureFinancialMetric(AiDotNet.Finance.Evaluation.IFinancialMetric<T>! metric) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureRAG(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureReasoning(AiDotNet.Reasoning.Models.ReasoningConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSegmentationVisualization(AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig? config = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Configuration.SpeculativeDecodingOptions! options) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureSpeculativeDecoding(AiDotNet.Interfaces.IFullModel<T, TInput, TOutput>! draftModel, AiDotNet.Configuration.SpeculativeDecodingOptions? options = null) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+*REMOVED*AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureTimeSeriesDecomposition(AiDotNet.Interfaces.ITimeSeriesDecomposition<T>! decomposition) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.AiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>.ConfigureRetrievalAugmentedGeneration(AiDotNet.RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T>! config) -> AiDotNet.Interfaces.IAiModelBuilder<T, TInput, TOutput>!
+AiDotNet.Models.Options.SegmentationModelOptions.Visualization.get -> AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig?
+AiDotNet.Models.Options.SegmentationModelOptions.Visualization.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.TimeSeriesDecomposition.get -> AiDotNet.Interfaces.ITimeSeriesDecomposition<T>?
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.TimeSeriesDecomposition.set -> void
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.FinancialMetric.get -> AiDotNet.Finance.Evaluation.IFinancialMetric<T>?
+AiDotNet.Models.Options.TimeSeriesRegressionOptions<T>.FinancialMetric.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.Reasoning.get -> AiDotNet.Reasoning.Models.ReasoningConfig?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.Reasoning.set -> void
+AiDotNet.NeuralNetworks.Options.TransformerOptions.SpeculativeDecoding.get -> AiDotNet.Configuration.SpeculativeDecodingOptions?
+AiDotNet.NeuralNetworks.Options.TransformerOptions.SpeculativeDecoding.set -> void
+AiDotNet.Configuration.YamlModelConfig.CausalDiscovery.get -> AiDotNet.Models.Options.CausalDiscoveryOptions?

@@ -141,10 +141,9 @@ public class AudioPreprocessingTests
     public async Task AudioFacadeConfiguration_RejectsNullProcessorsAtTheCallSite()
     {
         await Task.Yield();
-        var builder = new AiModelBuilder<double, Tensor<double>, Tensor<double>>();
 
-        Assert.Throws<ArgumentNullException>(() => builder.ConfigureAudioEnhancer(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Interfaces.IAudioEnhancer<double>>()));
-        Assert.Throws<ArgumentNullException>(() => builder.ConfigureAudioEffect(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Interfaces.IAudioEffect<double>>()));
+        Assert.Throws<ArgumentNullException>(() => new AudioEnhancementTransformer<double, Tensor<double>>(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Interfaces.IAudioEnhancer<double>>()));
+        Assert.Throws<ArgumentNullException>(() => new AudioEffectTransformer<double, Tensor<double>>(global::AiDotNet.Tests.TestNull.Of<AiDotNet.Interfaces.IAudioEffect<double>>()));
     }
 
     [Fact(Timeout = 120000)]
@@ -170,7 +169,7 @@ public class AudioPreprocessingTests
 
         await new AiModelBuilder<double, Tensor<double>, Tensor<double>>()
             .ConfigureModel(new NeuralNetwork<double>(arch))
-            .ConfigureAudioEnhancer(enhancer)
+            .ConfigurePreprocessing(new AudioEnhancementTransformer<double, Tensor<double>>(enhancer))
             .ConfigureDataLoader(new InMemoryDataLoader<double, Tensor<double>, Tensor<double>>(x, y))
             .BuildAsync();
 

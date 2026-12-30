@@ -363,6 +363,18 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// <value>The forecast sampling settings, or <c>null</c> to use default sampling.</value>
     public ForecastSamplingOptions? ForecastSampling { get; set; }
 
+    /// <summary>
+    /// Gets or sets an optional time-series decomposition method used for post-build decomposition analysis
+    /// surfaced on <c>AiModelResult.TimeSeriesDecomposition</c>.
+    /// </summary>
+    public AiDotNet.Interfaces.ITimeSeriesDecomposition<T>? TimeSeriesDecomposition { get; set; }
+
+    /// <summary>
+    /// Gets or sets an optional extra financial metric appended to the default post-build financial
+    /// evaluation set surfaced on <c>AiModelResult.FinancialEvaluation</c>.
+    /// </summary>
+    public AiDotNet.Finance.Evaluation.IFinancialMetric<T>? FinancialMetric { get; set; }
+
     /// <summary>Initializes a new instance with default settings.</summary>
     public TimeSeriesRegressionOptions() { }
 
@@ -393,6 +405,8 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
         ModelType = other.ModelType;
         LossFunction = other.LossFunction;
         MaxPredictionAbsValue = other.MaxPredictionAbsValue;
+        TimeSeriesDecomposition = other.TimeSeriesDecomposition;
+        FinancialMetric = other.FinancialMetric;
 
         // Early-stopping settings (the fields this copy constructor exists to preserve).
         UseEarlyStopping = other.UseEarlyStopping;

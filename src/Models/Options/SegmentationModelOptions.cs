@@ -108,6 +108,12 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions, AiD
     public int? IgnoreIndex { get; set; }
 
     /// <summary>
+    /// Gets or sets optional visualization styling defaults for rendering segmentation overlays via
+    /// <c>AiModelResult.RenderSegmentationOverlay</c> or <c>SegmentationRenderer</c>.
+    /// </summary>
+    public AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig? Visualization { get; set; }
+
+    /// <summary>
     /// Whether the model these options configure trains with a class-label loss that honours <see cref="IgnoreIndex"/>.
     /// </summary>
     private protected virtual bool SupportsIgnoreIndex => false;

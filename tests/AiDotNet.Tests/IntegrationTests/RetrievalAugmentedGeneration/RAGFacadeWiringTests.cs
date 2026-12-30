@@ -130,7 +130,7 @@ public class RAGFacadeWiringTests
             .Build();
 
         var result = await NewBuilder()
-            .ConfigureRAG(config)
+            .ConfigureRetrievalAugmentedGeneration(config)
             .BuildAsync();
 
         Assert.NotNull(result.ChunkingStrategy);
@@ -152,7 +152,7 @@ public class RAGFacadeWiringTests
             .Build();
 
         var result = await NewBuilder()
-            .ConfigureRAG(config)
+            .ConfigureRetrievalAugmentedGeneration(config)
             .BuildAsync();
 
         Assert.NotNull(result.ChunkingStrategy);

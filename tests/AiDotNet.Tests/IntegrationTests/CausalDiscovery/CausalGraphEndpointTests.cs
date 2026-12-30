@@ -450,13 +450,29 @@ public class CausalGraphEndpointTests
             y[t] = 0.5 * data[t, 0] - 0.2 * data[t, 1] + 0.01 * t;
         }
 
+        var options = new AiDotNet.Models.Options.CausalDiscoveryOptions
+        {
+            Algorithm = CausalDiscoveryAlgorithmType.GrangerCausality
+        };
+        var algorithm = CausalDiscoveryAlgorithmFactory<double>.Create(
+            CausalDiscoveryAlgorithmType.GrangerCausality, options);
+        var graph = algorithm.DiscoverStructure(x, y, options.FeatureNames);
+        var causal = new CausalDiscoveryResult<double>(
+            graph: graph,
+            algorithmUsed: CausalDiscoveryAlgorithmType.GrangerCausality,
+            category: CausalDiscoveryAlgorithmFactory<double>.GetCategory(CausalDiscoveryAlgorithmType.GrangerCausality),
+            elapsedTime: TimeSpan.Zero)
+        {
+            LaggedGraph = (algorithm as TimeSeriesCausalBase<double>)?.LaggedGraph
+        };
+
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
             .ConfigureDataLoader(AiDotNet.Data.Loaders.DataLoaders.FromMatrixVector(x, y))
             .ConfigureModel(new AiDotNet.Regression.MultipleRegression<double>())
-            .ConfigureCausalDiscovery(options => options.Algorithm = CausalDiscoveryAlgorithmType.GrangerCausality)
             .BuildAsync();
+        result.SetCausalDiscoveryResult(causal);
 
-        var causal = result.CausalDiscoveryResult;
+        causal = result.CausalDiscoveryResult;
         Assert.NotNull(causal);
         if (causal is null) return;
         var lagged = causal.LaggedGraph;

@@ -748,7 +748,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// strings/numbers, this turns that description into real components on the builder.
     /// </para>
     /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureRAG(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config)
+    public IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config)
     {
         if (config == null) throw new ArgumentNullException(nameof(config));
 
@@ -830,7 +830,7 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     /// <returns>This builder instance for method chaining.</returns>
     /// <remarks>
     /// <para>
-    /// This is separate from <see cref="ConfigureRetrievalAugmentedGeneration"/>, which handles
+    /// This is separate from <c>ConfigureRetrievalAugmentedGeneration</c>, which handles
     /// low-level plumbing (IGraphStore, KnowledgeGraph, HybridGraphRetriever). This method
     /// configures higher-level features built on top of the existing infrastructure.
     /// </para>
@@ -1340,24 +1340,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureReinforcementLearning(RLTrainingOptions<T> options)
     {
         _rlOptions = options;
-
-        // Carry over an environment configured before these options existed, so ConfigureEnvironment
-        // and ConfigureReinforcementLearning work in either order. Options passed here win, since
-        // they are the more specific statement of intent. The assignment above replaces _rlOptions
-        // wholesale, so without this an earlier ConfigureEnvironment would be discarded -- including
-        // on the generated YAML path, which calls the two in exactly this order.
-        if (_configuredEnvironment is not null && _rlOptions.Environment is null)
-        {
-            _rlOptions.Environment = _configuredEnvironment;
-        }
-
-        // Same carry-over for an exploration strategy configured before these options existed.
-        // Options passed here win when they set their own ExplorationStrategy.
-        if (_configuredExplorationStrategy is not null && _rlOptions.ExplorationStrategy is null)
-        {
-            _rlOptions.ExplorationStrategy = _configuredExplorationStrategy;
-        }
-
         return this;
     }
 

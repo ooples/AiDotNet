@@ -730,7 +730,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <remarks>
     /// <para>
-    /// This is separate from <see cref="ConfigureRetrievalAugmentedGeneration"/>, which handles
+    /// This is separate from <c>ConfigureRetrievalAugmentedGeneration</c>, which handles
     /// low-level plumbing (IGraphStore, KnowledgeGraph, HybridGraphRetriever). This method
     /// configures higher-level features built on top of the existing infrastructure.
     /// </para>
@@ -1429,63 +1429,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureInferenceOptimizations(AiDotNet.Configuration.InferenceOptimizationConfig? config = null);
 
     /// <summary>
-    /// Enables and configures speculative decoding using an explicit draft "guesser" model. The serving engine
-    /// verifies this draft's guessed tokens against the target model, accelerating generation beyond the built-in
-    /// N-gram prompt-lookup draft — with no change to the output.
-    /// </summary>
-    /// <param name="draftModel">The guesser implementing <see cref="AiDotNet.Inference.SpeculativeDecoding.IDraftModel{T}"/>
-    /// (e.g. <see cref="AiDotNet.Inference.SpeculativeDecoding.NGramDraftModel{T}"/> or
-    /// <see cref="AiDotNet.Inference.SpeculativeDecoding.NeuralDraftModel{T}"/>).</param>
-    /// <param name="options">Optional speculation tuning; when omitted the existing/default tuning is used. Calling
-    /// this method turns speculative decoding on regardless.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Speculative decoding uses a small, fast "guesser" model to propose the next
-    /// few tokens for the big model to verify — often 1.5–3× faster with identical output. This lets you plug in
-    /// your own guesser. The draft is a live object, so it applies to in-process serving only.
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        AiDotNet.Inference.SpeculativeDecoding.IDraftModel<T> draftModel,
-        AiDotNet.Configuration.SpeculativeDecodingOptions? options = null);
-
-    /// <summary>
-    /// Enables and configures speculative decoding using one of your own token-generation models as the draft
-    /// "guesser" (built via <c>ConfigureModel</c> or loaded, e.g. from ONNX). It is wrapped as the draft and its
-    /// guesses are verified against the target model, so the output is unchanged.
-    /// </summary>
-    /// <param name="draftModel">A smaller/faster token-generation model whose <c>Predict</c> maps a
-    /// <c>[1, sequenceLength]</c> token tensor to next-token logits (an <see cref="IFullModel{T, TInput, TOutput}"/>
-    /// over <c>Tensor&lt;T&gt;</c> that also implements <see cref="IModelShape"/>).</param>
-    /// <param name="options">Optional speculation tuning; when omitted the existing/default tuning is used. Calling
-    /// this method turns speculative decoding on regardless.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Because AiDotNet lets you train or load your own models, you can use a small, cheap
-    /// model of your own as the guesser for a bigger one. Pass that smaller model here and it becomes the draft — the
-    /// big model still checks every guess, so quality is identical, just faster.
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        IFullModel<T, TInput, TOutput> draftModel,
-        AiDotNet.Configuration.SpeculativeDecodingOptions? options = null);
-
-    /// <summary>
-    /// Enables and tunes speculative decoding using the built-in, zero-cost N-gram / prompt-lookup draft (no extra
-    /// model required). The serving engine verifies its guesses against the target model, so the output is identical.
-    /// </summary>
-    /// <param name="options">Tuning for speculation (depth, policy, method, tree speculation). Calling this method
-    /// turns speculative decoding on.</param>
-    /// <returns>The builder, for chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> The simplest way to get the speculative-decoding speedup: no second model, just
-    /// the free word-pattern guesser. Use one of the draft-model overloads for a smarter guesser.
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureSpeculativeDecoding(
-        AiDotNet.Configuration.SpeculativeDecodingOptions options);
-
-    /// <summary>
     /// Configures JIT (Just-In-Time) compilation for the built model's forward-pass replay. Compilation is on by
     /// default; pass <see cref="AiDotNet.Configuration.JitCompilationConfig.Disabled"/> to opt out.
     /// </summary>
@@ -1633,33 +1576,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureAugmentation(AugmentationConfig<T, TInput>? config);
 
     /// <summary>
-    /// Configures how segmentation results are drawn as an overlay on the source image.
-    /// </summary>
-    /// <param name="config">Visualization settings. If null, defaults are used (alpha 0.5, contours
-    /// and labels on).</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para>
-    /// <b>For Beginners:</b> After segmenting an image you usually want to see the result — the original
-    /// picture with each detected region tinted a distinct colour. This sets how that overlay looks;
-    /// the drawing itself is done by
-    /// <c>SegmentationRenderer.DrawSegmentationMasks</c>/<c>Render</c> when you render a prediction.
-    /// </para>
-    /// <para>
-    /// Labels and scores need per-instance classes and scores, so
-    /// <c>SegmentationRenderer.Render(image, SegmentationOutput, config)</c> honours them. The
-    /// mask-only <c>DrawSegmentationMasks</c> overload requires <c>ShowLabels</c> and
-    /// <c>ShowScores</c> to be disabled and rejects those flags rather than silently ignoring them.
-    /// </para>
-    /// <para>
-    /// The settings ride through to the built result, so they only need to be stated once here rather
-    /// than repeated at every render call.
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureSegmentationVisualization(
-        ComputerVision.Segmentation.Common.SegmentationVisualizationConfig? config = null);
-
-    /// <summary>
     /// Configures AutoML with a caller-supplied AutoML model implementation (the advanced overload; the
     /// <see cref="ConfigureAutoML(AutoMLOptions{T,TInput,TOutput})"/> overload takes a budget preset instead).
     /// </summary>
@@ -1673,71 +1589,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="dataLoader">The image-view / pixel-batch data loader.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureDataLoader(IDataLoader<ImageView<T>, PixelBatch<T>> dataLoader);
-
-    /// <summary>
-    /// Configures advanced reasoning capabilities for the model using Chain-of-Thought, Tree-of-Thoughts, and Self-Consistency strategies.
-    /// </summary>
-    /// <param name="config">The reasoning configuration (optional, uses defaults if null).</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Reasoning capabilities make AI models "think step by step" instead of
-    /// giving quick answers that might be wrong. Just like a student showing their work on a math test,
-    /// reasoning strategies help the AI:
-    /// - Break down complex problems into manageable steps
-    /// - Explore multiple solution approaches
-    /// - Verify and refine its answers
-    /// - Provide transparent, explainable reasoning
-    ///
-    /// After building your model, use the reasoning methods on AiModelResult:
-    /// - ReasonAsync(): Solve problems with configurable reasoning strategies
-    /// - QuickReasonAsync(): Fast answers for simple problems
-    /// - DeepReasonAsync(): Thorough analysis for complex problems
-    ///
-    /// Example:
-    /// <code>
-    /// // Configure reasoning during model building
-    /// var agentConfig = new AgentConfiguration&lt;double&gt;
-    /// {
-    ///     ApiKey = "sk-...",
-    ///     Provider = LLMProvider.OpenAI,
-    ///     IsEnabled = true
-    /// };
-    ///
-    /// var result = await new AiModelBuilder&lt;double, Matrix&lt;double&gt;, Vector&lt;double&gt;&gt;()
-    ///     .ConfigureAgentAssistance(agentConfig)
-    ///     .ConfigureReasoning()
-    ///     .BuildAsync();
-    ///
-    /// // Use reasoning on the trained model
-    /// var reasoningResult = await result.ReasonAsync(
-    ///     "Explain why this prediction was made and what factors contributed most?",
-    ///     ReasoningMode.ChainOfThought
-    /// );
-    /// // Result is available in the returned value
-    /// </code>
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureReasoning(ReasoningConfig? config = null);
-
-    /// <summary>
-    /// Configures causal structure discovery to learn a DAG from the training data.
-    /// </summary>
-    /// <param name="configure">Action to configure causal discovery options. If null, defaults are used.</param>
-    /// <returns>This builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para>
-    /// When configured, the builder will run a causal discovery algorithm (e.g., NOTEARS, DAGMA, PC)
-    /// to learn the causal structure between variables. The result is available on
-    /// <c>AiModelResult.CausalDiscoveryResult</c>.
-    /// </para>
-    /// </remarks>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureCausalDiscovery(
-        Action<CausalDiscoveryOptions>? configure = null);
-
-    /// <summary>
-    /// Configures causal structure discovery with a pre-built options object.
-    /// </summary>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureCausalDiscovery(CausalDiscoveryOptions? options);
 
     /// <summary>
     /// Configures the data loader for providing training data.
@@ -2476,18 +2327,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     // ========================================================================
 
     /// <summary>
-    /// Configures an audio effect for audio signal processing pipelines.
-    /// </summary>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Audio effects transform sound signals, such as applying
-    /// reverb, equalization, noise reduction, or pitch shifting. These are useful for audio
-    /// preprocessing and augmentation in speech and music ML pipelines.</para>
-    /// </remarks>
-    /// <param name="audioEffect">The audio effect implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureAudioEffect(IAudioEffect<T> audioEffect);
-
-    /// <summary>
     /// Configures an active learning strategy for intelligently selecting training samples.
     /// </summary>
     /// <remarks>
@@ -2643,15 +2482,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureClusterMetric(Clustering.Evaluation.IClusterMetric<T> metric);
 
     /// <summary>
-    /// Configures an extra financial metric to score a forecasting/financial model on (money-side analogue of
-    /// <see cref="ConfigureClusterMetric"/>), added on top of the default financial-metric set that runs
-    /// automatically for any financial or time-series forecasting model.
-    /// </summary>
-    /// <param name="metric">The financial metric implementation to add.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureFinancialMetric(Finance.Evaluation.IFinancialMetric<T> metric);
-
-    /// <summary>
     /// Configures an external cluster metric for evaluating clustering quality against ground truth labels.
     /// </summary>
     /// <param name="metric">The external cluster metric implementation to use.</param>
@@ -2668,23 +2498,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     // ── Extended Coverage: RL Exploration, SSL, Active Learning, Time Series ──
 
     /// <summary>
-    /// Configures an exploration strategy for reinforcement learning agents.
-    /// </summary>
-    /// <param name="strategy">The exploration strategy implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureExplorationStrategy(ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T> strategy);
-
-    /// <summary>
-    /// Configures curiosity (intrinsic-motivation) exploration for reinforcement learning; null uses a
-    /// Random Network Distillation default.
-    /// </summary>
-    /// <param name="module">The intrinsic-reward module; null uses Random Network Distillation.</param>
-    /// <param name="weight">Weight applied to the intrinsic reward. Defaults to 0.5.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureCuriosity(
-        ReinforcementLearning.IntrinsicMotivation.IIntrinsicRewardModule<T>? module = null, double weight = 0.5);
-
-    /// <summary>
     /// Configures a self-supervised learning method for learning representations without labeled data.
     /// </summary>
     /// <param name="method">The SSL method implementation to use.</param>
@@ -2697,13 +2510,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// <param name="criterion">The stopping criterion implementation to use.</param>
     /// <returns>The builder instance for method chaining.</returns>
     IAiModelBuilder<T, TInput, TOutput> ConfigureStoppingCriterion(ActiveLearning.Interfaces.IStoppingCriterion<T> criterion);
-
-    /// <summary>
-    /// Configures a time series decomposition method for separating time series into components.
-    /// </summary>
-    /// <param name="decomposition">The time series decomposition implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureTimeSeriesDecomposition(ITimeSeriesDecomposition<T> decomposition);
 
     // ── Extended Coverage: Distillation, Compression, Tools ──
 
@@ -2732,13 +2538,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
 
     // ConfigureNoiseScheduler removed: the noise schedule is a constructor parameter of the diffusion
     // model that uses it. Set it on that model's options — the one door.
-
-    /// <summary>
-    /// Configures a reinforcement learning environment for agent training.
-    /// </summary>
-    /// <param name="environment">The environment implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureEnvironment(IEnvironment<T> environment);
 
     /// <summary>
     /// Configures an adversarial attack method for evaluating model robustness.
@@ -2772,13 +2571,6 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     IAiModelBuilder<T, TInput, TOutput> ConfigureQueryStrategy(
         ActiveLearning.Interfaces.IQueryStrategy<T, TInput, TOutput> strategy,
         IReadOnlyList<TInput>? unlabeledPool = null, int batchSize = 10, double diversityWeight = 0.5);
-
-    /// <summary>
-    /// Configures an audio enhancer for improving audio quality.
-    /// </summary>
-    /// <param name="enhancer">The audio enhancer implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureAudioEnhancer(IAudioEnhancer<T> enhancer);
 
 
     /// <summary>
@@ -2844,7 +2636,7 @@ public interface IAiModelBuilder<T, TInput, TOutput>
     /// </summary>
     /// <param name="config">The RAG configuration to apply.</param>
     /// <returns>The builder instance for method chaining.</returns>
-    IAiModelBuilder<T, TInput, TOutput> ConfigureRAG(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config);
+    IAiModelBuilder<T, TInput, TOutput> ConfigureRetrievalAugmentedGeneration(RetrievalAugmentedGeneration.Configuration.RAGConfiguration<T> config);
 
     /// <summary>
     /// Configures the settings an evolution run uses: budgets, islands, the archive grid, persistence, and tracing.
