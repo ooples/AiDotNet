@@ -435,19 +435,23 @@ public partial class LSTMLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     [Scratch]
+    [KeepsActivation("Recurrent hidden state persisted for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _lastHiddenState;
 
     /// <summary>
     /// The cell state from the last forward pass.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Recurrent cell state persisted for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _lastCellState;
 
     // Set by ForwardFromState for the duration of one call: the (h, c) the sequence starts from, and that the call
     // needs the final state back, which only the eager loop records for both h and c.
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Caller-supplied initial hidden state for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _initialHidden;
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Caller-supplied initial cell state for explicit state-stepping via ForwardWithState")]
     private Tensor<T>? _initialCell;
     [AiDotNet.Attributes.Scratch]
     private bool _stateStepping;

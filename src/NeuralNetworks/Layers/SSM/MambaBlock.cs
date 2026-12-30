@@ -140,6 +140,7 @@ public partial class MambaBlock<T> : LayerBase<T>, IShapeContract, ISelfResidual
 
     // Cached values for backward pass
     [Scratch]
+    [KeepsActivation("Streaming SSM hidden state carried across steps and exposed via GetHiddenState()")]
     private Tensor<T>? _lastHiddenStates;
     private Tensor<T>? _initialHiddenState;
     private int[]? _originalInputShape;

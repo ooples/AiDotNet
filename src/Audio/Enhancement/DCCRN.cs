@@ -212,6 +212,7 @@ public partial class DCCRN<T> : AudioNeuralNetworkBase<T>, IAudioEnhancer<T>
     /// <remarks>Per-pass working state: cleared and refilled by every forward, read only by that forward's decoder,
     /// never persisted. Its entries are often the step's TensorArena memory.</remarks>
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Per-pass U-Net encoder skip connections consumed by decoder in the same forward pass")]
     private readonly List<Tensor<T>> _encoderOutputs = [];
 
     #endregion

@@ -89,6 +89,7 @@ public abstract class TabNetBase<T>
 
     // Cached attention masks for interpretability
     private readonly List<Tensor<T>> _stepAttentionMasks = [];
+    [AiDotNet.Attributes.KeepsActivation("Retained for manual backward pass in TabNetBase")]
     private readonly List<Tensor<T>> _stepOutputs = [];
 
     // Training state

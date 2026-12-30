@@ -439,9 +439,25 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     protected abstract Tensor<T> PreprocessImage(Tensor<T> image);
 
     /// <summary>
-    /// Applies <see cref="PreprocessImage"/> during prediction.
+    /// Applies <see cref="PreprocessImage"/> during prediction when this model is configured for 3D image inputs
+    /// and <paramref name="image"/> matches <c>[C,H,W]</c> or <c>[N,C,H,W]</c> with <c>C == ImageChannels</c>.
+    /// Models whose native stack accepts post-patch-embedding token sequences forward non-image tensors unchanged.
     /// </summary>
-    private protected Tensor<T> PreprocessPredictImage(Tensor<T> image) => PreprocessImage(image);
+    private protected Tensor<T> PreprocessPredictImage(Tensor<T> image)
+    {
+        if (image is null) throw new ArgumentNullException(nameof(image));
+        if (Architecture.InputType != InputType.ThreeDimensional)
+            return image;
+
+        int channels = ImageChannels;
+        if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
+            && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+        {
+            return PreprocessImage(image);
+        }
+
+        return image;
+    }
 
     /// <summary>
     /// Normalizes image tensors channel-wise via <see cref="NormalizeImage"/> when this model is configured
@@ -452,14 +468,42 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        if (Architecture.InputType != InputType.ThreeDimensional)
-            return input;
-
         int channels = ImageChannels;
-        if (channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && channels > 0 && input.Length > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
             return NormalizeImage(input, mean, std);
+        }
+
+        if (input.Length > 0 && input.Rank >= 1
+            && mean is { Length: > 0 } && std is { Length: > 0 } && mean.Length == std.Length)
+        {
+            for (int c = 0; c < mean.Length; c++)
+            {
+                if (double.IsNaN(mean[c]) || double.IsInfinity(mean[c]))
+                    throw new ArgumentOutOfRangeException(nameof(mean), "Channel means must be finite.");
+                if (double.IsNaN(std[c]) || double.IsInfinity(std[c]) || std[c] <= 0)
+                    throw new ArgumentOutOfRangeException(nameof(std), "Channel standard deviations must be positive and finite.");
+            }
+
+            int lastDim = input.Shape[^1];
+            var expandedMean = new double[lastDim];
+            var expandedStd = new double[lastDim];
+            for (int d = 0; d < lastDim; d++)
+            {
+                int c = d % mean.Length;
+                expandedMean[d] = mean[c];
+                expandedStd[d] = std[c];
+            }
+
+            var featureShape = new int[input.Rank];
+            for (int i = 0; i < input.Rank - 1; i++) featureShape[i] = 1;
+            featureShape[input.Rank - 1] = lastDim;
+
+            var meanTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedMean), featureShape), input._shape);
+            var stdTensor = Engine.TensorBroadcastTo(new Tensor<T>(ConversionsHelper.FromDoubles<T>(expandedStd), featureShape), input._shape);
+            return Engine.TensorDivide(Engine.TensorSubtract(input, meanTensor), stdTensor);
         }
 
         return input;

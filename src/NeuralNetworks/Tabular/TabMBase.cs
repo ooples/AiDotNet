@@ -77,6 +77,7 @@ public abstract partial class TabMBase<T>
 
     // Cache for backward pass
     [Scratch]
+    [KeepsActivation("Retained for manual backward pass in TabMBase")]
     private readonly List<Tensor<T>> _hiddenOutputsCache;
 
     /// <summary>

@@ -777,6 +777,22 @@ public partial class FlamingoNeuralNetwork<T> : MultimodalModelLayoutBase<T>, IF
     /// <inheritdoc/>
     public Tensor<T> ExtractPerceiverFeatures(Tensor<T> image)
     {
+        if (image.Rank == 4)
+        {
+            int batch = image.Shape[0];
+            int c = image.Shape[1], h = image.Shape[2], w = image.Shape[3];
+            var rows = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var single = Engine.Reshape(
+                    Engine.TensorSlice(image, [b, 0, 0, 0], [1, c, h, w]),
+                    [c, h, w]);
+                var feat = ExtractPerceiverFeaturesNative(ExtractVisionFeaturesNative(single));
+                rows[b] = Engine.Reshape(feat, [1, feat.Shape[0], feat.Shape[1]]);
+            }
+            return Engine.TensorConcatenate(rows, 0);
+        }
+
         var visionFeatures = ExtractVisionFeatures(image);
         return ExtractPerceiverFeaturesNative(visionFeatures);
     }

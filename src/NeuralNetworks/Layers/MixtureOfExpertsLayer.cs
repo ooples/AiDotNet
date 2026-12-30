@@ -935,7 +935,7 @@ public partial class MixtureOfExpertsLayer<T> : LayerBase<T>, IAuxiliaryLossLaye
             _lastTopKMask = null;
         }
 
-        _lastRoutingWeights = routingWeights;
+        _lastRoutingWeights = IsTrainingMode && !InferenceMode.IsActive ? routingWeights : null;
 
         // The Switch/GShard load-balancing loss (load balancing on, no auxiliary-loss-free routing bias) joins the
         // training objective through TakeSequenceBalanceLoss, as the sequence-wise loss above does. It must be

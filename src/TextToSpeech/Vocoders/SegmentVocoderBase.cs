@@ -27,10 +27,13 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
 {
     private readonly VocoderOptions _vocoder;
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _suppliedOptimizer;
+    // Named Optimizer so ClonePlanGenerator matches derived constructors' `optimizer` parameter directly
+    // without triggering TrainingContractGenerator's `_optimizer` override emission.
+    private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? Optimizer => _suppliedOptimizer;
+    [AiDotNet.Attributes.Scratch]
     private IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>>? _paperOptimizer;
     private readonly bool _useNativeMode;
     private bool _disposed;
-    private readonly Random _trainingRandom;
     private readonly int _samplingSeed;
     private readonly List<LayerBase<T>> _networkLayers = new();
 
@@ -51,7 +54,6 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         _useNativeMode = true;
         _suppliedOptimizer = optimizer;
         _samplingSeed = samplingSeed;
-        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(samplingSeed);
         ApplyAudioSettings();
         InitializeLayers();
     }
@@ -66,7 +68,6 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         Options = _vocoder;
         _useNativeMode = false;
         _samplingSeed = samplingSeed;
-        _trainingRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(samplingSeed);
         ApplyAudioSettings();
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("Model path required.", nameof(modelPath));
@@ -273,7 +274,21 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
             return c;
         }
         using var _ = new NoGradScope<T>();
-        return Synthesize(ConditionInput(input), AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed));
+        var condAll = ConditionInput(input);
+        if (condAll.Shape[0] > 1)
+        {
+            int batch = condAll.Shape[0];
+            var outputs = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var singleCond = Engine.TensorSlice(condAll, new[] { b, 0, 0 }, new[] { 1, condAll.Shape[1], condAll.Shape[2] });
+                outputs[b] = Synthesize(singleCond, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(_samplingSeed + b * 7919)));
+            }
+            return outputs[0].Rank > 1 && outputs[0].Shape[0] == 1
+                ? Engine.TensorConcatenate(outputs, 0)
+                : Engine.TensorStack(outputs, 0);
+        }
+        return Synthesize(condAll, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed));
     }
 
     // ---------------------------------------------------------------- training
@@ -293,7 +308,19 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
             TrainWithTape(input, expectedOutput, _suppliedOptimizer);
             return;
         }
-        var (mel, audio) = TrainingPair(ConditionInput(input), expectedOutput, _trainingRandom);
+        var condAll = ConditionInput(input);
+        if (condAll.Shape[0] > 1)
+        {
+            int batch = condAll.Shape[0];
+            for (int b = 0; b < batch; b++)
+            {
+                var singleCond = Engine.TensorSlice(condAll, new[] { b, 0, 0 }, new[] { 1, condAll.Shape[1], condAll.Shape[2] });
+                var singleAudio = SliceBatchItem(expectedOutput, b, batch);
+                Train(singleCond, singleAudio);
+            }
+            return;
+        }
+        var (mel, audio) = TrainingPair(condAll, expectedOutput, StepRandom());
         TrainStep(mel, audio);
     }
 
@@ -307,7 +334,7 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         ThrowIfDisposed();
         var audio = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on recordings; set Audio.", nameof(sample));
         var flat = Flat(audio);
-        var (mel, segment) = RecordingPair(sample, flat, _trainingRandom);
+        var (mel, segment) = RecordingPair(sample, flat, StepRandom());
         TrainStep(mel, segment);
         return LastLoss ?? NumOps.Zero;
     }
@@ -324,6 +351,22 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
         var audio = sample.Audio ?? throw new ArgumentException($"{GetType().Name} trains on recordings; set Audio.", nameof(sample));
         var (input, target) = RecordingPair(sample, Flat(audio), AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_samplingSeed + 11));
         return ((ITrainingObjectiveProvider<T>)this).EvaluateTrainingObjective(input, target);
+    }
+
+    private Random StepRandom()
+        => AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(unchecked(_samplingSeed + (int)TrainingSteps * 7919));
+
+    private Tensor<T> SliceBatchItem(Tensor<T> tensor, int index, int batch)
+    {
+        if (tensor.Rank >= 2 && tensor.Shape[0] == batch)
+        {
+            var starts = new int[tensor.Rank];
+            starts[0] = index;
+            var sizes = (int[])tensor._shape.Clone();
+            sizes[0] = 1;
+            return Engine.TensorSlice(tensor, starts, sizes);
+        }
+        return tensor;
     }
 
     // A segment of SegmentSize samples (rounded down to whole frames) and its frames, from a random frame on.
@@ -354,7 +397,7 @@ public abstract partial class SegmentVocoderBase<T> : VocoderBase<T>, ITrainingO
     {
         SetTrainingMode(true);
         MaxGradNorm = NumOps.FromDouble(GradientClipNorm);
-        int seed = _trainingRandom.Next();
+        int seed = unchecked(_samplingSeed + (int)TrainingSteps * 7919 + 17);
         var flat = Flat(audio);
         TrainWithCustomObjective(mel, audio,
             (_, _) => TrainingObjective(mel, flat, AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(seed)), OptimizerFor());

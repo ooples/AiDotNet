@@ -43,8 +43,10 @@ public class SplitNeuralNetwork<T> : FederatedLearningComponentBase<T>, ISplitMo
 
     // Cached for backward pass
     [Scratch]
+    [KeepsActivation("Retained for SplitNeuralNetwork.Backward gradient computation")]
     private Tensor<T>? _lastTopInput;
     [Scratch]
+    [KeepsActivation("Retained for SplitNeuralNetwork.Backward gradient computation")]
     private Tensor<T>? _lastTopHidden;
     [Scratch]
     private IReadOnlyList<Tensor<T>>? _lastPartyEmbeddings;

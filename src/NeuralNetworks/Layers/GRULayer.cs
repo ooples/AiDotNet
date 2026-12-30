@@ -206,6 +206,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
     /// The final hidden state from the last forward pass.
     /// </summary>
     [Scratch]
+    [KeepsActivation("Recurrent hidden state persisted across forward calls in stateful mode and graph replay")]
     private Tensor<T>? _lastHiddenState;
 
     /// <summary>
@@ -268,6 +269,7 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
 
     // Cached ones tensor for (1-z) computation — avoids per-timestep allocation
     [Scratch]
+    [KeepsActivation("Reusable constant ones tensor cached by shape to avoid per-timestep allocation")]
     private Tensor<T>? _cachedOnesForGate;
 
     /// <summary>
@@ -1101,11 +1103,8 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
-        // Cache input only if training
-        if (IsTrainingMode)
-        {
-            _lastInput = input3D;
-        }
+        // Cache input only when needed for manual backward
+        SaveForBackward(ref _lastInput, input3D);
 
         // Standard non-streaming RNN semantics: every forward starts from a ZERO
         // initial hidden state. The previous code only allocated _lastHiddenState
@@ -1267,11 +1266,15 @@ public partial class GRULayer<T> : LayerBase<T>, IShapeContract
             }
         }
 
-        if (IsTrainingMode)
+        if (ShouldCacheForBackward)
         {
             _lastZ = lastZ;
             _lastR = lastR;
             _lastH = lastH_candidate;
+        }
+
+        if (IsTrainingMode)
+        {
             _lastHiddenState = _stateful ? PersistState(currentHiddenState) : currentHiddenState;
         }
         else if (_stateful)

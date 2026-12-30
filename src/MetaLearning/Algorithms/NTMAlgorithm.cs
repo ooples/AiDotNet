@@ -2111,6 +2111,7 @@ public class LSTMNTMController<T, TInput, TOutput> : INTMController<T>, INTMCont
     // LSTM gate weights: input, forget, cell, output gates
     // Input weights: [4 * hiddenSize, inputSize]
     [AiDotNet.Attributes.Scratch]
+    [KeepsActivation("Learnable LSTM controller input weight matrix resized lazily on first input")]
     private Tensor<T> _weightsInput;
     // Hidden weights: [4 * hiddenSize, hiddenSize]
     private readonly Tensor<T> _weightsHidden;
@@ -2485,6 +2486,7 @@ public class MLPNTMController<T, TInput, TOutput> : INTMController<T>, INTMContr
 
     // Cached hidden state for projection operations
     [Scratch]
+    [KeepsActivation("Persistent controller hidden state read by read/write head projection methods")]
     private Tensor<T> _lastHiddenState;
 
     /// <summary>
