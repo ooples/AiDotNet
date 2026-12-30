@@ -25,17 +25,11 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     private ITextVectorizer<T>? _configuredTextVectorizer;
     private IClusterMetric<T>? _configuredClusterMetric;
     private IExternalClusterMetric<T>? _configuredExternalClusterMetric;
-    private Finance.Evaluation.IFinancialMetric<T>? _configuredFinancialMetric;
     private ICurriculumScheduler<T>? _configuredCurriculumScheduler;
-    private ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T>? _configuredExplorationStrategy;
-    private ReinforcementLearning.IntrinsicMotivation.IIntrinsicRewardModule<T>? _configuredIntrinsicRewardModule;
-    private double _configuredIntrinsicRewardWeight = 0.5;
     private IStoppingCriterion<T>? _configuredStoppingCriterion;
-    private ITimeSeriesDecomposition<T>? _configuredTimeSeriesDecomposition;
     private IDistillationStrategy<T>? _configuredDistillationStrategy;
     private IModelCompressionStrategy<T>? _configuredModelCompressionStrategy;
     private readonly System.Collections.Generic.List<IAgentTool> _configuredTools = new();
-    private IEnvironment<T>? _configuredEnvironment;
     private IAdversarialAttack<T, TInput, TOutput>? _configuredAdversarialAttack;
     private IAdversarialDefense<T, TInput, TOutput>? _configuredAdversarialDefense;
     private ICertifiedDefense<T, TInput, TOutput>? _configuredCertifiedDefense;
@@ -138,26 +132,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures an extra financial metric to score a forecasting/financial model on, on top of the default
-    /// set (directional accuracy, strategy Sharpe/Sortino, max drawdown, profit factor, information coefficient).
-    /// </summary>
-    /// <param name="metric">The financial metric implementation to add.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Financial metrics judge a forecaster on <i>money</i> rather than error:
-    /// they treat the model's prediction as a trading signal (go long when it forecasts a rise) and measure
-    /// how that would have performed on the held-out data. The default set runs automatically for any
-    /// financial or time-series forecasting model — you do not need to configure anything. This is the
-    /// optional extension knob (the money-side analogue of <see cref="ConfigureClusterMetric"/>): it adds one
-    /// more metric on top of the default set and does not replace it.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureFinancialMetric(Finance.Evaluation.IFinancialMetric<T> metric)
-    {
-        _configuredFinancialMetric = metric;
-        return this;
-    }
-
-    /// <summary>
     /// Configures an external cluster metric for evaluating clustering quality against ground truth labels.
     /// </summary>
     /// <param name="metric">The external cluster metric implementation to use.</param>
@@ -203,71 +177,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     }
 
     /// <summary>
-    /// Configures an exploration strategy for reinforcement learning agents.
-    /// </summary>
-    /// <param name="strategy">The exploration strategy implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Exploration strategies determine how RL agents balance trying
-    /// new actions (exploration) versus using known good actions (exploitation). Common strategies
-    /// include Epsilon-Greedy (random exploration with probability epsilon), Boltzmann (softmax-based),
-    /// UCB (Upper Confidence Bound), and Noisy Networks.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureExplorationStrategy(ReinforcementLearning.Policies.Exploration.IExplorationStrategy<T> strategy)
-    {
-        _configuredExplorationStrategy = strategy;
-
-        // Route it to where RL training actually reads the exploration override from. If RL options
-        // already exist, fill in their ExplorationStrategy (unless the options set one explicitly).
-        // If they don't exist yet, BuildRLInternalAsync falls back to _configuredExplorationStrategy,
-        // so the two calls are order-independent either way.
-        if (_rlOptions is not null && _rlOptions.ExplorationStrategy is null)
-        {
-            _rlOptions.ExplorationStrategy = strategy;
-        }
-
-        return this;
-    }
-
-    /// <summary>
-    /// Configures curiosity (intrinsic-motivation) exploration for reinforcement learning: a novelty
-    /// bonus is added to the environment reward each step so the agent seeks unfamiliar states, which is
-    /// what makes sparse-reward tasks learnable.
-    /// </summary>
-    /// <param name="module">
-    /// The intrinsic-reward module. When <c>null</c>, the industry-leading default is used: Random Network
-    /// Distillation (prediction error against a fixed random network as the novelty signal).
-    /// </param>
-    /// <param name="weight">Weight applied to the intrinsic reward before adding it to the extrinsic reward. Defaults to 0.5.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> If your environment only rewards the agent rarely, the agent has no
-    /// signal to learn from most of the time. Curiosity gives it a bonus for discovering new situations,
-    /// so it keeps exploring purposefully. The bonus fades as situations become familiar.</para>
-    /// <para>
-    /// Applies to the reinforcement-learning training path (with a configured environment); the mean
-    /// intrinsic reward is surfaced on the result's reinforcement-learning metrics.
-    /// </para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureCuriosity(
-        ReinforcementLearning.IntrinsicMotivation.IIntrinsicRewardModule<T>? module = null, double weight = 0.5)
-    {
-        _configuredIntrinsicRewardModule = module
-            ?? new ReinforcementLearning.IntrinsicMotivation.RandomNetworkDistillation<T>(seed: _rlOptions?.Seed);
-        _configuredIntrinsicRewardWeight = weight;
-
-        // Order-independent with ConfigureReinforcementLearning / ConfigureEnvironment: fill the options
-        // if they already exist; otherwise BuildRLInternalAsync falls back to the configured field.
-        if (_rlOptions is not null && _rlOptions.IntrinsicRewardModule is null)
-        {
-            _rlOptions.IntrinsicRewardModule = _configuredIntrinsicRewardModule;
-            _rlOptions.IntrinsicRewardWeight = weight;
-        }
-
-        return this;
-    }
-
-    /// <summary>
     /// Configures a self-supervised learning method for learning representations without labeled data.
     /// </summary>
     /// <param name="method">The SSL method implementation to use.</param>
@@ -303,23 +212,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
     public IAiModelBuilder<T, TInput, TOutput> ConfigureStoppingCriterion(IStoppingCriterion<T> criterion)
     {
         _configuredStoppingCriterion = criterion;
-        return this;
-    }
-
-    /// <summary>
-    /// Configures a time series decomposition method for separating time series into components.
-    /// </summary>
-    /// <param name="decomposition">The time series decomposition implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Time series decomposition breaks a time series into its constituent
-    /// components: trend (long-term direction), seasonality (repeating patterns), and residual (noise).
-    /// Methods include STL (Seasonal and Trend decomposition using Loess), classical decomposition,
-    /// EMD (Empirical Mode Decomposition), and wavelet decomposition.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureTimeSeriesDecomposition(ITimeSeriesDecomposition<T> decomposition)
-    {
-        _configuredTimeSeriesDecomposition = decomposition;
         return this;
     }
 
@@ -390,40 +282,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
 
     // ConfigureNoiseScheduler removed: the noise schedule is a constructor parameter of the diffusion
     // model that uses it. Set it on that model's options — the one door.
-
-    /// <summary>
-    /// Configures a reinforcement learning environment for agent training.
-    /// </summary>
-    /// <param name="environment">The environment implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> An RL environment defines the world an agent interacts with.
-    /// It provides observations, accepts actions, and returns rewards. Environments can simulate
-    /// games, robotics tasks, trading scenarios, or any sequential decision-making problem.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureEnvironment(IEnvironment<T> environment)
-    {
-        _configuredEnvironment = environment;
-
-        // Route it to where RL actually reads an environment from. The build gates the RL training
-        // path on RLTrainingOptions.Environment and drives that instance (Reset/Step) from there;
-        // parking the value in a private field meant this method never reached it and configuring an
-        // environment silently fell through to the supervised path. If no RL options exist yet,
-        // configuring an environment is itself the request to train in it, so create them with the
-        // standard loop defaults; otherwise fill in the environment they are missing. Holding the
-        // value in _configuredEnvironment as well is what lets ConfigureReinforcementLearning carry
-        // it over when options arrive later, making the two calls order-independent.
-        if (_rlOptions is null)
-        {
-            _rlOptions = RLTrainingOptions<T>.Default(environment);
-        }
-        else
-        {
-            _rlOptions.Environment = environment;
-        }
-
-        return this;
-    }
 
     /// <summary>
     /// Configures an adversarial attack method for evaluating model robustness.
@@ -507,32 +365,6 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         _queryStrategyPool = unlabeledPool;
         _queryStrategyBatchSize = batchSize;
         _queryStrategyDiversityWeight = diversityWeight;
-        return this;
-    }
-
-    /// <summary>
-    /// Configures an audio enhancer for improving audio quality.
-    /// </summary>
-    /// <param name="enhancer">The audio enhancer implementation to use.</param>
-    /// <returns>The builder instance for method chaining.</returns>
-    /// <remarks>
-    /// <para><b>For Beginners:</b> Audio enhancers improve the quality of audio signals through
-    /// techniques like noise reduction, speech enhancement, bandwidth extension, and
-    /// dereverberation. They are used in telecommunications, hearing aids, and audio production.</para>
-    /// </remarks>
-    public IAiModelBuilder<T, TInput, TOutput> ConfigureAudioEnhancer(IAudioEnhancer<T> enhancer)
-    {
-        if (enhancer is null)
-        {
-            throw new ArgumentNullException(nameof(enhancer));
-        }
-
-        // Apply enhancement as a composable, fitted preprocessing step over audio-tensor inputs; its Fit
-        // estimates the noise profile from the training audio so train and inference are cleaned consistently.
-        // The pipeline step IS the configuration — no separate _configuredAudioEnhancer mirror (AIDN096).
-        _dataPipeline.AddPreprocessingStep(
-            new Preprocessing.Audio.AudioEnhancementTransformer<T, TInput>(enhancer), "audio_enhancer");
-        _preprocessingPipeline = _dataPipeline.PreprocessingPipeline;
         return this;
     }
 

@@ -194,9 +194,12 @@ public partial class BuilderFailedStepTests
         var (x, y) = Data(120);
 
         var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
-            .ConfigureModel(new ARModel<double>(new ARModelOptions<double> { AROrder = 3 }))
+            .ConfigureModel(new ARModel<double>(new ARModelOptions<double>
+            {
+                AROrder = 3,
+                FinancialMetric = metric.Object,
+            }))
             .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
-            .ConfigureFinancialMetric(metric.Object)
             .BuildAsync();
 
         AssertNamed(result, "The financial evaluation");
@@ -260,10 +263,18 @@ public partial class BuilderFailedStepTests
     {
         var decomposition = new Mock<ITimeSeriesDecomposition<double>>();
         decomposition.Setup(d => d.TimeSeries).Throws(new InvalidOperationException(Reason));
+        var (x, y) = Data(40);
 
-        AssertNamed(
-            await Builder().ConfigureTimeSeriesDecomposition(decomposition.Object).BuildAsync(),
-            "The time-series decomposition report");
+        var result = await new AiModelBuilder<double, Matrix<double>, Vector<double>>()
+            .ConfigureModel(new ARModel<double>(new ARModelOptions<double>
+            {
+                AROrder = 3,
+                TimeSeriesDecomposition = decomposition.Object,
+            }))
+            .ConfigureDataLoader(DataLoaders.FromMatrixVector(x, y))
+            .BuildAsync();
+
+        AssertNamed(result, "The time-series decomposition report");
     }
 
     [Fact(Timeout = 120000)]
