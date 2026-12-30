@@ -125,7 +125,7 @@ finally { Pop-Location }
 $matrixWriter = [regex]::Match($workflow,
     '(?ms)^      - name: Write expected shard matrix\r?\n        shell: pwsh\r?\n        run: \|\r?\n(?<code>.*?)(?=^      - name:)')
 Assert-True $matrixWriter.Success 'The file-based expected shard matrix writer is missing.'
-$matrixExpression = '${{ needs.build.outputs.ledger_matrix || needs.select-shards.outputs.ledger_matrix }}'
+$matrixExpression = '${{ (needs.build.result == ''success'' && needs.build.outputs.ledger_matrix) || (needs.build-hosted-fallback.result == ''success'' && needs.build-hosted-fallback.outputs.ledger_matrix) || needs.select-shards.outputs.ledger_matrix }}'
 Assert-True ($matrixWriter.Groups['code'].Value.Contains($matrixExpression)) `
     'Regression inventory does not require imported ordinary shards.'
 Assert-True ($workflow -notmatch '(?m)^ +EXPECTED_SHARD_MATRIX:') `
