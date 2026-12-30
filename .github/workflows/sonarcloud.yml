@@ -1112,8 +1112,8 @@ jobs:
   # ---------------------------------------------------------------------------------------------
   select-shards:
     name: Select shards
-    # A free self-hosted runner when validation-source, the job this needs, found one seconds ago; else hosted.
-    runs-on: ${{ fromJSON(needs.validation-source.outputs.control_runs_on || '"ubuntu-latest"') }}
+    # Always run shard selection (and its 4-minute impact-tooling self-test) on ubuntu-latest so local CPU load on self-hosted runners never causes 30m timeouts.
+    runs-on: ubuntu-latest
     needs: validation-source
     if: "${{ fromJSON(needs.validation-source.outputs.execute_validation) && (github.event.pull_request.draft != true) && !startsWith(github.head_ref, 'release-please--') && !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(master): release') && needs.validation-source.outputs.full_matrix != 'true') }}"
     # The whole test matrix waits on this job through `needs`, and it makes uncapped network calls
