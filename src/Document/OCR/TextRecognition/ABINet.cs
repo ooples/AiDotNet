@@ -118,6 +118,8 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
 
     /// <summary>The position attention's last <c>[steps, positions]</c> map, first batch item.</summary>
     private Tensor<T>? _lastAttention;
+    private Tensor<T>? _cachedPositionIndices;
+    private int _cachedPositionSteps;
 
     /// <summary>The last recognition's softmax character probabilities, <c>[steps, charset + 1]</c>.</summary>
     private Tensor<T>? _lastProbabilities;
@@ -550,7 +552,14 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
         int width = sequence.Shape[2];
         int steps = Math.Max(1, MaxSequenceLength);
 
-        var queries = _positionAttention[0].Forward(Engine.TensorArange<T>(0, steps, 1));
+        if (_cachedPositionIndices is null || _cachedPositionSteps != steps)
+        {
+            using var _ = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            _cachedPositionIndices = Engine.TensorArange<T>(0, steps, 1);
+            _cachedPositionSteps = steps;
+        }
+
+        var queries = _positionAttention[0].Forward(_cachedPositionIndices);
         var batchedQueries = Engine.TensorBroadcastTo(Engine.Reshape(queries, new[] { 1, steps, width }), new[] { batch, steps, width });
         var keys = _positionAttention[1].Forward(sequence);
         var scores = Engine.TensorMultiplyScalar(
@@ -558,11 +567,14 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
             NumOps.FromDouble(1.0 / Math.Sqrt(width)));
         var attention = Engine.Softmax(scores, axis: -1);
 
-        using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+        if (!IsTrainingMode)
         {
-            _lastAttention = Engine.Reshape(
-                Engine.TensorSlice(attention, new[] { 0, 0, 0 }, new[] { 1, steps, attention.Shape[2] }),
-                new[] { steps, attention.Shape[2] }).Clone();
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                _lastAttention = Engine.Reshape(
+                    Engine.TensorSlice(attention, new[] { 0, 0, 0 }, new[] { 1, steps, attention.Shape[2] }),
+                    new[] { steps, attention.Shape[2] }).Clone();
+            }
         }
 
         var attended = Engine.BatchMatMul(attention, sequence);
@@ -642,10 +654,9 @@ public partial class ABINet<T> : DocumentNeuralNetworkBase<T>, ITextRecognizer<T
                 alignCorners: false);
         }
 
-        var values = ConversionsHelper.ToDoubles<T>(processed.Data.Span);
-        for (int i = 0; i < values.Length; i++) values[i] = (values[i] / 255.0 - 0.5) / 0.5;
-
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(values), processed._shape);
+        return Engine.TensorSubtractScalar(
+            Engine.TensorMultiplyScalar(processed, NumOps.FromDouble(1.0 / 127.5)),
+            NumOps.One);
     }
 
     #endregion

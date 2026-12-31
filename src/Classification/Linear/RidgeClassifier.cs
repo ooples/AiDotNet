@@ -108,7 +108,19 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
         _classIntercepts = null;
         if (NumClasses > 2)
         {
+            if (x is Matrix<double> xdMulti && y is Vector<double> ydMulti)
+            {
+                TrainOneVsAllDouble(xdMulti, ydMulti);
+                return;
+            }
+
             TrainOneVsAll(x, y);
+            return;
+        }
+
+        if (x is Matrix<double> xdBin && y is Vector<double> ydBin)
+        {
+            TrainBinaryDouble(xdBin, ydBin);
             return;
         }
 
@@ -259,6 +271,337 @@ public partial class RidgeClassifier<T> : LinearClassifierBase<T>
 
         // Tiny pivots are clamped to +/-1e-12 so a singular system still returns a finite solution
         return SolveByElimination(Tensor<T>.FromMatrix(a), b, SmallPivotHandling.ClampToMinimum);
+    }
+
+    private void TrainBinaryDouble(Matrix<double> x, Vector<double> y)
+    {
+        int n = x.Rows;
+        int p = NumFeatures;
+        int xCols = x.Columns;
+        double posLabel = ClassLabels is not null ? NumOps.ToDouble(ClassLabels[ClassLabels.Length - 1]) : 1.0;
+        ReadOnlySpan<double> xSpan = x.AsSpan();
+        ReadOnlySpan<double> ySpan = y.AsSpan();
+
+        double[]? xMean = null;
+        double yMean = 0.0;
+        bool fitIntercept = Options.FitIntercept;
+
+        if (fitIntercept && n > 0)
+        {
+            xMean = new double[p];
+            for (int i = 0; i < n; i++)
+            {
+                int rowOffset = i * xCols;
+                for (int j = 0; j < p; j++) xMean[j] += xSpan[rowOffset + j];
+                yMean += ySpan[i] == posLabel ? 1.0 : -1.0;
+            }
+
+            double invN = 1.0 / n;
+            for (int j = 0; j < p; j++) xMean[j] *= invN;
+            yMean *= invN;
+        }
+
+        var gram = new double[p * p];
+        var xty = new double[p];
+        var rowBuf = fitIntercept ? new double[p] : null;
+
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * xCols;
+            double yi = (ySpan[i] == posLabel ? 1.0 : -1.0) - yMean;
+            if (rowBuf is not null && xMean is not null)
+            {
+                for (int j = 0; j < p; j++) rowBuf[j] = xSpan[rowOffset + j] - xMean[j];
+                for (int j = 0; j < p; j++)
+                {
+                    double xij = rowBuf[j];
+                    xty[j] += xij * yi;
+                    int gramRow = j * p;
+                    for (int k = j; k < p; k++) gram[gramRow + k] += xij * rowBuf[k];
+                }
+            }
+            else
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    double xij = xSpan[rowOffset + j];
+                    xty[j] += xij * yi;
+                    int gramRow = j * p;
+                    for (int k = j; k < p; k++) gram[gramRow + k] += xij * xSpan[rowOffset + k];
+                }
+            }
+        }
+
+        double alpha = Options.Alpha;
+        for (int j = 0; j < p; j++)
+        {
+            gram[j * p + j] += alpha;
+            for (int k = j + 1; k < p; k++) gram[k * p + j] = gram[j * p + k];
+        }
+
+        double[] w = SolveGaussianFlat(gram, xty, p);
+        Weights = (Vector<T>)(object)new Vector<double>(w);
+
+        if (fitIntercept && xMean is not null)
+        {
+            double dot = DotDouble(w, xMean);
+            Intercept = NumOps.FromDouble(yMean - dot);
+        }
+        else
+        {
+            Intercept = NumOps.Zero;
+        }
+    }
+
+    private void TrainOneVsAllDouble(Matrix<double> x, Vector<double> y)
+    {
+        int n = x.Rows;
+        int p = NumFeatures;
+        int xCols = x.Columns;
+        int classes = NumClasses;
+        ReadOnlySpan<double> xSpan = x.AsSpan();
+        ReadOnlySpan<double> ySpan = y.AsSpan();
+
+        var classLabelDoubles = new double[classes];
+        if (ClassLabels is Vector<double> cld)
+        {
+            cld.AsSpan().Slice(0, classes).CopyTo(classLabelDoubles);
+        }
+
+        // Map each row to its class index (-1 if none)
+        var rowClass = new int[n];
+        var yMean = new double[classes];
+        for (int i = 0; i < n; i++)
+        {
+            double yi = ySpan[i];
+            int matched = -1;
+            for (int c = 0; c < classes; c++)
+            {
+                if (yi == classLabelDoubles[c])
+                {
+                    matched = c;
+                    break;
+                }
+            }
+            rowClass[i] = matched;
+            if (matched >= 0) yMean[matched] += 2.0;
+        }
+
+        bool fitIntercept = Options.FitIntercept;
+        double[]? xMean = null;
+        if (fitIntercept && n > 0)
+        {
+            double invN = 1.0 / n;
+            for (int c = 0; c < classes; c++) yMean[c] = yMean[c] * invN - 1.0;
+
+            xMean = new double[p];
+            for (int i = 0; i < n; i++)
+            {
+                int rowOffset = i * xCols;
+                for (int j = 0; j < p; j++) xMean[j] += xSpan[rowOffset + j];
+            }
+            for (int j = 0; j < p; j++) xMean[j] *= invN;
+        }
+        else
+        {
+            Array.Clear(yMean, 0, classes);
+        }
+
+        var gram = new double[p * p];
+        // rhs is [p, classes] row-major
+        var rhs = new double[p * classes];
+        var rowBuf = fitIntercept ? new double[p] : null;
+
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * xCols;
+            int rc = rowClass[i];
+            if (rowBuf is not null && xMean is not null)
+            {
+                for (int j = 0; j < p; j++) rowBuf[j] = xSpan[rowOffset + j] - xMean[j];
+                for (int j = 0; j < p; j++)
+                {
+                    double xij = rowBuf[j];
+                    int gramRow = j * p;
+                    for (int k = j; k < p; k++) gram[gramRow + k] += xij * rowBuf[k];
+
+                    int rhsRow = j * classes;
+                    for (int c = 0; c < classes; c++)
+                    {
+                        double yic = (c == rc ? 1.0 : -1.0) - yMean[c];
+                        rhs[rhsRow + c] += xij * yic;
+                    }
+                }
+            }
+            else
+            {
+                for (int j = 0; j < p; j++)
+                {
+                    double xij = xSpan[rowOffset + j];
+                    int gramRow = j * p;
+                    for (int k = j; k < p; k++) gram[gramRow + k] += xij * xSpan[rowOffset + k];
+
+                    int rhsRow = j * classes;
+                    for (int c = 0; c < classes; c++)
+                    {
+                        double yic = c == rc ? 1.0 : -1.0;
+                        rhs[rhsRow + c] += xij * yic;
+                    }
+                }
+            }
+        }
+
+        double alpha = Options.Alpha;
+        for (int j = 0; j < p; j++)
+        {
+            gram[j * p + j] += alpha;
+            for (int k = j + 1; k < p; k++) gram[k * p + j] = gram[j * p + k];
+        }
+
+        // Solve gram * W = rhs for all classes simultaneously (W is [p, classes])
+        SolveGaussianMultiRhs(gram, rhs, p, classes);
+
+        // Transpose W [p, classes] -> _classWeights [classes, p]
+        var classWeights = new Matrix<double>(classes, p);
+        Span<double> cwSpan = classWeights.AsWritableSpan();
+        for (int c = 0; c < classes; c++)
+        {
+            int dstRow = c * p;
+            for (int j = 0; j < p; j++) cwSpan[dstRow + j] = rhs[j * classes + c];
+        }
+        _classWeights = (Matrix<T>)(object)classWeights;
+
+        var intercepts = new double[classes];
+        if (fitIntercept && xMean is not null)
+        {
+            for (int c = 0; c < classes; c++)
+            {
+                double dot = DotDouble(cwSpan.Slice(c * p, p), xMean);
+                intercepts[c] = yMean[c] - dot;
+            }
+        }
+        _classIntercepts = (Vector<T>)(object)new Vector<double>(intercepts);
+
+        Weights = null;
+        Intercept = NumOps.Zero;
+    }
+
+    private static double[] SolveGaussianFlat(double[] a, double[] b, int n)
+    {
+        if (n == 0) return Array.Empty<double>();
+        var x = new double[n];
+        Array.Copy(b, x, n);
+
+        for (int k = 0; k < n; k++)
+        {
+            int pivotRow = k;
+            double maxVal = Math.Abs(a[k * n + k]);
+            for (int i = k + 1; i < n; i++)
+            {
+                double v = Math.Abs(a[i * n + k]);
+                if (v > maxVal) { maxVal = v; pivotRow = i; }
+            }
+
+            if (pivotRow != k)
+            {
+                int rowK = k * n;
+                int rowP = pivotRow * n;
+                for (int j = k; j < n; j++)
+                {
+                    (a[rowK + j], a[rowP + j]) = (a[rowP + j], a[rowK + j]);
+                }
+                (x[k], x[pivotRow]) = (x[pivotRow], x[k]);
+            }
+
+            double pivot = a[k * n + k];
+            if (Math.Abs(pivot) < 1e-12) pivot = pivot < 0.0 ? -1e-12 : 1e-12;
+            double invPivot = 1.0 / pivot;
+
+            int rowK2 = k * n;
+            for (int i = k + 1; i < n; i++)
+            {
+                int rowI = i * n;
+                double factor = a[rowI + k] * invPivot;
+                if (factor == 0.0) continue;
+                for (int j = k + 1; j < n; j++) a[rowI + j] -= factor * a[rowK2 + j];
+                x[i] -= factor * x[k];
+            }
+        }
+
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int rowI = i * n;
+            double sum = x[i];
+            for (int j = i + 1; j < n; j++) sum -= a[rowI + j] * x[j];
+            double diag = a[rowI + i];
+            if (Math.Abs(diag) < 1e-12) diag = diag < 0.0 ? -1e-12 : 1e-12;
+            x[i] = sum / diag;
+        }
+
+        return x;
+    }
+
+    private static void SolveGaussianMultiRhs(double[] a, double[] b, int n, int rhsCols)
+    {
+        if (n == 0) return;
+
+        for (int k = 0; k < n; k++)
+        {
+            int pivotRow = k;
+            double maxVal = Math.Abs(a[k * n + k]);
+            for (int i = k + 1; i < n; i++)
+            {
+                double v = Math.Abs(a[i * n + k]);
+                if (v > maxVal) { maxVal = v; pivotRow = i; }
+            }
+
+            if (pivotRow != k)
+            {
+                int rowK = k * n;
+                int rowP = pivotRow * n;
+                for (int j = k; j < n; j++)
+                {
+                    (a[rowK + j], a[rowP + j]) = (a[rowP + j], a[rowK + j]);
+                }
+                int bRowK = k * rhsCols;
+                int bRowP = pivotRow * rhsCols;
+                for (int c = 0; c < rhsCols; c++)
+                {
+                    (b[bRowK + c], b[bRowP + c]) = (b[bRowP + c], b[bRowK + c]);
+                }
+            }
+
+            double pivot = a[k * n + k];
+            if (Math.Abs(pivot) < 1e-12) pivot = pivot < 0.0 ? -1e-12 : 1e-12;
+            double invPivot = 1.0 / pivot;
+
+            int rowK2 = k * n;
+            int bRowK2 = k * rhsCols;
+            for (int i = k + 1; i < n; i++)
+            {
+                int rowI = i * n;
+                double factor = a[rowI + k] * invPivot;
+                if (factor == 0.0) continue;
+                for (int j = k + 1; j < n; j++) a[rowI + j] -= factor * a[rowK2 + j];
+                int bRowI = i * rhsCols;
+                for (int c = 0; c < rhsCols; c++) b[bRowI + c] -= factor * b[bRowK2 + c];
+            }
+        }
+
+        for (int i = n - 1; i >= 0; i--)
+        {
+            int rowI = i * n;
+            int bRowI = i * rhsCols;
+            double diag = a[rowI + i];
+            if (Math.Abs(diag) < 1e-12) diag = diag < 0.0 ? -1e-12 : 1e-12;
+            double invDiag = 1.0 / diag;
+            for (int c = 0; c < rhsCols; c++)
+            {
+                double sum = b[bRowI + c];
+                for (int j = i + 1; j < n; j++) sum -= a[rowI + j] * b[j * rhsCols + c];
+                b[bRowI + c] = sum * invDiag;
+            }
+        }
     }
 }
 

@@ -93,9 +93,23 @@ internal sealed class LazyWeight<T>
     public static LazyWeight<T> Uniform(int[] shape, int fanIn) => new(shape, (tensor, random) =>
     {
         double bound = 1.0 / Math.Sqrt(fanIn);
-        var values = new double[tensor.Length];
-        for (int i = 0; i < values.Length; i++) values[i] = (random.NextDouble() * 2 - 1) * bound;
-        ConversionsHelper.FromDoubles<T>(values, tensor.AsWritableSpan());
+        var span = tensor.AsWritableSpan();
+        if (typeof(T) == typeof(float))
+        {
+            ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++) System.Runtime.CompilerServices.Unsafe.Add(ref fRef, i) = (float)((random.NextDouble() * 2 - 1) * bound);
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++) System.Runtime.CompilerServices.Unsafe.Add(ref dRef, i) = (random.NextDouble() * 2 - 1) * bound;
+        }
+        else
+        {
+            var values = new double[tensor.Length];
+            for (int i = 0; i < values.Length; i++) values[i] = (random.NextDouble() * 2 - 1) * bound;
+            ConversionsHelper.FromDoubles<T>(values, span);
+        }
     });
 
     /// <summary>A constant fill (a norm's scale of one or shift of zero).</summary>

@@ -25298,11 +25298,93 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         else writer.Write(numeric);
     }
 
+    /// <summary>Writes <paramref name="parameters"/> in bulk when <typeparamref name="T"/> matches <paramref name="encoding"/> on little-endian hosts.</summary>
+    private static void WriteParameterVector(
+        BinaryWriter writer, INumericOperations<T> numOps, Vector<T> parameters, SerializedParameterEncoding encoding)
+    {
+        int count = parameters.Length;
+        if (count == 0) return;
+
+#if NETCOREAPP3_0_OR_GREATER || NET5_0_OR_GREATER
+        if (BitConverter.IsLittleEndian)
+        {
+            if (typeof(T) == typeof(float) && encoding == SerializedParameterEncoding.Float32)
+            {
+                var rawSpan = parameters.AsSpan();
+                var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rawSpan)),
+                    count);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(span));
+                return;
+            }
+            if (typeof(T) == typeof(double) && encoding == SerializedParameterEncoding.Float64)
+            {
+                var rawSpan = parameters.AsSpan();
+                var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rawSpan)),
+                    count);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(span));
+                return;
+            }
+        }
+#endif
+
+        var raw = parameters.AsSpan();
+        for (int i = 0; i < count; i++)
+        {
+            WriteParameterValue(writer, numOps, raw[i], encoding);
+        }
+    }
+
     /// <summary>Reads <paramref name="count"/> saved parameter values into one vector.</summary>
     private Vector<T> ReadParameterVector(BinaryReader reader, SerializedParameterEncoding encoding, int count)
     {
         var vector = new Vector<T>(count);
+        if (count == 0) return vector;
+
         var values = vector.AsWritableSpan();
+#if NETCOREAPP3_0_OR_GREATER || NET5_0_OR_GREATER
+        if (BitConverter.IsLittleEndian)
+        {
+            if (typeof(T) == typeof(float) && encoding == SerializedParameterEncoding.Float32)
+            {
+                var dst = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    count);
+                var dstBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(dst);
+                int offset = 0;
+                while (offset < dstBytes.Length)
+                {
+                    int read = reader.Read(dstBytes.Slice(offset));
+                    if (read == 0)
+                        throw new EndOfStreamException("Unexpected end of stream while reading serialized parameters.");
+                    offset += read;
+                }
+                return vector;
+            }
+            if (typeof(T) == typeof(double) && encoding == SerializedParameterEncoding.Float64)
+            {
+                var dst = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    count);
+                var dstBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(dst);
+                int offset = 0;
+                while (offset < dstBytes.Length)
+                {
+                    int read = reader.Read(dstBytes.Slice(offset));
+                    if (read == 0)
+                        throw new EndOfStreamException("Unexpected end of stream while reading serialized parameters.");
+                    offset += read;
+                }
+                return vector;
+            }
+        }
+#endif
+
         for (int i = 0; i < count; i++)
         {
             values[i] = ReadParameterValue(reader, encoding);
@@ -25504,20 +25586,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             writer.Write(parameters.Length);
-            foreach (var param in parameters)
-            {
-                WriteParameterValue(writer, NumOps, param, encoding);
-            }
+            WriteParameterVector(writer, NumOps, parameters, encoding);
 
             // Write any optional extra parameter blocks required to fully reconstruct the layer (e.g., frozen base weights in LoRA adapters).
             if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
             {
                 var extraParameters = extras.GetExtraParameters();
                 writer.Write(extraParameters.Length);
-                foreach (var param in extraParameters)
-                {
-                    WriteParameterValue(writer, NumOps, param, encoding);
-                }
+                WriteParameterVector(writer, NumOps, extraParameters, encoding);
             }
             else
             {
@@ -26023,7 +26099,15 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         var backupEncoding = ParameterEncodingForT;
         if (rollback is not null)
         {
-            var layerStore = rollback.Own(new AiDotNet.Helpers.ChunkedMemoryStream());
+            Stream layerStore = ParameterCount > 1_000_000
+                ? rollback.Own(new FileStream(
+                    Path.Combine(Path.GetTempPath(), $"aidotnet-rb-{Guid.NewGuid():N}.tmp"),
+                    FileMode.CreateNew,
+                    FileAccess.ReadWrite,
+                    FileShare.None,
+                    65536,
+                    FileOptions.DeleteOnClose))
+                : rollback.Own(new AiDotNet.Helpers.ChunkedMemoryStream());
             layerBackup = rollback.Own(new BinaryWriter(layerStore, System.Text.Encoding.UTF8, leaveOpen: true));
             rollback.Add(() =>
             {
@@ -26255,7 +26339,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 && !IsProtectedCloneSourceLayer(previousLayer)
                 && !replacesUsedLayer
                 && BeforeLayerWrite(i)
-                && TryRestoreLayerStateForClone(restoredLayer, previousLayer))
+                && TryRestoreLayerStateForClone(restoredLayer, previousLayer, parametersVector))
             {
                 if (!ReferenceEquals(restoredLayer, previousLayer)) restoredLayer.Dispose();
                 layer = previousLayer;
@@ -28583,7 +28667,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     private static bool TryRestoreLayerStateForClone(
         LayerBase<T> source,
-        LayerBase<T> destination)
+        LayerBase<T> destination,
+        Vector<T>? knownParameters = null)
     {
         if (source.GetType() != destination.GetType()) return false;
         if (!HasEquivalentLayerConstructionState(source, destination))
@@ -28644,7 +28729,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 destination.DeserializeWithoutValues(headerReader);
                 if (headerStream.Position != headerStream.Length) return false;
 
-                var values = source.GetParameters();
+                var values = knownParameters is not null && knownParameters.Length == source.ParameterCount
+                    ? knownParameters
+                    : source.GetParameters();
                 if (values.Length > 0)
                     destination.SetParameters(values);
                 return HasEquivalentLayerMetadata(source, destination);

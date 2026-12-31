@@ -4,6 +4,7 @@ using AiDotNet.Tensors.Helpers;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
+using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Parameters;
 namespace AiDotNet.Classification.Linear;
@@ -307,6 +308,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
     // the total L1 penalty every weight could have received so far, and the penalty each weight actually received.
     private double _totalL1Penalty;
     private Tensor<T>? _receivedL1Penalty;
+    private T[]? _receivedL1PenaltyArray;
 
     /// <summary>
     /// The share of <see cref="LinearClassifierOptions{T}.Alpha"/> that goes to the L1 term: 1 for L1, 0 for L2 and
@@ -332,6 +334,7 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
 
         _totalL1Penalty = 0.0;
         _receivedL1Penalty = null;
+        _receivedL1PenaltyArray = null;
         _bestObjective = double.PositiveInfinity;
         _epochsWithoutImprovement = 0;
     }
@@ -399,6 +402,21 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
             indices[i] = i;
         }
 
+        ShuffleIndicesInPlace(indices);
+        return indices;
+    }
+
+    /// <summary>
+    /// Fills <paramref name="indices"/> with 0..n-1 and shuffles in place when <see cref="LinearClassifierOptions{T}.Shuffle"/> is enabled.
+    /// </summary>
+    private protected void ShuffleIndicesInPlace(int[] indices)
+    {
+        int n = indices.Length;
+        for (int i = 0; i < n; i++)
+        {
+            indices[i] = i;
+        }
+
         if (Options.Shuffle && Random is not null)
         {
             for (int i = n - 1; i > 0; i--)
@@ -407,8 +425,176 @@ public abstract partial class LinearClassifierBase<T> : ProbabilisticClassifierB
                 (indices[i], indices[j]) = (indices[j], indices[i]);
             }
         }
+    }
 
-        return indices;
+    /// <summary>
+    /// Zero-allocation penalty term over a weight span.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place generic T fallback; double uses specialized fast path.")]
+    private protected double PenaltyTermSpan(ReadOnlySpan<T> weights)
+    {
+        if (weights.Length == 0 || Options.Penalty == LinearPenalty.None || Options.Alpha == 0.0) return 0.0;
+        double share = L1Share;
+        double l2Sum = 0.0;
+        double l1Sum = 0.0;
+        for (int j = 0; j < weights.Length; j++)
+        {
+            double w = NumOps.ToDouble(weights[j]);
+            if (share < 1.0) l2Sum += w * w;
+            if (share > 0.0) l1Sum += Math.Abs(w);
+        }
+
+        double term = share < 1.0 ? (1.0 - share) * 0.5 * l2Sum : 0.0;
+        if (share > 0.0) term += share * l1Sum;
+        return Options.Alpha * term;
+    }
+
+    /// <summary>
+    /// Zero-allocation L2 penalty step directly on the weight span.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place generic T fallback; double uses specialized fast path.")]
+    private protected void ApplyL2PenaltyInPlace(Span<T> weights, T learningRate, T alpha)
+    {
+        if (weights.Length == 0) return;
+        if (Options.Penalty != LinearPenalty.L2 && Options.Penalty != LinearPenalty.ElasticNet) return;
+
+        T effectiveAlpha = NumOps.Multiply(alpha, NumOps.FromDouble(1.0 - L1Share));
+        T shrink = NumOps.Subtract(NumOps.One, NumOps.Multiply(learningRate, effectiveAlpha));
+        if (NumOps.Compare(shrink, NumOps.Zero) < 0)
+        {
+            shrink = NumOps.Zero;
+        }
+
+        for (int j = 0; j < weights.Length; j++)
+        {
+            weights[j] = NumOps.Multiply(weights[j], shrink);
+        }
+    }
+
+    /// <summary>
+    /// Zero-allocation cumulative L1 penalty step directly on the weight span.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place generic T fallback; double uses specialized fast path.")]
+    private protected void ApplyL1PenaltyInPlace(Span<T> weights, T learningRate, T alpha)
+    {
+        double share = L1Share;
+        if (weights.Length == 0 || share <= 0.0)
+        {
+            return;
+        }
+
+        _totalL1Penalty += share * NumOps.ToDouble(learningRate) * NumOps.ToDouble(alpha);
+        T total = NumOps.FromDouble(_totalL1Penalty);
+        T zero = NumOps.Zero;
+        var received = _receivedL1PenaltyArray;
+        if (received is null || received.Length != weights.Length)
+        {
+            received = new T[weights.Length];
+            _receivedL1PenaltyArray = received;
+        }
+
+        for (int j = 0; j < weights.Length; j++)
+        {
+            T w = weights[j];
+            int cmp = NumOps.Compare(w, zero);
+            if (cmp > 0)
+            {
+                T updated = NumOps.Subtract(w, NumOps.Add(received[j], total));
+                if (NumOps.Compare(updated, zero) < 0) updated = zero;
+                received[j] = NumOps.Add(received[j], NumOps.Subtract(updated, w));
+                weights[j] = updated;
+            }
+            else if (cmp < 0)
+            {
+                T updated = NumOps.Add(w, NumOps.Subtract(total, received[j]));
+                if (NumOps.Compare(updated, zero) > 0) updated = zero;
+                received[j] = NumOps.Add(received[j], NumOps.Subtract(updated, w));
+                weights[j] = updated;
+            }
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place generic T fallback; double uses specialized fast path.")]
+    private protected T DotSpan(ReadOnlySpan<T> a, ReadOnlySpan<T> b)
+    {
+        T sum = NumOps.Zero;
+        for (int j = 0; j < a.Length; j++)
+        {
+            sum = NumOps.Add(sum, NumOps.Multiply(a[j], b[j]));
+        }
+
+        return sum;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place generic T fallback; double uses specialized fast path.")]
+    private protected void AddScaledInPlace(Span<T> weights, ReadOnlySpan<T> sample, T scale)
+    {
+        for (int j = 0; j < weights.Length; j++)
+        {
+            weights[j] = NumOps.Add(weights[j], NumOps.Multiply(sample[j], scale));
+        }
+    }
+
+    private protected static double DotDouble(ReadOnlySpan<double> a, ReadOnlySpan<double> b)
+    {
+        int n = a.Length;
+        int i = 0;
+        double sum = 0.0;
+#if NET6_0_OR_GREATER
+        int width = System.Numerics.Vector<double>.Count;
+        if (n >= width)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            for (; i <= n - width; i += width)
+            {
+                acc += new System.Numerics.Vector<double>(a.Slice(i, width))
+                     * new System.Numerics.Vector<double>(b.Slice(i, width));
+            }
+
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+#endif
+        for (; i < n; i++) sum += a[i] * b[i];
+        return sum;
+    }
+
+    private protected static void AddScaledDouble(Span<double> weights, ReadOnlySpan<double> sample, double scale)
+    {
+        int n = weights.Length;
+        int i = 0;
+#if NET6_0_OR_GREATER
+        int width = System.Numerics.Vector<double>.Count;
+        if (n >= width)
+        {
+            var vScale = new System.Numerics.Vector<double>(scale);
+            for (; i <= n - width; i += width)
+            {
+                var w = new System.Numerics.Vector<double>(weights.Slice(i, width));
+                var s = new System.Numerics.Vector<double>(sample.Slice(i, width));
+                (w + s * vScale).CopyTo(weights.Slice(i, width));
+            }
+        }
+#endif
+        for (; i < n; i++) weights[i] += sample[i] * scale;
+    }
+
+    private protected static void ScaleDouble(Span<double> weights, double scale)
+    {
+        int n = weights.Length;
+        int i = 0;
+#if NET6_0_OR_GREATER
+        int width = System.Numerics.Vector<double>.Count;
+        if (n >= width)
+        {
+            var vScale = new System.Numerics.Vector<double>(scale);
+            for (; i <= n - width; i += width)
+            {
+                var w = new System.Numerics.Vector<double>(weights.Slice(i, width));
+                (w * vScale).CopyTo(weights.Slice(i, width));
+            }
+        }
+#endif
+        for (; i < n; i++) weights[i] *= scale;
     }
 
     /// <inheritdoc/>

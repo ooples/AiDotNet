@@ -1,4 +1,5 @@
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.ComputerVision.Segmentation.Common;
 
@@ -31,52 +32,116 @@ internal sealed record MaskPointSamplingSettings(int Points, double OversampleRa
 internal static class MaskPointSampling
 {
     /// <summary>
-    /// The four bilinear corners of every sampled point: their flat indices into <c>[rows * height * width]</c> and
-    /// their weights (zero for a corner outside the mask, whose index is then clamped to its row's first pixel).
+    /// Precomputes the four bilinear corners for a single set of <paramref name="count"/> points
+    /// (relative to a single <paramref name="height"/>x<paramref name="width"/> plane).
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Host bilinear corner indices and weights of the sampled points.")]
-    private static (int[][] Index, double[][] Weight) Corners(int rows, int height, int width, double[] coords, int points, bool shared,
-        int firstPoint = 0)
+    private static (int[] I0, int[] I1, int[] I2, int[] I3, double[] W0, double[] W1, double[] W2, double[] W3)
+        ComputePlaneCorners(int height, int width, double[] coords, int count, int firstPoint = 0)
     {
-        var index = new int[4][];
-        var weight = new double[4][];
-        for (int c = 0; c < 4; c++)
+        var i0 = new int[count];
+        var i1 = new int[count];
+        var i2 = new int[count];
+        var i3 = new int[count];
+        var w0 = new double[count];
+        var w1 = new double[count];
+        var w2 = new double[count];
+        var w3 = new double[count];
+
+        for (int p = 0; p < count; p++)
         {
-            index[c] = new int[rows * points];
-            weight[c] = new double[rows * points];
+            int at = (firstPoint + p) * 2;
+            double ix = coords[at] * width - 0.5;
+            double iy = coords[at + 1] * height - 0.5;
+            int x0 = (int)Math.Floor(ix);
+            int y0 = (int)Math.Floor(iy);
+            double fx = ix - x0;
+            double fy = iy - y0;
+            double omx = 1.0 - fx;
+            double omy = 1.0 - fy;
+
+            int x1 = x0 + 1;
+            int y1 = y0 + 1;
+            bool x0In = (uint)x0 < (uint)width;
+            bool x1In = (uint)x1 < (uint)width;
+            bool y0In = (uint)y0 < (uint)height;
+            bool y1In = (uint)y1 < (uint)height;
+
+            int row0 = y0 * width;
+            int row1 = y1 * width;
+
+            if (y0In && x0In) { i0[p] = row0 + x0; w0[p] = omx * omy; }
+            if (y0In && x1In) { i1[p] = row0 + x1; w1[p] = fx * omy; }
+            if (y1In && x0In) { i2[p] = row1 + x0; w2[p] = omx * fy; }
+            if (y1In && x1In) { i3[p] = row1 + x1; w3[p] = fx * fy; }
         }
 
-        int plane = height * width;
-        for (int r = 0; r < rows; r++)
-        {
-            for (int p = 0; p < points; p++)
-            {
-                int at = (firstPoint + (shared ? p : r * points + p)) * 2, slot = r * points + p;
-                double ix = coords[at] * width - 0.5, iy = coords[at + 1] * height - 0.5;
-                int x0 = (int)Math.Floor(ix), y0 = (int)Math.Floor(iy);
-                double fx = ix - x0, fy = iy - y0;
-                for (int c = 0; c < 4; c++)
-                {
-                    int dx = c & 1, dy = c >> 1, xx = x0 + dx, yy = y0 + dy;
-                    bool inside = xx >= 0 && xx < width && yy >= 0 && yy < height;
-                    index[c][slot] = r * plane + (inside ? yy * width + xx : 0);
-                    weight[c][slot] = inside ? (dx == 1 ? fx : 1 - fx) * (dy == 1 ? fy : 1 - fy) : 0;
-                }
-            }
-        }
-
-        return (index, weight);
+        return (i0, i1, i2, i3, w0, w1, w2, w3);
     }
 
     /// <summary><c>point_sample</c> of host masks <c>[rows * height * width]</c>: <c>[rows * points]</c>.</summary>
     [AiDotNet.Attributes.ScalarKernel("Host point sampling of detached masks.")]
     internal static double[] Sample(double[] masks, int rows, int height, int width, double[] coords, int points, bool shared)
     {
-        var (index, weight) = Corners(rows, height, width, coords, points, shared);
         var result = new double[rows * points];
-        for (int c = 0; c < 4; c++)
-            for (int s = 0; s < result.Length; s++)
-                result[s] += weight[c][s] * masks[index[c][s]];
+        int plane = height * width;
+        if (shared)
+        {
+            var (i0, i1, i2, i3, w0, w1, w2, w3) = ComputePlaneCorners(height, width, coords, points);
+            for (int r = 0; r < rows; r++)
+            {
+                int srcBase = r * plane;
+                int dstBase = r * points;
+                for (int p = 0; p < points; p++)
+                {
+                    result[dstBase + p] =
+                        w0[p] * masks[srcBase + i0[p]] +
+                        w1[p] * masks[srcBase + i1[p]] +
+                        w2[p] * masks[srcBase + i2[p]] +
+                        w3[p] * masks[srcBase + i3[p]];
+                }
+            }
+            return result;
+        }
+
+        for (int r = 0; r < rows; r++)
+        {
+            int srcBase = r * plane;
+            int dstBase = r * points;
+            for (int p = 0; p < points; p++)
+            {
+                int at = (dstBase + p) * 2;
+                double ix = coords[at] * width - 0.5;
+                double iy = coords[at + 1] * height - 0.5;
+                int x0 = (int)Math.Floor(ix);
+                int y0 = (int)Math.Floor(iy);
+                double fx = ix - x0;
+                double fy = iy - y0;
+                double omx = 1.0 - fx;
+                double omy = 1.0 - fy;
+                int x1 = x0 + 1;
+                int y1 = y0 + 1;
+                bool x0In = (uint)x0 < (uint)width;
+                bool x1In = (uint)x1 < (uint)width;
+                bool y0In = (uint)y0 < (uint)height;
+                bool y1In = (uint)y1 < (uint)height;
+
+                double sum = 0.0;
+                if (y0In)
+                {
+                    int row0 = srcBase + y0 * width;
+                    if (x0In) sum += omx * omy * masks[row0 + x0];
+                    if (x1In) sum += fx * omy * masks[row0 + x1];
+                }
+                if (y1In)
+                {
+                    int row1 = srcBase + y1 * width;
+                    if (x0In) sum += omx * fy * masks[row1 + x0];
+                    if (x1In) sum += fx * fy * masks[row1 + x1];
+                }
+                result[dstBase + p] = sum;
+            }
+        }
         return result;
     }
 
@@ -86,36 +151,208 @@ internal static class MaskPointSampling
         int height, int width, double[] coords, int points)
     {
         var result = new double[pairs.Count * points];
+        int plane = height * width;
         for (int row = 0; row < pairs.Count; row++)
         {
             var (image, segment) = pairs[row];
-            int offset = checked(segment * height * width);
-            var (index, weight) = Corners(1, height, width, coords, points, false, row * points);
-            for (int c = 0; c < 4; c++)
-                for (int p = 0; p < points; p++)
-                    result[row * points + p] += weight[c][p] * masks[image][offset + index[c][p]];
+            var src = masks[image];
+            int srcBase = checked(segment * plane);
+            int dstBase = row * points;
+            for (int p = 0; p < points; p++)
+            {
+                int at = (dstBase + p) * 2;
+                double ix = coords[at] * width - 0.5;
+                double iy = coords[at + 1] * height - 0.5;
+                int x0 = (int)Math.Floor(ix);
+                int y0 = (int)Math.Floor(iy);
+                double fx = ix - x0;
+                double fy = iy - y0;
+                double omx = 1.0 - fx;
+                double omy = 1.0 - fy;
+                int x1 = x0 + 1;
+                int y1 = y0 + 1;
+                bool x0In = (uint)x0 < (uint)width;
+                bool x1In = (uint)x1 < (uint)width;
+                bool y0In = (uint)y0 < (uint)height;
+                bool y1In = (uint)y1 < (uint)height;
+
+                double sum = 0.0;
+                if (y0In)
+                {
+                    int row0 = srcBase + y0 * width;
+                    if (x0In) sum += omx * omy * src[row0 + x0];
+                    if (x1In) sum += fx * omy * src[row0 + x1];
+                }
+                if (y1In)
+                {
+                    int row1 = srcBase + y1 * width;
+                    if (x0In) sum += omx * fy * src[row1 + x0];
+                    if (x1In) sum += fx * fy * src[row1 + x1];
+                }
+                result[dstBase + p] = sum;
+            }
         }
         return result;
     }
 
     /// <summary><c>point_sample</c> of mask logits <c>[rows, height * width]</c> on the tape: <c>[rows, points]</c>
-    /// (four differentiable gathers weighted by the constant bilinear weights).</summary>
+    /// (fused differentiable bilinear gather with custom tape backward).</summary>
+    [AiDotNet.Attributes.ScalarKernel("Fused differentiable bilinear point sampling.")]
     internal static Tensor<T> Sample<T>(Tensor<T> logits, int height, int width, double[] coords, int points, bool shared)
     {
-        var engine = AiDotNetEngine.Current;
         int rows = logits.Shape[0];
-        var (index, weight) = Corners(rows, height, width, coords, points, shared);
-        var flat = engine.Reshape(logits, new[] { rows * height * width, 1 });
-        Tensor<T>? result = null;
-        for (int c = 0; c < 4; c++)
+        int plane = height * width;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var srcTensor = logits.Contiguous();
+        int cornerCount = shared ? points : rows * points;
+        var (i0, i1, i2, i3, w0, w1, w2, w3) = ComputePlaneCorners(height, width, coords, cornerCount);
+        Tensor<T> result;
+        if (srcTensor is Tensor<float> srcTensorF)
         {
-            var gathered = engine.Reshape(engine.TensorIndexSelectDiff(flat, new Tensor<int>(index[c], new[] { rows * points }), 0),
-                new[] { rows, points });
-            var term = engine.TensorMultiply(gathered, new Tensor<double>(weight[c], new[] { rows, points }).Cast<T>());
-            result = result is null ? term : engine.TensorAdd(result, term);
+            var srcF = srcTensorF.AsSpan();
+            var outF = new float[rows * points];
+            for (int r = 0; r < rows; r++)
+            {
+                int srcBase = r * plane;
+                int dstBase = r * points;
+                int cBase = shared ? 0 : dstBase;
+                for (int p = 0; p < points; p++)
+                {
+                    int cp = cBase + p;
+                    outF[dstBase + p] =
+                        (float)w0[cp] * srcF[srcBase + i0[cp]] +
+                        (float)w1[cp] * srcF[srcBase + i1[cp]] +
+                        (float)w2[cp] * srcF[srcBase + i2[cp]] +
+                        (float)w3[cp] * srcF[srcBase + i3[cp]];
+                }
+            }
+            result = (Tensor<T>)(object)new Tensor<float>(outF, new[] { rows, points });
+        }
+        else if (srcTensor is Tensor<double> srcTensorD)
+        {
+            var srcD = srcTensorD.AsSpan();
+            var outD = new double[rows * points];
+            for (int r = 0; r < rows; r++)
+            {
+                int srcBase = r * plane;
+                int dstBase = r * points;
+                int cBase = shared ? 0 : dstBase;
+                for (int p = 0; p < points; p++)
+                {
+                    int cp = cBase + p;
+                    outD[dstBase + p] =
+                        w0[cp] * srcD[srcBase + i0[cp]] +
+                        w1[cp] * srcD[srcBase + i1[cp]] +
+                        w2[cp] * srcD[srcBase + i2[cp]] +
+                        w3[cp] * srcD[srcBase + i3[cp]];
+                }
+            }
+            result = (Tensor<T>)(object)new Tensor<double>(outD, new[] { rows, points });
+        }
+        else
+        {
+            var srcSpan = srcTensor.AsSpan();
+            var outData = new T[rows * points];
+            for (int r = 0; r < rows; r++)
+            {
+                int srcBase = r * plane;
+                int dstBase = r * points;
+                int cBase = shared ? 0 : dstBase;
+                for (int p = 0; p < points; p++)
+                {
+                    int cp = cBase + p;
+                    T s = ops.Multiply(ops.FromDouble(w0[cp]), srcSpan[srcBase + i0[cp]]);
+                    s = ops.Add(s, ops.Multiply(ops.FromDouble(w1[cp]), srcSpan[srcBase + i1[cp]]));
+                    s = ops.Add(s, ops.Multiply(ops.FromDouble(w2[cp]), srcSpan[srcBase + i2[cp]]));
+                    s = ops.Add(s, ops.Multiply(ops.FromDouble(w3[cp]), srcSpan[srcBase + i3[cp]]));
+                    outData[dstBase + p] = s;
+                }
+            }
+            result = new Tensor<T>(outData, new[] { rows, points });
         }
 
-        return result ?? throw new InvalidOperationException("No corner was sampled.");
+        DifferentiableOps.RecordUnary("MaskPointSample", result, logits, (gradOutput, inputs, _, _, eng, grads) =>
+        {
+            var gOutContig = gradOutput.Contiguous();
+            Tensor<T> gInTensor;
+            if (gOutContig is Tensor<float> gOutTensorF)
+            {
+                var gOutF = gOutTensorF.AsSpan();
+                var gInF = new float[rows * plane];
+                for (int r = 0; r < rows; r++)
+                {
+                    int inBase = r * plane;
+                    int outBase = r * points;
+                    int cBase = shared ? 0 : outBase;
+                    for (int p = 0; p < points; p++)
+                    {
+                        float g = gOutF[outBase + p];
+                        int cp = cBase + p;
+                        float cw0 = (float)w0[cp]; if (cw0 != 0f) gInF[inBase + i0[cp]] += g * cw0;
+                        float cw1 = (float)w1[cp]; if (cw1 != 0f) gInF[inBase + i1[cp]] += g * cw1;
+                        float cw2 = (float)w2[cp]; if (cw2 != 0f) gInF[inBase + i2[cp]] += g * cw2;
+                        float cw3 = (float)w3[cp]; if (cw3 != 0f) gInF[inBase + i3[cp]] += g * cw3;
+                    }
+                }
+                gInTensor = (Tensor<T>)(object)new Tensor<float>(gInF, inputs[0].Shape.ToArray());
+            }
+            else if (gOutContig is Tensor<double> gOutTensorD)
+            {
+                var gOutD = gOutTensorD.AsSpan();
+                var gInD = new double[rows * plane];
+                for (int r = 0; r < rows; r++)
+                {
+                    int inBase = r * plane;
+                    int outBase = r * points;
+                    int cBase = shared ? 0 : outBase;
+                    for (int p = 0; p < points; p++)
+                    {
+                        double g = gOutD[outBase + p];
+                        int cp = cBase + p;
+                        double cw0 = w0[cp]; if (cw0 != 0.0) gInD[inBase + i0[cp]] += g * cw0;
+                        double cw1 = w1[cp]; if (cw1 != 0.0) gInD[inBase + i1[cp]] += g * cw1;
+                        double cw2 = w2[cp]; if (cw2 != 0.0) gInD[inBase + i2[cp]] += g * cw2;
+                        double cw3 = w3[cp]; if (cw3 != 0.0) gInD[inBase + i3[cp]] += g * cw3;
+                    }
+                }
+                gInTensor = (Tensor<T>)(object)new Tensor<double>(gInD, inputs[0].Shape.ToArray());
+            }
+            else
+            {
+                var gOut = gOutContig.AsSpan();
+                var gInData = new T[rows * plane];
+                for (int r = 0; r < rows; r++)
+                {
+                    int inBase = r * plane;
+                    int outBase = r * points;
+                    int cBase = shared ? 0 : outBase;
+                    for (int p = 0; p < points; p++)
+                    {
+                        T g = gOut[outBase + p];
+                        int cp = cBase + p;
+                        if (w0[cp] != 0.0) gInData[inBase + i0[cp]] = ops.Add(gInData[inBase + i0[cp]], ops.Multiply(g, ops.FromDouble(w0[cp])));
+                        if (w1[cp] != 0.0) gInData[inBase + i1[cp]] = ops.Add(gInData[inBase + i1[cp]], ops.Multiply(g, ops.FromDouble(w1[cp])));
+                        if (w2[cp] != 0.0) gInData[inBase + i2[cp]] = ops.Add(gInData[inBase + i2[cp]], ops.Multiply(g, ops.FromDouble(w2[cp])));
+                        if (w3[cp] != 0.0) gInData[inBase + i3[cp]] = ops.Add(gInData[inBase + i3[cp]], ops.Multiply(g, ops.FromDouble(w3[cp])));
+                    }
+                }
+                gInTensor = new Tensor<T>(gInData, inputs[0].Shape.ToArray());
+            }
+
+            DifferentiableOps.AccumulateGrad(grads, inputs[0], gInTensor, eng);
+        });
+        return result;
+    }
+
+    private readonly struct UncertainKeyComparer : IComparer<int>
+    {
+        private readonly double[] _keys;
+        public UncertainKeyComparer(double[] keys) => _keys = keys;
+        public int Compare(int a, int b)
+        {
+            double ka = _keys[a], kb = _keys[b];
+            return ka != kb ? ka.CompareTo(kb) : a.CompareTo(b);
+        }
     }
 
     /// <summary>
@@ -144,7 +381,11 @@ internal static class MaskPointSampling
             }
 
             // topk of -|logit|: the smallest magnitudes (ties by candidate index).
-            Array.Sort(order, (a, b) => keys[a] != keys[b] ? keys[a].CompareTo(keys[b]) : a.CompareTo(b));
+#if NET8_0_OR_GREATER
+            order.AsSpan().Sort(new UncertainKeyComparer(keys));
+#else
+            Array.Sort(order, new UncertainKeyComparer(keys));
+#endif
             for (int p = 0; p < uncertain; p++)
             {
                 result[(r * points + p) * 2] = drawn[(r * candidates + order[p]) * 2];

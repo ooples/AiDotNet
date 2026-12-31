@@ -69,23 +69,21 @@ internal sealed class ChronosTokenizer
         }
         float scale = observed > 0 ? (float)sum / observed : float.NaN;
         if (!(scale > 0)) scale = 1f;
-        var values = new double[length];
-        for (int i = 0; i < length; i++) values[i] = context[offset + i];
-        var (ids, mask) = Tokens(values, scale);
+        var (ids, mask) = Tokens(context, offset, length, scale);
         return (ids, mask, scale);
     }
 
     /// <summary>The future values' tokens followed by EOS, and their mask, on the context's scale
     /// (<c>label_input_transform</c>).</summary>
-    public (int[] Ids, bool[] Mask) Label(IReadOnlyList<double> label, float scale) => Tokens(label, scale);
+    public (int[] Ids, bool[] Mask) Label(IReadOnlyList<double> label, float scale) => Tokens(label, 0, label.Count, scale);
 
-    private (int[] Ids, bool[] Mask) Tokens(IReadOnlyList<double> values, float scale)
+    private (int[] Ids, bool[] Mask) Tokens(IReadOnlyList<double> values, int offset, int count, float scale)
     {
-        var ids = new int[values.Count + 1];
-        var mask = new bool[values.Count + 1];
-        for (int i = 0; i < values.Count; i++)
+        var ids = new int[count + 1];
+        var mask = new bool[count + 1];
+        for (int i = 0; i < count; i++)
         {
-            float v = (float)values[i];
+            float v = (float)values[offset + i];
             if (float.IsNaN(v))
             {
                 ids[i] = PadTokenId;
@@ -103,8 +101,8 @@ internal sealed class ChronosTokenizer
             }
             ids[i] = Math.Max(0, Math.Min(lo + SpecialTokens, _numTokens - 1));
         }
-        ids[values.Count] = EosTokenId;
-        mask[values.Count] = true;
+        ids[count] = EosTokenId;
+        mask[count] = true;
         return (ids, mask);
     }
 
@@ -283,6 +281,7 @@ internal sealed class ChronosT5<T>
         // that for two, which got shared CI hosts' test processes killed. Each pass's tensors are dead once its token
         // is read, so the collector reclaims them as the loop goes.
         using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+        var colBuf = new double[paths.Length];
         while (produced < steps)
         {
             var (ids, mask, scale) = Tokenizer.Context(history);
@@ -294,7 +293,13 @@ internal sealed class ChronosT5<T>
                     (token, _) => token != ChronosTokenizer.EosTokenId);
                 for (int h = 0; h < length; h++) paths[s][produced + h] = Tokenizer.Value(tokens[h], scale);
             }
-            for (int h = 0; h < length; h++) history.Add(Median(paths.Select(p => p[produced + h])));
+            for (int h = 0; h < length; h++)
+            {
+                int idx = produced + h;
+                for (int s = 0; s < paths.Length; s++) colBuf[s] = paths[s][idx];
+                Array.Sort(colBuf);
+                history.Add(colBuf[(colBuf.Length - 1) / 2]);
+            }
             produced += length;
         }
         return paths;

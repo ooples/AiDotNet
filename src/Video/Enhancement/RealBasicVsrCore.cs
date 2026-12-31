@@ -49,8 +49,22 @@ internal sealed class RealBasicVsrCore<T>
             var residues = BasicVsrBlocks.Run(layers, _cleaningOut, _cleaning.Forward(engine, layers, frames));
             frames = engine.TensorAdd(frames, residues);
             double meanAbs = 0;
-            var span = ConversionsHelper.ToDoubles<T>(residues.Data.Span);
-            for (int i = 0; i < span.Length; i++) meanAbs += Math.Abs(span[i]);
+            var span = residues.Data.Span;
+            if (typeof(T) == typeof(float))
+            {
+                ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+                for (int i = 0; i < span.Length; i++) meanAbs += Math.Abs(System.Runtime.CompilerServices.Unsafe.Add(ref fRef, i));
+            }
+            else if (typeof(T) == typeof(double))
+            {
+                ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+                for (int i = 0; i < span.Length; i++) meanAbs += Math.Abs(System.Runtime.CompilerServices.Unsafe.Add(ref dRef, i));
+            }
+            else
+            {
+                var dValues = ConversionsHelper.ToDoubles<T>(span);
+                for (int i = 0; i < dValues.Length; i++) meanAbs += Math.Abs(dValues[i]);
+            }
             if (meanAbs / Math.Max(1, span.Length) < threshold) break;
         }
         var cleaned = engine.Reshape(frames, new[] { n, t, c, h, w });
@@ -98,30 +112,35 @@ internal sealed class RealBasicVsrCore<T>
         }
         for (int i = 0; i < kernelSize; i++) kernel[i] /= total;
 
-        var source = ConversionsHelper.ToDoubles<T>(frames.ToArray());
-        var target = new double[source.Length];
-        var image = new double[h * w];
-        var mask = new double[h * w];
+        var sourceSpan = frames.Data.Span;
+        var result = new Tensor<T>(frames.Shape.ToArray());
+        var targetSpan = result.Data.Span;
+        int planeSize = h * w;
+        var image = new double[planeSize];
+        var mask = new double[planeSize];
+        var rows = new double[planeSize];
+        var blurred = new double[planeSize];
+        var soft = new double[planeSize];
         for (int p = 0; p < planes; p++)
         {
-            Array.Copy(source, p * h * w, image, 0, h * w);
-            var blurred = Blur(image, h, w, kernel);
-            for (int i = 0; i < h * w; i++) mask[i] = Math.Abs(image[i] - blurred[i]) * 255 > threshold ? 1.0 : 0.0;
-            var soft = Blur(mask, h, w, kernel);
-            for (int i = 0; i < h * w; i++)
+            int offset = p * planeSize;
+            ConversionsHelper.ToDoubles<T>(sourceSpan.Slice(offset, planeSize), image);
+            Blur(image, h, w, kernel, rows, blurred);
+            for (int i = 0; i < planeSize; i++) mask[i] = Math.Abs(image[i] - blurred[i]) * 255 > threshold ? 1.0 : 0.0;
+            Blur(mask, h, w, kernel, rows, soft);
+            for (int i = 0; i < planeSize; i++)
             {
                 double sharpened = Math.Min(1.0, Math.Max(0.0, image[i] + weight * (image[i] - blurred[i])));
-                target[p * h * w + i] = soft[i] * sharpened + (1 - soft[i]) * image[i];
+                rows[i] = soft[i] * sharpened + (1 - soft[i]) * image[i];
             }
+            ConversionsHelper.FromDoubles<T>(rows, targetSpan.Slice(offset, planeSize));
         }
-        return new Tensor<T>(ConversionsHelper.FromDoubles<T>(target), frames.Shape.ToArray());
+        return result;
     }
 
-    private static double[] Blur(double[] image, int h, int w, double[] kernel)
+    private static void Blur(double[] image, int h, int w, double[] kernel, double[] rows, double[] output)
     {
         int radius = kernel.Length / 2;
-        var rows = new double[h * w];
-        var output = new double[h * w];
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
             {
@@ -136,7 +155,6 @@ internal sealed class RealBasicVsrCore<T>
                 for (int k = 0; k < kernel.Length; k++) s += kernel[k] * rows[Reflect101(y + k - radius, h) * w + x];
                 output[y * w + x] = s;
             }
-        return output;
     }
 
     // cv2 BORDER_REFLECT_101: ... 2 1 | 0 1 2 ... n-1 | n-2 n-3 ...
@@ -195,12 +213,12 @@ internal sealed class ParameterAverage<T>
         if (parameters.Sum(p => p.Length) != flat.Length) return;
         _restored = null;
         _average = new List<T[]>(parameters.Count);
-        var flatValues = flat.ToArray();
+        var flatSpan = flat.AsSpan();
         int offset = 0;
         foreach (var p in parameters)
         {
             var block = new T[p.Length];
-            Array.Copy(flatValues, offset, block, 0, block.Length);
+            flatSpan.Slice(offset, block.Length).CopyTo(block);
             offset += block.Length;
             _average.Add(block);
         }
@@ -215,13 +233,48 @@ internal sealed class ParameterAverage<T>
             _restored = null;
             return;
         }
-        for (int k = 0; k < parameters.Count; k++)
+        double oneMinus = 1.0 - _momentum;
+        if (typeof(T) == typeof(float))
         {
-            var average = _average[k];
-            var current = ConversionsHelper.ToDoubles<T>(parameters[k].Data.Span.Slice(0, average.Length));
-            var blended = ConversionsHelper.ToDoubles<T>(average);
-            for (int i = 0; i < blended.Length; i++) blended[i] = (1 - _momentum) * blended[i] + _momentum * current[i];
-            ConversionsHelper.FromDoubles<T>(blended, average);
+            float om = (float)oneMinus, mom = (float)_momentum;
+            for (int k = 0; k < parameters.Count; k++)
+            {
+                var avgSpan = _average[k].AsSpan();
+                var curSpan = parameters[k].Data.Span.Slice(0, avgSpan.Length);
+                ref float avgF = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(avgSpan));
+                ref float curF = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(curSpan));
+                for (int i = 0; i < avgSpan.Length; i++)
+                {
+                    ref float dst = ref System.Runtime.CompilerServices.Unsafe.Add(ref avgF, i);
+                    dst = om * dst + mom * System.Runtime.CompilerServices.Unsafe.Add(ref curF, i);
+                }
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            for (int k = 0; k < parameters.Count; k++)
+            {
+                var avgSpan = _average[k].AsSpan();
+                var curSpan = parameters[k].Data.Span.Slice(0, avgSpan.Length);
+                ref double avgD = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(avgSpan));
+                ref double curD = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(curSpan));
+                for (int i = 0; i < avgSpan.Length; i++)
+                {
+                    ref double dst = ref System.Runtime.CompilerServices.Unsafe.Add(ref avgD, i);
+                    dst = oneMinus * dst + _momentum * System.Runtime.CompilerServices.Unsafe.Add(ref curD, i);
+                }
+            }
+        }
+        else
+        {
+            for (int k = 0; k < parameters.Count; k++)
+            {
+                var average = _average[k];
+                var current = ConversionsHelper.ToDoubles<T>(parameters[k].Data.Span.Slice(0, average.Length));
+                var blended = ConversionsHelper.ToDoubles<T>(average);
+                for (int i = 0; i < blended.Length; i++) blended[i] = oneMinus * blended[i] + _momentum * current[i];
+                ConversionsHelper.FromDoubles<T>(blended, average);
+            }
         }
     }
 
@@ -230,15 +283,28 @@ internal sealed class ParameterAverage<T>
     {
         Split(parameters);
         if (_average is null || _average.Count != parameters.Count) return action();
-        var saved = parameters.Select(p => p.ToArray()).ToList();
+        SwapInPlace(parameters);
         try
         {
-            for (int k = 0; k < parameters.Count; k++) _average[k].AsSpan().CopyTo(parameters[k].Data.Span);
             return action();
         }
         finally
         {
-            for (int k = 0; k < parameters.Count; k++) saved[k].AsSpan().CopyTo(parameters[k].Data.Span);
+            SwapInPlace(parameters);
+        }
+    }
+
+    private void SwapInPlace(IReadOnlyList<Tensor<T>> parameters)
+    {
+        if (_average is null) return;
+        for (int k = 0; k < parameters.Count; k++)
+        {
+            var avg = _average[k];
+            var live = parameters[k].Data.Span;
+            for (int i = 0; i < avg.Length; i++)
+            {
+                (live[i], avg[i]) = (avg[i], live[i]);
+            }
         }
     }
 }
