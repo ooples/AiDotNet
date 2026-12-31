@@ -213,56 +213,6 @@ public abstract class GraphModelLayoutBase<T> : DeclaredModelLayoutBase<T>
         : base(lossFunction, maxGradNorm) { }
 
     /// <summary>
-    /// L2 on the first graph convolution's weights only, as Kipf and Welling 2017 (Sec. 5.2) state it. The weights are
-    /// resolved on first use, because an optimizer is built before the layers exist.
-    /// </summary>
-    private protected Interfaces.IRegularization<T, Tensor<T>, Tensor<T>> FirstGraphConvolutionL2(double strength)
-        => new FirstLayerWeightsL2Regularization<T>(
-            strength, ResolveFirstGraphConvWeightRange, ResolveFirstGraphConvWeights, () => ParameterCount);
-
-    /// <summary>
-    /// Locates the first graph-convolution weight matrix inside the flat parameter vector, as the
-    /// half-open range <c>[start, start + count)</c>.
-    /// </summary>
-    /// <remarks>
-    /// <c>GraphConvolutionalLayer</c> lays its parameters out as weights then bias, and
-    /// <c>InputFeatures * OutputFeatures</c> is the weight block, so the bias is excluded by taking
-    /// only that prefix of the layer's own slice. An empty range means no graph convolution is
-    /// present -- possible with a fully custom layer list -- and regularizing nothing is the correct
-    /// reading of a rule that names a layer this network does not have.
-    /// </remarks>
-    private (int Start, int Count) ResolveFirstGraphConvWeightRange()
-    {
-        int start = 0;
-        foreach (var layer in Layers)
-        {
-            if (layer is GraphConvolutionalLayer<T> graphConv)
-            {
-                return (start, checked(graphConv.InputFeatures * graphConv.OutputFeatures));
-            }
-
-            start = checked(start + (int)layer.ParameterCount);
-        }
-
-        return (0, 0);
-    }
-
-    /// <summary>The first graph convolution's weight tensor, or null when the network has none.</summary>
-    private Tensor<T>? ResolveFirstGraphConvWeights()
-    {
-        foreach (var layer in Layers)
-        {
-            if (layer is GraphConvolutionalLayer<T> graphConv)
-            {
-                var parameters = graphConv.GetTrainableParameters();
-                return parameters.Count > 0 ? parameters[0] : null;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
     /// Runs <paramref name="train"/> with the loss restricted to the nodes in <paramref name="trainMask"/>.
     /// </summary>
     /// <remarks>

@@ -298,12 +298,12 @@ public class NodeClassificationModelPaperTests
         var options = TwoCommunityGraph.OptimizerOf(model);
         var weights = model.Layers.OfType<GraphConvolutionalLayer<double>>().Select(layer => layer.GetTrainableParameters()[0]).ToList();
 
-        var first = options.Regularization.Regularize(new Tensor<double>(weights[0].Shape.ToArray()), weights[0]);
-        var second = options.Regularization.Regularize(new Tensor<double>(weights[1].Shape.ToArray()), weights[1]);
+        var exempt = model.DecayExcludedParameters(model.ResolveTrainingOptimizer());
 
         Assert.Equal(0.01, options.InitialLearningRate);
-        Assert.Equal(5e-4 * weights[0][0, 0], first[0, 0], 12);
-        Assert.All(second.ToArray(), value => Assert.Equal(0.0, value));
+        Assert.Equal(5e-4, options.Regularization.GetOptions().Strength);
+        Assert.DoesNotContain(weights[0], exempt);
+        Assert.Contains(weights[1], exempt);
         Assert.Equal(AiDotNet.Models.RecipeFidelity.Exact, PaperOptimizerFactory.ReportsFor(model)[0].Fidelity);
     }
 

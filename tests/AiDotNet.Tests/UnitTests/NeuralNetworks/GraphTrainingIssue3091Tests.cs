@@ -154,12 +154,13 @@ public class GraphTrainingIssue3091Tests
         Assert.True(convs.Count >= 2);
         var tensors = convs.SelectMany(c => c.GetTrainableParameters()).ToList();
 
-        // The tape steppers call the regularizer once per parameter tensor.
+        // The training steps call the regularizer once per parameter tensor the network does not exempt.
+        var exempt = gcn.DecayExcludedParameters(optimizer);
         foreach (var theta in tensors)
         {
             var gradient = new Tensor<double>(theta.Shape.ToArray(),
                 new Vector<double>(Enumerable.Range(0, theta.Length).Select(i => Math.Cos(i)).ToArray()));
-            var regularized = regularization.Regularize(gradient, theta).ToArray();
+            var regularized = (exempt.Contains(theta) ? gradient : regularization.Regularize(gradient, theta)).ToArray();
             var g = gradient.ToArray();
             var w = theta.ToArray();
             bool isW1 = ReferenceEquals(theta, tensors[0]);

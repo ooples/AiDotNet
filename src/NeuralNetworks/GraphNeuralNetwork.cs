@@ -393,15 +393,7 @@ public partial class GraphNeuralNetwork<T> : GraphModelLayoutBase<T>, IAuxiliary
                 InitialLearningRate = options.LearningRate,
                 // Kipf & Welling regularize only the first graph-convolution
                 // weight matrix, not later weights or any biases.
-                //
-                // The range is resolved from the CONSTRUCTED layers, not computed as
-                // CalculatedInputSize * HiddenSize. That product assumed two things a custom
-                // Architecture.Layers can break: that the first graph convolution is the first
-                // trainable block in the flat parameter vector (so its weights start at index 0),
-                // and that its shape matches the option-derived one. Either being false silently
-                // shrinks a different slice of parameters than the paper's rule names. It has to
-                // be lazy because the constructor calls this BEFORE InitializeLayers.
-                Regularization = model.FirstGraphConvolutionL2(options.L2Regularization)
+                Regularization = new FirstLayerWeightsL2Regularization<T>(options.L2Regularization)
             });
     }
 

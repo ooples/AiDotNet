@@ -212,7 +212,7 @@ public partial class NodeClassificationModel<T> : GraphModelLayoutBase<T>, AiDot
             new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
             {
                 InitialLearningRate = 0.01,
-                Regularization = FirstGraphConvolutionL2(5e-4),
+                Regularization = new FirstLayerWeightsL2Regularization<T>(5e-4),
             }));
 
         InitializeLayers();

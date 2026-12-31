@@ -24145,17 +24145,26 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// </summary>
     /// <param name="optimizer">The optimizer of the step. When its options leave biases and normalization parameters out of
     /// weight decay, every parameter with at most one dimension is excluded too (the rule of BEiT and MAE).</param>
-    internal HashSet<Tensor<T>> DecayExcludedParameters(object? optimizer)
+    /// <param name="exemptVectors">False leaves that rule out, for a caller that applies it itself.</param>
+    internal HashSet<Tensor<T>> DecayExcludedParameters(object? optimizer, bool exemptVectors = true)
     {
         var excluded = new List<Tensor<T>>();
         var seen = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
         foreach (var layer in Layers)
             if (layer is not null && ExcludesFromWeightDecay(layer))
                 Training.TapeTrainingStep<T>.CollectLayerParameters(layer, excluded, seen, materializedOnly: false);
-        if (optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { ExcludesBiasAndNormFromWeightDecay: true })
+        if (exemptVectors && optimizer is Optimizers.GradientBasedOptimizerBase<T, Tensor<T>, Tensor<T>> { ExcludesBiasAndNormFromWeightDecay: true })
         {
             foreach (var parameter in CollectModelTrainableTensors())
                 if (parameter.Rank <= 1) seen.Add(parameter);
+        }
+
+        if (optimizer is IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> stepping
+            && OptimizerRegularizationOf(stepping) is FirstLayerWeightsL2Regularization<T>)
+        {
+            var first = Layers.OfType<Layers.GraphConvolutionalLayer<T>>().FirstOrDefault()?.GetTrainableParameters().FirstOrDefault();
+            foreach (var parameter in CollectModelTrainableTensors())
+                if (!ReferenceEquals(parameter, first)) seen.Add(parameter);
         }
 
         return seen;

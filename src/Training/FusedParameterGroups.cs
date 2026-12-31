@@ -146,9 +146,9 @@ internal sealed class FusedParameterGroupPolicy<T>
                 }
             }
         }
-        // Only ask the network for its layer exclusions. Re-reading the optimizer's live
+        // Ask the network for its own exclusions only. Re-reading the optimizer's live
         // vector exemption here could give this key the policy of a later step.
-        var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(null) : null;
+        var excluded = Key.GradientDecay || Key.ExemptsVectors ? _network?.DecayExcludedParameters(_optimizer, exemptVectors: false) : null;
         var groups = new Dictionary<(double Factor, double Decay), int>();
         var assignments = new int[parameters.Count];
         bool uniform = true;
