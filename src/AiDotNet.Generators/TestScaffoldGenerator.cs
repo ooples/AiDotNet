@@ -19291,8 +19291,10 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             // paper-scale Forecasting foundation models use: enough to clear the
             // first-step Adam warm-up and still show the net monotonic decrease, with
             // headroom under contention. Weights stay paper-faithful.
-            // DistilBERT and ELECTRA keep 60 steps: their small fixtures train them in milliseconds.
-            sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER"
+            // DistilBERT, ELECTRA, TemplateNER, and XLMRoBERTaNER keep 60 steps: their small
+            // fixtures train in milliseconds, and TemplateNER/XLMRoBERTaNER use a 5e-6 smoke LR
+            // with 10 warmup steps that needs >20 steps to clear the strict 1% memorization bar.
+            sb.AppendLine(model.ClassName is "DistilBERTNER" or "ELECTRANER" or "TemplateNER" or "XLMRoBERTaNER"
                 ? "    protected override int MemorizationTaskIterations => 60;"
                 : "    protected override int MemorizationTaskIterations => 20;");
         }

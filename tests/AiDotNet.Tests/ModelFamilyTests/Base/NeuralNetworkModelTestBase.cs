@@ -3404,9 +3404,11 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             Assert.Equal(count, done);
             if (!recording)
             {
-                double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 1e-7;
+                // ~2 ULP of 1.0f (1 ULP = 2^-23 ≈ 1.19e-7) so LayerNorm gamma updates near 1.0f tolerate 1-2 ULP
+                // float32 rounding differences between compiled and eager execution.
+                double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 2.5e-7;
                 double relativeTolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
-                // Only apply the 1-ULP floor when the reference update exceeds the floor, so a zero
+                // Only apply the ULP floor when the reference update exceeds the floor, so a zero
                 // compiled update can never pass; smaller updates must match within relativeTolerance.
                 double tolerance = updateScale > absoluteFloor
                     ? Math.Max(absoluteFloor, relativeTolerance * updateScale)
