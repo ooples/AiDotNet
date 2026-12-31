@@ -1,6 +1,13 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.DirectGpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.ActivationFunctions;
 
@@ -139,7 +146,62 @@ public class SoftPlusActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActi
     /// <returns>A new tensor with the SoftPlus function applied to each element.</returns>
     public override Tensor<T> Activate(Tensor<T> input)
     {
+        if (typeof(T) == typeof(double)
+            && GetType() == typeof(SoftPlusActivation<T>)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && input.Length > 0
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            return ComputeActivateDirectCpuDouble(input);
+        }
+
         return Engine.Softplus(input);
+    }
+
+    private static Tensor<T> ComputeActivateDirectCpuDouble(Tensor<T> input)
+    {
+        int n = input.Length;
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
+        var inSpan = input.AsSpan();
+        var outSpan = output.AsWritableSpan();
+        ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+        ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+        int i = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+        {
+            int vecCount = System.Numerics.Vector<double>.Count;
+            int lastVec = n - vecCount;
+            var vTwenty = new System.Numerics.Vector<double>(20.0);
+            for (; i <= lastVec; i += vecCount)
+            {
+                var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                if (System.Numerics.Vector.GreaterThanAll(vx, vTwenty))
+                {
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                }
+                else
+                {
+                    for (int j = 0; j < vecCount; j++)
+                    {
+                        double x = Unsafe.Add(ref inRef, i + j);
+                        Unsafe.Add(ref outRef, i + j) = x > 20.0 ? x : (x < -20.0 ? Math.Exp(x) : Math.Log(1.0 + Math.Exp(x)));
+                    }
+                }
+            }
+        }
+        for (; i < n; i++)
+        {
+            double x = Unsafe.Add(ref inRef, i);
+            Unsafe.Add(ref outRef, i) = x > 20.0 ? x : (x < -20.0 ? Math.Exp(x) : Math.Log(1.0 + Math.Exp(x)));
+        }
+
+        return output;
     }
 
     /// <summary>

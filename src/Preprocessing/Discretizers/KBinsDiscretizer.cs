@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using SysVector = System.Numerics.Vector;
+using VecDouble = System.Numerics.Vector<double>;
+using VecFloat = System.Numerics.Vector<float>;
 using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
@@ -140,6 +143,20 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     {
         int numColumns = data.Columns;
         var columnsToProcess = GetColumnsToProcess(numColumns);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                _binEdges = FitCoreDouble(data, columnsToProcess, _nBins, _strategy);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                _binEdges = FitCoreFloat(data, columnsToProcess, _nBins, _strategy);
+                return;
+            }
+        }
 
         _binEdges = new List<T[]>();
 
@@ -390,6 +407,348 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return PreprocessingTensorOps.StackColumns(columns, numRows);
+    }
+
+    private static List<T[]> FitCoreDouble(Matrix<T> data, int[] selectedCols, int nBins, BinningStrategy strategy)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new List<T[]>(cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                active[selectedCols[i]] = true;
+            }
+
+            if (strategy == BinningStrategy.Uniform)
+            {
+                double[] mins = ArrayPool<double>.Shared.Rent(cols);
+                double[] maxs = ArrayPool<double>.Shared.Rent(cols);
+                bool[] hasNan = ArrayPool<bool>.Shared.Rent(cols);
+                try
+                {
+                    for (int c = 0; c < cols; c++)
+                    {
+                        mins[c] = double.PositiveInfinity;
+                        maxs[c] = double.NegativeInfinity;
+                        hasNan[c] = rows == 0;
+                    }
+
+                    if (rows > 0 && cols > 0)
+                    {
+                        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                        ref double minRef = ref MemoryMarshal.GetReference(mins.AsSpan());
+                        ref double maxRef = ref MemoryMarshal.GetReference(maxs.AsSpan());
+                        int vecCount = VecDouble.Count;
+                        bool useSimd = SysVector.IsHardwareAccelerated && cols >= vecCount;
+
+                        for (int r = 0; r < rows; r++)
+                        {
+                            int rowOff = r * cols;
+                            int c = 0;
+                            if (useSimd)
+                            {
+                                int limit = cols - vecCount;
+                                for (; c <= limit; c += vecCount)
+                                {
+                                    var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                                    if (SysVector.EqualsAll(v, v))
+                                    {
+                                        var vMin = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minRef, c)));
+                                        var vMax = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxRef, c)));
+                                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minRef, c)), SysVector.Min(vMin, v));
+                                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxRef, c)), SysVector.Max(vMax, v));
+                                    }
+                                    else
+                                    {
+                                        for (int k = 0; k < vecCount; k++)
+                                        {
+                                            double val = Unsafe.Add(ref src, rowOff + c + k);
+                                            if (double.IsNaN(val))
+                                            {
+                                                hasNan[c + k] = true;
+                                            }
+                                            else
+                                            {
+                                                if (val < mins[c + k]) mins[c + k] = val;
+                                                if (val > maxs[c + k]) maxs[c + k] = val;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for (; c < cols; c++)
+                            {
+                                double val = Unsafe.Add(ref src, rowOff + c);
+                                if (double.IsNaN(val))
+                                {
+                                    hasNan[c] = true;
+                                }
+                                else
+                                {
+                                    if (val < mins[c]) mins[c] = val;
+                                    if (val > maxs[c]) maxs[c] = val;
+                                }
+                            }
+                        }
+                    }
+
+                    double invBins = 1.0 / nBins;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!active[c])
+                        {
+                            result.Add(Array.Empty<T>());
+                            continue;
+                        }
+
+                        var edges = new T[nBins + 1];
+                        ref double edgeRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                        if (hasNan[c])
+                        {
+                            for (int i = 0; i <= nBins; i++)
+                                Unsafe.Add(ref edgeRef, i) = double.NaN;
+                        }
+                        else
+                        {
+                            double min = mins[c];
+                            double range = maxs[c] - min;
+                            for (int i = 0; i <= nBins; i++)
+                                Unsafe.Add(ref edgeRef, i) = min + (i * invBins) * range;
+                        }
+                        result.Add(edges);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(mins);
+                    ArrayPool<double>.Shared.Return(maxs);
+                    ArrayPool<bool>.Shared.Return(hasNan);
+                }
+            }
+            else if (strategy == BinningStrategy.Quantile || strategy == BinningStrategy.KMeans)
+            {
+                double[] colBuf = rows > 0 ? ArrayPool<double>.Shared.Rent(rows) : Array.Empty<double>();
+                try
+                {
+                    ref double src = ref (rows > 0 && cols > 0
+                        ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                        : ref Unsafe.NullRef<double>());
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!active[c])
+                        {
+                            result.Add(Array.Empty<T>());
+                            continue;
+                        }
+
+                        for (int r = 0; r < rows; r++)
+                            colBuf[r] = Unsafe.Add(ref src, r * cols + c);
+
+                        Array.Sort(colBuf, 0, rows);
+
+                        var edges = new T[nBins + 1];
+                        ref double edgeRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                        int lastIdx = rows - 1;
+                        for (int i = 0; i <= nBins; i++)
+                        {
+                            int idx = (int)(((double)i / nBins) * lastIdx);
+                            Unsafe.Add(ref edgeRef, i) = rows > 0 ? colBuf[idx] : double.NaN;
+                        }
+                        result.Add(edges);
+                    }
+                }
+                finally
+                {
+                    if (rows > 0) ArrayPool<double>.Shared.Return(colBuf);
+                }
+            }
+            else
+            {
+                throw new ArgumentException($"Unknown binning strategy: {strategy}");
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+
+        return result;
+    }
+
+    private static List<T[]> FitCoreFloat(Matrix<T> data, int[] selectedCols, int nBins, BinningStrategy strategy)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        var result = new List<T[]>(cols);
+        bool[] active = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(active, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                active[selectedCols[i]] = true;
+            }
+
+            if (strategy == BinningStrategy.Uniform)
+            {
+                float[] mins = ArrayPool<float>.Shared.Rent(cols);
+                float[] maxs = ArrayPool<float>.Shared.Rent(cols);
+                bool[] hasNan = ArrayPool<bool>.Shared.Rent(cols);
+                try
+                {
+                    for (int c = 0; c < cols; c++)
+                    {
+                        mins[c] = float.PositiveInfinity;
+                        maxs[c] = float.NegativeInfinity;
+                        hasNan[c] = rows == 0;
+                    }
+
+                    if (rows > 0 && cols > 0)
+                    {
+                        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                        ref float minRef = ref MemoryMarshal.GetReference(mins.AsSpan());
+                        ref float maxRef = ref MemoryMarshal.GetReference(maxs.AsSpan());
+                        int vecCount = VecFloat.Count;
+                        bool useSimd = SysVector.IsHardwareAccelerated && cols >= vecCount;
+
+                        for (int r = 0; r < rows; r++)
+                        {
+                            int rowOff = r * cols;
+                            int c = 0;
+                            if (useSimd)
+                            {
+                                int limit = cols - vecCount;
+                                for (; c <= limit; c += vecCount)
+                                {
+                                    var v = Unsafe.ReadUnaligned<VecFloat>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                                    if (SysVector.EqualsAll(v, v))
+                                    {
+                                        var vMin = Unsafe.ReadUnaligned<VecFloat>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref minRef, c)));
+                                        var vMax = Unsafe.ReadUnaligned<VecFloat>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref maxRef, c)));
+                                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref minRef, c)), SysVector.Min(vMin, v));
+                                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref maxRef, c)), SysVector.Max(vMax, v));
+                                    }
+                                    else
+                                    {
+                                        for (int k = 0; k < vecCount; k++)
+                                        {
+                                            float val = Unsafe.Add(ref src, rowOff + c + k);
+                                            if (float.IsNaN(val))
+                                            {
+                                                hasNan[c + k] = true;
+                                            }
+                                            else
+                                            {
+                                                if (val < mins[c + k]) mins[c + k] = val;
+                                                if (val > maxs[c + k]) maxs[c + k] = val;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for (; c < cols; c++)
+                            {
+                                float val = Unsafe.Add(ref src, rowOff + c);
+                                if (float.IsNaN(val))
+                                {
+                                    hasNan[c] = true;
+                                }
+                                else
+                                {
+                                    if (val < mins[c]) mins[c] = val;
+                                    if (val > maxs[c]) maxs[c] = val;
+                                }
+                            }
+                        }
+                    }
+
+                    float invBins = 1f / nBins;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!active[c])
+                        {
+                            result.Add(Array.Empty<T>());
+                            continue;
+                        }
+
+                        var edges = new T[nBins + 1];
+                        ref float edgeRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                        if (hasNan[c])
+                        {
+                            for (int i = 0; i <= nBins; i++)
+                                Unsafe.Add(ref edgeRef, i) = float.NaN;
+                        }
+                        else
+                        {
+                            float min = mins[c];
+                            float range = maxs[c] - min;
+                            for (int i = 0; i <= nBins; i++)
+                                Unsafe.Add(ref edgeRef, i) = min + (i * invBins) * range;
+                        }
+                        result.Add(edges);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<float>.Shared.Return(mins);
+                    ArrayPool<float>.Shared.Return(maxs);
+                    ArrayPool<bool>.Shared.Return(hasNan);
+                }
+            }
+            else if (strategy == BinningStrategy.Quantile || strategy == BinningStrategy.KMeans)
+            {
+                float[] colBuf = rows > 0 ? ArrayPool<float>.Shared.Rent(rows) : Array.Empty<float>();
+                try
+                {
+                    ref float src = ref (rows > 0 && cols > 0
+                        ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                        : ref Unsafe.NullRef<float>());
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!active[c])
+                        {
+                            result.Add(Array.Empty<T>());
+                            continue;
+                        }
+
+                        for (int r = 0; r < rows; r++)
+                            colBuf[r] = Unsafe.Add(ref src, r * cols + c);
+
+                        Array.Sort(colBuf, 0, rows);
+
+                        var edges = new T[nBins + 1];
+                        ref float edgeRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(edges.AsSpan()));
+                        int lastIdx = rows - 1;
+                        for (int i = 0; i <= nBins; i++)
+                        {
+                            int idx = (int)(((double)i / nBins) * lastIdx);
+                            Unsafe.Add(ref edgeRef, i) = rows > 0 ? colBuf[idx] : float.NaN;
+                        }
+                        result.Add(edges);
+                    }
+                }
+                finally
+                {
+                    if (rows > 0) ArrayPool<float>.Shared.Return(colBuf);
+                }
+            }
+            else
+            {
+                throw new ArgumentException($"Unknown binning strategy: {strategy}");
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(active);
+        }
+
+        return result;
     }
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, List<T[]> binEdges, int[] selectedCols, int nBins, EncodeMode encode)

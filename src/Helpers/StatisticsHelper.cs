@@ -1,5 +1,8 @@
 global using AiDotNet.Models.Results;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Tensors.Helpers;
+using SimdVector = System.Numerics.Vector;
 
 namespace AiDotNet.Helpers;
 
@@ -404,13 +407,36 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateMeanSquaredError(IEnumerable<T> actualValues, IEnumerable<T> predictedValues)
     {
+        if (Engine is CpuEngine && TryGetContiguousSpan(actualValues, out var aSpan) && TryGetContiguousSpan(predictedValues, out var pSpan))
+        {
+            int paired = Math.Min(aSpan.Length, pSpan.Length);
+            if (typeof(T) == typeof(double))
+            {
+                double sumSq = paired == 0 ? 0.0 : SimdSumSquaredDiffDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    paired);
+                double res = sumSq / aSpan.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float sumSq = paired == 0 ? 0f : SimdSumSquaredDiffFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    paired);
+                float res = sumSq / aSpan.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         // Zip semantics: pairs up to the shorter sequence, averaged over the actual count.
         var actual = AsTensor(actualValues);
         var predicted = AsTensor(predictedValues);
-        int paired = Math.Min(actual.Length, predicted.Length);
-        T sumOfSquaredErrors = paired == 0
+        int pairedFallback = Math.Min(actual.Length, predicted.Length);
+        T sumOfSquaredErrors = pairedFallback == 0
             ? _numOps.Zero
-            : SumOfSquaredDifferences(Engine.TensorNarrow(actual, 0, 0, paired), Engine.TensorNarrow(predicted, 0, 0, paired));
+            : SumOfSquaredDifferences(Engine.TensorNarrow(actual, 0, 0, pairedFallback), Engine.TensorNarrow(predicted, 0, 0, pairedFallback));
         return _numOps.Divide(sumOfSquaredErrors, _numOps.FromDouble(actual.Length));
     }
 
@@ -1705,6 +1731,31 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateMeanAbsoluteError(Vector<T> actualValues, Vector<T> predictedValues)
     {
+        if (Engine is CpuEngine)
+        {
+            var aSpan = actualValues.AsSpan();
+            var pSpan = predictedValues.AsSpan();
+            int paired = Math.Min(aSpan.Length, pSpan.Length);
+            if (typeof(T) == typeof(double))
+            {
+                double sumAbs = paired == 0 ? 0.0 : SimdSumAbsDiffDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    paired);
+                double res = sumAbs / aSpan.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float sumAbs = paired == 0 ? 0f : SimdSumAbsDiffFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    paired);
+                float res = sumAbs / aSpan.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var (actual, predicted) = PairedPrefix(AsTensor(actualValues), AsTensor(predictedValues));
         T sumOfAbsoluteErrors = SumOfAbsoluteDifferences(actual, predicted);
 
@@ -1730,6 +1781,32 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateR2(Vector<T> actualValues, Vector<T> predictedValues)
     {
+        if (Engine is CpuEngine)
+        {
+            var aSpan = actualValues.AsSpan();
+            var pSpan = predictedValues.AsSpan();
+            int n = aSpan.Length;
+            int paired = Math.Min(n, pSpan.Length);
+            if (typeof(T) == typeof(double))
+            {
+                ref double ad = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+                ref double pd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+                double mean = SimdSumDouble(ref ad, n) / n;
+                var (sst, ssr) = SimdR2SumsDouble(ref ad, ref pd, n, paired, mean);
+                double res = sst == 0.0 ? (ssr == 0.0 ? 1.0 : 0.0) : 1.0 - (ssr / sst);
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                ref float af = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+                ref float pf = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+                float mean = SimdSumFloat(ref af, n) / n;
+                var (sst, ssr) = SimdR2SumsFloat(ref af, ref pf, n, paired, mean);
+                float res = sst == 0f ? (ssr == 0f ? 1f : 0f) : 1f - (ssr / sst);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         T actualMean = CalculateMean(actualValues);
         T totalSumSquares = SumOfSquaredDeviations(AsTensor(actualValues), actualMean);
         var (actual, predicted) = PairedPrefix(AsTensor(actualValues), AsTensor(predictedValues));
@@ -1759,6 +1836,20 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateMean(IEnumerable<T> values)
     {
+        if (Engine is CpuEngine && TryGetContiguousSpan(values, out var span))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double res = SimdSumDouble(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span)), span.Length) / span.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float res = SimdSumFloat(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span)), span.Length) / span.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         return _numOps.Divide(values.Aggregate(_numOps.Zero, _numOps.Add), _numOps.FromDouble(values.Count()));
     }
 
@@ -3792,6 +3883,28 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateMeanBiasError(Vector<T> actual, Vector<T> predicted)
     {
+        if (Engine is CpuEngine && actual.Length == predicted.Length)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                double res = SimdSumDiffDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    aSpan.Length) / aSpan.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float res = SimdSumDiffFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    aSpan.Length) / aSpan.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         // MBE = mean(predicted - actual): positive = overprediction, negative = underprediction
         return _numOps.Divide(predicted.Subtract(actual).Aggregate(_numOps.Zero, _numOps.Add), _numOps.FromDouble(actual.Length));
     }
@@ -4006,6 +4119,30 @@ public static class StatisticsHelper<T>
     /// </remarks>
     public static T CalculateAccuracy(Vector<T> actual, Vector<T> predicted)
     {
+        if (Engine is CpuEngine && predicted.Length >= actual.Length)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan().Slice(0, aSpan.Length);
+            if (typeof(T) == typeof(double))
+            {
+                long correct = aSpan.Length == 0 ? 0L : SimdCountEqualDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                    aSpan.Length);
+                double res = (double)correct / aSpan.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                long correct = aSpan.Length == 0 ? 0L : SimdCountEqualFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                    aSpan.Length);
+                float res = (float)correct / aSpan.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var totalPredictions = _numOps.FromDouble(actual.Length);
         var correctPredictions = actual.Length == 0
             ? _numOps.Zero
@@ -4039,9 +4176,42 @@ public static class StatisticsHelper<T>
 
     public static T CalculateAccuracy(Vector<T> actual, Vector<T> predicted, PredictionType predictionType, T? tolerance, bool treatDefaultAsMissing)
     {
+        tolerance = GetOrDefaultOptionalParameter(tolerance, _numOps.FromDouble(0.05), treatDefaultAsMissing);
+
+        if (Engine is CpuEngine && predicted.Length >= actual.Length)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan().Slice(0, aSpan.Length);
+            if (typeof(T) == typeof(double))
+            {
+                long correct = aSpan.Length == 0
+                    ? 0L
+                    : SimdCountAccuracyDouble(
+                        ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                        ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                        aSpan.Length,
+                        predictionType,
+                        Unsafe.As<T, double>(ref tolerance));
+                double res = (double)correct / aSpan.Length;
+                return Unsafe.As<double, T>(ref res);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                long correct = aSpan.Length == 0
+                    ? 0L
+                    : SimdCountAccuracyFloat(
+                        ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                        ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                        aSpan.Length,
+                        predictionType,
+                        Unsafe.As<T, float>(ref tolerance));
+                float res = (float)correct / aSpan.Length;
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var correctPredictions = _numOps.Zero;
         var totalPredictions = _numOps.FromDouble(actual.Length);
-        tolerance = GetOrDefaultOptionalParameter(tolerance, _numOps.FromDouble(0.05), treatDefaultAsMissing);
         var classificationThreshold = _numOps.FromDouble(0.5);
 
         if (actual.Length > 0)
@@ -5510,6 +5680,44 @@ public static class StatisticsHelper<T>
     {
         if (actual.Length != predicted.Length)
             throw new ArgumentException("Actual and predicted vectors must have the same size.");
+
+        if (Engine is CpuEngine)
+        {
+            var aSpan = actual.AsSpan();
+            var pSpan = predicted.AsSpan();
+            if (typeof(T) == typeof(double))
+            {
+                var (tp, tn, fp, fn) = aSpan.Length == 0
+                    ? (0L, 0L, 0L, 0L)
+                    : SimdConfusionMatrixDouble(
+                        ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan)),
+                        ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan)),
+                        aSpan.Length,
+                        Unsafe.As<T, double>(ref threshold));
+                double dtp = tp, dtn = tn, dfp = fp, dfn = fn;
+                return new ConfusionMatrix<T>(
+                    Unsafe.As<double, T>(ref dtp),
+                    Unsafe.As<double, T>(ref dtn),
+                    Unsafe.As<double, T>(ref dfp),
+                    Unsafe.As<double, T>(ref dfn));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var (tp, tn, fp, fn) = aSpan.Length == 0
+                    ? (0L, 0L, 0L, 0L)
+                    : SimdConfusionMatrixFloat(
+                        ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan)),
+                        ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan)),
+                        aSpan.Length,
+                        Unsafe.As<T, float>(ref threshold));
+                float ftp = tp, ftn = tn, ffp = fp, ffn = fn;
+                return new ConfusionMatrix<T>(
+                    Unsafe.As<float, T>(ref ftp),
+                    Unsafe.As<float, T>(ref ftn),
+                    Unsafe.As<float, T>(ref ffp),
+                    Unsafe.As<float, T>(ref ffn));
+            }
+        }
 
         T truePositives = _numOps.Zero;
         T trueNegatives = _numOps.Zero;
@@ -7318,4 +7526,529 @@ public static class StatisticsHelper<T>
 
         return new Vector<T>(pacf);
     }
+
+    #region Zero-Allocation SIMD Host Fast Paths (PERF-77)
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetContiguousSpan(IEnumerable<T> values, out ReadOnlySpan<T> span)
+    {
+        if (values is Vector<T> vector)
+        {
+            span = vector.AsSpan();
+            return true;
+        }
+        if (values is T[] array)
+        {
+            span = array;
+            return true;
+        }
+        span = default;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static System.Numerics.Vector<double> LoadVecDouble(ref double src, int offset)
+        => Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, offset)));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static System.Numerics.Vector<float> LoadVecFloat(ref float src, int offset)
+        => Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, offset)));
+
+    private static double SimdSumDouble(ref double values, int n)
+    {
+        double sum = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += LoadVecDouble(ref values, i);
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Unsafe.Add(ref values, i);
+        }
+        return sum;
+    }
+
+    private static float SimdSumFloat(ref float values, int n)
+    {
+        float sum = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += LoadVecFloat(ref values, i);
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<float>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Unsafe.Add(ref values, i);
+        }
+        return sum;
+    }
+
+    private static double SimdSumSquaredDiffDouble(ref double a, ref double b, int n)
+    {
+        double sum = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = LoadVecDouble(ref a, i) - LoadVecDouble(ref b, i);
+                acc += diff * diff;
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; i < n; i++)
+        {
+            double diff = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+            sum += diff * diff;
+        }
+        return sum;
+    }
+
+    private static float SimdSumSquaredDiffFloat(ref float a, ref float b, int n)
+    {
+        float sum = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var diff = LoadVecFloat(ref a, i) - LoadVecFloat(ref b, i);
+                acc += diff * diff;
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<float>.One);
+        }
+        for (; i < n; i++)
+        {
+            float diff = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+            sum += diff * diff;
+        }
+        return sum;
+    }
+
+    private static double SimdSumAbsDiffDouble(ref double a, ref double b, int n)
+    {
+        double sum = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += SimdVector.Abs(LoadVecDouble(ref a, i) - LoadVecDouble(ref b, i));
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+        }
+        return sum;
+    }
+
+    private static float SimdSumAbsDiffFloat(ref float a, ref float b, int n)
+    {
+        float sum = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += SimdVector.Abs(LoadVecFloat(ref a, i) - LoadVecFloat(ref b, i));
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<float>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+        }
+        return sum;
+    }
+
+    private static double SimdSumDiffDouble(ref double a, ref double b, int n)
+    {
+        double sum = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += LoadVecDouble(ref a, i) - LoadVecDouble(ref b, i);
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+        }
+        return sum;
+    }
+
+    private static float SimdSumDiffFloat(ref float a, ref float b, int n)
+    {
+        float sum = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<float>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc += LoadVecFloat(ref a, i) - LoadVecFloat(ref b, i);
+            }
+            sum = SimdVector.Dot(acc, System.Numerics.Vector<float>.One);
+        }
+        for (; i < n; i++)
+        {
+            sum += Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+        }
+        return sum;
+    }
+
+    private static (double Sst, double Ssr) SimdR2SumsDouble(ref double a, ref double p, int n, int paired, double mean)
+    {
+        double sst = 0.0;
+        double ssr = 0.0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && paired >= width)
+        {
+            var vMean = new System.Numerics.Vector<double>(mean);
+            var accSst = System.Numerics.Vector<double>.Zero;
+            var accSsr = System.Numerics.Vector<double>.Zero;
+            int limit = paired - width;
+            for (; i <= limit; i += width)
+            {
+                var va = LoadVecDouble(ref a, i);
+                var vp = LoadVecDouble(ref p, i);
+                var dev = va - vMean;
+                var res = va - vp;
+                accSst += dev * dev;
+                accSsr += res * res;
+            }
+            sst = SimdVector.Dot(accSst, System.Numerics.Vector<double>.One);
+            ssr = SimdVector.Dot(accSsr, System.Numerics.Vector<double>.One);
+        }
+        for (; i < paired; i++)
+        {
+            double ai = Unsafe.Add(ref a, i);
+            double dev = ai - mean;
+            double res = ai - Unsafe.Add(ref p, i);
+            sst += dev * dev;
+            ssr += res * res;
+        }
+        for (; i < n; i++)
+        {
+            double dev = Unsafe.Add(ref a, i) - mean;
+            sst += dev * dev;
+        }
+        return (sst, ssr);
+    }
+
+    private static (float Sst, float Ssr) SimdR2SumsFloat(ref float a, ref float p, int n, int paired, float mean)
+    {
+        float sst = 0f;
+        float ssr = 0f;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && paired >= width)
+        {
+            var vMean = new System.Numerics.Vector<float>(mean);
+            var accSst = System.Numerics.Vector<float>.Zero;
+            var accSsr = System.Numerics.Vector<float>.Zero;
+            int limit = paired - width;
+            for (; i <= limit; i += width)
+            {
+                var va = LoadVecFloat(ref a, i);
+                var vp = LoadVecFloat(ref p, i);
+                var dev = va - vMean;
+                var res = va - vp;
+                accSst += dev * dev;
+                accSsr += res * res;
+            }
+            sst = SimdVector.Dot(accSst, System.Numerics.Vector<float>.One);
+            ssr = SimdVector.Dot(accSsr, System.Numerics.Vector<float>.One);
+        }
+        for (; i < paired; i++)
+        {
+            float ai = Unsafe.Add(ref a, i);
+            float dev = ai - mean;
+            float res = ai - Unsafe.Add(ref p, i);
+            sst += dev * dev;
+            ssr += res * res;
+        }
+        for (; i < n; i++)
+        {
+            float dev = Unsafe.Add(ref a, i) - mean;
+            sst += dev * dev;
+        }
+        return (sst, ssr);
+    }
+
+    private static long SimdCountEqualDouble(ref double a, ref double b, int n)
+    {
+        long count = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<long>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc -= SimdVector.Equals(LoadVecDouble(ref a, i), LoadVecDouble(ref b, i));
+            }
+            count = SimdVector.Dot(acc, System.Numerics.Vector<long>.One);
+        }
+        for (; i < n; i++)
+        {
+            if (Unsafe.Add(ref a, i) == Unsafe.Add(ref b, i)) count++;
+        }
+        return count;
+    }
+
+    private static long SimdCountEqualFloat(ref float a, ref float b, int n)
+    {
+        long count = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var acc = System.Numerics.Vector<int>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                acc -= SimdVector.Equals(LoadVecFloat(ref a, i), LoadVecFloat(ref b, i));
+            }
+            count = SimdVector.Dot(acc, System.Numerics.Vector<int>.One);
+        }
+        for (; i < n; i++)
+        {
+            if (Unsafe.Add(ref a, i) == Unsafe.Add(ref b, i)) count++;
+        }
+        return count;
+    }
+
+    private static long SimdCountAccuracyDouble(ref double a, ref double p, int n, PredictionType predictionType, double tolerance)
+    {
+        long count = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (predictionType == PredictionType.BinaryClassification || predictionType == PredictionType.MultiLabel)
+        {
+            const double threshold = 0.5;
+            if (SimdVector.IsHardwareAccelerated && n >= width)
+            {
+                var vThresh = new System.Numerics.Vector<double>(threshold);
+                var acc = System.Numerics.Vector<long>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var actPos = SimdVector.GreaterThanOrEqual(LoadVecDouble(ref a, i), vThresh);
+                    var predPos = SimdVector.GreaterThanOrEqual(LoadVecDouble(ref p, i), vThresh);
+                    acc -= SimdVector.Equals(actPos, predPos);
+                }
+                count = SimdVector.Dot(acc, System.Numerics.Vector<long>.One);
+            }
+            for (; i < n; i++)
+            {
+                if ((Unsafe.Add(ref a, i) >= threshold) == (Unsafe.Add(ref p, i) >= threshold)) count++;
+            }
+        }
+        else if (predictionType == PredictionType.MultiClass)
+        {
+            for (; i < n; i++)
+            {
+                if (Math.Round(Unsafe.Add(ref a, i)) == Math.Round(Unsafe.Add(ref p, i))) count++;
+            }
+        }
+        else // Regression
+        {
+            if (SimdVector.IsHardwareAccelerated && n >= width)
+            {
+                var vTol = new System.Numerics.Vector<double>(tolerance);
+                var acc = System.Numerics.Vector<long>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var va = LoadVecDouble(ref a, i);
+                    var diff = SimdVector.Abs(va - LoadVecDouble(ref p, i));
+                    acc -= SimdVector.LessThanOrEqual(diff, va * vTol);
+                }
+                count = SimdVector.Dot(acc, System.Numerics.Vector<long>.One);
+            }
+            for (; i < n; i++)
+            {
+                double ai = Unsafe.Add(ref a, i);
+                if (Math.Abs(ai - Unsafe.Add(ref p, i)) <= ai * tolerance) count++;
+            }
+        }
+        return count;
+    }
+
+    private static long SimdCountAccuracyFloat(ref float a, ref float p, int n, PredictionType predictionType, float tolerance)
+    {
+        long count = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (predictionType == PredictionType.BinaryClassification || predictionType == PredictionType.MultiLabel)
+        {
+            const float threshold = 0.5f;
+            if (SimdVector.IsHardwareAccelerated && n >= width)
+            {
+                var vThresh = new System.Numerics.Vector<float>(threshold);
+                var acc = System.Numerics.Vector<int>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var actPos = SimdVector.GreaterThanOrEqual(LoadVecFloat(ref a, i), vThresh);
+                    var predPos = SimdVector.GreaterThanOrEqual(LoadVecFloat(ref p, i), vThresh);
+                    acc -= SimdVector.Equals(actPos, predPos);
+                }
+                count = SimdVector.Dot(acc, System.Numerics.Vector<int>.One);
+            }
+            for (; i < n; i++)
+            {
+                if ((Unsafe.Add(ref a, i) >= threshold) == (Unsafe.Add(ref p, i) >= threshold)) count++;
+            }
+        }
+        else if (predictionType == PredictionType.MultiClass)
+        {
+            for (; i < n; i++)
+            {
+                if (Math.Round(Unsafe.Add(ref a, i)) == Math.Round(Unsafe.Add(ref p, i))) count++;
+            }
+        }
+        else // Regression
+        {
+            if (SimdVector.IsHardwareAccelerated && n >= width)
+            {
+                var vTol = new System.Numerics.Vector<float>(tolerance);
+                var acc = System.Numerics.Vector<int>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var va = LoadVecFloat(ref a, i);
+                    var diff = SimdVector.Abs(va - LoadVecFloat(ref p, i));
+                    acc -= SimdVector.LessThanOrEqual(diff, va * vTol);
+                }
+                count = SimdVector.Dot(acc, System.Numerics.Vector<int>.One);
+            }
+            for (; i < n; i++)
+            {
+                float ai = Unsafe.Add(ref a, i);
+                if (Math.Abs(ai - Unsafe.Add(ref p, i)) <= ai * tolerance) count++;
+            }
+        }
+        return count;
+    }
+
+    private static (long Tp, long Tn, long Fp, long Fn) SimdConfusionMatrixDouble(ref double a, ref double p, int n, double threshold)
+    {
+        long tp = 0, actPos = 0, predPos = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<double>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vZero = System.Numerics.Vector<double>.Zero;
+            var vThresh = new System.Numerics.Vector<double>(threshold);
+            var accTp = System.Numerics.Vector<long>.Zero;
+            var accAct = System.Numerics.Vector<long>.Zero;
+            var accPred = System.Numerics.Vector<long>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var mAct = SimdVector.GreaterThan(LoadVecDouble(ref a, i), vZero);
+                var mPred = SimdVector.GreaterThanOrEqual(LoadVecDouble(ref p, i), vThresh);
+                accAct -= mAct;
+                accPred -= mPred;
+                accTp -= SimdVector.BitwiseAnd(mAct, mPred);
+            }
+            tp = SimdVector.Dot(accTp, System.Numerics.Vector<long>.One);
+            actPos = SimdVector.Dot(accAct, System.Numerics.Vector<long>.One);
+            predPos = SimdVector.Dot(accPred, System.Numerics.Vector<long>.One);
+        }
+        for (; i < n; i++)
+        {
+            bool ap = Unsafe.Add(ref a, i) > 0.0;
+            bool pp = Unsafe.Add(ref p, i) >= threshold;
+            if (ap) actPos++;
+            if (pp) predPos++;
+            if (ap && pp) tp++;
+        }
+        long fn = actPos - tp;
+        long fp = predPos - tp;
+        long tn = n - actPos - fp;
+        return (tp, tn, fp, fn);
+    }
+
+    private static (long Tp, long Tn, long Fp, long Fn) SimdConfusionMatrixFloat(ref float a, ref float p, int n, float threshold)
+    {
+        long tp = 0, actPos = 0, predPos = 0;
+        int i = 0;
+        int width = System.Numerics.Vector<float>.Count;
+        if (SimdVector.IsHardwareAccelerated && n >= width)
+        {
+            var vZero = System.Numerics.Vector<float>.Zero;
+            var vThresh = new System.Numerics.Vector<float>(threshold);
+            var accTp = System.Numerics.Vector<int>.Zero;
+            var accAct = System.Numerics.Vector<int>.Zero;
+            var accPred = System.Numerics.Vector<int>.Zero;
+            int limit = n - width;
+            for (; i <= limit; i += width)
+            {
+                var mAct = SimdVector.GreaterThan(LoadVecFloat(ref a, i), vZero);
+                var mPred = SimdVector.GreaterThanOrEqual(LoadVecFloat(ref p, i), vThresh);
+                accAct -= mAct;
+                accPred -= mPred;
+                accTp -= SimdVector.BitwiseAnd(mAct, mPred);
+            }
+            tp = SimdVector.Dot(accTp, System.Numerics.Vector<int>.One);
+            actPos = SimdVector.Dot(accAct, System.Numerics.Vector<int>.One);
+            predPos = SimdVector.Dot(accPred, System.Numerics.Vector<int>.One);
+        }
+        for (; i < n; i++)
+        {
+            bool ap = Unsafe.Add(ref a, i) > 0f;
+            bool pp = Unsafe.Add(ref p, i) >= threshold;
+            if (ap) actPos++;
+            if (pp) predPos++;
+            if (ap && pp) tp++;
+        }
+        long fn = actPos - tp;
+        long fp = predPos - tp;
+        long tn = n - actPos - fp;
+        return (tp, tn, fp, fn);
+    }
+
+    #endregion
 }

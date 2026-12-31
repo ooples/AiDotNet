@@ -1,4 +1,7 @@
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -76,6 +79,27 @@ public class SelectKBest<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, ISupervi
         if (_scoreFunc != null)
         {
             scores = Tensor<T>.FromVector(_scoreFunc(data, target));
+        }
+        else if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && _defaultScoreFunc != UnivariateScoreFunction.MutualInfoClassif)
+        {
+            Tensor<T> pValues;
+            switch (_defaultScoreFunc)
+            {
+                case UnivariateScoreFunction.FRegression:
+                    scores = SelectorTensorOps.FRegressionMatrix(data, target, out pValues);
+                    _pValues = pValues.ToVector();
+                    break;
+                case UnivariateScoreFunction.Chi2:
+                    scores = SelectorTensorOps.Chi2Matrix(data, target, out pValues);
+                    _pValues = pValues.ToVector();
+                    break;
+                default:
+                    scores = SelectorTensorOps.FClassifMatrix(data, target, out pValues);
+                    _pValues = pValues.ToVector();
+                    break;
+            }
         }
         else
         {

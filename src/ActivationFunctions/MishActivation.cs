@@ -128,14 +128,56 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vTwenty = new System.Numerics.Vector<double>(20.0);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vTwenty))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            double x = Unsafe.Add(ref inRef, i + j);
+                            double y;
+                            if (x > 20.0)
+                            {
+                                y = x;
+                            }
+                            else if (x < -20.0)
+                            {
+                                y = x * Math.Exp(x);
+                            }
+                            else
+                            {
+                                // tanh(ln(1 + e^x)) = ((1 + e)^2 - 1) / ((1 + e)^2 + 1) = (e*(e + 2)) / (e*(e + 2) + 2)
+                                double e = Math.Exp(x);
+                                double num = e * (e + 2.0);
+                                y = x * (num / (num + 2.0));
+                            }
+
+                            Unsafe.Add(ref outRef, i + j) = y;
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
                 double y;
@@ -149,7 +191,9 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 }
                 else
                 {
-                    y = x * Math.Tanh(Math.Log(1.0 + Math.Exp(x)));
+                    double e = Math.Exp(x);
+                    double num = e * (e + 2.0);
+                    y = x * (num / (num + 2.0));
                 }
 
                 Unsafe.Add(ref outRef, i) = y;
@@ -159,24 +203,87 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
             {
-                double x = Unsafe.Add(ref inRef, i);
-                double y;
-                if (x > 20.0)
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vTwenty = new System.Numerics.Vector<float>(20.0f);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanAll(vx, vTwenty))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            float x = Unsafe.Add(ref inRef, i + j);
+                            float y;
+                            if (x > 20.0f)
+                            {
+                                y = x;
+                            }
+                            else if (x < -20.0f)
+                            {
+#if NET5_0_OR_GREATER
+                                y = x * MathF.Exp(x);
+#else
+                                y = (float)(x * Math.Exp(x));
+#endif
+                            }
+                            else
+                            {
+#if NET5_0_OR_GREATER
+                                float e = MathF.Exp(x);
+                                float num = e * (e + 2.0f);
+                                y = x * (num / (num + 2.0f));
+#else
+                                double e = Math.Exp(x);
+                                double num = e * (e + 2.0);
+                                y = (float)(x * (num / (num + 2.0)));
+#endif
+                            }
+
+                            Unsafe.Add(ref outRef, i + j) = y;
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+                float y;
+                if (x > 20.0f)
                 {
                     y = x;
                 }
-                else if (x < -20.0)
+                else if (x < -20.0f)
                 {
-                    y = x * Math.Exp(x);
+#if NET5_0_OR_GREATER
+                    y = x * MathF.Exp(x);
+#else
+                    y = (float)(x * Math.Exp(x));
+#endif
                 }
                 else
                 {
-                    y = x * Math.Tanh(Math.Log(1.0 + Math.Exp(x)));
+#if NET5_0_OR_GREATER
+                    float e = MathF.Exp(x);
+                    float num = e * (e + 2.0f);
+                    y = x * (num / (num + 2.0f));
+#else
+                    double e = Math.Exp(x);
+                    double num = e * (e + 2.0);
+                    y = (float)(x * (num / (num + 2.0)));
+#endif
                 }
 
-                Unsafe.Add(ref outRef, i) = (float)y;
+                Unsafe.Add(ref outRef, i) = y;
             }
         }
 

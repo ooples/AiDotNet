@@ -96,7 +96,20 @@ public class ReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             {
                 ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
                 ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated)
+                {
+                    int vecLen = System.Numerics.Vector<double>.Count;
+                    var zero = System.Numerics.Vector<double>.Zero;
+                    int limit = n - vecLen;
+                    for (; i <= limit; i += vecLen)
+                    {
+                        var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var res = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.GreaterThan(v, zero), v, zero);
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     double x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0 ? x : 0.0;
@@ -106,7 +119,20 @@ public class ReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             {
                 ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
                 ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated)
+                {
+                    int vecLen = System.Numerics.Vector<float>.Count;
+                    var zero = System.Numerics.Vector<float>.Zero;
+                    int limit = n - vecLen;
+                    for (; i <= limit; i += vecLen)
+                    {
+                        var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var res = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.GreaterThan(v, zero), v, zero);
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     float x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0f ? x : 0.0f;
@@ -131,6 +157,35 @@ public class ReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     /// </remarks>
     public override Matrix<T> Derivative(Vector<T> input)
     {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            var jacobian = new Matrix<T>(n, n);
+            var inSpan = input.AsSpan();
+            var cells = jacobian.AsWritableSpan();
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref outRef, i * stride) = Unsafe.Add(ref inRef, i) > 0.0 ? 1.0 : 0.0;
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref outRef, i * stride) = Unsafe.Add(ref inRef, i) > 0.0f ? 1.0f : 0.0f;
+                }
+            }
+
+            return jacobian;
+        }
+
         return ElementwiseJacobian(input);
     }
 
@@ -184,14 +239,28 @@ public class ReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                var zero = System.Numerics.Vector<double>.Zero;
+                var one = System.Numerics.Vector<double>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.GreaterThan(v, zero), one, zero);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 Unsafe.Add(ref outRef, i) = Unsafe.Add(ref inRef, i) > 0.0 ? 1.0 : 0.0;
             }
@@ -200,7 +269,21 @@ public class ReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                var zero = System.Numerics.Vector<float>.Zero;
+                var one = System.Numerics.Vector<float>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.GreaterThan(v, zero), one, zero);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 Unsafe.Add(ref outRef, i) = Unsafe.Add(ref inRef, i) > 0.0f ? 1.0f : 0.0f;
             }

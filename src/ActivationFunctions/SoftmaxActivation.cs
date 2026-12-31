@@ -122,9 +122,21 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
         }
 
         double invSum = 1.0 / sum;
-        for (int i = 0; i < n; i++)
+        int idx = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated)
         {
-            Unsafe.Add(ref dst, i) *= invSum;
+            int vecLen = System.Numerics.Vector<double>.Count;
+            var vInvSum = new System.Numerics.Vector<double>(invSum);
+            int limit = n - vecLen;
+            for (; idx <= limit; idx += vecLen)
+            {
+                var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, idx)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, idx)), v * vInvSum);
+            }
+        }
+        for (; idx < n; idx++)
+        {
+            Unsafe.Add(ref dst, idx) *= invSum;
         }
 
         output = result;
@@ -168,9 +180,21 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
         }
 
         float invSum = 1f / sum;
-        for (int i = 0; i < n; i++)
+        int idx = 0;
+        if (System.Numerics.Vector.IsHardwareAccelerated)
         {
-            Unsafe.Add(ref dst, i) *= invSum;
+            int vecLen = System.Numerics.Vector<float>.Count;
+            var vInvSum = new System.Numerics.Vector<float>(invSum);
+            int limit = n - vecLen;
+            for (; idx <= limit; idx += vecLen)
+            {
+                var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, idx)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, idx)), v * vInvSum);
+            }
+        }
+        for (; idx < n; idx++)
+        {
+            Unsafe.Add(ref dst, idx) *= invSum;
         }
 
         output = result;
@@ -210,7 +234,7 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
 
     private static Tensor<T> ActivateTensorDouble(Tensor<T> input, int cols)
     {
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         int rows = input.Length / cols;
         ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
@@ -237,9 +261,21 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
             }
 
             double invSum = 1.0 / sum;
-            for (int c = 0; c < cols; c++)
+            int cIdx = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
             {
-                Unsafe.Add(ref dst, offset + c) *= invSum;
+                int vecLen = System.Numerics.Vector<double>.Count;
+                var vInvSum = new System.Numerics.Vector<double>(invSum);
+                int limit = cols - vecLen;
+                for (; cIdx <= limit; cIdx += vecLen)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, offset + cIdx)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, offset + cIdx)), v * vInvSum);
+                }
+            }
+            for (; cIdx < cols; cIdx++)
+            {
+                Unsafe.Add(ref dst, offset + cIdx) *= invSum;
             }
         }
 
@@ -248,7 +284,7 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
 
     private static Tensor<T> ActivateTensorFloat(Tensor<T> input, int cols)
     {
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         int rows = input.Length / cols;
         ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(output.AsWritableSpan()));
@@ -275,9 +311,21 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
             }
 
             float invSum = 1f / sum;
-            for (int c = 0; c < cols; c++)
+            int cIdx = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
             {
-                Unsafe.Add(ref dst, offset + c) *= invSum;
+                int vecLen = System.Numerics.Vector<float>.Count;
+                var vInvSum = new System.Numerics.Vector<float>(invSum);
+                int limit = cols - vecLen;
+                for (; cIdx <= limit; cIdx += vecLen)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, offset + cIdx)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, offset + cIdx)), v * vInvSum);
+                }
+            }
+            for (; cIdx < cols; cIdx++)
+            {
+                Unsafe.Add(ref dst, offset + cIdx) *= invSum;
             }
         }
 
@@ -307,18 +355,105 @@ public class SoftmaxActivation<T> : ActivationFunctionBase<T>
     /// </remarks>
     public override Matrix<T> Derivative(Vector<T> input)
     {
-        if (input.Length == 0)
+        int n = input.Length;
+        if (n == 0)
         {
             return new Matrix<T>(0, 0);
         }
 
+        if (GetType() == typeof(SoftmaxActivation<T>) && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var probs = Activate(input);
+                return ComputeSoftmaxJacobianDouble(probs, n);
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var probs = Activate(input);
+                return ComputeSoftmaxJacobianFloat(probs, n);
+            }
+        }
+
         // J[i, i] = s[i] * (1 - s[i]); J[i, j] = -(s[i] * s[j])
-        if (UseScalarJacobian(input.Length))
+        if (UseScalarJacobian(n))
         {
             return ScalarSoftmaxJacobian(Activate(input), NumOps.One);
         }
 
         return SoftmaxJacobian(Tensor<T>.FromVector(Activate(input)));
+    }
+
+    private static Matrix<T> ComputeSoftmaxJacobianDouble(Vector<T> probabilities, int n)
+    {
+        var jacobian = new Matrix<T>(n, n);
+        ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+        ref double dstRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(jacobian.AsWritableSpan()));
+
+        int vecLen = System.Numerics.Vector<double>.Count;
+        bool simd = System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen;
+        int limit = n - vecLen;
+
+        for (int i = 0; i < n; i++)
+        {
+            double pi = Unsafe.Add(ref pRef, i);
+            double negPi = -pi;
+            int row = i * n;
+            int j = 0;
+            if (simd)
+            {
+                var vNegPi = new System.Numerics.Vector<double>(negPi);
+                for (; j <= limit; j += vecLen)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dstRef, row + j)), vNegPi * vp);
+                }
+            }
+            for (; j < n; j++)
+            {
+                Unsafe.Add(ref dstRef, row + j) = negPi * Unsafe.Add(ref pRef, j);
+            }
+
+            Unsafe.Add(ref dstRef, row + i) = pi * (1.0 - pi);
+        }
+
+        return jacobian;
+    }
+
+    private static Matrix<T> ComputeSoftmaxJacobianFloat(Vector<T> probabilities, int n)
+    {
+        var jacobian = new Matrix<T>(n, n);
+        ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(probabilities.AsSpan()));
+        ref float dstRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(jacobian.AsWritableSpan()));
+
+        int vecLen = System.Numerics.Vector<float>.Count;
+        bool simd = System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen;
+        int limit = n - vecLen;
+
+        for (int i = 0; i < n; i++)
+        {
+            float pi = Unsafe.Add(ref pRef, i);
+            float negPi = -pi;
+            int row = i * n;
+            int j = 0;
+            if (simd)
+            {
+                var vNegPi = new System.Numerics.Vector<float>(negPi);
+                for (; j <= limit; j += vecLen)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, j)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dstRef, row + j)), vNegPi * vp);
+                }
+            }
+            for (; j < n; j++)
+            {
+                Unsafe.Add(ref dstRef, row + j) = negPi * Unsafe.Add(ref pRef, j);
+            }
+
+            Unsafe.Add(ref dstRef, row + i) = pi * (1.0f - pi);
+        }
+
+        return jacobian;
     }
 
     /// <summary>
