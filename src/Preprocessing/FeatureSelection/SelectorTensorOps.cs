@@ -1640,12 +1640,42 @@ internal static class SelectorTensorOps
                     }
                 }
 
+                for (int j = 0; j < p; j++)
+                {
+                    sxy[j] = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
+                    sxx[j] = 0.0;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    int rowOff = i * p;
+                    int j = 0;
+                    if (useSimd)
+                    {
+                        var vDy = new VecDouble(dy);
+                        int limit = p - vecCount;
+                        for (; j <= limit; j += vecCount)
+                        {
+                            var v = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                            var vm = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanXRef, j)));
+                            var vBeta = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxyRef, j)));
+                            var vRes = vDy - vBeta * (v - vm);
+                            var vSsRes = Unsafe.ReadUnaligned<VecDouble>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sxxRef, j)), vSsRes + vRes * vRes);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double res = dy - Unsafe.Add(ref sxyRef, j) * (Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j));
+                        Unsafe.Add(ref sxxRef, j) += res * res;
+                    }
+                }
+
                 ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
                 for (int j = 0; j < p; j++)
                 {
-                    double beta = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
-                    double ssRes = syy - beta * sxy[j];
-                    if (ssRes < 0.0) ssRes = 0.0;
+                    double ssRes = sxx[j];
                     double ssReg = syy - ssRes;
                     if (ssReg < 0.0) ssReg = 0.0;
                     double msRes = ssRes * invDfR;
@@ -1683,12 +1713,27 @@ internal static class SelectorTensorOps
                     }
                 }
 
+                for (int j = 0; j < p; j++)
+                {
+                    sxy[j] = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
+                    sxx[j] = 0.0;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    double dy = Unsafe.Add(ref ySrc, i) - meanY;
+                    int rowOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double res = dy - Unsafe.Add(ref sxyRef, j) * (Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref meanXRef, j));
+                        Unsafe.Add(ref sxxRef, j) += res * res;
+                    }
+                }
+
                 ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores.AsWritableSpan()));
                 for (int j = 0; j < p; j++)
                 {
-                    double beta = sxx[j] > 1e-10 ? sxy[j] / sxx[j] : 0.0;
-                    double ssRes = syy - beta * sxy[j];
-                    if (ssRes < 0.0) ssRes = 0.0;
+                    double ssRes = sxx[j];
                     double ssReg = syy - ssRes;
                     if (ssReg < 0.0) ssReg = 0.0;
                     double msRes = ssRes * invDfR;

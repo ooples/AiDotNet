@@ -144,7 +144,9 @@ public class KBinsDiscretizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numColumns = data.Columns;
         var columnsToProcess = GetColumnsToProcess(numColumns);
 
-        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null
+            && (_strategy != BinningStrategy.Uniform
+                || PreprocessingFastPath.CoversAllColumns(columnsToProcess, numColumns)))
         {
             if (typeof(T) == typeof(double))
             {

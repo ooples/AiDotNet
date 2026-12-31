@@ -184,7 +184,6 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         else
         {
             float lambdaF = (float)lambda;
-            float lambdaAlphaF = (float)lambdaAlpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             int i = 0;
@@ -209,7 +208,7 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                         {
                             float x = Unsafe.Add(ref inRef, i + j);
 #if NET5_0_OR_GREATER
-                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? lambdaF * x : lambdaAlphaF * (MathF.Exp(x) - 1.0f);
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? lambdaF * x : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
 #else
                             Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? (float)(lambda * x) : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
 #endif
@@ -221,7 +220,7 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             {
                 float x = Unsafe.Add(ref inRef, i);
 #if NET5_0_OR_GREATER
-                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF * x : lambdaAlphaF * (MathF.Exp(x) - 1.0f);
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF * x : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
 #else
                 Unsafe.Add(ref outRef, i) = x >= 0.0f ? (float)(lambda * x) : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
 #endif

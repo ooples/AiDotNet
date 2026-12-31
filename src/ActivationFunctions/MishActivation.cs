@@ -230,11 +230,7 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                             }
                             else if (x < -20.0f)
                             {
-#if NET5_0_OR_GREATER
-                                y = x * MathF.Exp(x);
-#else
                                 y = (float)(x * Math.Exp(x));
-#endif
                             }
                             else
                             {
@@ -264,11 +260,7 @@ public class MishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 }
                 else if (x < -20.0f)
                 {
-#if NET5_0_OR_GREATER
-                    y = x * MathF.Exp(x);
-#else
                     y = (float)(x * Math.Exp(x));
-#endif
                 }
                 else
                 {

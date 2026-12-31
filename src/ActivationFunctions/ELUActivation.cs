@@ -166,7 +166,6 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
             }
             else
             {
-                float alphaF = (float)alpha;
                 ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
                 ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
                 int i = 0;
@@ -189,11 +188,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
                             for (int j = 0; j < vecCount; j++)
                             {
                                 float x = Unsafe.Add(ref inRef, i + j);
-#if NET5_0_OR_GREATER
-                                Unsafe.Add(ref outRef, i + j) = x > 0.0f ? x : alphaF * (MathF.Exp(x) - 1.0f);
-#else
                                 Unsafe.Add(ref outRef, i + j) = x > 0.0f ? x : (float)(alpha * (Math.Exp(x) - 1.0));
-#endif
                             }
                         }
                     }
@@ -201,11 +196,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
                 for (; i < n; i++)
                 {
                     float x = Unsafe.Add(ref inRef, i);
-#if NET5_0_OR_GREATER
-                    Unsafe.Add(ref outRef, i) = x > 0.0f ? x : alphaF * (MathF.Exp(x) - 1.0f);
-#else
                     Unsafe.Add(ref outRef, i) = x > 0.0f ? x : (float)(alpha * (Math.Exp(x) - 1.0));
-#endif
                 }
             }
 
@@ -337,7 +328,6 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
         }
         else
         {
-            float alphaF = (float)alpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             int i = 0;
@@ -361,11 +351,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
                         for (int j = 0; j < vecCount; j++)
                         {
                             float x = Unsafe.Add(ref inRef, i + j);
-#if NET5_0_OR_GREATER
-                            Unsafe.Add(ref outRef, i + j) = x > 0.0f ? 1.0f : alphaF * MathF.Exp(x);
-#else
                             Unsafe.Add(ref outRef, i + j) = x > 0.0f ? 1.0f : (float)(alpha * Math.Exp(x));
-#endif
                         }
                     }
                 }
@@ -373,11 +359,7 @@ public class ELUActivation<T> : ActivationFunctionBase<T>
             for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
-#if NET5_0_OR_GREATER
-                Unsafe.Add(ref outRef, i) = x > 0.0f ? 1.0f : alphaF * MathF.Exp(x);
-#else
                 Unsafe.Add(ref outRef, i) = x > 0.0f ? 1.0f : (float)(alpha * Math.Exp(x));
-#endif
             }
         }
 

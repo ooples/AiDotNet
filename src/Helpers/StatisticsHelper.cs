@@ -718,7 +718,8 @@ public static class StatisticsHelper<T>
     {
         significanceLevel = GetOrDefaultOptionalParameter(significanceLevel, _numOps.FromDouble(0.05));
         int _permutations = 1000; // Number of permutations
-        T _observedDifference = _numOps.Subtract(CalculateMean(leftY), CalculateMean(rightY));
+        T _observedDifference = _numOps.Subtract(
+            CalculateMean(leftY.ToList()), CalculateMean(rightY.ToList()));
         int _countExtremeValues = 0;
 
         var _allValues = leftY.Concat(rightY).ToList();
@@ -7559,7 +7560,8 @@ public static class StatisticsHelper<T>
         double sum = 0.0;
         int i = 0;
         int width = System.Numerics.Vector<double>.Count;
-        if (SimdVector.IsHardwareAccelerated && n >= width)
+        bool usedSimd = SimdVector.IsHardwareAccelerated && n >= width;
+        if (usedSimd)
         {
             var acc = System.Numerics.Vector<double>.Zero;
             int limit = n - width;
@@ -7573,6 +7575,14 @@ public static class StatisticsHelper<T>
         {
             sum += Unsafe.Add(ref values, i);
         }
+        if (usedSimd && (double.IsNaN(sum) || double.IsInfinity(sum)))
+        {
+            sum = 0.0;
+            for (int k = 0; k < n; k++)
+            {
+                sum += Unsafe.Add(ref values, k);
+            }
+        }
         return sum;
     }
 
@@ -7581,7 +7591,8 @@ public static class StatisticsHelper<T>
         float sum = 0f;
         int i = 0;
         int width = System.Numerics.Vector<float>.Count;
-        if (SimdVector.IsHardwareAccelerated && n >= width)
+        bool usedSimd = SimdVector.IsHardwareAccelerated && n >= width;
+        if (usedSimd)
         {
             var acc = System.Numerics.Vector<float>.Zero;
             int limit = n - width;
@@ -7594,6 +7605,14 @@ public static class StatisticsHelper<T>
         for (; i < n; i++)
         {
             sum += Unsafe.Add(ref values, i);
+        }
+        if (usedSimd && (float.IsNaN(sum) || float.IsInfinity(sum)))
+        {
+            sum = 0f;
+            for (int k = 0; k < n; k++)
+            {
+                sum += Unsafe.Add(ref values, k);
+            }
         }
         return sum;
     }
@@ -7695,7 +7714,8 @@ public static class StatisticsHelper<T>
         double sum = 0.0;
         int i = 0;
         int width = System.Numerics.Vector<double>.Count;
-        if (SimdVector.IsHardwareAccelerated && n >= width)
+        bool usedSimd = SimdVector.IsHardwareAccelerated && n >= width;
+        if (usedSimd)
         {
             var acc = System.Numerics.Vector<double>.Zero;
             int limit = n - width;
@@ -7709,6 +7729,14 @@ public static class StatisticsHelper<T>
         {
             sum += Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
         }
+        if (usedSimd && (double.IsNaN(sum) || double.IsInfinity(sum)))
+        {
+            sum = 0.0;
+            for (int k = 0; k < n; k++)
+            {
+                sum += Unsafe.Add(ref a, k) - Unsafe.Add(ref b, k);
+            }
+        }
         return sum;
     }
 
@@ -7717,7 +7745,8 @@ public static class StatisticsHelper<T>
         float sum = 0f;
         int i = 0;
         int width = System.Numerics.Vector<float>.Count;
-        if (SimdVector.IsHardwareAccelerated && n >= width)
+        bool usedSimd = SimdVector.IsHardwareAccelerated && n >= width;
+        if (usedSimd)
         {
             var acc = System.Numerics.Vector<float>.Zero;
             int limit = n - width;
@@ -7730,6 +7759,14 @@ public static class StatisticsHelper<T>
         for (; i < n; i++)
         {
             sum += Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+        }
+        if (usedSimd && (float.IsNaN(sum) || float.IsInfinity(sum)))
+        {
+            sum = 0f;
+            for (int k = 0; k < n; k++)
+            {
+                sum += Unsafe.Add(ref a, k) - Unsafe.Add(ref b, k);
+            }
         }
         return sum;
     }
