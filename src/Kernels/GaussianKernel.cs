@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -115,6 +120,38 @@ public class GaussianKernel<T> : IKernelFunction<T>
             throw new ArgumentException("Vectors must have the same length.");
 
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            int n = x1.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                double sq = 0.0;
+                for (int i = 0; i < n; i++)
+                {
+                    double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                double res = Math.Exp(-sq / (2.0 * _sigma * _sigma));
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                float sq = 0.0f;
+                for (int i = 0; i < n; i++)
+                {
+                    float d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
+                    sq += d * d;
+                }
+                float res = (float)Math.Exp(-sq / (2.0 * _sigma * _sigma));
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var diff = engine.Subtract(x1, x2);
         T squaredDistance = engine.DotProduct(diff, diff);
 

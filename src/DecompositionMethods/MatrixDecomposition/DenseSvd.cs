@@ -1,3 +1,5 @@
+using System.Threading.Tasks;
+
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
 /// <summary>
@@ -119,9 +121,23 @@ internal static class DenseSvd
         // U = H_0 H_1 ... H_(n-1) * diag(left, I); reflector k holds rows k..m-1 of column k.
         for (int k = n - 1; k >= 0; k--)
         {
-            for (int j = 0; j < uColumns; j++)
+            double tk = tauLeft[k];
+            if (tk == 0.0) continue;
+            int vOff = k * m + k;
+            int len = m - k;
+            if (uColumns >= ParallelReflectorThreshold && len >= ParallelReflectorThreshold)
             {
-                Reflect(a, k * m + k, tauLeft[k], uOut, j * m + k, m - k);
+                Parallel.For(0, uColumns, j =>
+                {
+                    Reflect(a, vOff, tk, uOut, j * m + k, len);
+                });
+            }
+            else
+            {
+                for (int j = 0; j < uColumns; j++)
+                {
+                    Reflect(a, vOff, tk, uOut, j * m + k, len);
+                }
             }
         }
 
@@ -129,15 +145,28 @@ internal static class DenseSvd
         var row = new double[n];
         for (int k = n - 3; k >= 0; k--)
         {
+            double tk = tauRight[k];
+            if (tk == 0.0) continue;
             int length = n - k - 1;
             for (int j = 0; j < length; j++)
             {
                 row[j] = a[(k + 1 + j) * m + k];
             }
 
-            for (int j = 0; j < n; j++)
+            if (n >= ParallelReflectorThreshold && length >= ParallelReflectorThreshold)
             {
-                Reflect(row, 0, tauRight[k], vOut, j * n + k + 1, length);
+                int kCapture = k;
+                Parallel.For(0, n, j =>
+                {
+                    Reflect(row, 0, tk, vOut, j * n + kCapture + 1, length);
+                });
+            }
+            else
+            {
+                for (int j = 0; j < n; j++)
+                {
+                    Reflect(row, 0, tk, vOut, j * n + k + 1, length);
+                }
             }
         }
 
@@ -184,9 +213,27 @@ internal static class DenseSvd
         for (int k = 0; k < n; k++)
         {
             (d[k], tauLeft[k]) = MakeReflector(a, k * m + k, m - k);
-            for (int j = k + 1; j < n; j++)
+            double tkLeft = tauLeft[k];
+            if (tkLeft != 0.0)
             {
-                Reflect(a, k * m + k, tauLeft[k], a, j * m + k, m - k);
+                int remCols = n - (k + 1);
+                int len = m - k;
+                if (remCols >= ParallelReflectorThreshold && len >= ParallelReflectorThreshold)
+                {
+                    int kCapture = k;
+                    int vOff = k * m + k;
+                    Parallel.For(k + 1, n, j =>
+                    {
+                        Reflect(a, vOff, tkLeft, a, j * m + kCapture, len);
+                    });
+                }
+                else
+                {
+                    for (int j = k + 1; j < n; j++)
+                    {
+                        Reflect(a, k * m + k, tkLeft, a, j * m + k, len);
+                    }
+                }
             }
 
             int length = n - k - 1;
@@ -228,6 +275,8 @@ internal static class DenseSvd
             }
         }
     }
+
+    private const int ParallelReflectorThreshold = 64;
 
     /// <summary>
     /// Replaces x by the vector v of H = I - tau v v^T, v[0] = 1, with H x = (beta, 0, ..., 0).

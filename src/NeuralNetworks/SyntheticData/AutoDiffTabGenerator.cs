@@ -358,6 +358,10 @@ public partial class AutoDiffTabGenerator<T> : NeuralSyntheticTabularGeneratorBa
     /// <param name="outputDim">Actual output dimension (data width).</param>
     private void RebuildDenoiserLayers(int[] dims, int inputDim, int outputDim)
     {
+        // Invalidate any cached fused training plan bound to the previous layer instances/shapes.
+        _fusedMultiSlotStep?.Dispose();
+        _fusedMultiSlotStep = null;
+
         if (!_usingCustomLayers)
         {
             int teDim = _options.TimestepEmbeddingDimension;

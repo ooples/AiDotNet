@@ -73,6 +73,11 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
     /// <inheritdoc />
     public virtual Matrix<T> ComputePairwise(Matrix<T> data)
     {
+        if (GetType() == typeof(EuclideanDistance<T>) && !OverridesTwoMatrixPairwise())
+        {
+            return ClusteringTensorOps.PairwiseEuclideanDirect(data, data, squared: false, symmetric: true);
+        }
+
         // Distances above the diagonal mirrored below it, with a zero diagonal. The matrix is symmetrized in
         // place only when it comes from the base two-matrix overload, which always returns a new matrix; an
         // override may return a matrix it keeps (a cache, say), so its result is copied before writing.
@@ -110,6 +115,11 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
         {
             throw new ArgumentException(
                 $"Matrix columns must match: x has {x.Columns}, y has {y.Columns}.");
+        }
+
+        if (GetType() == typeof(EuclideanDistance<T>))
+        {
+            return ClusteringTensorOps.PairwiseEuclideanDirect(x, y, squared: false, symmetric: false);
         }
 
         return ClusteringTensorOps.PairwiseRowReduce(x, y, ComputeRowPairs);

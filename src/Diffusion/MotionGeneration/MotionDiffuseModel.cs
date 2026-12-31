@@ -98,19 +98,17 @@ public partial class MotionDiffuseModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(SiTPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        // MotionDiffuse (Zhang et al. 2022) §3.2: cross-modal transformer
-        // diffuses on motion latents. The standard motion-VAE produces
-        // VAE_LATENT_CHANNELS-dim latents — the predictor's input-channel
-        // slot must match.
+        // MotionDiffuse (Zhang et al. 2022) §4.1: cross-modal transformer with
+        // 8 layers, 8 heads, hidden dim 512 over motion latents.
         _predictor = predictor ?? new SiTPredictor<T>(
             inputChannels: VAE_LATENT_CHANNELS,
             seed: seed,
-            hiddenSize: PredictorSize.HiddenSize ?? 1152,
-            numLayers: PredictorSize.NumLayers ?? 28,
-            numHeads: PredictorSize.NumHeads ?? 16);
+            hiddenSize: PredictorSize.HiddenSize ?? 512,
+            numLayers: PredictorSize.NumLayers ?? 8,
+            numHeads: PredictorSize.NumHeads ?? 8);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: VAE_LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            channelMultipliers: new[] { 1, 2, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }

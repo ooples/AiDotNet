@@ -335,6 +335,36 @@ public static class ModelStateEnvelope
         => Extract(state, payload, restoreAfterParameters: null);
 
     /// <summary>
+    /// Splits off a trailing envelope when it contains at least one entry declared by <paramref name="state"/>,
+    /// returning an action that applies the wrapper's declared state after the wrapped model has deserialized.
+    /// </summary>
+    internal static Action DeferOwnedIfRecognized<T>(ModelStateRegistry<T> state, byte[] payload, out byte[] inner)
+    {
+        if (payload is null) throw new ArgumentNullException(nameof(payload));
+        inner = payload;
+        if (state is null)
+            return () => { };
+        if (state.Count == 0 || payload.Length < TrailerLength)
+            return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int magic = BitConverter.ToInt32(payload, payload.Length - sizeof(int));
+        if (magic != Magic) return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        int blockLength = BitConverter.ToInt32(payload, payload.Length - TrailerLength);
+        int innerLength = payload.Length - TrailerLength - blockLength;
+        if (blockLength < 0 || innerLength < 0) return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        using var buffer = new MemoryStream(payload, innerLength, blockLength);
+        using var reader = new BinaryReader(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+        if (!state.ContainsAnyDeclaredKey(reader))
+            return () => WithoutBlock(state, payload, restoreAfterParameters: null);
+
+        inner = new byte[innerLength];
+        Buffer.BlockCopy(payload, 0, inner, 0, innerLength);
+        return () => Extract(state, payload, restoreAfterParameters: null);
+    }
+
+    /// <summary>
     /// Extracts a trailing envelope only when it contains at least one entry declared by <paramref name="state"/>,
     /// preserving any child model's trailer when loading checkpoints written before the wrapper declared state.
     /// </summary>

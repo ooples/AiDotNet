@@ -197,7 +197,44 @@ public partial class BayesianNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEs
     {
         if (!Layers.OfType<IBayesianLayer<T>>().Any())
             return base.PredictCore(input);
-        return ComputeMean(SamplePredictions(input));
+
+        int samples = _options?.NumSamples ?? 1;
+        if (samples < 1)
+            throw new ArgumentOutOfRangeException(nameof(_options.NumSamples), samples, "NumSamples must be at least 1.");
+
+        bool wasTraining = IsTrainingMode;
+        SetTrainingMode(false);
+        try
+        {
+            Tensor<T> sum = SampleWithRetry(input, 0);
+            for (int i = 1; i < samples; i++)
+            {
+                sum = Engine.TensorAdd(sum, SampleWithRetry(input, i));
+            }
+
+            if (samples > 1)
+            {
+                sum = Engine.TensorMultiplyScalar(sum, NumOps.FromDouble(1.0 / samples));
+            }
+
+            return sum;
+        }
+        finally
+        {
+            SetTrainingMode(wasTraining);
+        }
+    }
+
+    private Tensor<T> SampleWithRetry(Tensor<T> input, int index)
+    {
+        try
+        {
+            return SampleOnce(input, index);
+        }
+        catch (Exception ex) when (IsGpuTransientFailure(ex))
+        {
+            return SampleOnce(input, index);
+        }
     }
 
     /// <summary>

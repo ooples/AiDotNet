@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Solvers.QuadraticProgramming;
@@ -214,19 +216,31 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         int counter = Math.Min(n, 1000);
         bool unshrunk = false;
 
+        // Reuse double[] views of alphas and gradient across iterations instead of allocating two new double[n]
+        // arrays on every single SMO step. When T is double, alias directly with zero copies.
+        bool isDouble = typeof(T) == typeof(double);
+        double[] alphaDoubles = isDouble ? Unsafe.As<T[], double[]>(ref alphas) : ToDoubles(alphas);
+        double[] gradientDoubles = isDouble ? Unsafe.As<T[], double[]>(ref gradient) : ToDoubles(gradient);
+
         while (iterations < _options.MaxIterations)
         {
             BuildCancellation.ThrowIfRequested();
+            if (!isDouble && iterations > 0)
+            {
+                alphaDoubles = ToDoubles(alphas);
+                gradientDoubles = ToDoubles(gradient);
+            }
+
             if (active is not null && --counter == 0)
             {
                 counter = Math.Min(n, 1000);
                 activeCount = Shrink(
-                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, active, sameLabel,
+                    alphaDoubles, labelDoubles, gradientDoubles, upperValues, active, sameLabel,
                     _options.Tolerance, ref unshrunk);
             }
 
             var pair = SelectWorkingSet(
-                ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
+                alphaDoubles, labelDoubles, gradientDoubles, upperValues, diagonal, rows, n, sameLabel, active);
 
             // LIBSVM's stopping rule: stop once the maximal violation is below the tolerance, or when no
             // pair can decrease the objective at all.
@@ -241,7 +255,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
                 for (int t = 0; t < n; t++) active[t] = true;
                 activeCount = n;
                 pair = SelectWorkingSet(
-                    ToDoubles(alphas), labelDoubles, ToDoubles(gradient), upperValues, diagonal, rows, n, sameLabel, active);
+                    alphaDoubles, labelDoubles, gradientDoubles, upperValues, diagonal, rows, n, sameLabel, active);
                 if (!pair.Found || pair.Gap < _options.Tolerance)
                 {
                     break;
@@ -595,10 +609,37 @@ public sealed class SequentialMinimalOptimizationSolver<T>
 
         // Incremental gradient update — the reason each iteration costs O(n) rather than O(n²).
         // Column i of the symmetric Q is its row i.
-        var change = Engine.TensorAdd(
-            Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnI)), changeI),
-            Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnJ)), changeJ));
-        Engine.TensorAdd(new Tensor<T>(new[] { n }, new Vector<T>(gradient)), change).AsSpan().CopyTo(gradient);
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && typeof(T) == typeof(double))
+        {
+            double[] g = Unsafe.As<T[], double[]>(ref gradient);
+            double[] colI = Unsafe.As<T[], double[]>(ref columnI);
+            double[] colJ = Unsafe.As<T[], double[]>(ref columnJ);
+            double dI = Unsafe.As<T, double>(ref changeI);
+            double dJ = Unsafe.As<T, double>(ref changeJ);
+            for (int t = 0; t < n; t++)
+            {
+                g[t] += dI * colI[t] + dJ * colJ[t];
+            }
+        }
+        else if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && typeof(T) == typeof(float))
+        {
+            float[] g = Unsafe.As<T[], float[]>(ref gradient);
+            float[] colI = Unsafe.As<T[], float[]>(ref columnI);
+            float[] colJ = Unsafe.As<T[], float[]>(ref columnJ);
+            float dI = Unsafe.As<T, float>(ref changeI);
+            float dJ = Unsafe.As<T, float>(ref changeJ);
+            for (int t = 0; t < n; t++)
+            {
+                g[t] += dI * colI[t] + dJ * colJ[t];
+            }
+        }
+        else
+        {
+            var change = Engine.TensorAdd(
+                Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnI)), changeI),
+                Engine.TensorMultiplyScalar(new Tensor<T>(new[] { n }, new Vector<T>(columnJ)), changeJ));
+            Engine.TensorAdd(new Tensor<T>(new[] { n }, new Vector<T>(gradient)), change).AsSpan().CopyTo(gradient);
+        }
 
         return true;
     }

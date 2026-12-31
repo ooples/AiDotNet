@@ -32,6 +32,24 @@ public class DecisionTreeRegressionTests : RegressionModelTestBase
 
     protected override IFullModel<double, Matrix<double>, Vector<double>> CreateReferenceModel(RegressionReference reference, int featureCount, int seed)
         => new DecisionTreeRegression<double>(new DecisionTreeOptions { Seed = seed });
+
+    [Fact]
+    public void LargeTargetValues_UnweightedFitMatchesUnitWeightedFit()
+    {
+        var x = new Matrix<double>(4, 1);
+        for (int i = 0; i < 4; i++) x[i, 0] = i;
+        var y = new Vector<double>(new[] { 0.0, 5e153, 5e153, 5e153 });
+        var unitWeights = new Vector<double>(new[] { 1.0, 1.0, 1.0, 1.0 });
+
+        var unweighted = new DecisionTreeRegression<double>(new DecisionTreeOptions { Seed = 0 });
+        unweighted.Train(x, y);
+
+        var weighted = new DecisionTreeRegression<double>(new DecisionTreeOptions { Seed = 0 });
+        weighted.TrainWithWeights(x, y, unitWeights);
+
+        Assert.False(unweighted.FittedRoot!.IsLeaf);
+        Assert.Equal(weighted.Predict(x).ToArray(), unweighted.Predict(x).ToArray());
+    }
 }
 
 /// <summary>

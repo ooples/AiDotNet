@@ -484,6 +484,8 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             pending.Push((node.Right, start + leftCount, count - leftCount));
             pending.Push((node.Left, start, leftCount));
         }
+
+        _flatCache = null;
     }
 
     private int RefitNode(
@@ -689,6 +691,200 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
         NormalizeFeatureImportances();
         // Copy to the public property from base class so ensemble methods can access it
         FeatureImportances = _featureImportances;
+    }
+
+    /// <summary>
+    /// Flat array layout of a hard regression tree for cache-friendly, allocation-free prediction.
+    /// </summary>
+    internal sealed class FlatRegressionTree
+    {
+        public readonly int[] FeatureIndex;
+        public readonly double[] Threshold;
+        public readonly int[] Left;
+        public readonly int[] Right;
+        public readonly bool[] MissingLeft;
+        public readonly double[] LeafValue;
+
+        public FlatRegressionTree(int[] featureIndex, double[] threshold, int[] left, int[] right, bool[] missingLeft, double[] leafValue)
+        {
+            FeatureIndex = featureIndex;
+            Threshold = threshold;
+            Left = left;
+            Right = right;
+            MissingLeft = missingLeft;
+            LeafValue = leafValue;
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public double PredictRow(ReadOnlySpan<double> row)
+        {
+            int idx = 0;
+            var features = FeatureIndex;
+            int f = features[0];
+            while (f >= 0)
+            {
+                double v = row[f];
+                idx = (v < Threshold[idx] || (MissingLeft[idx] && double.IsNaN(v))) ? Left[idx] : Right[idx];
+                f = features[idx];
+            }
+            return LeafValue[idx];
+        }
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+        public double PredictColumnRow(double[][] columns, int row)
+        {
+            int idx = 0;
+            var features = FeatureIndex;
+            int f = features[0];
+            while (f >= 0)
+            {
+                double v = columns[f][row];
+                idx = (v < Threshold[idx] || (MissingLeft[idx] && double.IsNaN(v))) ? Left[idx] : Right[idx];
+                f = features[idx];
+            }
+            return LeafValue[idx];
+        }
+
+        private const int EnsembleRowsPerBlock = 64;
+        private const long ParallelEnsembleWorkThreshold = 1 << 16;
+
+        [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
+        internal static async Task<Vector<T>> PredictEnsembleAsync(
+            Matrix<T> input,
+            FlatRegressionTree[] trees,
+            double initialValue,
+            double treeScale,
+            INumericOperations<T> numOps)
+        {
+            var result = new T[input.Rows];
+            int blocks = (input.Rows + EnsembleRowsPerBlock - 1) / EnsembleRowsPerBlock;
+            if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * trees.Length >= ParallelEnsembleWorkThreshold)
+            {
+                await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>
+                    PredictEnsembleRange(
+                        input, trees, result,
+                        b * EnsembleRowsPerBlock,
+                        Math.Min(input.Rows, (b + 1) * EnsembleRowsPerBlock),
+                        initialValue, treeScale, numOps)))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                PredictEnsembleRange(input, trees, result, 0, input.Rows, initialValue, treeScale, numOps);
+            }
+
+            return new Vector<T>(result);
+        }
+
+        [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
+        private static void PredictEnsembleRange(
+            Matrix<T> input,
+            FlatRegressionTree[] trees,
+            T[] result,
+            int start,
+            int end,
+            double initialValue,
+            double treeScale,
+            INumericOperations<T> numOps)
+        {
+            int cols = input.Columns;
+#if NET7_0_OR_GREATER
+            bool isDouble = typeof(T) == typeof(double);
+#else
+            bool isDouble = false;
+#endif
+            double[]? rowBuf = isDouble ? null : new double[cols];
+            for (int i = start; i < end; i++)
+            {
+                ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+                if (isDouble)
+                {
+                    var src = input.GetRowReadOnlySpan(i);
+                    rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                            ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+                }
+                else
+#endif
+                {
+                    var src = input.GetRowReadOnlySpan(i);
+                    for (int c = 0; c < cols; c++) rowBuf![c] = numOps.ToDouble(src[c]);
+                    rowSpan = rowBuf;
+                }
+
+                double sum = 0.0;
+                for (int t = 0; t < trees.Length; t++) sum += trees[t].PredictRow(rowSpan);
+                result[i] = numOps.FromDouble(initialValue + sum * treeScale);
+            }
+        }
+    }
+
+    private sealed record FlatCacheEntry(DecisionTreeNode<T> Root, FlatRegressionTree Flat);
+
+    private FlatCacheEntry? _flatCache;
+
+    /// <summary>
+    /// Returns a cached flat array representation of this tree for fast hard-split double prediction,
+    /// or null if the tree is not fitted.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Flattens tree nodes once per tree into cache-friendly double arrays for fast prediction.")]
+    internal FlatRegressionTree? Flatten()
+    {
+        var root = Root;
+        if (root is null) return null;
+        var cached = _flatCache;
+        if (cached is not null && ReferenceEquals(cached.Root, root)) return cached.Flat;
+
+        int nodeCount = CountNodes();
+        var features = new int[nodeCount];
+        var thresholds = new double[nodeCount];
+        var left = new int[nodeCount];
+        var right = new int[nodeCount];
+        var missingLeft = new bool[nodeCount];
+        var leafValues = new double[nodeCount];
+
+        int next = 0;
+        var stack = new Stack<(DecisionTreeNode<T> Node, int Index)>(nodeCount);
+        stack.Push((root, next++));
+        while (stack.Count > 0)
+        {
+            var (node, idx) = stack.Pop();
+            if (node.IsLeaf || node.Left is null || node.Right is null)
+            {
+                features[idx] = -1;
+                leafValues[idx] = NumOps.ToDouble(node.Prediction);
+                continue;
+            }
+
+            features[idx] = node.FeatureIndex;
+            thresholds[idx] = NumOps.ToDouble(node.SplitValue);
+            missingLeft[idx] = node.MissingGoesLeft;
+            int leftIdx = next++;
+            int rightIdx = next++;
+            left[idx] = leftIdx;
+            right[idx] = rightIdx;
+            stack.Push((node.Right, rightIdx));
+            stack.Push((node.Left, leftIdx));
+        }
+
+        var flat = new FlatRegressionTree(features, thresholds, left, right, missingLeft, leafValues);
+        _flatCache = new FlatCacheEntry(root, flat);
+        return flat;
+    }
+
+    /// <summary>
+    /// Adds <c>scale * prediction[row]</c> into <paramref name="destination"/> directly from feature-major columns,
+    /// avoiding any Matrix or Vector allocations during boosting.
+    /// </summary>
+    internal void AddPredictionsFromColumns(double[][] columns, double scale, double[] destination)
+    {
+        var flat = Flatten();
+        if (flat is null) return;
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] += scale * flat.PredictColumnRow(columns, i);
+        }
     }
 
     /// <summary>
