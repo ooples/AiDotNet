@@ -31018,8 +31018,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _ => { },
                 NewReferenceSet(),
                 NewReferenceSet());
+            _pendingLossTensor = null;
+            _fusedSession?.Dispose();
             _fusedSession = null;
-            _objectiveSessions?.Clear();
+            if (_objectiveSessions is not null)
+            {
+                foreach (var session in _objectiveSessions.Values)
+                {
+                    session.Dispose();
+                }
+                _objectiveSessions.Clear();
+            }
             _objectiveSessions = null;
             // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
             _compiledGradients?.Dispose();

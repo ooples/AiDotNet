@@ -2477,6 +2477,9 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions mixedQuery
             && option is nameof(mixedQuery.NumQueries) or nameof(mixedQuery.NumLearnableQueries) or nameof(mixedQuery.ModelSize))
             mixedQuery.ArchitectureOverride = null;
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions maskDino
+            && option is nameof(maskDino.NumQueries) or nameof(maskDino.ModelSize))
+            maskDino.ArchitectureOverride = null;
         if (options is AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions translation)
         {
             // These two describe the ResNet generator, and the epoch counts act once an epoch has ended.

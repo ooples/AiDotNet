@@ -24628,7 +24628,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         if (category == AlgorithmCategory.CausalDiscovery && testClassName == "DECIAlgorithmTests")
         {
             constructorExpr = $"new {typeName}<{numericType}>(new AiDotNet.Models.Options.CausalDiscoveryOptions {{ " +
-                "HiddenUnits = 16, LearningRate = 0.01, MaxEpochs = 200, EdgeThreshold = 0.1, Seed = 42 })";
+                "HiddenUnits = 16, LearningRate = 0.01, MaxEpochs = 200, InnerIterations = 300, EdgeThreshold = 0.1, Seed = 42 })";
         }
 
         // GOLEM exposes MaxIterations through the shared causal options. Keep

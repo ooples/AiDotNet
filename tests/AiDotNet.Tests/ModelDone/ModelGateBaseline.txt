@@ -91,25 +91,12 @@
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.BigVGAN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.DiffWave`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.FreGrad`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.HiFiGAN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.HiFiGAN`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.ISTFTNet`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.ISTFTNet`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.MelGAN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.MelGAN`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.PriorGrad`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.UnivNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.UnivNet`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.Vocos`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.Vocos`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveGlow`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Denoising.FastDVDNet`1|Single.Unchanged
@@ -118,7 +105,6 @@
 1	ChangedSettings|AiDotNet.Video.FrameInterpolation.UPRNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.Video.Segmentation.SAM2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Video.Stabilization.FuSta`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.VisionLanguage.Generative.CoCa`1|Single.Unchanged
 1	Defaults|AiDotNet.Audio.AudioGen.AudioGenModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
@@ -1306,7 +1292,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.EagleLanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.EchoStateNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.EchoStateNetwork`1|Options.WarmupPeriod=10
-1	Defaults|AiDotNet.NeuralNetworks.EfficientNetNetwork`1|Optimizer=RootMeanSquarePropagationOptimizer(InitialLearningRate=0.256, Epsilon=0.001, Momentum=0.9, LearningRateScheduler=ExponentialLRScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.ExtremeLearningMachine`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.FalconMambaLanguageModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.FastText`1|Optimizer=StochasticGradientDescentOptimizer(InitialLearningRate=0.001)
@@ -2306,7 +2291,6 @@
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.Tolerance=1E-06
 1	Defaults|AiDotNet.Regression.ZeroInflatedRegression`1|Options.ZeroInflationL1Regularization=0
 1	Defaults|AiDotNet.Safety.Adversarial.AdversarialImageEvaluator`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano`1|Options.LoraDropout=0.05
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.FunASRNano`1|Options.WarmupSteps=2500
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.ParaformerLarge`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
@@ -2319,7 +2303,6 @@
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASRSmall`1|Options.WarmupSteps=0
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.Qwen3ASR`1|Options.WarmupSteps=0
-1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, MaxGradientNorm=5, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Options.BiasLabelSmoothing=0.1
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Options.LabelSmoothing=0.1
 1	Defaults|AiDotNet.SpeechRecognition.AlibabaASR.SeACo`1|Options.WarmupSteps=30000
@@ -2361,7 +2344,6 @@
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.PeakLearningRate=0.002
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.WarmupSteps=20
 1	Defaults|AiDotNet.SpeechRecognition.ConformerFamily.Squeezeformer`1|Options.WeightDecay=0.0005
-1	Defaults|AiDotNet.SpeechRecognition.Foundation.BESTRQ`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.Foundation.Data2VecASR`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, LearningRateScheduler=TriStageScheduler)
 1	Defaults|AiDotNet.SpeechRecognition.Foundation.Data2VecASR`1|Options.ActivationDropout=0.1
 1	Defaults|AiDotNet.SpeechRecognition.Foundation.Data2VecASR`1|Options.DropoutRate=0.1
@@ -2552,7 +2534,6 @@
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech2`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech2`1|Options.VariancePredictorDropout=0.5
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech2`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, Beta2=0.98, Epsilon=1E-09, UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Options.DurationPredictorDropout=0.1
 1	Defaults|AiDotNet.TextToSpeech.Classic.FastSpeech`1|Options.LearningRate=0.0001
@@ -2832,7 +2813,6 @@
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.TrainingSteps=800000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WarmupSteps=32000
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VALLE`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, WeightDecay=0)
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioEmbeddingDropout=0
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.AudioPositionDropout=0.1
 1	Defaults|AiDotNet.TextToSpeech.CodecBased.VoiceCraft`1|Options.DropoutRate=0.1
@@ -2951,7 +2931,6 @@
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E2TTS`1|Options.MaxGradientNorm=1
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E2TTS`1|Options.WarmupSteps=20000
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E2TTS`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Options.BertDropout=0.1
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.FlowDiffusion.E3TTS`1|Options.LearningRate=0.0001
@@ -3186,10 +3165,8 @@
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.BigVGAN`1|Options.LearningRateDecay=0.9999996
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.BigVGAN`1|Options.UpdatesPerEpoch=1
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.BigVGAN`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.DiffWave`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.DiffWave`1|Options.LearningRate=0.0002
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.DiffWave`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.FreGrad`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.FreGrad`1|Options.LearningRate=0.0002
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.FreGrad`1|Options.WeightDecay=0
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.HiFiGAN`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
@@ -3221,7 +3198,6 @@
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN`1|Options.LearningRateHalvingSteps=200000
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.PriorGrad`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.PriorGrad`1|Options.LearningRate=0.0002
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.PriorGrad`1|Options.WeightDecay=0
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.UnivNet`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
@@ -3237,19 +3213,15 @@
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGlow`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGlow`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGlow`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Options.GradientClipNorm=1
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Options.LearningRate=0.0002
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveGrad`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Options.LearningRate=0.001
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Options.LearningRateHalvingSteps=200000
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Options.MaxGradientNorm=4
 1	Defaults|AiDotNet.TextToSpeech.Vocoders.WaveRNN`1|Options.WeightDecay=0
-1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.Chatterbox`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0)
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.Chatterbox`1|Options.DropoutRate=0
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.Chatterbox`1|Options.FlowAttentionDropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.Chatterbox`1|Options.LearningRate=0.0001
@@ -3272,7 +3244,6 @@
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1|Options.LearningRate=0.0003
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1|Options.WeightDecay=0.01
-1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True)
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Options.WeightDecay=0.01
@@ -3714,7 +3685,6 @@
 1	Defaults|AiDotNet.Video.Denoising.UDVD`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Video.Depth.DepthAnythingV2`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Video.Depth.MiDaS`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.Video.Enhancement.BasicVSRPlusPlus`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.Video.Enhancement.BasicVSRPlusPlus`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Video.Enhancement.BasicVSR`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0002, Beta2=0.99, WeightDecay=0, EnableGradientClipping=False, LearningRateScheduler=CosineAnnealingLRScheduler)
 1	Defaults|AiDotNet.Video.Enhancement.BasicVSR`1|Options.LearningRate=0.0002
@@ -4246,7 +4216,6 @@
 1	Defaults|AiDotNet.VisionLanguage.Grounding.Groma`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Grounding.Groma`1|Options.WeightDecay=null
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundedSAM2`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.0001, MaxGradientNorm=0.1)
-1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO15`1|Options.LearningRate=null
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.001, WeightDecay=0.0001, MaxGradientNorm=0.1)
 1	Defaults|AiDotNet.VisionLanguage.Grounding.GroundingDINO`1|Options.DropoutRate=0
@@ -4648,11 +4617,6 @@
 1	Lifecycle|AiDotNet.Classification.MultiLabel.LabelPowerset`1|Single.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.MLkNNClassifier`1|Single.TrainAfterLoad.Error
 1	Lifecycle|AiDotNet.Classification.MultiLabel.RAkELClassifier`1|Single.TrainAfterLoad.Error
-1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM`1|Single.Reload.Rounding
-1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Interactive.SegGPT`1|Builder.Single.Train.Error
-1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Copy.Rounding
-1	Lifecycle|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Reload.Rounding
 1	Lifecycle|AiDotNet.Finance.Graph.DCRNN`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.GraphWaveNet`1|Builder.Single.Train.Error
 1	Lifecycle|AiDotNet.Finance.Graph.MTGNN`1|Builder.Single.Train.Error
@@ -4703,12 +4667,10 @@
 1	Uncompiled|AiDotNet.Audio.VoiceActivity.SileroVad`1|Builder.Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Audio.VoiceActivity.WebRTCVad`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.ComputerVision.Detection.Backbones.SwinTransformer`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.ComputerVision.Detection.ObjectDetection.YOLO.YOLOv11Backbone`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentation`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM`1|Single.InputValuesCaptured
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.MobileSAM`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.RepViTSAM`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO`1|Single.MixedElementTypes
@@ -4718,8 +4680,6 @@
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.SAMHQ`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.UNINEXT`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.XDecoder`1|Single.MixedElementTypes
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO11Seg`1|Single.ArgumentException
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLO26Seg`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.InstanceSegmentation.YOLOv12Seg`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Medical.BiomedParse`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Medical.SegMamba`1|Single.HeterogeneousInput
@@ -4782,7 +4742,6 @@
 1	Uncompiled|AiDotNet.NeuralNetworks.ConditionalGAN`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.NeuralNetworks.CycleGAN`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.DifferentiableNeuralComputer`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.NeuralNetworks.EfficientNetNetwork`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.NeuralNetworks.FastText`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.HopeNetwork`1|Single.HostBoundary
@@ -4841,12 +4800,9 @@
 1	Uncompiled|AiDotNet.TextToSpeech.Vocoders.ISTFTNet`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.Vocoders.Vocos`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Single.MixedElementTypes
-1	Uncompiled|AiDotNet.TextToSpeech.VoiceCloning.OpenVoiceV2`1|Single.ArgumentException
-1	Uncompiled|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.BayesianNeuralNetwork`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks.MCDropoutNeuralNetwork`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Video.Denoising.FloRNN`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.Denoising.ShiftNet`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.FlashVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.IART`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.MIAVSR`1|Single.DataDependentOutputShape
@@ -4855,10 +4811,8 @@
 1	Uncompiled|AiDotNet.Video.Enhancement.RealESRGANVideo`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.Enhancement.TTVSR`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.ABME`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.FrameInterpolation.BiMVFI`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.M2M`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.SoftSplat`1|Single.HeterogeneousInput
-1	Uncompiled|AiDotNet.Video.FrameInterpolation.UPRNet`1|Single.InputValuesCaptured
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.VFIT`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.VFIformer`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Video.FrameInterpolation.XVFI`1|Single.HeterogeneousInput

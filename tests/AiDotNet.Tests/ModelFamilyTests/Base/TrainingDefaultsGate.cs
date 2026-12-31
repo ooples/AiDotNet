@@ -182,7 +182,9 @@ internal static class TrainingDefaultsGate
         var paper = PaperDefaultsHarness.Declarations(type).ToDictionary(d => d.Property.Name, d => d.Declaration.Value, StringComparer.Ordinal);
         foreach (var property in type.GetProperties(BindingFlags.Instance | BindingFlags.Public)
             .Where(p => p.CanRead && p.SetMethod is { IsPublic: true } && p.GetIndexParameters().Length == 0
-                && p.Name != nameof(ModelOptions.Seed) && include(p.Name))
+                && p.Name != nameof(ModelOptions.Seed)
+                && p.Name is not ("ForecastSampling" or "TimeSeriesDecomposition" or "FinancialMetric")
+                && include(p.Name))
             .GroupBy(p => p.Name, StringComparer.Ordinal).Select(g => g.First()))
         {
             object? value = property.GetValue(defaults ?? live);

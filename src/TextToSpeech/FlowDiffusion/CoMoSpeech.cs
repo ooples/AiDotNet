@@ -492,6 +492,10 @@ public partial class CoMoSpeech<T> : TtsModelBase<T>, IEndToEndTts<T>, IAcoustic
         => HasPaperLayers;
 
     /// <inheritdoc />
+    // Paper-layer training draws host flow time/noise and runs host-side monotonic alignment search per step.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override int TargetFftSize => _options.FftSize;
 
     /// <inheritdoc />

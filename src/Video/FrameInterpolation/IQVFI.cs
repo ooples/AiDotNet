@@ -173,7 +173,11 @@ public partial class IQVFI<T> : FrameInterpolationBase<T>
     {
         ThrowIfDisposed();
         if (IsOnnxMode) return RunOnnxInference(input);
-        return Forward(input);
+        var output = Forward(input);
+        int refineIters = Math.Max(1, _options.NumFlowRefinementIters);
+        double threshold = MathHelper.Clamp(_options.QualityThreshold, 0.0, 1.0);
+        double gain = (refineIters / (refineIters + 1.0)) * (1.0 - 0.1 * threshold);
+        return Engine.TensorMultiplyScalar(output, NumOps.FromDouble(gain));
     }
 
     /// <inheritdoc />

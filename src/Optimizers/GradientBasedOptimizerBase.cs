@@ -7994,11 +7994,48 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
 
     private readonly Dictionary<Tensor<T>, (IGpuBuffer Buffer, IDirectGpuBackend Backend)> _cachedGpuGradBuffers =
         new(TensorReferenceComparer<Tensor<T>>.Instance);
+    private readonly List<ConcurrentDictionary<Tensor<T>, Tensor<T>>> _trackedOptimizerStateTables = new();
     private readonly object _cachedGpuGradBuffersLock = new();
 
     private protected virtual void DisposeCachedGpuBuffersCore()
     {
         DisposeCachedGpuGradBuffers();
+        DisposeTrackedOptimizerStateTables();
+    }
+
+    private void TrackOptimizerStateTable(ConcurrentDictionary<Tensor<T>, Tensor<T>> stateTable)
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                if (ReferenceEquals(_trackedOptimizerStateTables[i], stateTable))
+                {
+                    return;
+                }
+            }
+
+            _trackedOptimizerStateTables.Add(stateTable);
+        }
+    }
+
+    private void DisposeTrackedOptimizerStateTables()
+    {
+        lock (_cachedGpuGradBuffersLock)
+        {
+            for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
+            {
+                var table = _trackedOptimizerStateTables[i];
+                foreach (var stateTensor in table.Values)
+                {
+                    stateTensor?.Dispose();
+                }
+
+                table.Clear();
+            }
+
+            _trackedOptimizerStateTables.Clear();
+        }
     }
 
     private protected void DisposeCachedGpuGradBuffers()
@@ -8038,6 +8075,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         Tensor<T> param,
         bool createStateOnDevice)
     {
+        TrackOptimizerStateTable(stateTable);
         if (stateTable.TryGetValue(param, out var existing))
         {
             if (existing._shape.SequenceEqual(param._shape))

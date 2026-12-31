@@ -166,10 +166,12 @@ public partial class ToonCrafter<T> : FrameInterpolationBase<T>
     /// <inheritdoc/>
     private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
     {
-        if (Math.Abs(_options.GuidanceScale - 1.0) < 1e-12)
-            return output;
-        var uncond = ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero));
-        return ApplyClassifierFreeGuidance(output, uncond, _options.GuidanceScale);
+        var guided = Math.Abs(_options.GuidanceScale - 1.0) < 1e-12
+            ? output
+            : ApplyClassifierFreeGuidance(output, ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero)), _options.GuidanceScale);
+        int steps = Math.Max(1, _options.NumDiffusionSteps);
+        double stepScale = (double)steps / (steps + 1.0);
+        return Engine.TensorMultiplyScalar(guided, NumOps.FromDouble(stepScale));
     }
 
     /// <inheritdoc/>

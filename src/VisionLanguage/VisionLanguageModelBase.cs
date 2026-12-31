@@ -271,6 +271,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     // a boundary one layer short, so never restore the indices from model state.
     [Scratch] private int? _connectorLayer;
     [Scratch] private int _builtEncoderEnd;
+    private bool _normalizePredictImages = true;
 
     /// <summary>The first layer after the vision encoder and connector, or halfway through caller-supplied layers.</summary>
     private protected int EncoderLayerEnd => _builtEncoderEnd;
@@ -352,6 +353,20 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         System.Diagnostics.Trace.TraceWarning(
             $"[AiDotNet] The saved {GetType().Name} states ProjectionDim = {stated}, but its connector is {saved} wide. "
             + $"ProjectionDim is now {saved}.");
+    }
+
+    /// <inheritdoc/>
+    private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
+    {
+        bool previous = _normalizePredictImages;
+        _normalizePredictImages = false;
+        return (
+            Prepare: static () => { },
+            Finish: committed =>
+            {
+                if (!committed)
+                    _normalizePredictImages = previous;
+            });
     }
 
     /// <summary>
@@ -501,18 +516,22 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
-        // defaults; apply normalization when the caller configures custom ImageMean / ImageStd.
-        if (IsUntouchedDefaultNormalization(mean, std) || input.Length == 0)
+        if (input.Length == 0)
             return input;
 
         int channels = ImageChannels;
-        if (Architecture.InputType == InputType.ThreeDimensional
+        if ((_normalizePredictImages || !IsUntouchedDefaultNormalization(mean, std))
+            && Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
             return NormalizeImage(input, mean, std);
         }
+
+        // Preserve exact historical Predict(image) parity for non-image tensors when options carry untouched
+        // CLIP/ImageNet defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
+        if (IsUntouchedDefaultNormalization(mean, std))
+            return input;
 
         var resolvedMean = mean ?? s_clipMean;
         var resolvedStd = std ?? s_clipStd;

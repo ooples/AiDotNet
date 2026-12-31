@@ -338,6 +338,10 @@ public partial class GradTTS<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainingO
         => HasPaperLayers;
 
     /// <inheritdoc />
+    // Paper-layer training draws host diffusion time/noise and runs host-side monotonic alignment search per step.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override int TargetFftSize => _options.FftSize;
 
     /// <inheritdoc />

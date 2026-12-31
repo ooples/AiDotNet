@@ -4709,6 +4709,8 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                                     finally
                                     {
                                         streamingQat?.CommitStep(_model, stackedQatStep);
+                                        batchedInput?.Dispose();
+                                        batchedTarget?.Dispose();
                                     }
 
                                     stepHasLoss = true;

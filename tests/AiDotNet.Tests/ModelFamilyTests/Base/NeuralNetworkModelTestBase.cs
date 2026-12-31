@@ -3402,7 +3402,10 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
 
             Assert.Equal(count, done);
-            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
+            double tolerance = Math.Max(
+                typeof(T) == typeof(double) ? 1e-12 : 1e-7,
+                (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale);
+            Assert.True(worst <= tolerance,
                 $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
                 + $"(largest update {updateScale:G6}). Compiled route: {route}.");
         }

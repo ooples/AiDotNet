@@ -356,7 +356,29 @@ internal sealed class FusedTrainingSession<T>
         _replayAgreementVerified = false;
         _zeroGradientCrossChecked = false;
         _lossReachesWeights = true;
+        DisposePendingTrace();
+    }
+
+    internal void Dispose()
+    {
+        DisposePendingTrace();
+        if (_reusableDeferredLoss is { Value: { } deferredLoss })
+        {
+            _reusableDeferredLoss.Value = null;
+            deferredLoss.Dispose();
+        }
+        _reusableDeferredLoss = null;
+        _verifiedPlan = null;
+        _lastOptimizer = null;
+    }
+
+    private void DisposePendingTrace()
+    {
+        var pending = _pendingTrace;
         _pendingTrace = null;
+        if (pending is null) return;
+        DisposeSnapshot(pending.Before);
+        pending.Draws?.Dispose();
     }
 
     /// <summary>Turns the fused path off for this session's later steps, recording why (a caller-side decline).</summary>
@@ -379,7 +401,7 @@ internal sealed class FusedTrainingSession<T>
         _replayAgreementVerified = false;
         _zeroGradientCrossChecked = false;
         _lossReachesWeights = true;
-        _pendingTrace = null;
+        DisposePendingTrace();
         LastMissReason = null;
         LastFallbackException = null;
     }
