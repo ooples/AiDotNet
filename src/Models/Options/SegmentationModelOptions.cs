@@ -116,6 +116,7 @@ public abstract class SegmentationModelOptions : ModelHyperparameterOptions, AiD
     /// <para><b>For Beginners:</b> Set this property to choose the default appearance of segmentation
     /// overlays rendered through the model result. You can also supply styling directly when rendering.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Visualization overlay styling for AiModelResult.RenderSegmentationOverlay; does not alter model training or Predict outputs. Covered by Bucket14_SegmentationVisualizationTests.")]
     public AiDotNet.ComputerVision.Segmentation.Common.SegmentationVisualizationConfig? Visualization { get; set; }
 
     /// <summary>
