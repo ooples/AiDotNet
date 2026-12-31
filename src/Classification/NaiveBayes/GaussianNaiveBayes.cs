@@ -89,6 +89,24 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
     private readonly T _log2Pi;
 
     /// <summary>
+    /// Cached per-(class, feature) 1/sqrt(variance) for fast prediction without recomputing sqrt on every call.
+    /// </summary>
+    [NonSerialized]
+    private double[]? _cachedInvStd;
+
+    /// <summary>
+    /// Cached per-class constant term -0.5 * sum_f (log(2*pi) + log(variance_cf)).
+    /// </summary>
+    [NonSerialized]
+    private double[]? _cachedConstTerms;
+
+    /// <summary>
+    /// Reference to the _variances matrix that _cachedInvStd and _cachedConstTerms were built from.
+    /// </summary>
+    [NonSerialized]
+    private Matrix<T>? _cachedVariancesRef;
+
+    /// <summary>
     /// Initializes a new instance of the GaussianNaiveBayes class.
     /// </summary>
     /// <param name="options">Configuration options for the Naive Bayes classifier.</param>
@@ -112,6 +130,10 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
     /// <param name="y">The target class labels vector.</param>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
+        _cachedVariancesRef = null;
+        _cachedInvStd = null;
+        _cachedConstTerms = null;
+
         var engine = Engine;
         T minVar = NumOps.FromDouble(Options.MinVariance);
         if (NumClasses == 0 || NumFeatures == 0 || y.Length == 0)
@@ -121,6 +143,164 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             var empty = new Tensor<T>(new[] { NumClasses, NumFeatures });
             engine.TensorFill(empty, minVar);
             _variances = empty.ToMatrix();
+            return;
+        }
+
+        // Fast path for double: avoids ~15 intermediate Tensor<T> allocations and DoubleArrays.From(x) copy.
+        if (x is Matrix<double> xD && y is Vector<double> yD && ClassLabels is Vector<double> labelsD)
+        {
+            int n = xD.Rows;
+            int stride = xD.Columns;
+            int numFeatures = NumFeatures;
+            int numClasses = NumClasses;
+            var xSpan = xD.AsSpan();
+            var ySpan = yD.AsSpan();
+            var lSpan = labelsD.AsSpan();
+
+            var classIdx = new int[n];
+            var counts = new int[numClasses];
+            for (int i = 0; i < n; i++)
+            {
+                double yi = ySpan[i];
+                int ci = -1;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    if (lSpan[c] == yi)
+                    {
+                        ci = c;
+                        break;
+                    }
+                }
+                classIdx[i] = ci;
+                if (ci >= 0) counts[ci]++;
+            }
+
+            var meansMat = new Matrix<double>(numClasses, numFeatures);
+            var varsMat = new Matrix<double>(numClasses, numFeatures);
+            var meansSpan = meansMat.AsWritableSpan();
+            var varsSpan = varsMat.AsWritableSpan();
+
+            // Pass 1: accumulate per-class sums and overall per-feature max magnitude
+            var magnitudes = new double[numFeatures];
+            var invCounts = new double[numClasses];
+            var invSqrtCounts = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                if (counts[c] > 0)
+                {
+                    invCounts[c] = 1.0 / counts[c];
+                    invSqrtCounts[c] = 1.0 / Math.Sqrt(counts[c]);
+                }
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                int ci = classIdx[i];
+                int rowOff = i * stride;
+                if (ci >= 0)
+                {
+                    double w = invCounts[ci];
+                    int mOff = ci * numFeatures;
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double v = xSpan[rowOff + f];
+                        meansSpan[mOff + f] += v * w;
+                        double abs = Math.Abs(v);
+                        if (abs > magnitudes[f]) magnitudes[f] = abs;
+                    }
+                }
+                else
+                {
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double abs = Math.Abs(xSpan[rowOff + f]);
+                        if (abs > magnitudes[f]) magnitudes[f] = abs;
+                    }
+                }
+            }
+
+            // Prepare scales for LargestFeatureVariance (same power-of-two scaling as LargestFeatureVariance)
+            var scales = new double[numFeatures];
+            var invScales = new double[numFeatures];
+            if (!_floorsVariances)
+            {
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    if (magnitudes[f] == 0.0) continue;
+                    double colScale = Math.Pow(2.0, Math.Floor(Math.Log(magnitudes[f], 2.0)));
+                    scales[f] = colScale;
+                    invScales[f] = 1.0 / colScale;
+                }
+            }
+
+            var overallMeans = _floorsVariances ? null : new double[numFeatures];
+            var overallSquares = _floorsVariances ? null : new double[numFeatures];
+
+            // Pass 2: per-class variance (scaled before squaring to prevent overflow) + Welford overall feature variance
+            for (int i = 0; i < n; i++)
+            {
+                int ci = classIdx[i];
+                int rowOff = i * stride;
+                if (ci >= 0)
+                {
+                    double invSqrt = invSqrtCounts[ci];
+                    int mOff = ci * numFeatures;
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double diff = (xSpan[rowOff + f] - meansSpan[mOff + f]) * invSqrt;
+                        varsSpan[mOff + f] += diff * diff;
+                    }
+                }
+
+                if (overallMeans is not null && overallSquares is not null)
+                {
+                    double invRowCount = 1.0 / (i + 1);
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double invScale = invScales[f];
+                        if (invScale == 0.0) continue;
+                        double val = xSpan[rowOff + f] * invScale;
+                        double delta = val - overallMeans[f];
+                        overallMeans[f] += delta * invRowCount;
+                        overallSquares[f] += delta * (val - overallMeans[f]);
+                    }
+                }
+            }
+
+            double smoothingD = 0.0;
+            if (overallSquares is not null)
+            {
+                double share = Options.MinVariance;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    double colScale = scales[f];
+                    if (colScale == 0.0) continue;
+                    double v = share * (overallSquares[f] / n) * colScale * colScale;
+                    if (v > smoothingD) smoothingD = v;
+                }
+            }
+
+            double minVarD = Options.MinVariance;
+            for (int c = 0; c < numClasses; c++)
+            {
+                int mOff = c * numFeatures;
+                if (smoothingD > 0.0)
+                {
+                    for (int f = 0; f < numFeatures; f++)
+                        varsSpan[mOff + f] += smoothingD;
+                }
+                else
+                {
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double v = varsSpan[mOff + f];
+                        varsSpan[mOff + f] = v < minVarD ? minVarD : v;
+                    }
+                }
+            }
+
+            _means = (Matrix<T>)(object)meansMat;
+            _variances = (Matrix<T>)(object)varsMat;
             return;
         }
 
@@ -271,30 +451,41 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             return new Tensor<T>(new[] { n, numClasses });
         }
 
-        // Fast path for double: avoids allocating 4x 3D [rows, NumClasses, NumFeatures] tensors.
+        // Fast path for double: avoids allocating 4x 3D [rows, NumClasses, NumFeatures] tensors
+        // and caches 1/sqrt(variance) + log normalizer terms across predictions.
         if (input is Matrix<double> inputD && _means is Matrix<double> meansD && _variances is Matrix<double> variancesD)
         {
-            double log2Pi = Math.Log(2.0 * Math.PI);
             var meansSpan = meansD.AsSpan();
-            var variancesSpan = variancesD.AsSpan();
             var inputSpan = inputD.AsSpan();
             int inputStride = inputD.Columns;
 
-            var invStdArr = new double[numClasses * numFeatures];
-            var constTerms = new double[numClasses];
-            for (int c = 0; c < numClasses; c++)
+            if (!ReferenceEquals(_cachedVariancesRef, _variances) || _cachedInvStd is null || _cachedConstTerms is null)
             {
-                double constSum = 0.0;
-                int offset = c * numFeatures;
-                for (int f = 0; f < numFeatures; f++)
+                double log2Pi = Math.Log(2.0 * Math.PI);
+                var variancesSpan = variancesD.AsSpan();
+                var invStd = new double[numClasses * numFeatures];
+                var constT = new double[numClasses];
+                for (int c = 0; c < numClasses; c++)
                 {
-                    double variance = variancesSpan[offset + f];
-                    invStdArr[offset + f] = 1.0 / Math.Sqrt(variance);
-                    constSum += log2Pi + Math.Log(variance);
+                    double constSum = 0.0;
+                    int offset = c * numFeatures;
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double variance = variancesSpan[offset + f];
+                        invStd[offset + f] = 1.0 / Math.Sqrt(variance);
+                        constSum += log2Pi + Math.Log(variance);
+                    }
+
+                    constT[c] = -0.5 * constSum;
                 }
 
-                constTerms[c] = -0.5 * constSum;
+                _cachedInvStd = invStd;
+                _cachedConstTerms = constT;
+                _cachedVariancesRef = _variances;
             }
+
+            var invStdArr = _cachedInvStd;
+            var constTerms = _cachedConstTerms;
 
             var outputTensor = new Tensor<double>(new[] { n, numClasses });
             var outputSpan = outputTensor.AsWritableSpan();

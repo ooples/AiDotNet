@@ -1,4 +1,10 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
 using AiDotNet.Attributes;
@@ -129,6 +135,21 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         _nInputFeatures = data.Columns;
         var columnsToProcess = GetColumnsToProcess(_nInputFeatures);
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, columnsToProcess);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, columnsToProcess);
+                return;
+            }
+        }
+
         var processSet = new HashSet<int>(columnsToProcess);
 
         _knots = new Tensor<T>[_nInputFeatures];
@@ -259,6 +280,18 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         var engine = Engine;
         int numRows = data.Rows;
+        if (engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                return TransformCoreDouble(data, GetColumnsToProcess(data.Columns));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                return TransformCoreFloat(data, GetColumnsToProcess(data.Columns));
+            }
+        }
+
         var processSet = new HashSet<int>(GetColumnsToProcess(data.Columns));
         var blocks = new List<Tensor<T>>(data.Columns);
         int startIdx = _includeIntercept ? 0 : 1;
@@ -355,6 +388,464 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return basis;
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = _nInputFeatures;
+        _knots = new Tensor<T>[cols];
+        _nSplineFeatures = _nKnots + _degree + 1 - (_includeIntercept ? 0 : 1);
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        double[]? colBuf = _knotStrategy == SplineKnotStrategy.Quantile ? ArrayPool<double>.Shared.Rent(rows) : null;
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                selected[columnsToProcess[i]] = true;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            int fullLen = _nKnots + 2 * (_degree + 1);
+            int numOutputCols = 0;
+
+            for (int col = 0; col < cols; col++)
+            {
+                if (!selected[col])
+                {
+                    _knots[col] = new Tensor<T>(new[] { 0 });
+                    numOutputCols += 1;
+                    continue;
+                }
+
+                var knotVec = new Vector<T>(fullLen);
+                ref double kDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(knotVec.AsWritableSpan()));
+
+                if (_knotStrategy == SplineKnotStrategy.Uniform)
+                {
+                    double minVal = Unsafe.Add(ref src, col);
+                    double maxVal = minVal;
+                    for (int r = 1; r < rows; r++)
+                    {
+                        double v = Unsafe.Add(ref src, r * cols + col);
+                        if (double.IsNaN(v))
+                        {
+                            minVal = double.NaN;
+                            maxVal = double.NaN;
+                            break;
+                        }
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+
+                    double range = maxVal - minVal;
+                    double denom = _nKnots + 1;
+                    int b = _degree + 1;
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, i) = minVal;
+                    for (int i = 0; i < _nKnots; i++)
+                    {
+                        Unsafe.Add(ref kDst, b + i) = minVal + ((i + 1) / denom) * range;
+                    }
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, b + _nKnots + i) = maxVal;
+                }
+                else
+                {
+                    double[] buf = colBuf ?? ArrayPool<double>.Shared.Rent(rows);
+                    for (int r = 0; r < rows; r++)
+                    {
+                        buf[r] = Unsafe.Add(ref src, r * cols + col);
+                    }
+                    Array.Sort(buf, 0, rows);
+
+                    double minVal = buf[0];
+                    double maxVal = buf[rows - 1];
+                    int b = _degree + 1;
+                    int denom = _nKnots + 1;
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, i) = minVal;
+                    for (int i = 0; i < _nKnots; i++)
+                    {
+                        long position = (long)(i + 1) * (rows - 1);
+                        int lo = (int)(position / denom);
+                        int rem = (int)(position % denom);
+                        if (rem == 0)
+                        {
+                            Unsafe.Add(ref kDst, b + i) = buf[lo];
+                        }
+                        else
+                        {
+                            double frac = (double)rem / denom;
+                            Unsafe.Add(ref kDst, b + i) = buf[lo] + frac * (buf[lo + 1] - buf[lo]);
+                        }
+                    }
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, b + _nKnots + i) = maxVal;
+                }
+
+                _knots[col] = new Tensor<T>(new[] { fullLen }, knotVec);
+                numOutputCols += _nSplineFeatures;
+            }
+
+            _nOutputFeatures = numOutputCols;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            if (colBuf is not null) ArrayPool<double>.Shared.Return(colBuf);
+        }
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] columnsToProcess)
+    {
+        int rows = data.Rows;
+        int cols = _nInputFeatures;
+        _knots = new Tensor<T>[cols];
+        _nSplineFeatures = _nKnots + _degree + 1 - (_includeIntercept ? 0 : 1);
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        float[]? colBuf = _knotStrategy == SplineKnotStrategy.Quantile ? ArrayPool<float>.Shared.Rent(rows) : null;
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                selected[columnsToProcess[i]] = true;
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            int fullLen = _nKnots + 2 * (_degree + 1);
+            int numOutputCols = 0;
+
+            for (int col = 0; col < cols; col++)
+            {
+                if (!selected[col])
+                {
+                    _knots[col] = new Tensor<T>(new[] { 0 });
+                    numOutputCols += 1;
+                    continue;
+                }
+
+                var knotVec = new Vector<T>(fullLen);
+                ref float kDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(knotVec.AsWritableSpan()));
+
+                if (_knotStrategy == SplineKnotStrategy.Uniform)
+                {
+                    float minVal = Unsafe.Add(ref src, col);
+                    float maxVal = minVal;
+                    for (int r = 1; r < rows; r++)
+                    {
+                        float v = Unsafe.Add(ref src, r * cols + col);
+                        if (v < minVal) minVal = v;
+                        if (v > maxVal) maxVal = v;
+                    }
+
+                    float range = maxVal - minVal;
+                    float denom = _nKnots + 1;
+                    int b = _degree + 1;
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, i) = minVal;
+                    for (int i = 0; i < _nKnots; i++)
+                    {
+                        Unsafe.Add(ref kDst, b + i) = minVal + ((i + 1) / denom) * range;
+                    }
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, b + _nKnots + i) = maxVal;
+                }
+                else
+                {
+                    float[] buf = colBuf ?? ArrayPool<float>.Shared.Rent(rows);
+                    for (int r = 0; r < rows; r++)
+                    {
+                        buf[r] = Unsafe.Add(ref src, r * cols + col);
+                    }
+                    Array.Sort(buf, 0, rows);
+
+                    float minVal = buf[0];
+                    float maxVal = buf[rows - 1];
+                    int b = _degree + 1;
+                    int denom = _nKnots + 1;
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, i) = minVal;
+                    for (int i = 0; i < _nKnots; i++)
+                    {
+                        long position = (long)(i + 1) * (rows - 1);
+                        int lo = (int)(position / denom);
+                        int rem = (int)(position % denom);
+                        if (rem == 0)
+                        {
+                            Unsafe.Add(ref kDst, b + i) = buf[lo];
+                        }
+                        else
+                        {
+                            float frac = (float)rem / denom;
+                            Unsafe.Add(ref kDst, b + i) = buf[lo] + frac * (buf[lo + 1] - buf[lo]);
+                        }
+                    }
+                    for (int i = 0; i < b; i++) Unsafe.Add(ref kDst, b + _nKnots + i) = maxVal;
+                }
+
+                _knots[col] = new Tensor<T>(new[] { fullLen }, knotVec);
+                numOutputCols += _nSplineFeatures;
+            }
+
+            _nOutputFeatures = numOutputCols;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            if (colBuf is not null) ArrayPool<float>.Shared.Return(colBuf);
+        }
+    }
+
+    private Matrix<T> TransformCoreDouble(Matrix<T> data, int[] columnsToProcess)
+    {
+        int numRows = data.Rows;
+        int inCols = data.Columns;
+        var knotsArr = _knots;
+        if (knotsArr is null || numRows == 0)
+        {
+            return new Matrix<T>(numRows, _nOutputFeatures);
+        }
+
+        int startIdx = _includeIntercept ? 0 : 1;
+        int degree = _degree;
+        bool clamp = _extrapolation == SplineExtrapolation.Constant;
+        const double eps = 1e-10;
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(inCols);
+        int[] outOffsets = ArrayPool<int>.Shared.Rent(inCols);
+        int maxBasis = _nKnots + degree + 1;
+        double[] basisBuf = ArrayPool<double>.Shared.Rent(maxBasis);
+        Matrix<T> result;
+        try
+        {
+            Array.Clear(selected, 0, inCols);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                selected[columnsToProcess[i]] = true;
+            }
+
+            int off = 0;
+            for (int col = 0; col < inCols; col++)
+            {
+                outOffsets[col] = off;
+                if (!selected[col] || knotsArr[col].Length == 0)
+                {
+                    off += 1;
+                }
+                else
+                {
+                    off += (knotsArr[col].Length - degree - 1) - startIdx;
+                }
+            }
+
+            int outCols = off;
+            result = new Matrix<T>(numRows, outCols);
+            if (outCols == 0)
+            {
+                return result;
+            }
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int col = 0; col < inCols; col++)
+            {
+                int outOff = outOffsets[col];
+                if (!selected[col] || knotsArr[col].Length == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        Unsafe.Add(ref dst, r * outCols + outOff) = Unsafe.Add(ref src, r * inCols + col);
+                    }
+                    continue;
+                }
+
+                var knotSpan = knotsArr[col].AsSpan();
+                int nKnotValues = knotSpan.Length;
+                int nBasis = nKnotValues - degree - 1;
+                int nOut = nBasis - startIdx;
+                ref double kRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(knotSpan));
+                double lowBound = Unsafe.Add(ref kRef, degree);
+                double highBound = Unsafe.Add(ref kRef, nKnotValues - degree - 1);
+                double lastKnot = Unsafe.Add(ref kRef, nKnotValues - 1);
+
+                for (int r = 0; r < numRows; r++)
+                {
+                    double x = Unsafe.Add(ref src, r * inCols + col);
+                    if (clamp)
+                    {
+                        if (x < lowBound) x = lowBound;
+                        else if (x > highBound) x = highBound;
+                    }
+
+                    for (int i = 0; i < nBasis; i++)
+                    {
+                        basisBuf[i] = (x >= Unsafe.Add(ref kRef, i) && x < Unsafe.Add(ref kRef, i + 1)) ? 1.0 : 0.0;
+                    }
+                    if (x == lastKnot)
+                    {
+                        basisBuf[nBasis - 1] = 1.0;
+                    }
+
+                    for (int d = 1; d <= degree; d++)
+                    {
+                        for (int i = 0; i < nBasis; i++)
+                        {
+                            double left = Unsafe.Add(ref kRef, i);
+                            double denom1 = Unsafe.Add(ref kRef, i + d) - left;
+                            double term1 = denom1 > eps ? ((x - left) / denom1) * basisBuf[i] : 0.0;
+                            double term2 = 0.0;
+                            if (i + 1 < nBasis)
+                            {
+                                double rightNext = Unsafe.Add(ref kRef, i + d + 1);
+                                double denom2 = rightNext - Unsafe.Add(ref kRef, i + 1);
+                                if (denom2 > eps)
+                                {
+                                    term2 = ((rightNext - x) / denom2) * basisBuf[i + 1];
+                                }
+                            }
+                            basisBuf[i] = term1 + term2;
+                        }
+                    }
+
+                    int dstBase = r * outCols + outOff;
+                    for (int i = 0; i < nOut; i++)
+                    {
+                        Unsafe.Add(ref dst, dstBase + i) = basisBuf[startIdx + i];
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<int>.Shared.Return(outOffsets);
+            ArrayPool<double>.Shared.Return(basisBuf);
+        }
+
+        return result;
+    }
+
+    private Matrix<T> TransformCoreFloat(Matrix<T> data, int[] columnsToProcess)
+    {
+        int numRows = data.Rows;
+        int inCols = data.Columns;
+        var knotsArr = _knots;
+        if (knotsArr is null || numRows == 0 || _nOutputFeatures == 0)
+        {
+            return new Matrix<T>(numRows, _nOutputFeatures);
+        }
+
+        var result = new Matrix<T>(numRows, _nOutputFeatures);
+        int outCols = _nOutputFeatures;
+        int startIdx = _includeIntercept ? 0 : 1;
+        int degree = _degree;
+        bool clamp = _extrapolation == SplineExtrapolation.Constant;
+        const float eps = 1e-10f;
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(inCols);
+        int[] outOffsets = ArrayPool<int>.Shared.Rent(inCols);
+        int maxBasis = _nKnots + degree + 1;
+        float[] basisBuf = ArrayPool<float>.Shared.Rent(maxBasis);
+        try
+        {
+            Array.Clear(selected, 0, inCols);
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                selected[columnsToProcess[i]] = true;
+            }
+
+            int off = 0;
+            for (int col = 0; col < inCols; col++)
+            {
+                outOffsets[col] = off;
+                if (!selected[col] || knotsArr[col].Length == 0)
+                {
+                    off += 1;
+                }
+                else
+                {
+                    off += (knotsArr[col].Length - degree - 1) - startIdx;
+                }
+            }
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int col = 0; col < inCols; col++)
+            {
+                int outOff = outOffsets[col];
+                if (!selected[col] || knotsArr[col].Length == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        Unsafe.Add(ref dst, r * outCols + outOff) = Unsafe.Add(ref src, r * inCols + col);
+                    }
+                    continue;
+                }
+
+                var knotSpan = knotsArr[col].AsSpan();
+                int nKnotValues = knotSpan.Length;
+                int nBasis = nKnotValues - degree - 1;
+                int nOut = nBasis - startIdx;
+                ref float kRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(knotSpan));
+                float lowBound = Unsafe.Add(ref kRef, degree);
+                float highBound = Unsafe.Add(ref kRef, nKnotValues - degree - 1);
+                float lastKnot = Unsafe.Add(ref kRef, nKnotValues - 1);
+
+                for (int r = 0; r < numRows; r++)
+                {
+                    float x = Unsafe.Add(ref src, r * inCols + col);
+                    if (clamp)
+                    {
+                        if (x < lowBound) x = lowBound;
+                        else if (x > highBound) x = highBound;
+                    }
+
+                    for (int i = 0; i < nBasis; i++)
+                    {
+                        basisBuf[i] = (x >= Unsafe.Add(ref kRef, i) && x < Unsafe.Add(ref kRef, i + 1)) ? 1f : 0f;
+                    }
+                    if (x == lastKnot)
+                    {
+                        basisBuf[nBasis - 1] = 1f;
+                    }
+
+                    for (int d = 1; d <= degree; d++)
+                    {
+                        for (int i = 0; i < nBasis; i++)
+                        {
+                            float left = Unsafe.Add(ref kRef, i);
+                            float denom1 = Unsafe.Add(ref kRef, i + d) - left;
+                            float term1 = denom1 > eps ? ((x - left) / denom1) * basisBuf[i] : 0f;
+                            float term2 = 0f;
+                            if (i + 1 < nBasis)
+                            {
+                                float rightNext = Unsafe.Add(ref kRef, i + d + 1);
+                                float denom2 = rightNext - Unsafe.Add(ref kRef, i + 1);
+                                if (denom2 > eps)
+                                {
+                                    term2 = ((rightNext - x) / denom2) * basisBuf[i + 1];
+                                }
+                            }
+                            basisBuf[i] = term1 + term2;
+                        }
+                    }
+
+                    int dstBase = r * outCols + outOff;
+                    for (int i = 0; i < nOut; i++)
+                    {
+                        Unsafe.Add(ref dst, dstBase + i) = basisBuf[startIdx + i];
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<int>.Shared.Return(outOffsets);
+            ArrayPool<float>.Shared.Return(basisBuf);
+        }
+
+        return result;
     }
 
     /// <summary>

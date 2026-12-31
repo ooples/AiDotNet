@@ -1,7 +1,14 @@
-﻿using AiDotNet.Attributes;
+﻿using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.LossFunctions;
 
@@ -71,6 +78,11 @@ public class TripletLoss<T> : LossFunctionBase<T>
         }
 
         var batchSize = anchor.Rows;
+        if (batchSize > 0 && anchor.Columns > 0 && CanUseDirectCpu())
+        {
+            return ComputeTripletDirectCpu(anchor.AsSpan(), positive.AsSpan(), negative.AsSpan(), batchSize, anchor.Columns, NumOps.ToDouble(_margin));
+        }
+
         var anchorTensor = Tensor<T>.FromMatrix(anchor);
         var positiveDistance = EuclideanDistance(anchorTensor, Tensor<T>.FromMatrix(positive));
         var negativeDistance = EuclideanDistance(anchorTensor, Tensor<T>.FromMatrix(negative));
@@ -118,6 +130,18 @@ public class TripletLoss<T> : LossFunctionBase<T>
     /// <inheritdoc />
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted is not SparseTensor<T>
+            && predicted.IsContiguous
+            && !predicted.HasPendingGpuData)
+        {
+            T val = ComputeHingeMeanDirectCpu(predicted.AsSpan(), NumOps.ToDouble(_margin));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Triplet: mean(max(0, d_pos - d_neg + margin))
         // predicted contains distance differences, target unused
         var marginTensor = new Tensor<T>(predicted._shape);
@@ -166,6 +190,26 @@ public class TripletLoss<T> : LossFunctionBase<T>
                 nameof(positive));
         }
 
+        if (CanUseDirectCpu()
+            && anchor.Length > 0
+            && anchor is not SparseTensor<T>
+            && positive is not SparseTensor<T>
+            && negative is not SparseTensor<T>
+            && anchor.IsContiguous
+            && positive.IsContiguous
+            && negative.IsContiguous
+            && !anchor.HasPendingGpuData
+            && !positive.HasPendingGpuData
+            && !negative.HasPendingGpuData)
+        {
+            int cols = anchor._shape[anchor._shape.Length - 1];
+            int rows = anchor.Length / cols;
+            T val = ComputeTripletDirectCpu(anchor.AsSpan(), positive.AsSpan(), negative.AsSpan(), rows, cols, NumOps.ToDouble(_margin));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         var difference = Engine.TensorSubtract(
             EuclideanDistance(anchor, positive),
             EuclideanDistance(anchor, negative));
@@ -203,5 +247,178 @@ public class TripletLoss<T> : LossFunctionBase<T>
         var coincident = Engine.TensorEquals(summed, NumOps.Zero);
         var safe = Engine.TensorWhere(coincident, Engine.TensorFullLike(summed, NumOps.One), summed);
         return Engine.TensorWhere(coincident, Engine.TensorFullLike(summed, NumOps.Zero), Engine.TensorSqrt(safe));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    private static T ComputeHingeMeanDirectCpu(ReadOnlySpan<T> diffSpan, double margin)
+    {
+        int n = diffSpan.Length;
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(diffSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref dRef, i) + margin;
+                if (v > 0.0) sum += v;
+            }
+
+            double res = sum / n;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(diffSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref dRef, i) + margin;
+                if (v > 0.0) sum += v;
+            }
+
+            float res = (float)(sum / n);
+            return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private static T ComputeTripletDirectCpu(
+        ReadOnlySpan<T> anchorSpan,
+        ReadOnlySpan<T> positiveSpan,
+        ReadOnlySpan<T> negativeSpan,
+        int rows,
+        int cols,
+        double margin)
+    {
+        double totalLoss = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double aBase = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(anchorSpan));
+            ref double pBase = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(positiveSpan));
+            ref double nBase = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(negativeSpan));
+            int width = System.Numerics.Vector<double>.Count;
+            bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && cols >= width;
+            int simdLimit = cols - width;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int offset = r * cols;
+                ref double aRow = ref Unsafe.Add(ref aBase, offset);
+                ref double pRow = ref Unsafe.Add(ref pBase, offset);
+                ref double nRow = ref Unsafe.Add(ref nBase, offset);
+
+                double posSq = 0.0;
+                double negSq = 0.0;
+                int c = 0;
+                if (useSimd)
+                {
+                    var vPos = System.Numerics.Vector<double>.Zero;
+                    var vNeg = System.Numerics.Vector<double>.Zero;
+                    for (; c <= simdLimit; c += width)
+                    {
+                        var vA = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRow, c)));
+                        var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRow, c)));
+                        var vN = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref nRow, c)));
+                        var dP = vA - vP;
+                        var dN = vA - vN;
+                        vPos += dP * dP;
+                        vNeg += dN * dN;
+                    }
+
+                    for (int k = 0; k < width; k++)
+                    {
+                        posSq += vPos[k];
+                        negSq += vNeg[k];
+                    }
+                }
+
+                for (; c < cols; c++)
+                {
+                    double a = Unsafe.Add(ref aRow, c);
+                    double dp = a - Unsafe.Add(ref pRow, c);
+                    double dn = a - Unsafe.Add(ref nRow, c);
+                    posSq += dp * dp;
+                    negSq += dn * dn;
+                }
+
+                double dPos = posSq > 0.0 ? Math.Sqrt(posSq) : 0.0;
+                double dNeg = negSq > 0.0 ? Math.Sqrt(negSq) : 0.0;
+                double hinge = dPos - dNeg + margin;
+                if (hinge > 0.0) totalLoss += hinge;
+            }
+
+            double res = totalLoss / rows;
+            return Unsafe.As<double, T>(ref res);
+        }
+        else
+        {
+            ref float aBase = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(anchorSpan));
+            ref float pBase = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(positiveSpan));
+            ref float nBase = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(negativeSpan));
+            int width = System.Numerics.Vector<float>.Count;
+            bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && cols >= width;
+            int simdLimit = cols - width;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int offset = r * cols;
+                ref float aRow = ref Unsafe.Add(ref aBase, offset);
+                ref float pRow = ref Unsafe.Add(ref pBase, offset);
+                ref float nRow = ref Unsafe.Add(ref nBase, offset);
+
+                double posSq = 0.0;
+                double negSq = 0.0;
+                int c = 0;
+                if (useSimd)
+                {
+                    var vPos = System.Numerics.Vector<float>.Zero;
+                    var vNeg = System.Numerics.Vector<float>.Zero;
+                    for (; c <= simdLimit; c += width)
+                    {
+                        var vA = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRow, c)));
+                        var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRow, c)));
+                        var vN = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref nRow, c)));
+                        var dP = vA - vP;
+                        var dN = vA - vN;
+                        vPos += dP * dP;
+                        vNeg += dN * dN;
+                    }
+
+                    for (int k = 0; k < width; k++)
+                    {
+                        posSq += vPos[k];
+                        negSq += vNeg[k];
+                    }
+                }
+
+                for (; c < cols; c++)
+                {
+                    double a = Unsafe.Add(ref aRow, c);
+                    double dp = a - Unsafe.Add(ref pRow, c);
+                    double dn = a - Unsafe.Add(ref nRow, c);
+                    posSq += dp * dp;
+                    negSq += dn * dn;
+                }
+
+                double dPos = posSq > 0.0 ? Math.Sqrt(posSq) : 0.0;
+                double dNeg = negSq > 0.0 ? Math.Sqrt(negSq) : 0.0;
+                double hinge = dPos - dNeg + margin;
+                if (hinge > 0.0) totalLoss += hinge;
+            }
+
+            float res = (float)(totalLoss / rows);
+            return Unsafe.As<float, T>(ref res);
+        }
     }
 }

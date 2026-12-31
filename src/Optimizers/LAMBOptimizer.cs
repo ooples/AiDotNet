@@ -396,19 +396,33 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var m = _tapeM.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
             var v = _tapeV.GetOrAdd(param, p => CreateOptimizerStateTensor(p._shape, gpuResident));
 
+            // ExcludeBiasFromWeightDecay: biases and normalization scales/shifts are the rank <= 1 parameters (the same
+            // rule timm uses to build its no-decay group), and they take no decay. A segment of a sharded parameter is
+            // flat, so its parameter's rank decides.
+            int parameterRank = shardNorms?.ParameterRank(param) ?? param.Rank;
+            double parameterDecayValue = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 && !StepsJoinedParameters
+                ? 0.0
+                : WeightDecayOf(param, _options.WeightDecay);
+
+            if ((shardNorms is null || !shardNorms.IsSplit(param))
+                && TryFusedHostLambStep(
+                    param, grad, m, v,
+                    baseLrValue, _options.Beta1, _options.Beta2,
+                    biasCorrection1Value, biasCorrection2Value,
+                    _options.Epsilon, parameterDecayValue,
+                    _options.ClipTrustRatio, _options.MaxTrustRatio,
+                    IsExemptJoinedLayer(layerIndex)))
+            {
+                continue;
+            }
+
             using var scope = TensorScope.Begin();
 
             // Update moments
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(v, beta2), Engine.TensorMultiplyScalar(Engine.TensorMultiply(grad, grad), oneMinusBeta2)), v);
 
-            // ExcludeBiasFromWeightDecay: biases and normalization scales/shifts are the rank <= 1 parameters (the same
-            // rule timm uses to build its no-decay group), and they take no decay. A segment of a sharded parameter is
-            // flat, so its parameter's rank decides.
-            int parameterRank = shardNorms?.ParameterRank(param) ?? param.Rank;
-            T parameterDecay = _options.ExcludeBiasFromWeightDecay && parameterRank <= 1 && !StepsJoinedParameters
-                ? NumOps.Zero
-                : NumOps.FromDouble(WeightDecayOf(param, _options.WeightDecay));
+            T parameterDecay = NumOps.FromDouble(parameterDecayValue);
             var fullUpdate = LambUpdate(param, m, v, biasCorrection1, biasCorrection2, epsilon, parameterDecay);
 
             if (shardNorms is not null && shardNorms.IsSplit(param))
@@ -518,4 +532,251 @@ public partial class LAMBOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
     public override bool SupportsGpuUpdate => true;
 
     #endregion
+
+    /// <summary>
+    /// Zero-allocation, two-pass SIMD host LAMB update for contiguous <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostLambStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> m, Tensor<T> v,
+        double baseLr, double beta1, double beta2,
+        double biasCorrection1, double biasCorrection2,
+        double epsilon, double weightDecay,
+        bool clipTrustRatio, double maxTrustRatio,
+        bool isExemptLayer)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != m.Length || param.Length != v.Length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous || !v.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float b1 = (float)beta1;
+            float omb1 = (float)(1.0 - beta1);
+            float b2 = (float)beta2;
+            float omb2 = (float)(1.0 - beta2);
+            float invBc1 = (float)(1.0 / biasCorrection1);
+            float invBc2 = (float)(1.0 / biasCorrection2);
+            float eps = (float)epsilon;
+            float wd = (float)weightDecay;
+
+            double wNormSq = 0.0;
+            double rNormSq = 0.0;
+
+            // Pass 1: update m, v and accumulate ||param||^2 and ||fullUpdate||^2
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<float>(b1);
+                var vOmb1 = new System.Numerics.Vector<float>(omb1);
+                var vB2 = new System.Numerics.Vector<float>(b2);
+                var vOmb2 = new System.Numerics.Vector<float>(omb2);
+                var vInvBc1 = new System.Numerics.Vector<float>(invBc1);
+                var vInvBc2 = new System.Numerics.Vector<float>(invBc2);
+                var vEps = new System.Numerics.Vector<float>(eps);
+                var vWd = new System.Numerics.Vector<float>(wd);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<float>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<float>(vA, vO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vv = vB2 * vv + vOmb2 * (vg * vg);
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+
+                    var mHat = vm * vInvBc1;
+                    var vHat = vv * vInvBc2;
+                    var fullUpdate = mHat / (System.Numerics.Vector.SquareRoot(vHat) + vEps) + vp * vWd;
+
+                    wNormSq += System.Numerics.Vector.Dot(vp, vp);
+                    rNormSq += System.Numerics.Vector.Dot(fullUpdate, fullUpdate);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float p = pA[pO + i];
+                float g = gA[gO + i];
+                float mi = b1 * mA[mO + i] + omb1 * g;
+                float vi = b2 * vA[vO + i] + omb2 * g * g;
+                mA[mO + i] = mi;
+                vA[vO + i] = vi;
+
+                float fullUpdate = (mi * invBc1) / ((float)Math.Sqrt(vi * invBc2) + eps) + p * wd;
+                wNormSq += (double)p * p;
+                rNormSq += (double)fullUpdate * fullUpdate;
+            }
+
+            double trustRatio = 1.0;
+            if (!isExemptLayer && wNormSq > 0.0 && rNormSq > 0.0)
+            {
+                trustRatio = Math.Sqrt(wNormSq) / Math.Sqrt(rNormSq);
+                if (clipTrustRatio)
+                {
+                    if (trustRatio < 0.0) trustRatio = 0.0;
+                    else if (trustRatio > maxTrustRatio) trustRatio = maxTrustRatio;
+                }
+            }
+
+            float stepScale = (float)(baseLr * trustRatio);
+
+            // Pass 2: apply param -= stepScale * fullUpdate
+            i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vInvBc1 = new System.Numerics.Vector<float>(invBc1);
+                var vInvBc2 = new System.Numerics.Vector<float>(invBc2);
+                var vEps = new System.Numerics.Vector<float>(eps);
+                var vWd = new System.Numerics.Vector<float>(wd);
+                var vScale = new System.Numerics.Vector<float>(stepScale);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vm = new System.Numerics.Vector<float>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<float>(vA, vO + i);
+
+                    var fullUpdate = (vm * vInvBc1) / (System.Numerics.Vector.SquareRoot(vv * vInvBc2) + vEps) + vp * vWd;
+                    (vp - vScale * fullUpdate).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float p = pA[pO + i];
+                float fullUpdate = (mA[mO + i] * invBc1) / ((float)Math.Sqrt(vA[vO + i] * invBc2) + eps) + p * wd;
+                pA[pO + i] = p - stepScale * fullUpdate;
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            double omb1 = 1.0 - beta1;
+            double omb2 = 1.0 - beta2;
+            double invBc1 = 1.0 / biasCorrection1;
+            double invBc2 = 1.0 / biasCorrection2;
+
+            double wNormSq = 0.0;
+            double rNormSq = 0.0;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<double>(beta1);
+                var vOmb1 = new System.Numerics.Vector<double>(omb1);
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vOmb2 = new System.Numerics.Vector<double>(omb2);
+                var vInvBc1 = new System.Numerics.Vector<double>(invBc1);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                var vWd = new System.Numerics.Vector<double>(weightDecay);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<double>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<double>(vA, vO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vv = vB2 * vv + vOmb2 * (vg * vg);
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+
+                    var fullUpdate = (vm * vInvBc1) / (System.Numerics.Vector.SquareRoot(vv * vInvBc2) + vEps) + vp * vWd;
+                    wNormSq += System.Numerics.Vector.Dot(vp, vp);
+                    rNormSq += System.Numerics.Vector.Dot(fullUpdate, fullUpdate);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double p = pA[pO + i];
+                double g = gA[gO + i];
+                double mi = beta1 * mA[mO + i] + omb1 * g;
+                double vi = beta2 * vA[vO + i] + omb2 * g * g;
+                mA[mO + i] = mi;
+                vA[vO + i] = vi;
+
+                double fullUpdate = (mi * invBc1) / (Math.Sqrt(vi * invBc2) + epsilon) + p * weightDecay;
+                wNormSq += p * p;
+                rNormSq += fullUpdate * fullUpdate;
+            }
+
+            double trustRatio = 1.0;
+            if (!isExemptLayer && wNormSq > 0.0 && rNormSq > 0.0)
+            {
+                trustRatio = Math.Sqrt(wNormSq) / Math.Sqrt(rNormSq);
+                if (clipTrustRatio)
+                {
+                    if (trustRatio < 0.0) trustRatio = 0.0;
+                    else if (trustRatio > maxTrustRatio) trustRatio = maxTrustRatio;
+                }
+            }
+
+            double stepScale = baseLr * trustRatio;
+
+            i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vInvBc1 = new System.Numerics.Vector<double>(invBc1);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                var vWd = new System.Numerics.Vector<double>(weightDecay);
+                var vScale = new System.Numerics.Vector<double>(stepScale);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vm = new System.Numerics.Vector<double>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<double>(vA, vO + i);
+
+                    var fullUpdate = (vm * vInvBc1) / (System.Numerics.Vector.SquareRoot(vv * vInvBc2) + vEps) + vp * vWd;
+                    (vp - vScale * fullUpdate).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double p = pA[pO + i];
+                double fullUpdate = (mA[mO + i] * invBc1) / (Math.Sqrt(vA[vO + i] * invBc2) + epsilon) + p * weightDecay;
+                pA[pO + i] = p - stepScale * fullUpdate;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        m.IncrementVersion();
+        v.IncrementVersion();
+        return true;
+    }
 }

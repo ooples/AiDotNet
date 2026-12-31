@@ -138,13 +138,54 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         return Engine.TensorMultiplyScalar(elu, _lambda);
     }
 
+    private bool CanUseDirectCpu() =>
+        GetType() == typeof(SELUActivation<T>)
+        && Engine.GetType() == typeof(CpuEngine)
+        && !GraphMode.IsActive
+        && GradientTape<T>.Current is null
+        && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            ComputeActivateSpan(input.AsSpan(), result.AsWritableSpan(), n, NumOps.ToDouble(_lambda), NumOps.ToDouble(_alpha));
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
+    internal override bool TryDerivativeTensorDirectCpu(Tensor<T> input, out Tensor<T>? result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            result = TensorAllocator.RentUninitialized<T>(input._shape);
+            ComputeDerivativeSpan(input.AsSpan(), result.AsWritableSpan(), input.Length, NumOps.ToDouble(_lambda), NumOps.ToDouble(_alpha));
+            return true;
+        }
+
+        result = null;
+        return false;
+    }
+
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double lambda, double alpha)
     {
         int n = input.Length;
-        double lambdaAlpha = lambda * alpha;
         var output = TensorAllocator.RentUninitialized<T>(input._shape);
-        var inSpan = input.AsSpan();
-        var outSpan = output.AsWritableSpan();
+        ComputeActivateSpan(input.AsSpan(), output.AsWritableSpan(), n, lambda, alpha);
+        return output;
+    }
+
+    private static void ComputeActivateSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n, double lambda, double alpha)
+    {
+        double lambdaAlpha = lambda * alpha;
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
@@ -226,8 +267,37 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
 #endif
             }
         }
+    }
 
-        return output;
+    private static void ComputeDerivativeSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n, double lambda, double alpha)
+    {
+        double lambdaAlpha = lambda * alpha;
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? lambda : lambdaAlpha * Math.Exp(x);
+            }
+        }
+        else
+        {
+            float lambdaF = (float)lambda;
+            float lambdaAlphaF = (float)lambdaAlpha;
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF : lambdaAlphaF * MathF.Exp(x);
+#else
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF : (float)(lambdaAlpha * Math.Exp(x));
+#endif
+            }
+        }
     }
 
     /// <summary>
