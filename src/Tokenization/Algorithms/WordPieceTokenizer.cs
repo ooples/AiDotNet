@@ -14,10 +14,19 @@ namespace AiDotNet.Tokenization.Algorithms
     /// </summary>
     public class WordPieceTokenizer : TokenizerBase
     {
+        private static readonly string[] AsciiStrings = CreateAsciiStrings();
         private readonly string _continuingSubwordPrefix;
         private readonly int _maxInputCharsPerWord;
         private readonly bool _lowercase;
         private readonly bool _stripAccents;
+
+        private static string[] CreateAsciiStrings()
+        {
+            var arr = new string[128];
+            for (int i = 0; i < 128; i++)
+                arr[i] = ((char)i).ToString();
+            return arr;
+        }
 
         // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
         internal string ContinuingSubwordPrefix => _continuingSubwordPrefix;
@@ -162,37 +171,127 @@ namespace AiDotNet.Tokenization.Algorithms
         /// </summary>
         internal static List<string> BasicTokenize(string text, bool lowercase, bool? stripAccents = null)
         {
-            var cleaned = new StringBuilder(text.Length);
-            foreach (char c in text)
+            bool doStripAccents = stripAccents ?? lowercase;
+            var words = new List<string>(Math.Max(4, text.Length / 5));
+            var current = new StringBuilder(32);
+
+            for (int i = 0; i < text.Length; i++)
             {
-                if (c == 0 || c == 0xFFFD || IsControl(c)) continue;
-                if (IsWhitespace(c)) cleaned.Append(' ');
-                else if (IsCjk(c)) cleaned.Append(' ').Append(c).Append(' ');
-                else cleaned.Append(c);
-            }
-            var words = new List<string>();
-            foreach (var token in cleaned.ToString().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string word = token;
-                if (lowercase) word = word.ToLowerInvariant();
-                if (stripAccents ?? lowercase)
+                char c = text[i];
+                if (c < 128)
                 {
-                    var decomposed = word.Normalize(NormalizationForm.FormD);
-                    word = new string(decomposed.Where(ch => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch)
-                        != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray());
-                }
-                var current = new StringBuilder();
-                foreach (char ch in word)
-                {
-                    if (IsPunctuation(ch))
+                    // Fast ASCII path
+                    if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
                     {
-                        if (current.Length > 0) { words.Add(current.ToString()); current.Clear(); }
-                        words.Add(ch.ToString());
+                        if (current.Length > 0)
+                        {
+                            words.Add(current.ToString());
+                            current.Clear();
+                        }
+                        continue;
                     }
-                    else current.Append(ch);
+                    if (c < 32 || c == 127)
+                        continue; // control char
+                    if ((c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126))
+                    {
+                        if (current.Length > 0)
+                        {
+                            words.Add(current.ToString());
+                            current.Clear();
+                        }
+                        words.Add(AsciiStrings[c]);
+                        continue;
+                    }
+                    if (lowercase && c >= 'A' && c <= 'Z')
+                        c = (char)(c + 32);
+                    current.Append(c);
+                    continue;
                 }
-                if (current.Length > 0) words.Add(current.ToString());
+
+                // Non-ASCII path: lowercase the whole string once so supplementary characters (surrogate pairs)
+                // are cased properly. All characters at indices < i were ASCII (< 128), so indices are preserved.
+                if (lowercase)
+                {
+                    text = text.ToLowerInvariant();
+                    lowercase = false;
+                    c = text[i];
+                }
+
+                if (c == 0xFFFD || IsControl(c))
+                    continue;
+                if (IsWhitespace(c))
+                {
+                    if (current.Length > 0)
+                    {
+                        words.Add(current.ToString());
+                        current.Clear();
+                    }
+                    continue;
+                }
+                if (IsCjk(c))
+                {
+                    if (current.Length > 0)
+                    {
+                        words.Add(current.ToString());
+                        current.Clear();
+                    }
+                    words.Add(c.ToString());
+                    continue;
+                }
+
+                if (doStripAccents)
+                {
+                    string scalar = c.ToString();
+                    if (char.IsHighSurrogate(c)
+                        && i + 1 < text.Length
+                        && char.IsLowSurrogate(text[i + 1]))
+                    {
+                        scalar = text.Substring(i, 2);
+                        i++;
+                    }
+                    string decomposed = scalar.Normalize(NormalizationForm.FormD);
+                    for (int j = 0; j < decomposed.Length; j++)
+                    {
+                        char ch = decomposed[j];
+                        if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch)
+                            == System.Globalization.UnicodeCategory.NonSpacingMark)
+                            continue;
+                        if (IsPunctuation(ch))
+                        {
+                            if (current.Length > 0)
+                            {
+                                words.Add(current.ToString());
+                                current.Clear();
+                            }
+                            words.Add(ch < 128 ? AsciiStrings[ch] : ch.ToString());
+                        }
+                        else
+                        {
+                            current.Append(ch);
+                        }
+                    }
+                }
+                else
+                {
+                    if (IsPunctuation(c))
+                    {
+                        if (current.Length > 0)
+                        {
+                            words.Add(current.ToString());
+                            current.Clear();
+                        }
+                        words.Add(c.ToString());
+                    }
+                    else
+                    {
+                        current.Append(c);
+                    }
+                }
             }
+
+            if (current.Length > 0)
+                words.Add(current.ToString());
+
             return words;
         }
 
@@ -332,23 +431,40 @@ namespace AiDotNet.Tokenization.Algorithms
             if (string.IsNullOrEmpty(text))
                 return new List<string>();
 
-            // Special tokens written in the text ([MASK], [CLS], [SEP], ...) are matched first, on the raw text and
-            // longest first, and emitted verbatim; only the spans between them go through basic tokenization, as Hugging
-            // Face matches added special tokens before the normalizer and pre-tokenizer (BpeTokenizer does the same).
-            var specials = SpecialTokens.GetAllSpecialTokens()
+            var outputTokens = new List<string>(Math.Max(4, text.Length / 4));
+            var orderedSpecials = SpecialTokens.GetAllSpecialTokens()
                 .Where(s => !string.IsNullOrEmpty(s))
                 .Distinct(StringComparer.Ordinal)
                 .OrderByDescending(s => s.Length)
                 .ToList();
+            var specialFirstChars = orderedSpecials
+                .Select(s => s[0])
+                .Distinct()
+                .ToArray();
 
-            var outputTokens = new List<string>();
+            if (specialFirstChars.Length == 0)
+            {
+                TokenizeSpan(text, outputTokens);
+                return outputTokens;
+            }
+
+            int firstCandidate = text.IndexOfAny(specialFirstChars);
+            if (firstCandidate < 0)
+            {
+                TokenizeSpan(text, outputTokens);
+                return outputTokens;
+            }
+
+            // Special tokens written in the text ([MASK], [CLS], [SEP], ...) are matched first, on the raw text and
+            // longest first, and emitted verbatim; only the spans between them go through basic tokenization.
             int spanStart = 0;
-            int pos = 0;
+            int pos = firstCandidate;
             while (pos < text.Length)
             {
                 string? special = null;
-                foreach (var candidate in specials)
+                for (int i = 0; i < orderedSpecials.Count; i++)
                 {
+                    var candidate = orderedSpecials[i];
                     if (string.CompareOrdinal(text, pos, candidate, 0, candidate.Length) == 0)
                     {
                         special = candidate;
@@ -358,17 +474,29 @@ namespace AiDotNet.Tokenization.Algorithms
 
                 if (special is null)
                 {
-                    pos++;
+                    int next = text.IndexOfAny(specialFirstChars, pos + 1);
+                    if (next < 0)
+                        break;
+                    pos = next;
                     continue;
                 }
 
-                TokenizeSpan(text.Substring(spanStart, pos - spanStart), outputTokens);
+                if (pos > spanStart)
+                    TokenizeSpan(text.Substring(spanStart, pos - spanStart), outputTokens);
                 outputTokens.Add(special);
                 pos += special.Length;
                 spanStart = pos;
+                if (pos < text.Length)
+                {
+                    int next = text.IndexOfAny(specialFirstChars, pos);
+                    if (next < 0)
+                        break;
+                    pos = next;
+                }
             }
 
-            TokenizeSpan(text.Substring(spanStart), outputTokens);
+            if (spanStart < text.Length)
+                TokenizeSpan(spanStart == 0 ? text : text.Substring(spanStart), outputTokens);
             return outputTokens;
         }
 
@@ -377,8 +505,9 @@ namespace AiDotNet.Tokenization.Algorithms
             if (span.Length == 0)
                 return;
 
-            foreach (var word in BasicTokenize(span, _lowercase, _stripAccents))
-                outputTokens.AddRange(TokenizeWord(word));
+            var words = BasicTokenize(span, _lowercase, _stripAccents);
+            for (int i = 0; i < words.Count; i++)
+                TokenizeWordInto(words[i], outputTokens);
         }
 
         /// <summary>
@@ -390,27 +519,88 @@ namespace AiDotNet.Tokenization.Algorithms
             var outputTokens = new List<string>();
             foreach (var word in words)
                 foreach (var piece in word.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
-                    outputTokens.AddRange(TokenizeWord(piece));
+                    TokenizeWordInto(piece, outputTokens);
             return outputTokens;
         }
 
         /// <summary>
-        /// Tokenizes a single word using WordPiece algorithm.
+        /// Tokenizes a single word using WordPiece algorithm, appending directly into <paramref name="outputTokens"/>.
         /// </summary>
-        private List<string> TokenizeWord(string word)
+        private void TokenizeWordInto(string word, List<string> outputTokens)
         {
             if (string.IsNullOrEmpty(word))
-            {
-                return new List<string>();
-            }
+                return;
 
             if (word.Length > _maxInputCharsPerWord)
             {
-                return new List<string> { SpecialTokens.UnkToken };
+                outputTokens.Add(SpecialTokens.UnkToken);
+                return;
             }
 
-            var tokens = new List<string>();
+            int startCount = outputTokens.Count;
             int start = 0;
+#if NET9_0_OR_GREATER
+            var concreteVocab = Vocabulary as Vocabulary.Vocabulary;
+            if (concreteVocab is not null)
+            {
+                ReadOnlySpan<char> wordSpan = word.AsSpan();
+                ReadOnlySpan<char> prefixSpan = _continuingSubwordPrefix.AsSpan();
+                Span<char> buf = stackalloc char[128];
+
+                while (start < word.Length)
+                {
+                    int end = word.Length;
+                    string? foundSubword = null;
+
+                    if (start == 0)
+                    {
+                        while (start < end)
+                        {
+                            if (concreteVocab.TryGetToken(wordSpan.Slice(0, end), out foundSubword))
+                                break;
+                            end--;
+                        }
+                    }
+                    else
+                    {
+                        int prefixLen = prefixSpan.Length;
+                        while (start < end)
+                        {
+                            int subLen = end - start;
+                            int totalLen = prefixLen + subLen;
+                            if (totalLen <= buf.Length)
+                            {
+                                prefixSpan.CopyTo(buf);
+                                wordSpan.Slice(start, subLen).CopyTo(buf.Slice(prefixLen));
+                                if (concreteVocab.TryGetToken(buf.Slice(0, totalLen), out foundSubword))
+                                    break;
+                            }
+                            else
+                            {
+                                var candidate = _continuingSubwordPrefix + word.Substring(start, subLen);
+                                if (concreteVocab.ContainsToken(candidate))
+                                {
+                                    foundSubword = candidate;
+                                    break;
+                                }
+                            }
+                            end--;
+                        }
+                    }
+
+                    if (foundSubword == null)
+                    {
+                        outputTokens.RemoveRange(startCount, outputTokens.Count - startCount);
+                        outputTokens.Add(SpecialTokens.UnkToken);
+                        return;
+                    }
+
+                    outputTokens.Add(foundSubword);
+                    start = end;
+                }
+                return;
+            }
+#endif
 
             while (start < word.Length)
             {
@@ -435,14 +625,14 @@ namespace AiDotNet.Tokenization.Algorithms
                 if (foundSubword == null)
                 {
                     // Could not tokenize - use unknown token
-                    return new List<string> { SpecialTokens.UnkToken };
+                    outputTokens.RemoveRange(startCount, outputTokens.Count - startCount);
+                    outputTokens.Add(SpecialTokens.UnkToken);
+                    return;
                 }
 
-                tokens.Add(foundSubword);
+                outputTokens.Add(foundSubword);
                 start = end;
             }
-
-            return tokens;
         }
 
         /// <inheritdoc />
@@ -470,17 +660,21 @@ namespace AiDotNet.Tokenization.Algorithms
             if (tokens == null || tokens.Count == 0)
                 return string.Empty;
 
-            var result = new StringBuilder();
+            var result = new StringBuilder(tokens.Count * 6);
+            int prefixLen = _continuingSubwordPrefix.Length;
             for (int i = 0; i < tokens.Count; i++)
             {
                 var token = tokens[i];
                 string piece;
                 if (token.StartsWith(_continuingSubwordPrefix, StringComparison.Ordinal))
-                    piece = token.Substring(_continuingSubwordPrefix.Length);
+                    piece = token.Substring(prefixLen);
                 else
                     piece = i > 0 ? " " + token : token;
 
-                result.Append(CleanupTokenizationSpaces(piece));
+                if (piece.IndexOf(' ') >= 0)
+                    result.Append(CleanupTokenizationSpaces(piece));
+                else
+                    result.Append(piece);
             }
 
             return result.ToString();

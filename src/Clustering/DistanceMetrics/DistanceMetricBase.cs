@@ -80,6 +80,12 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
                 double dist = ManhattanDistance<T>.ComputeDouble(sa, sb);
                 return Unsafe.As<double, T>(ref dist);
             }
+            if (selfType == typeof(ChebyshevDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                double dist = ChebyshevDistance<T>.ComputeDouble(sa, sb);
+                return Unsafe.As<double, T>(ref dist);
+            }
         }
         else if (typeof(T) == typeof(float))
         {
@@ -97,6 +103,12 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
                 && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
             {
                 float dist = (float)ManhattanDistance<T>.ComputeFloat(sa, sb);
+                return Unsafe.As<float, T>(ref dist);
+            }
+            if (selfType == typeof(ChebyshevDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                float dist = ChebyshevDistance<T>.ComputeFloat(sa, sb);
                 return Unsafe.As<float, T>(ref dist);
             }
         }

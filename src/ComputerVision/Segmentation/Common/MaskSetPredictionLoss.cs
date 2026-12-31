@@ -537,17 +537,17 @@ internal static class MaskSetPredictionLoss
     /// </para>
     /// <para>Half and BFloat16 keep the dense form, whose column sums accumulate in float.</para>
     /// </remarks>
-    internal static Tensor<T> InstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature)
+    internal static Tensor<T> InstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature, bool alreadySelected = false)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (sampled is null) throw new ArgumentNullException(nameof(sampled));
         if (!(temperature > 0)) throw new ArgumentOutOfRangeException(nameof(temperature), "The temperature must be positive.");
-        if (IsNarrowFloat<T>()) return DenseInstanceDiscrimination(features, segments, sampled, temperature);
+        if (IsNarrowFloat<T>()) return DenseInstanceDiscrimination(features, segments, sampled, temperature, alreadySelected);
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
         if (sampled.Length == 0) return Tensor<T>.CreateDefault(new[] { 1 }, ops.Zero);
         var index = new Tensor<int>(sampled, new[] { sampled.Length });
-        var f = engine.TensorIndexSelect(features, index, 1);                                                  // [D, S]
+        var f = alreadySelected ? features : engine.TensorIndexSelect(features, index, 1);                     // [D, S]
         // The loss's constants, in double: c_j = sum_m y[m, j] * (sum_k y[m, k]) and its clamp at 1.
         var yd = engine.TensorIndexSelect(segments.Masks, index, 1).Cast<double>();                           // [M, S]
         var segmentTotals = engine.ReduceSum(yd, new[] { 1 }, true);                                           // [M, 1]
@@ -687,7 +687,7 @@ internal static class MaskSetPredictionLoss
     /// <see cref="InstanceDiscrimination"/> with the target matrix materialized: the direct transcription of the
     /// paper's cross-entropy, used for Half and BFloat16 and as the reference the factored form is tested against.
     /// </summary>
-    internal static Tensor<T> DenseInstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature)
+    internal static Tensor<T> DenseInstanceDiscrimination<T>(Tensor<T> features, Segments<T> segments, int[] sampled, double temperature, bool alreadySelected = false)
     {
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (sampled is null) throw new ArgumentNullException(nameof(sampled));
@@ -696,7 +696,7 @@ internal static class MaskSetPredictionLoss
         var ops = MathHelper.GetNumericOperations<T>();
         if (sampled.Length == 0) return Tensor<T>.CreateDefault(new[] { 1 }, ops.Zero);
         var index = new Tensor<int>(sampled, new[] { sampled.Length });
-        var f = engine.TensorIndexSelect(features, index, 1);                                                  // [D, S]
+        var f = alreadySelected ? features : engine.TensorIndexSelect(features, index, 1);                     // [D, S]
         // The target is a constant of the loss, built in double and rounded once: column totals count up to S.
         var y = engine.TensorIndexSelect(segments.Masks, index, 1).Cast<double>();                            // [M, S]
         var same = engine.TensorMatMul(engine.TensorTranspose(y), y);                                          // [S, S]

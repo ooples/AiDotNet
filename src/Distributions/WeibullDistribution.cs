@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -24,8 +27,18 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class WeibullDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["shape", "scale"];
+
     private T _shape;  // k
     private T _scale;  // λ
+    private double _k;
+    private double _lambda;
+    private double _invLambda;
+    private double _invK;
+    private double _kMinus1;
+    private double _kOverLambda;
+    private double _logLambda;
+    private double _logKOverLambda;
 
     /// <summary>
     /// Initializes a new Weibull distribution.
@@ -41,6 +54,19 @@ public class WeibullDistribution<T> : DistributionBase<T>
 
         _shape = shape;
         _scale = scale;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _k = NumOps.ToDouble(_shape);
+        _lambda = NumOps.ToDouble(_scale);
+        _invLambda = 1.0 / _lambda;
+        _invK = 1.0 / _k;
+        _kMinus1 = _k - 1.0;
+        _kOverLambda = _k * _invLambda;
+        _logLambda = Math.Log(_lambda);
+        _logKOverLambda = Math.Log(_k) - _logLambda;
     }
 
     /// <inheritdoc/>
@@ -61,11 +87,12 @@ public class WeibullDistribution<T> : DistributionBase<T>
 
             _shape = value[0];
             _scale = value[1];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["shape", "scale"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <summary>
     /// Gets the shape parameter (k).
@@ -104,23 +131,21 @@ public class WeibullDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Pdf(T x)
     {
-        if (NumOps.Compare(x, Zero) < 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal < 0.0)
             return Zero;
-        if (NumOps.Compare(x, Zero) == 0)
+        if (xVal == 0.0)
         {
-            double k = NumOps.ToDouble(_shape);
             // For k < 1, the theoretical PDF at x = 0 is +∞.
-            if (k < 1) return NumOps.MaxValue;
-            if (k == 1) return NumOps.Divide(_shape, _scale);
+            if (_k < 1.0) return NumOps.MaxValue;
+            if (_k == 1.0) return NumOps.FromDouble(_kOverLambda);
             return Zero;
         }
 
-        double xVal = NumOps.ToDouble(x);
-        double kVal = NumOps.ToDouble(_shape);
-        double lambdaVal = NumOps.ToDouble(_scale);
-
-        double xOverLambda = xVal / lambdaVal;
-        double pdf = (kVal / lambdaVal) * Math.Pow(xOverLambda, kVal - 1) * Math.Exp(-Math.Pow(xOverLambda, kVal));
+        double xOverLambda = xVal * _invLambda;
+        double uPowKm1 = Math.Pow(xOverLambda, _kMinus1);
+        double uPowK = uPowKm1 * xOverLambda;
+        double pdf = _kOverLambda * uPowKm1 * Math.Exp(-uPowK);
 
         return NumOps.FromDouble(pdf);
     }
@@ -128,25 +153,21 @@ public class WeibullDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T LogPdf(T x)
     {
-        if (NumOps.Compare(x, Zero) < 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal < 0.0)
             return NumOps.MinValue;
 
-        if (NumOps.Compare(x, Zero) == 0)
+        if (xVal == 0.0)
         {
-            double k = NumOps.ToDouble(_shape);
             // For k < 1, log(PDF) at x = 0 is +∞ (since PDF is +∞).
-            if (k < 1) return NumOps.MaxValue;
-            if (k == 1) return NumOps.FromDouble(Math.Log(NumOps.ToDouble(_shape)) - Math.Log(NumOps.ToDouble(_scale)));
+            if (_k < 1.0) return NumOps.MaxValue;
+            if (_k == 1.0) return NumOps.FromDouble(_logKOverLambda);
             return NumOps.MinValue;
         }
 
-        double xVal = NumOps.ToDouble(x);
-        double kVal = NumOps.ToDouble(_shape);
-        double lambdaVal = NumOps.ToDouble(_scale);
-
-        double logPdf = Math.Log(kVal) - Math.Log(lambdaVal) +
-                        (kVal - 1) * (Math.Log(xVal) - Math.Log(lambdaVal)) -
-                        Math.Pow(xVal / lambdaVal, kVal);
+        double logPdf = _logKOverLambda +
+                        _kMinus1 * (Math.Log(xVal) - _logLambda) -
+                        Math.Pow(xVal * _invLambda, _k);
 
         return NumOps.FromDouble(logPdf);
     }
@@ -154,53 +175,52 @@ public class WeibullDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return Zero;
 
-        double xVal = NumOps.ToDouble(x);
-        double kVal = NumOps.ToDouble(_shape);
-        double lambdaVal = NumOps.ToDouble(_scale);
-
-        return NumOps.FromDouble(1 - Math.Exp(-Math.Pow(xVal / lambdaVal, kVal)));
+        return NumOps.FromDouble(1.0 - Math.Exp(-Math.Pow(xVal * _invLambda, _k)));
     }
 
     /// <inheritdoc/>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (pVal < 0.0 || pVal > 1.0)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
-        if (pVal == 0) return Zero;
-        if (pVal == 1) return NumOps.MaxValue;
-
-        double kVal = NumOps.ToDouble(_shape);
-        double lambdaVal = NumOps.ToDouble(_scale);
+        if (pVal == 0.0) return Zero;
+        if (pVal == 1.0) return NumOps.MaxValue;
 
         // x = λ * (-ln(1-p))^(1/k)
-        return NumOps.FromDouble(lambdaVal * Math.Pow(-Math.Log(1 - pVal), 1 / kVal));
+        return NumOps.FromDouble(_lambda * Math.Pow(-Math.Log(1.0 - pVal), _invK));
     }
 
     /// <inheritdoc/>
     public override Vector<T> GradLogPdf(T x)
     {
         double xVal = NumOps.ToDouble(x);
-        if (xVal <= 0)
-            return new Vector<T>(new[] { NumOps.FromDouble(double.NaN), NumOps.FromDouble(double.NaN) });
+        var grad = new Vector<T>(2);
+        if (xVal <= 0.0)
+        {
+            T nan = NumOps.FromDouble(double.NaN);
+            grad[0] = nan;
+            grad[1] = nan;
+            return grad;
+        }
 
-        double k = NumOps.ToDouble(_shape);
-        double lambda = NumOps.ToDouble(_scale);
-
-        double xOverLambda = xVal / lambda;
-        double xOverLambdaK = Math.Pow(xOverLambda, k);
+        double xOverLambda = xVal * _invLambda;
+        double xOverLambdaK = Math.Pow(xOverLambda, _k);
 
         // d/d(shape) log(pdf)
-        double gradShape = 1 / k + Math.Log(xOverLambda) * (1 - xOverLambdaK);
+        double gradShape = _invK + Math.Log(xOverLambda) * (1.0 - xOverLambdaK);
 
-        // d/d(scale) log(pdf)
-        double gradScale = -k / lambda + k * Math.Pow(xVal, k) / Math.Pow(lambda, k + 1);
+        // d/d(scale) log(pdf) = -k/λ + k * (x/λ)^k / λ = (k/λ) * ((x/λ)^k - 1)
+        double gradScale = _kOverLambda * (xOverLambdaK - 1.0);
 
-        return new Vector<T>(new[] { NumOps.FromDouble(gradShape), NumOps.FromDouble(gradScale) });
+        grad[0] = NumOps.FromDouble(gradShape);
+        grad[1] = NumOps.FromDouble(gradScale);
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -226,11 +246,31 @@ public class WeibullDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Sample(Random random)
     {
-        double k = NumOps.ToDouble(_shape);
-        double lambda = NumOps.ToDouble(_scale);
-
         // Inverse CDF sampling
         double u = random.NextDouble();
-        return NumOps.FromDouble(lambda * Math.Pow(-Math.Log(1 - u), 1 / k));
+        return NumOps.FromDouble(_lambda * Math.Pow(-Math.Log(1.0 - u), _invK));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential Weibull variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
+    {
+        double lambda = _lambda;
+        double invK = _invK;
+        if (typeof(T) == typeof(double))
+        {
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                double u = random.NextDouble();
+                Unsafe.Add(ref destRef, i) = lambda * Math.Pow(-Math.Log(1.0 - u), invK);
+            }
+            return;
+        }
+
+        for (int i = 0; i < destination.Length; i++)
+        {
+            double u = random.NextDouble();
+            destination[i] = NumOps.FromDouble(lambda * Math.Pow(-Math.Log(1.0 - u), invK));
+        }
     }
 }

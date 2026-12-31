@@ -327,8 +327,7 @@ public partial class Chronos<T> : TimeSeriesFoundationModelBase<T>, ITrainingObj
         var optimizer = _optimizer ?? throw new InvalidOperationException("The Chronos optimizer is not built.");
         var random = TrainingRandom;
         var parameters = _cachedParameters ?? AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Layers.OfType<LayerBase<T>>().ToList());
-        LastLoss = AiDotNet.Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-            () => Core.BatchLoss(windows, training: true, random), ResolveCustomStepOptimizer(optimizer),
+        LastLoss = Core.TrainStep(windows, parameters, ResolveCustomStepOptimizer(optimizer), random,
             onGradients: gradients => PublishParameterGradients(gradients));
         return true;
     }

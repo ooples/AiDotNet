@@ -1,4 +1,7 @@
 using System;
+#if NET8_0_OR_GREATER
+using System.Buffers;
+#endif
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -73,7 +76,7 @@ namespace AiDotNet.Tokenization.Algorithms
             Guard.NotNull(tokenScores);
             _tokenScores = tokenScores;
             _maxTokenLength = maxTokenLength;
-            _unkScore = (tokenScores.Count > 0 ? tokenScores.Values.Min() : 0.0) - UnkPenalty;
+            _unkScore = (_tokenScores.Count > 0 ? _tokenScores.Values.Min() : 0.0) - UnkPenalty;
         }
 
         /// <summary>
@@ -166,6 +169,15 @@ namespace AiDotNet.Tokenization.Algorithms
         {
             var tokens = new List<string>();
             if (string.IsNullOrEmpty(text)) return tokens;
+
+            // Fast path: no offsets, no added-token regexes, no normalizers, no metaspace normalizer
+            if (offsets is null && _raw.Pattern is null && _normalized.Pattern is null
+                && _normalizers.Count == 0 && _metaspace is null && _metaspacePrefix is null)
+            {
+                ViterbiSegment(text.Replace(" ", "\u2581"), 0, null, tokens, null);
+                return tokens;
+            }
+
             void Section(AlignedText aligned, int start, int end, bool raw)
             {
                 if (end <= start) return;
@@ -264,85 +276,133 @@ namespace AiDotNet.Tokenization.Algorithms
             List<(int Start, int End)>? offsets)
         {
             int n = text.Length;
+#if NET8_0_OR_GREATER
+            var bestScore = ArrayPool<double>.Shared.Rent(n + 1);
+            var bestPrev = ArrayPool<int>.Shared.Rent(n + 1);
+            var bestIsUnk = ArrayPool<bool>.Shared.Rent(n + 1);
+            try
+            {
+                bestScore[0] = 0.0;
+                bestPrev[0] = 0;
+                bestIsUnk[0] = false;
+#else
             var bestScore = new double[n + 1];
             var bestPrev = new int[n + 1];
             var bestIsUnk = new bool[n + 1];
-            for (int i = 1; i <= n; i++)
-            {
-                bestScore[i] = double.NegativeInfinity;
-                bestPrev[i] = -1;
-            }
-
-            for (int start = 0; start < n; start++)
-            {
-                if (double.IsNegativeInfinity(bestScore[start]))
-                    continue; // inside a surrogate pair
-
-                int charLength = char.IsHighSurrogate(text[start]) && start + 1 < n && char.IsLowSurrogate(text[start + 1]) ? 2 : 1;
-                bool hasSingleCharPiece = false;
-
-                int maxLen = Math.Min(n - start, _maxTokenLength);
-                for (int len = 1; len <= maxLen; len++)
+#endif
+                for (int i = 1; i <= n; i++)
                 {
-                    if (!_tokenScores.TryGetValue(text.Substring(start, len), out double score))
-                        continue;
+                    bestScore[i] = double.NegativeInfinity;
+                    bestPrev[i] = -1;
+                    bestIsUnk[i] = false;
+                }
 
-                    if (len == charLength)
-                        hasSingleCharPiece = true;
+#if NET9_0_OR_GREATER
+                bool hasLookup = _tokenScores.TryGetAlternateLookup<ReadOnlySpan<char>>(out var lookup);
+                bool isOrdinal = ReferenceEquals(_tokenScores.Comparer, StringComparer.Ordinal);
+                ReadOnlySpan<char> textSpan = text.AsSpan();
+#endif
 
-                    double total = bestScore[start] + score;
-                    if (total > bestScore[start + len])
+                for (int start = 0; start < n; start++)
+                {
+                    if (double.IsNegativeInfinity(bestScore[start]))
+                        continue; // inside a surrogate pair
+
+                    int charLength = char.IsHighSurrogate(text[start]) && start + 1 < n && char.IsLowSurrogate(text[start + 1]) ? 2 : 1;
+                    bool hasSingleCharPiece = false;
+
+                    int maxLen = Math.Min(n - start, _maxTokenLength);
+                    for (int len = 1; len <= maxLen; len++)
                     {
-                        bestScore[start + len] = total;
-                        bestPrev[start + len] = start;
-                        bestIsUnk[start + len] = false;
+#if NET9_0_OR_GREATER
+                        double score;
+                        if (hasLookup)
+                        {
+                            if (!lookup.TryGetValue(textSpan.Slice(start, len), out score))
+                                continue;
+                        }
+                        else if (!_tokenScores.TryGetValue(text.Substring(start, len), out score))
+                        {
+                            continue;
+                        }
+#else
+                        if (!_tokenScores.TryGetValue(text.Substring(start, len), out double score))
+                            continue;
+#endif
+
+                        if (len == charLength)
+                            hasSingleCharPiece = true;
+
+                        double total = bestScore[start] + score;
+                        if (total > bestScore[start + len])
+                        {
+                            bestScore[start + len] = total;
+                            bestPrev[start + len] = start;
+                            bestIsUnk[start + len] = false;
+                        }
+                    }
+
+                    if (!hasSingleCharPiece)
+                    {
+                        double total = bestScore[start] + _unkScore;
+                        if (total > bestScore[start + charLength])
+                        {
+                            bestScore[start + charLength] = total;
+                            bestPrev[start + charLength] = start;
+                            bestIsUnk[start + charLength] = true;
+                        }
                     }
                 }
 
-                if (!hasSingleCharPiece)
+                int firstToken = tokens.Count;
+                bool previousWasUnk = false;
+                int unkEnd = 0;
+                int pos = n;
+                while (pos > 0)
                 {
-                    double total = bestScore[start] + _unkScore;
-                    if (total > bestScore[start + charLength])
+                    int prevPos = bestPrev[pos];
+                    string token;
+#if NET9_0_OR_GREATER
+                    if (isOrdinal && hasLookup && !bestIsUnk[pos] && lookup.TryGetValue(textSpan.Slice(prevPos, pos - prevPos), out string? existingKey, out _))
+                        token = existingKey;
+                    else
+                        token = text.Substring(prevPos, pos - prevPos);
+#else
+                    token = text.Substring(prevPos, pos - prevPos);
+#endif
+                    bool isUnk = bestIsUnk[pos] || !Vocabulary.ContainsToken(token);
+                    int before = tokens.Count;
+                    if (isUnk && !previousWasUnk) unkEnd = pos;
+                    if (!isUnk)
+                        tokens.Add(token);
+                    // Adjacent unknown characters are one unknown token, added where the run begins.
+                    else if (prevPos == 0 || !(bestIsUnk[prevPos] || !Vocabulary.ContainsToken(text.Substring(bestPrev[prevPos], prevPos - bestPrev[prevPos]))))
+                        AddUnknownReversed(tokens, text.Substring(prevPos, unkEnd - prevPos));
+
+                    if (offsets is not null && aligned is not null && tokens.Count > before)
                     {
-                        bestScore[start + charLength] = total;
-                        bestPrev[start + charLength] = start;
-                        bestIsUnk[start + charLength] = true;
+                        // Every byte of a fused unknown run shares the run's original span.
+                        int start = aligned.Start[wordStart + prevPos];
+                        int end = aligned.End[wordStart + (isUnk ? unkEnd : pos) - 1];
+                        for (int i = before; i < tokens.Count; i++)
+                            offsets.Add((start, end));
                     }
-                }
-            }
 
-            int firstToken = tokens.Count;
-            bool previousWasUnk = false;
-            int unkEnd = 0;
-            int pos = n;
-            while (pos > 0)
+                    previousWasUnk = isUnk;
+                    pos = prevPos;
+                }
+
+                tokens.Reverse(firstToken, tokens.Count - firstToken);
+                offsets?.Reverse(firstToken, tokens.Count - firstToken);
+#if NET8_0_OR_GREATER
+            }
+            finally
             {
-                int prevPos = bestPrev[pos];
-                string token = text.Substring(prevPos, pos - prevPos);
-                bool isUnk = bestIsUnk[pos] || !Vocabulary.ContainsToken(token);
-                int before = tokens.Count;
-                if (isUnk && !previousWasUnk) unkEnd = pos;
-                if (!isUnk)
-                    tokens.Add(token);
-                // Adjacent unknown characters are one unknown token, added where the run begins.
-                else if (prevPos == 0 || !(bestIsUnk[prevPos] || !Vocabulary.ContainsToken(text.Substring(bestPrev[prevPos], prevPos - bestPrev[prevPos]))))
-                    AddUnknownReversed(tokens, text.Substring(prevPos, unkEnd - prevPos));
-
-                if (offsets is not null && aligned is not null && tokens.Count > before)
-                {
-                    // Every byte of a fused unknown run shares the run's original span.
-                    int start = aligned.Start[wordStart + prevPos];
-                    int end = aligned.End[wordStart + (isUnk ? unkEnd : pos) - 1];
-                    for (int i = before; i < tokens.Count; i++)
-                        offsets.Add((start, end));
-                }
-
-                previousWasUnk = isUnk;
-                pos = prevPos;
+                ArrayPool<double>.Shared.Return(bestScore);
+                ArrayPool<int>.Shared.Return(bestPrev);
+                ArrayPool<bool>.Shared.Return(bestIsUnk);
             }
-
-            tokens.Reverse(firstToken, tokens.Count - firstToken);
-            offsets?.Reverse(firstToken, tokens.Count - firstToken);
+#endif
         }
 
         // The unknown token, or with byte fallback the run's UTF-8 bytes when every one of them is a piece.

@@ -37058,3 +37058,9 @@ AiDotNet.NeuralNetworks.Options.TransformerOptions.Reasoning.set -> void
 AiDotNet.NeuralNetworks.Options.TransformerOptions.SpeculativeDecoding.get -> AiDotNet.Configuration.SpeculativeDecodingOptions?
 AiDotNet.NeuralNetworks.Options.TransformerOptions.SpeculativeDecoding.set -> void
 AiDotNet.Configuration.YamlModelConfig.CausalDiscovery.get -> AiDotNet.Models.Options.CausalDiscoveryOptions?
+override AiDotNet.ActivationFunctions.CELUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ActivationFunctions.HardSigmoidActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ActivationFunctions.HardTanhActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ActivationFunctions.ISRUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ActivationFunctions.SoftSignActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
+override AiDotNet.ActivationFunctions.ThresholdedReLUActivation<T>.Derivative(AiDotNet.Tensors.LinearAlgebra.Tensor<T>! input) -> AiDotNet.Tensors.LinearAlgebra.Tensor<T>!
