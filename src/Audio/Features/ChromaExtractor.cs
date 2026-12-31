@@ -49,7 +49,6 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
 {
     private readonly ShortTimeFourierTransform<T> _stft;
     private readonly double[,] _chromaFilterbank;
-    private Tensor<T>? _chromaFilterbankTensor;
     private Tensor<T>? _chromaFilterbankTransposed;
     private readonly bool _normalize;
     private readonly double _tuningFrequency;
@@ -239,18 +238,6 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
             _chromaFilterbankTransposed = new Tensor<double>(transposed, [cols, rows]).Cast<T>();
         }
         return _chromaFilterbankTransposed;
-    }
-
-    private Tensor<T> ChromaFilterbankTensor()
-    {
-        if (_chromaFilterbankTensor is null)
-        {
-            int rows = _chromaFilterbank.GetLength(0), cols = _chromaFilterbank.GetLength(1);
-            var values = new double[rows * cols];
-            Buffer.BlockCopy(_chromaFilterbank, 0, values, 0, values.Length * sizeof(double));
-            _chromaFilterbankTensor = new Tensor<double>(values, [rows, cols]).Cast<T>();
-        }
-        return _chromaFilterbankTensor;
     }
 
     /// <summary>

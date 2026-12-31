@@ -210,7 +210,7 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         RegressionTrainingRows.ValidateQuery(input, fitted: true, _xTrain.Columns);
 
 #if NET7_0_OR_GREATER
-        if (typeof(T) == typeof(double))
+        if (typeof(T) == typeof(double) && Math.Min(_options.K, _xTrain.Rows) <= 64)
         {
             return PredictDoubleBatch(input);
         }

@@ -126,7 +126,8 @@ public abstract class PitchDetectorBase<T> : IPitchDetector<T>
     /// <inheritdoc/>
     public virtual IReadOnlyList<PitchFrame<T>> ExtractDetailedPitchContour(Tensor<T> audio, int hopSizeMs = 10)
     {
-        var doubleSamples = ConversionsHelper.ToDoubles<T>(audio.Data.Span);
+        var contiguousAudio = audio.IsContiguous ? audio : audio.Contiguous();
+        var doubleSamples = ConversionsHelper.ToDoubles<T>(contiguousAudio.Data.Span);
 
         int hopSamples = hopSizeMs * SampleRate / 1000;
         int frameSamples = Math.Max(hopSamples * 2, (int)(SampleRate / MinPitch) * 2);

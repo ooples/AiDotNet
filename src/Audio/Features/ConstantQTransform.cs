@@ -59,14 +59,12 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     private readonly double[] _frequencies;
     private readonly int[] _windowLengths;
     private readonly int _frameLength;
-    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
+    // Fixed analysis kernels, rebuilt from the constructor arguments: not trained, not saved.
     [Scratch]
-    private readonly Tensor<double> _kernelReal;
-    // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
-    [Scratch]
-    private readonly Tensor<double> _kernelImag;
     private readonly double[][] _compactKernelReal;
+    [Scratch]
     private readonly double[][] _compactKernelImag;
+    [Scratch]
     private readonly int[] _kernelOffsets;
     private readonly double _q;
 
@@ -138,7 +136,7 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         _compactKernelReal = new double[_numBins][];
         _compactKernelImag = new double[_numBins][];
         _kernelOffsets = new int[_numBins];
-        (_kernelReal, _kernelImag) = BuildKernelBank(windowType);
+        BuildKernelBank(windowType);
     }
 
     private static int MaxWindowLength(int[] windowLengths)
@@ -149,16 +147,14 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     }
 
     /// <summary>
-    /// The kernel bank as <c>[frameLength, numBins]</c> real and imaginary matrices. Bin k's kernel (window of length
+    /// Builds the compact per-bin CQT kernel bank. Bin k's kernel (window of length
     /// N_k times the complex sinusoid at f_k, divided by N_k) sits at offset <c>frameLength/2 - N_k/2</c>, so every bin's
     /// window is centred on the same instant, the frame centre (Brown and Puckette 1992; librosa.cqt with center=True).
     /// The sinusoid's phase is measured from that centre.
     /// </summary>
-    private (Tensor<double> Real, Tensor<double> Imag) BuildKernelBank(WindowType windowType)
+    private void BuildKernelBank(WindowType windowType)
     {
         int frameLength = _frameLength;
-        var real = new double[frameLength * _numBins];
-        var imag = new double[frameLength * _numBins];
 
         for (int k = 0; k < _numBins; k++)
         {
@@ -175,20 +171,13 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
             for (int n = 0; n < N; n++)
             {
                 double phase = 2.0 * Math.PI * freq * (n - half) / _sampleRate;
-                double rVal = Math.Cos(phase) * window[n] * normalizer;
-                double iVal = -Math.Sin(phase) * window[n] * normalizer;
-                binReal[n] = rVal;
-                binImag[n] = iVal;
-                int row = (offset + n) * _numBins + k;
-                real[row] = rVal;
-                imag[row] = iVal;
+                binReal[n] = Math.Cos(phase) * window[n] * normalizer;
+                binImag[n] = -Math.Sin(phase) * window[n] * normalizer;
             }
 
             _compactKernelReal[k] = binReal;
             _compactKernelImag[k] = binImag;
         }
-
-        return (new Tensor<double>(real, new[] { frameLength, _numBins }), new Tensor<double>(imag, new[] { frameLength, _numBins }));
     }
 
     private static double[] CreateWindow(int length, WindowType windowType)

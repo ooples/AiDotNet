@@ -226,10 +226,6 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         _intercept = DoubleArrays.ToVector<T>(fit.Intercepts);
         _cachedKernel = null;
         _cachedSupportPoints = null;
-        _cachedDualCoef = fit.Coefficients;
-        _cachedIntercept = fit.Intercepts;
-        _cachedDualCoefSource = _dualCoef;
-        _cachedInterceptSource = _intercept;
         _cachedSupportVectorsSource = _supportVectors;
         _cachedSupportRowsSource = _supportRows;
         _slopes = new Vector<double>(fit.Slopes ?? Array.Empty<double>());
@@ -294,19 +290,14 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
 
         KernelMap kernel;
         KernelPoints support;
-        double[] dualCoef;
-        double[] intercept;
+        double[] dualCoef = DoubleArrays.From(_dualCoef);
+        double[] intercept = DoubleArrays.From(_intercept);
         if (!_fitCustomKernel && _cachedKernel is not null && _cachedSupportPoints is not null
-            && _cachedDualCoef is not null && _cachedIntercept is not null
-            && ReferenceEquals(_cachedDualCoefSource, _dualCoef)
-            && ReferenceEquals(_cachedInterceptSource, _intercept)
             && ReferenceEquals(_cachedSupportVectorsSource, _supportVectors)
             && ReferenceEquals(_cachedSupportRowsSource, _supportRows))
         {
             kernel = _cachedKernel;
             support = _cachedSupportPoints;
-            dualCoef = _cachedDualCoef;
-            intercept = _cachedIntercept;
         }
         else
         {
@@ -324,20 +315,10 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 support = kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
             }
 
-            dualCoef = ReferenceEquals(_cachedDualCoefSource, _dualCoef) && _cachedDualCoef is not null
-                ? _cachedDualCoef
-                : DoubleArrays.From(_dualCoef);
-            intercept = ReferenceEquals(_cachedInterceptSource, _intercept) && _cachedIntercept is not null
-                ? _cachedIntercept
-                : DoubleArrays.From(_intercept);
             if (!_fitCustomKernel)
             {
                 _cachedKernel = kernel;
                 _cachedSupportPoints = support;
-                _cachedDualCoef = dualCoef;
-                _cachedIntercept = intercept;
-                _cachedDualCoefSource = _dualCoef;
-                _cachedInterceptSource = _intercept;
                 _cachedSupportVectorsSource = _supportVectors;
                 _cachedSupportRowsSource = _supportRows;
             }

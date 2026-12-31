@@ -194,6 +194,14 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
         bool canUseFastPredict = typeof(T) == typeof(double) || typeof(T) == typeof(float);
 
         // Every inherited tree option reaches the trees (MinSamplesLeaf, MinImpurityDecrease and UseSoftTree were dropped)
+        for (int r = 0; r < n; r++)
+        {
+            if (double.IsNaN(yDoubles[r]) || double.IsInfinity(yDoubles[r]))
+            {
+                throw new ArgumentException("Training targets must be finite.", nameof(y));
+            }
+        }
+
         var treeOptions = _options.CreateMemberTreeOptions(null);
 
         for (int i = 0; i < _options.NumberOfEstimators; i++)
@@ -229,12 +237,11 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             double averageError = 0.0;
             if (maxError > 0.0)
             {
-                double invMaxError = 1.0 / maxError;
                 double weightedSum = 0.0;
                 double totalWeight = 0.0;
                 for (int r = 0; r < n; r++)
                 {
-                    weightedSum += errors[r] * invMaxError * sampleWeights[r];
+                    weightedSum += (errors[r] / maxError) * sampleWeights[r];
                     totalWeight += sampleWeights[r];
                 }
                 averageError = totalWeight > 0.0 ? weightedSum / totalWeight : 0.0;
@@ -263,11 +270,10 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
 
             if (maxError > 0.0)
             {
-                double invMaxError = 1.0 / maxError;
                 double sumWeights = 0.0;
                 for (int r = 0; r < n; r++)
                 {
-                    double w = sampleWeights[r] * Math.Pow(beta, 1.0 - errors[r] * invMaxError);
+                    double w = sampleWeights[r] * Math.Pow(beta, 1.0 - errors[r] / maxError);
                     sampleWeights[r] = w;
                     sumWeights += w;
                 }
@@ -340,6 +346,7 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             bool allFlat = true;
             for (int k = 0; k < count; k++)
             {
+                if (_ensemble[k].Tree.FeatureImportances.Length > 0 && input.Columns != _ensemble[k].Tree.FeatureImportances.Length) { allFlat = false; break; }
                 var flat = _ensemble[k].Tree.Flatten();
                 if (flat is null) { allFlat = false; break; }
                 flatTrees[k] = flat;

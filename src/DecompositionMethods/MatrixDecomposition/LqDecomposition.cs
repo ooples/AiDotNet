@@ -280,17 +280,33 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
             }
 
             var rowK = lSpan.Slice(k * n + k, len);
-            double xNormSq = DotDouble(rowK, rowK);
-            double xNorm = Math.Sqrt(xNormSq);
-            if (xNorm == 0.0)
+            double maxAbs = 0.0;
+            for (int j = 0; j < len; j++)
+            {
+                double abs = Math.Abs(rowK[j]);
+                if (abs > maxAbs) maxAbs = abs;
+            }
+
+            if (maxAbs == 0.0)
             {
                 continue;
             }
 
-            double x0 = rowK[0];
-            double sign = x0 < 0.0 ? -1.0 : 1.0;
-            double u0 = x0 + sign * xNorm;
-            double uNormSq = u0 * u0 + (xNormSq - x0 * x0);
+            double invScale = 1.0 / maxAbs;
+            double scaledNormSq = 0.0;
+            for (int j = 0; j < len; j++)
+            {
+                double s = rowK[j] * invScale;
+                v[j] = s;
+                scaledNormSq += s * s;
+            }
+
+            double scaledNorm = Math.Sqrt(scaledNormSq);
+            double xNorm = scaledNorm * maxAbs;
+            double s0 = v[0];
+            double sign = s0 < 0.0 ? -1.0 : 1.0;
+            double u0 = s0 + sign * scaledNorm;
+            double uNormSq = u0 * u0 + (scaledNormSq - s0 * s0);
             double uNorm = Math.Sqrt(uNormSq);
             if (uNorm == 0.0)
             {
@@ -301,7 +317,7 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
             v[0] = u0 * invUNorm;
             for (int j = 1; j < len; j++)
             {
-                v[j] = rowK[j] * invUNorm;
+                v[j] *= invUNorm;
             }
 
             // Row k becomes [-sign * xNorm, 0, ..., 0]

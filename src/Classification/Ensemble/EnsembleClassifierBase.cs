@@ -87,6 +87,7 @@ public abstract partial class EnsembleClassifierBase<T> : ProbabilisticClassifie
             {
                 if (Estimators[t].GetType() != typeof(DecisionTreeClassifier<T>)
                     || Estimators[t].ClassLabels?.Length != NumClasses
+                    || input.Columns < ((DecisionTreeClassifier<T>)Estimators[t]).NumFeatures
                     || ((DecisionTreeClassifier<T>)Estimators[t]).Flatten() is not { } flat)
                 {
                     allFlat = false;

@@ -430,6 +430,12 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     for (int r = 1; r < rows; r++)
                     {
                         double v = Unsafe.Add(ref src, r * cols + col);
+                        if (double.IsNaN(v))
+                        {
+                            minVal = double.NaN;
+                            maxVal = double.NaN;
+                            break;
+                        }
                         if (v < minVal) minVal = v;
                         if (v > maxVal) maxVal = v;
                     }
@@ -593,13 +599,11 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numRows = data.Rows;
         int inCols = data.Columns;
         var knotsArr = _knots;
-        if (knotsArr is null || numRows == 0 || _nOutputFeatures == 0)
+        if (knotsArr is null || numRows == 0)
         {
             return new Matrix<T>(numRows, _nOutputFeatures);
         }
 
-        var result = new Matrix<T>(numRows, _nOutputFeatures);
-        int outCols = _nOutputFeatures;
         int startIdx = _includeIntercept ? 0 : 1;
         int degree = _degree;
         bool clamp = _extrapolation == SplineExtrapolation.Constant;
@@ -609,6 +613,7 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int[] outOffsets = ArrayPool<int>.Shared.Rent(inCols);
         int maxBasis = _nKnots + degree + 1;
         double[] basisBuf = ArrayPool<double>.Shared.Rent(maxBasis);
+        Matrix<T> result;
         try
         {
             Array.Clear(selected, 0, inCols);
@@ -629,6 +634,13 @@ public class SplineTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 {
                     off += (knotsArr[col].Length - degree - 1) - startIdx;
                 }
+            }
+
+            int outCols = off;
+            result = new Matrix<T>(numRows, outCols);
+            if (outCols == 0)
+            {
+                return result;
             }
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));

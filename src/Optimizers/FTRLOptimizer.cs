@@ -331,7 +331,7 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     var sigma = (sqrtNNew - sqrtNOld) * vInvAlpha;
 
                     var pOld = new System.Numerics.Vector<float>(pA, pO + i);
-                    var zVal = new System.Numerics.Vector<float>(zA, zO + i) + g - sigma * pOld;
+                    var zVal = new System.Numerics.Vector<float>(zA, zO + i) + (g - sigma * pOld);
                     zVal.CopyTo(zA, zO + i);
 
                     var absZ = System.Numerics.Vector.Abs(zVal);
@@ -355,7 +355,7 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
                 float sqrtNNew = (float)Math.Sqrt(nNew);
                 float sigma = (sqrtNNew - (float)Math.Sqrt(nOld)) * invAlphaF;
-                float zVal = zA[zO + i] + g - sigma * pA[pO + i];
+                float zVal = zA[zO + i] + (g - sigma * pA[pO + i]);
                 zA[zO + i] = zVal;
 
                 float absZ = Math.Abs(zVal);
@@ -415,7 +415,7 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     var sigma = (sqrtNNew - sqrtNOld) * vInvAlpha;
 
                     var pOld = new System.Numerics.Vector<double>(pA, pO + i);
-                    var zVal = new System.Numerics.Vector<double>(zA, zO + i) + g - sigma * pOld;
+                    var zVal = new System.Numerics.Vector<double>(zA, zO + i) + (g - sigma * pOld);
                     zVal.CopyTo(zA, zO + i);
 
                     var absZ = System.Numerics.Vector.Abs(zVal);
@@ -439,7 +439,7 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
                 double sqrtNNew = Math.Sqrt(nNew);
                 double sigma = (sqrtNNew - Math.Sqrt(nOld)) * invAlpha;
-                double zVal = zA[zO + i] + g - sigma * pA[pO + i];
+                double zVal = zA[zO + i] + (g - sigma * pA[pO + i]);
                 zA[zO + i] = zVal;
 
                 double absZ = Math.Abs(zVal);

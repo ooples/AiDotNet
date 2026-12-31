@@ -471,7 +471,8 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             }
 
             double localLr;
-            if (isExempt || paramNormVal < epsilon || gradNormVal < epsilon)
+            float epsF = (float)epsilon;
+            if (isExempt || (float)paramNormVal < epsF || (float)gradNormVal < epsF)
             {
                 localLr = baseLr;
             }
@@ -577,7 +578,8 @@ public partial class LARSOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             }
 
             double localLr;
-            if (isExempt || paramNormVal < epsilon || gradNormVal < epsilon)
+            float epsF = (float)epsilon;
+            if (isExempt || (float)paramNormVal < epsF || (float)gradNormVal < epsF)
             {
                 localLr = baseLr;
             }

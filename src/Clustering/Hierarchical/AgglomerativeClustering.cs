@@ -345,7 +345,38 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
                         double diff = spanI[k] - spanJ[k];
                         sq += diff * diff;
                     }
-                    double val = isWard ? sq : Math.Sqrt(sq);
+                    double val;
+                    if (isWard)
+                    {
+                        val = sq;
+                    }
+                    else if (double.IsInfinity(sq))
+                    {
+                        double maxAbs = 0.0;
+                        for (int m = 0; m < d; m++)
+                        {
+                            double abs = Math.Abs(spanI[m] - spanJ[m]);
+                            if (abs > maxAbs) maxAbs = abs;
+                        }
+                        if (maxAbs == 0.0 || double.IsInfinity(maxAbs))
+                        {
+                            val = maxAbs;
+                        }
+                        else
+                        {
+                            double scaledSq = 0.0;
+                            for (int m = 0; m < d; m++)
+                            {
+                                double s = (spanI[m] - spanJ[m]) / maxAbs;
+                                scaledSq += s * s;
+                            }
+                            val = maxAbs * Math.Sqrt(scaledSq);
+                        }
+                    }
+                    else
+                    {
+                        val = Math.Sqrt(sq);
+                    }
                     fastDist[rowI + j] = val;
                     fastDist[j * n + i] = val;
                 }

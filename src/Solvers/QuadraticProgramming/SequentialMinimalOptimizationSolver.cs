@@ -641,7 +641,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
                     var vg = new System.Numerics.Vector<double>(g, t);
                     var vi = new System.Numerics.Vector<double>(colI, t);
                     var vj = new System.Numerics.Vector<double>(colJ, t);
-                    (vg + vDI * vi + vDJ * vj).CopyTo(g, t);
+                    (vg + (vDI * vi + vDJ * vj)).CopyTo(g, t);
                 }
             }
             for (; t < n; t++)
@@ -667,7 +667,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
                     var vg = new System.Numerics.Vector<float>(g, t);
                     var vi = new System.Numerics.Vector<float>(colI, t);
                     var vj = new System.Numerics.Vector<float>(colJ, t);
-                    (vg + vDI * vi + vDJ * vj).CopyTo(g, t);
+                    (vg + (vDI * vi + vDJ * vj)).CopyTo(g, t);
                 }
             }
             for (; t < n; t++)

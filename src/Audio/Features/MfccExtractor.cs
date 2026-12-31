@@ -51,7 +51,6 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
     private readonly bool _appendDelta;
     private readonly bool _appendDeltaDelta;
     private readonly double[,] _dctMatrix;
-    private Tensor<T>? _dctTensor;
     private Tensor<T>? _dctTransposedTensor;
 
     /// <inheritdoc/>
@@ -229,18 +228,6 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             _dctTransposedTensor = new Tensor<double>(transposed, [cols, rows]).Cast<T>();
         }
         return _dctTransposedTensor;
-    }
-
-    private Tensor<T> DctTensor()
-    {
-        if (_dctTensor is null)
-        {
-            int rows = _dctMatrix.GetLength(0), cols = _dctMatrix.GetLength(1);
-            var values = new double[rows * cols];
-            Buffer.BlockCopy(_dctMatrix, 0, values, 0, values.Length * sizeof(double));
-            _dctTensor = new Tensor<double>(values, [rows, cols]).Cast<T>();
-        }
-        return _dctTensor;
     }
 
     private static double[,] CreateDctMatrix(int numMels, int numCoefficients)

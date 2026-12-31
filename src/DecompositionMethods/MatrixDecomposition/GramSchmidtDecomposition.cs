@@ -378,6 +378,11 @@ public class GramSchmidtDecomposition<T> : MatrixDecompositionBase<T>
     {
         int m = Q.Rows;
         int n = Q.Columns;
+        if (b.Length != m)
+        {
+            throw new ArgumentException($"Vector length ({b.Length}) must match matrix row count ({m}).", nameof(b));
+        }
+
         var result = new Vector<T>(n);
         if (n == 0 || m == 0)
         {
@@ -486,6 +491,11 @@ public class GramSchmidtDecomposition<T> : MatrixDecompositionBase<T>
     private Matrix<T> InvertDouble()
     {
         int n = A.Rows;
+        if (n != A.Columns)
+        {
+            throw new InvalidOperationException("Matrix must be square to compute its inverse.");
+        }
+
         var inverse = new Matrix<T>(n, n);
         if (n == 0)
         {
@@ -539,21 +549,21 @@ public class GramSchmidtDecomposition<T> : MatrixDecompositionBase<T>
                 }
             }
 
-            double invDiag = 1.0 / rSpan[rowI + i];
+            double diag = rSpan[rowI + i];
             int c = 0;
             if (n >= simdWidth)
             {
-                var vInvDiag = new System.Numerics.Vector<double>(invDiag);
+                var vDiag = new System.Numerics.Vector<double>(diag);
                 var vDst = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(dstRow);
                 for (int v = 0; v < vDst.Length; v++)
                 {
-                    vDst[v] *= vInvDiag;
+                    vDst[v] /= vDiag;
                 }
                 c = vDst.Length * simdWidth;
             }
             for (; c < n; c++)
             {
-                dstRow[c] *= invDiag;
+                dstRow[c] /= diag;
             }
         }
 

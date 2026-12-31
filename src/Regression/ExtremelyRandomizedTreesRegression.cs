@@ -228,6 +228,13 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
         // Convert feature columns and targets once instead of once per tree.
         var columns = DecisionTreeRegression<T>.ToColumns(x);
         var target = DecisionTreeRegression<T>.ToDoubles(y);
+        for (int r = 0; r < target.Length; r++)
+        {
+            if (double.IsNaN(target[r]) || double.IsInfinity(target[r]))
+            {
+                throw new ArgumentException("Training targets must be finite.", nameof(y));
+            }
+        }
         var allRows = new int[x.Rows];
         for (int r = 0; r < allRows.Length; r++) allRows[r] = r;
 
@@ -300,6 +307,7 @@ public partial class ExtremelyRandomizedTreesRegression<T> : AsyncDecisionTreeRe
             bool allFlat = true;
             for (int t = 0; t < _trees.Count; t++)
             {
+                if (_trees[t].FeatureImportances.Length > 0 && input.Columns != _trees[t].FeatureImportances.Length) { allFlat = false; break; }
                 var flat = _trees[t].Flatten();
                 if (flat is null) { allFlat = false; break; }
                 flatTrees[t] = flat;

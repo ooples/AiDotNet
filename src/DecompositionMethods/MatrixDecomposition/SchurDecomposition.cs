@@ -216,12 +216,16 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         return true;
     }
 
+    private const double FrancisTolerance = 1e-14;
+    private const double QuasiTriangularTolerance = 1e-12;
+    private LuDecomposition<T>? _cachedLu;
+
     private static void ApplyFrancisDoubleShiftDouble(Span<double> h, Span<double> u, int n)
     {
         bool allSubdiagonalZero = true;
         for (int i = 1; i < n; i++)
         {
-            if (Math.Abs(h[i * n + (i - 1)]) > 1e-14)
+            if (Math.Abs(h[i * n + (i - 1)]) > FrancisTolerance)
             {
                 allSubdiagonalZero = false;
                 break;
@@ -233,7 +237,7 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         int p = n - 1;
-        while (p > 0 && Math.Abs(h[p * n + (p - 1)]) <= 1e-14)
+        while (p > 0 && Math.Abs(h[p * n + (p - 1)]) <= FrancisTolerance)
         {
             h[p * n + (p - 1)] = 0.0;
             p--;
@@ -245,7 +249,7 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         int q = p - 1;
-        while (q > 0 && Math.Abs(h[q * n + (q - 1)]) > 1e-14)
+        while (q > 0 && Math.Abs(h[q * n + (q - 1)]) > FrancisTolerance)
         {
             q--;
         }
@@ -263,7 +267,7 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         for (int k = q; k < p; k++)
         {
             double r = Math.Sqrt(x * x + y * y);
-            if (r < 1e-14)
+            if (r < FrancisTolerance)
             {
                 if (k < p - 1)
                 {
@@ -533,6 +537,11 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
     private Vector<T> SolveDouble(Vector<T> b)
     {
         int n = UnitaryMatrix.Rows;
+        if (b.Length != n)
+        {
+            throw new ArgumentException($"Vector length ({b.Length}) must match matrix dimension ({n}).", nameof(b));
+        }
+
         var bPrime = new Vector<T>(n);
         if (n == 0)
         {
@@ -570,9 +579,21 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
             }
         }
 
-        // Step 2: Solve T * y = b' using LU decomposition
-        var luDecomp = new LuDecomposition<T>(SchurMatrix);
-        var y = luDecomp.Solve(bPrime);
+        // Step 2: Solve T * y = b' using O(n^2) quasi-upper-triangular back-substitution when possible,
+        // falling back to a cached LU decomposition for non-quasi-triangular forms.
+        Vector<T> y;
+        var tRef = SchurMatrix;
+        var tSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref tRef).AsSpan();
+        if (TrySolveQuasiUpperTriangularDouble(tSpan, bpSpan, n))
+        {
+            y = bPrime;
+        }
+        else
+        {
+            _cachedLu ??= new LuDecomposition<T>(SchurMatrix);
+            y = _cachedLu.Solve(bPrime);
+        }
+
         var ySpan = Unsafe.As<Vector<T>, Vector<double>>(ref y).AsSpan();
 
         // Step 3: x = U * y
@@ -603,6 +624,82 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         return result;
+    }
+
+    private static bool TrySolveQuasiUpperTriangularDouble(ReadOnlySpan<double> t, Span<double> rhs, int n)
+    {
+        // Verify T is quasi-upper-triangular (all entries strictly below the first subdiagonal are ~0)
+        for (int i = 2; i < n; i++)
+        {
+            int rowOff = i * n;
+            for (int j = 0; j < i - 1; j++)
+            {
+                if (Math.Abs(t[rowOff + j]) > QuasiTriangularTolerance)
+                {
+                    return false;
+                }
+            }
+        }
+
+        // Solve T * y = rhs in-place by quasi-upper-triangular back-substitution
+        double[] scratch = new double[n];
+        rhs.CopyTo(scratch);
+
+        int iRow = n - 1;
+        while (iRow >= 0)
+        {
+            if (iRow > 0 && Math.Abs(t[iRow * n + (iRow - 1)]) > QuasiTriangularTolerance)
+            {
+                // 2x2 diagonal block at (iRow - 1, iRow)
+                int r0 = iRow - 1;
+                int r1 = iRow;
+                double b0 = scratch[r0];
+                double b1 = scratch[r1];
+                int off0 = r0 * n;
+                int off1 = r1 * n;
+                for (int j = iRow + 1; j < n; j++)
+                {
+                    double yj = scratch[j];
+                    b0 -= t[off0 + j] * yj;
+                    b1 -= t[off1 + j] * yj;
+                }
+
+                double a00 = t[off0 + r0];
+                double a01 = t[off0 + r1];
+                double a10 = t[off1 + r0];
+                double a11 = t[off1 + r1];
+                double det = a00 * a11 - a01 * a10;
+                if (Math.Abs(det) <= FrancisTolerance)
+                {
+                    return false;
+                }
+
+                scratch[r0] = (a11 * b0 - a01 * b1) / det;
+                scratch[r1] = (a00 * b1 - a10 * b0) / det;
+                iRow -= 2;
+            }
+            else
+            {
+                int off = iRow * n;
+                double sum = scratch[iRow];
+                for (int j = iRow + 1; j < n; j++)
+                {
+                    sum -= t[off + j] * scratch[j];
+                }
+
+                double diag = t[off + iRow];
+                if (Math.Abs(diag) <= FrancisTolerance)
+                {
+                    return false;
+                }
+
+                scratch[iRow] = sum / diag;
+                iRow--;
+            }
+        }
+
+        scratch.AsSpan().CopyTo(rhs);
+        return true;
     }
 
     /// <summary>

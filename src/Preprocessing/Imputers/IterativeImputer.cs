@@ -659,12 +659,12 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     int rowOff = r * nFeatures;
                     if (!missing[rowOff + feat]) continue;
 
-                    double pred = intercept;
+                    double pred = 0.0;
                     for (int j = 0; j < nFeatures; j++)
                     {
                         pred += Unsafe.Add(ref dst, rowOff + j) * Unsafe.Add(ref coefRef, j);
                     }
-                    Unsafe.Add(ref dst, rowOff + feat) = pred;
+                    Unsafe.Add(ref dst, rowOff + feat) = pred + intercept;
                 }
             }
 
@@ -747,12 +747,12 @@ public class IterativeImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     int rowOff = r * nFeatures;
                     if (!missing[rowOff + feat]) continue;
 
-                    float pred = intercept;
+                    float pred = 0f;
                     for (int j = 0; j < nFeatures; j++)
                     {
                         pred += Unsafe.Add(ref dst, rowOff + j) * Unsafe.Add(ref coefRef, j);
                     }
-                    Unsafe.Add(ref dst, rowOff + feat) = pred;
+                    Unsafe.Add(ref dst, rowOff + feat) = pred + intercept;
                 }
             }
 

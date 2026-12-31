@@ -112,6 +112,7 @@ public partial class ShortTimeFourierTransform<T>
             _fftTwiddleSin is { } cachedSin &&
             _windowDouble is { } cachedWin)
         {
+            CopyWindowTensorToDoubles(cachedWin);
             return (cachedBitRev, cachedCos, cachedSin, cachedWin);
         }
 
@@ -143,13 +144,20 @@ public partial class ShortTimeFourierTransform<T>
             sin[k] = Math.Sin(angle);
         }
 
-        var winD = ConversionsHelper.ToDoubles<T>(_window);
+        var winD = new double[_windowTensor.Length];
+        CopyWindowTensorToDoubles(winD);
 
         _windowDouble = winD;
         _fftTwiddleCos = cos;
         _fftTwiddleSin = sin;
         _fftBitRev = bitRev;
         return (bitRev, cos, sin, winD);
+    }
+
+    private void CopyWindowTensorToDoubles(double[] dst)
+    {
+        var current = ConversionsHelper.ToDoubles<T>(_windowTensor.Data.Span);
+        Array.Copy(current, dst, Math.Min(current.Length, dst.Length));
     }
 
     private void Radix2FftInPlace(double[] re, double[] im, int[] bitRev, double[] twCos, double[] twSin)

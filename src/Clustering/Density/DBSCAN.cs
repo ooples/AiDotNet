@@ -546,7 +546,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
                     }
                 }
 
-                if (bestCore >= 0 && bestDistSq <= epsSq)
+                if (bestCore >= 0 && Math.Sqrt(bestDistSq) <= eps)
                 {
                     assigned[i] = _coreLabels[bestCore];
                 }

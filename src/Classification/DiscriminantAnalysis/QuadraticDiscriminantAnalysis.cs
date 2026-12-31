@@ -191,30 +191,26 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                 if (ci >= 0) counts[ci]++;
             }
 
-            // Compute class means and priors in a single pass
+            // Compute class means and priors in a single pass, weighting before summation to avoid overflow
+            var invCounts = new double[numClasses];
+            var priorsArr = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                priorsArr[c] = (double)counts[c] / n;
+                if (counts[c] > 0) invCounts[c] = 1.0 / counts[c];
+            }
+
             var meansMat = new Matrix<double>(numClasses, d);
             var meansSpan = meansMat.AsWritableSpan();
             for (int i = 0; i < n; i++)
             {
                 int ci = classIdx[i];
                 if (ci < 0) continue;
+                double w = invCounts[ci];
                 int xRow = i * d;
                 int mRow = ci * d;
                 for (int f = 0; f < d; f++)
-                    meansSpan[mRow + f] += xSpan[xRow + f];
-            }
-
-            var priorsArr = new double[numClasses];
-            for (int c = 0; c < numClasses; c++)
-            {
-                priorsArr[c] = (double)counts[c] / n;
-                if (counts[c] > 0)
-                {
-                    double invCount = 1.0 / counts[c];
-                    int mRow = c * d;
-                    for (int f = 0; f < d; f++)
-                        meansSpan[mRow + f] *= invCount;
-                }
+                    meansSpan[mRow + f] += xSpan[xRow + f] * w;
             }
 
             _classMeans = (Matrix<T>)(object)meansMat;
@@ -251,9 +247,23 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                         centeredValues[dstOff + f] = xSpan[srcOff + f] - meansSpan[mRow + f];
                 }
 
-                // Covariance = (centered^T * centered) / divisor
+                // Covariance = (centered^T * centered) / divisor; scale deviations only when needed to prevent overflow
                 int divisor = Math.Max(1, _keepsEarlierCovariance ? rows - 1 : rows);
-                double invDiv = 1.0 / divisor;
+                double maxAbs = 0.0;
+                for (int i = 0; i < centeredValues.Length; i++)
+                {
+                    double a = Math.Abs(centeredValues[i]);
+                    if (a > maxAbs) maxAbs = a;
+                }
+
+                bool preScaled = maxAbs > 1e150;
+                if (preScaled)
+                {
+                    double invSqrtDiv = 1.0 / Math.Sqrt(divisor);
+                    for (int i = 0; i < centeredValues.Length; i++)
+                        centeredValues[i] *= invSqrtDiv;
+                }
+
                 var covMat = new Matrix<double>(d, d);
                 var covSpan = covMat.AsWritableSpan();
                 for (int i = 0; i < rows; i++)
@@ -268,15 +278,32 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
                     }
                 }
 
-                for (int f1 = 0; f1 < d; f1++)
+                if (preScaled)
                 {
-                    int covRow = f1 * d;
-                    covSpan[covRow + f1] = covSpan[covRow + f1] * invDiv + regParam;
-                    for (int f2 = f1 + 1; f2 < d; f2++)
+                    for (int f1 = 0; f1 < d; f1++)
                     {
-                        double val = covSpan[covRow + f2] * invDiv;
-                        covSpan[covRow + f2] = val;
-                        covSpan[f2 * d + f1] = val;
+                        int covRow = f1 * d;
+                        covSpan[covRow + f1] += regParam;
+                        for (int f2 = f1 + 1; f2 < d; f2++)
+                        {
+                            double val = covSpan[covRow + f2];
+                            covSpan[f2 * d + f1] = val;
+                        }
+                    }
+                }
+                else
+                {
+                    double invDiv = 1.0 / divisor;
+                    for (int f1 = 0; f1 < d; f1++)
+                    {
+                        int covRow = f1 * d;
+                        covSpan[covRow + f1] = covSpan[covRow + f1] * invDiv + regParam;
+                        for (int f2 = f1 + 1; f2 < d; f2++)
+                        {
+                            double val = covSpan[covRow + f2] * invDiv;
+                            covSpan[covRow + f2] = val;
+                            covSpan[f2 * d + f1] = val;
+                        }
                     }
                 }
 

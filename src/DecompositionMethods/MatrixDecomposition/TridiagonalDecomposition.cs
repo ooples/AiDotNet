@@ -248,7 +248,8 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         // Solve tridiagonal system T * x = y in-place using Thomas algorithm
-        double[]? dArr = n > 256 ? new double[n] : null;
+        const int maxStackAllocSize = 256;
+        double[]? dArr = n > maxStackAllocSize ? new double[n] : null;
         Span<double> d = dArr is not null ? dArr : stackalloc double[n];
 
         d[0] = tSpan[0];

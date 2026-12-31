@@ -465,7 +465,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             double w = NumOps.ToDouble(weights[m]);
             totalWeight += w;
             var tree = (DecisionTreeClassifier<T>)Estimators[m];
-            var flat = flatRows is not null ? tree.Flatten() : null;
+            var flat = flatRows is not null && cols >= tree.NumFeatures ? tree.Flatten() : null;
             if (flatRows is not null && flat is not null && flat.LeafWidth == classes)
             {
                 double negW = -w * invMaxClassesMinus1;

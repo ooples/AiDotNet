@@ -398,8 +398,7 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
 
                 if (maxDev > 0.0)
                 {
-                    double invMax = 1.0 / maxDev;
-                    for (int i = 0; i < n; i++) extRent[i] *= invMax;
+                    for (int i = 0; i < n; i++) extRent[i] /= maxDev;
                     useTailWeight = true;
                 }
             }

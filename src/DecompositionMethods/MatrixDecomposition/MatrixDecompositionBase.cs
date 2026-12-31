@@ -467,8 +467,9 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
                 xNormSq += val * val;
             }
 
+            const double householderZeroTolerance = 1e-14;
             double xNorm = Math.Sqrt(xNormSq);
-            if (xNorm < 1e-14)
+            if (xNorm < householderZeroTolerance)
             {
                 continue;
             }
@@ -478,7 +479,7 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
             double u0 = x0 + sign * xNorm;
             double uNormSq = u0 * u0 + (xNormSq - x0 * x0);
             double uNorm = Math.Sqrt(uNormSq);
-            if (uNorm < 1e-14)
+            if (uNorm < householderZeroTolerance)
             {
                 continue;
             }
@@ -493,24 +494,25 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
             var vSlice = new ReadOnlySpan<double>(v, start, length);
 
             // Left update: H <- (I - 2 v v^T) H, columns k..n-1
+            // Accumulate w = v^T H first, then subtract (2 * v[i]) * w to avoid intermediate overflow.
             int colCount = n - k;
             var wSlice = new Span<double>(w, k, colCount);
             wSlice.Clear();
             for (int i = start; i < n; i++)
             {
-                double vi2 = 2.0 * v[i];
-                if (vi2 != 0.0)
+                double vi = v[i];
+                if (vi != 0.0)
                 {
-                    AxpyDouble(wSlice, hSpan.Slice(i * n + k, colCount), vi2);
+                    AxpyDouble(wSlice, hSpan.Slice(i * n + k, colCount), vi);
                 }
             }
 
             for (int i = start; i < n; i++)
             {
-                double negVi = -v[i];
-                if (negVi != 0.0)
+                double negTwoVi = -2.0 * v[i];
+                if (negTwoVi != 0.0)
                 {
-                    AxpyDouble(hSpan.Slice(i * n + k, colCount), wSlice, negVi);
+                    AxpyDouble(hSpan.Slice(i * n + k, colCount), wSlice, negTwoVi);
                 }
             }
 

@@ -268,15 +268,42 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     /// </remarks>
     private protected override Vector<T>? PredictBatch(Matrix<T> input)
     {
+        // Preserve subclass PredictSingle overrides
+        if (GetType() != typeof(KernelRidgeRegression<T>))
+        {
+            return null;
+        }
+
         int supportCount = SupportVectors.Rows;
         if (supportCount == 0 || input.Rows == 0)
         {
             return Engine.Fill(input.Rows, _yMean);
         }
 
-        var kernel = KernelMatrix(input, SupportVectors);
         var alphas = Alphas.Length == supportCount ? Alphas : Alphas.GetSubVector(0, supportCount);
-        return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(kernel, alphas), _yMean);
+        const int maxKernelEntries = 1_000_000;
+        int blockRows = Math.Max(1, maxKernelEntries / supportCount);
+        if (input.Rows <= blockRows)
+        {
+            var kernel = KernelMatrix(input, SupportVectors);
+            return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(kernel, alphas), _yMean);
+        }
+
+        var result = new Vector<T>(input.Rows);
+        int cols = input.Columns;
+        var inputSpan = input.AsSpan();
+        var resultSpan = result.AsWritableSpan();
+        for (int start = 0; start < input.Rows; start += blockRows)
+        {
+            int count = Math.Min(blockRows, input.Rows - start);
+            var subInput = new Matrix<T>(count, cols);
+            inputSpan.Slice(start * cols, count * cols).CopyTo(subInput.AsWritableSpan());
+            var subKernel = KernelMatrix(subInput, SupportVectors);
+            var subPred = RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(subKernel, alphas), _yMean);
+            subPred.AsSpan().CopyTo(resultSpan.Slice(start, count));
+        }
+
+        return result;
     }
 
     protected override T PredictSingle(Vector<T> input)

@@ -215,10 +215,6 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 {
                     Unsafe.Add(ref outRef, i) = 1.0;
                 }
-                else if (x < -40.0)
-                {
-                    Unsafe.Add(ref outRef, i) = 0.0;
-                }
                 else
                 {
                     double s;
@@ -245,10 +241,6 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                 if (x > 20.0f)
                 {
                     Unsafe.Add(ref outRef, i) = 1.0f;
-                }
-                else if (x < -20.0f)
-                {
-                    Unsafe.Add(ref outRef, i) = 0.0f;
                 }
                 else
                 {

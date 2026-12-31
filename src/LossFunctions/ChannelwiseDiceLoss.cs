@@ -259,7 +259,7 @@ public class ChannelwiseDiceLoss<T> : LossFunctionBase<T>, AiDotNet.ComputerVisi
     private T ComputeMultiChannelDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan, int[] shape)
     {
         int rank = shape.Length;
-        int channelAxis = rank == 1 ? -1 : _spatialDimensions is int dims && rank == dims + 1 ? 0 : 1;
+        int channelAxis = rank <= 1 ? -1 : _spatialDimensions is int dims && rank == dims + 1 ? 0 : 1;
         if (channelAxis == -1)
         {
             return ComputeSingleChannelDirectCpu(pSpan, tSpan, _epsilon);

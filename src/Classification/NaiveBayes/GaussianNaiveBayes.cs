@@ -182,17 +182,29 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
 
             // Pass 1: accumulate per-class sums and overall per-feature max magnitude
             var magnitudes = new double[numFeatures];
+            var invCounts = new double[numClasses];
+            var invSqrtCounts = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                if (counts[c] > 0)
+                {
+                    invCounts[c] = 1.0 / counts[c];
+                    invSqrtCounts[c] = 1.0 / Math.Sqrt(counts[c]);
+                }
+            }
+
             for (int i = 0; i < n; i++)
             {
                 int ci = classIdx[i];
                 int rowOff = i * stride;
                 if (ci >= 0)
                 {
+                    double w = invCounts[ci];
                     int mOff = ci * numFeatures;
                     for (int f = 0; f < numFeatures; f++)
                     {
                         double v = xSpan[rowOff + f];
-                        meansSpan[mOff + f] += v;
+                        meansSpan[mOff + f] += v * w;
                         double abs = Math.Abs(v);
                         if (abs > magnitudes[f]) magnitudes[f] = abs;
                     }
@@ -204,17 +216,6 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
                         double abs = Math.Abs(xSpan[rowOff + f]);
                         if (abs > magnitudes[f]) magnitudes[f] = abs;
                     }
-                }
-            }
-
-            for (int c = 0; c < numClasses; c++)
-            {
-                if (counts[c] > 0)
-                {
-                    double invCount = 1.0 / counts[c];
-                    int mOff = c * numFeatures;
-                    for (int f = 0; f < numFeatures; f++)
-                        meansSpan[mOff + f] *= invCount;
                 }
             }
 
@@ -235,17 +236,18 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             var overallMeans = _floorsVariances ? null : new double[numFeatures];
             var overallSquares = _floorsVariances ? null : new double[numFeatures];
 
-            // Pass 2: per-class variance + Welford overall feature variance
+            // Pass 2: per-class variance (scaled before squaring to prevent overflow) + Welford overall feature variance
             for (int i = 0; i < n; i++)
             {
                 int ci = classIdx[i];
                 int rowOff = i * stride;
                 if (ci >= 0)
                 {
+                    double invSqrt = invSqrtCounts[ci];
                     int mOff = ci * numFeatures;
                     for (int f = 0; f < numFeatures; f++)
                     {
-                        double diff = xSpan[rowOff + f] - meansSpan[mOff + f];
+                        double diff = (xSpan[rowOff + f] - meansSpan[mOff + f]) * invSqrt;
                         varsSpan[mOff + f] += diff * diff;
                     }
                 }
@@ -282,17 +284,16 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             for (int c = 0; c < numClasses; c++)
             {
                 int mOff = c * numFeatures;
-                double invCount = counts[c] > 0 ? 1.0 / counts[c] : 0.0;
                 if (smoothingD > 0.0)
                 {
                     for (int f = 0; f < numFeatures; f++)
-                        varsSpan[mOff + f] = varsSpan[mOff + f] * invCount + smoothingD;
+                        varsSpan[mOff + f] += smoothingD;
                 }
                 else
                 {
                     for (int f = 0; f < numFeatures; f++)
                     {
-                        double v = varsSpan[mOff + f] * invCount;
+                        double v = varsSpan[mOff + f];
                         varsSpan[mOff + f] = v < minVarD ? minVarD : v;
                     }
                 }
