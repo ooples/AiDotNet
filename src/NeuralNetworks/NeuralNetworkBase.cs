@@ -70,6 +70,14 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         });
         state.DeclareString("NeuralNetworkBase.TrainingScheduler", CaptureTrainingSchedulerState, RestoreTrainingSchedulerState);
         state.DeclareString("NeuralNetworkBase.StageSchedulers", CaptureStageSchedulerStates, RestoreStageSchedulerStates);
+        if (this is IInternalStateRegistrant registrant)
+            registrant.RegisterInternalState(state);
+    }
+
+    /// <summary>Internal registration interface for subclasses declaring persisted state without altering public API.</summary>
+    internal interface IInternalStateRegistrant
+    {
+        void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state);
     }
 
     private CheckpointRollback? _activeCheckpointRollback;

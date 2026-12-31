@@ -179,6 +179,9 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     public override int LatentChannels => CASCADE_LATENT_CHANNELS;
 
     /// <inheritdoc />
+    private protected override bool AllowsImageLatentChannelAdaptation => true;
+
+    /// <inheritdoc />
 
     /// <summary>
     /// Gets the Stage B decoder noise predictor.

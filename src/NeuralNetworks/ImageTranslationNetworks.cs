@@ -145,11 +145,23 @@ internal static class ImageTranslationNetworks<T>
     internal static Tensor<T> Translate(NeuralNetworkBase<T> generator, Tensor<T> images, bool evaluationMode)
     {
         if (images is null) throw new ArgumentNullException(nameof(images));
+        var input = images;
+        if (input.Rank == 2 && generator.Architecture.InputType == InputType.ThreeDimensional)
+        {
+            int c = generator.Architecture.InputDepth;
+            int h = generator.Architecture.InputHeight;
+            int w = generator.Architecture.InputWidth;
+            if (c > 0 && h > 0 && w > 0 && input._shape[1] == c * h * w)
+            {
+                input = AiDotNetEngine.Current.Reshape(input, new[] { input._shape[0], c, h, w });
+            }
+        }
+
         bool wasTraining = generator.IsTrainingMode;
         generator.SetTrainingMode(!evaluationMode);
         try
         {
-            return evaluationMode ? generator.Predict(images) : generator.PredictInTrainingMode(images);
+            return evaluationMode ? generator.Predict(input) : generator.PredictInTrainingMode(input);
         }
         finally
         {
