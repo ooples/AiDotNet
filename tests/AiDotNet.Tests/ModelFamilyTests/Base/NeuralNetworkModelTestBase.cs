@@ -3402,9 +3402,11 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
 
             Assert.Equal(count, done);
-            double tolerance = Math.Max(
-                typeof(T) == typeof(double) ? 1e-12 : 1e-7,
-                (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale);
+            double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 1e-7;
+            double relativeTolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
+            Assert.True(updateScale > absoluteFloor,
+                $"Step {step + 1}: reference update scale ({updateScale:G6}) must exceed the {absoluteFloor:G3} 1-ULP floor so a missing compiled update cannot pass.");
+            double tolerance = Math.Max(absoluteFloor, relativeTolerance * updateScale);
             Assert.True(worst <= tolerance,
                 $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
                 + $"(largest update {updateScale:G6}). Compiled route: {route}.");

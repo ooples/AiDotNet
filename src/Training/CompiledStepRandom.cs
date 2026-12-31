@@ -270,9 +270,8 @@ public static class CompiledStepRandom<T>
     {
         Guard.NotNull(sample);
         Guard.NotNull(sampleTensors);
-        if (t_replay is { } replay && t_replayCounterIndex < replay.Counters.Count)
+        if (t_replay is { } replay && t_replayIndex < replay.Draws.Count)
         {
-            t_replayCounterIndex++;
             bool wrote = false;
             foreach (var tensor in sampleTensors())
             {
@@ -293,7 +292,6 @@ public static class CompiledStepRandom<T>
         sample();
         if (t_captured is { } captured)
         {
-            captured.Counters.Add(0UL);
             foreach (var tensor in sampleTensors())
             {
                 if (tensor is null) continue;

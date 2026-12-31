@@ -7695,7 +7695,8 @@ public static partial class LayerHelper<T>
         // neither match the target frame (shape-mismatch in the loss) nor train stably. Restoring
         // the decoder makes the backbone produce a full-resolution frame and train without the
         // divergence the truncated stack caused.
-        var relu = new LeakyReLUActivation<T>(0.1) as IActivationFunction<T>;
+        const double negativeSlope = 0.1;
+        var relu = new LeakyReLUActivation<T>(negativeSlope) as IActivationFunction<T>;
 
         // --- Encoder: downsample 8x, 2C -> 32 -> 64 -> 96 ---
         yield return new ConvolutionalLayer<T>(32, 3, 1, 1, relu);

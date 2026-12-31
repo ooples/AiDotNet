@@ -8035,6 +8035,7 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
             }
 
             _trackedOptimizerStateTables.Clear();
+            InvalidateTapeStateFastPathCache();
         }
     }
 

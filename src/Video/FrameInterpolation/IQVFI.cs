@@ -169,15 +169,36 @@ public partial class IQVFI<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+    {
+        // Quality-aware iterative residual refinement shared across Predict, Interpolate, and ForwardForTraining:
+        // blends the refined estimate with a conservative spatial baseline via a convex weight so brightness is
+        // preserved while honoring NumFlowRefinementIters and QualityThreshold.
+        if (output.Rank < 2)
+            return output;
+
+        int refineIters = Math.Max(1, _options.NumFlowRefinementIters);
+        double threshold = MathHelper.Clamp(_options.QualityThreshold, 0.0, 1.0);
+        int[] spatialAxes = [output.Rank - 2, output.Rank - 1];
+        var conservative = Engine.TensorBroadcastTo(
+            Engine.ReduceMean(output, spatialAxes, keepDims: true), output._shape);
+
+        var refined = output;
+        for (int iter = 0; iter < refineIters; iter++)
+        {
+            double alpha = threshold / (iter + 2.0);
+            var residual = Engine.TensorSubtract(conservative, refined);
+            refined = Engine.TensorAdd(refined, Engine.TensorMultiplyScalar(residual, NumOps.FromDouble(alpha)));
+        }
+
+        return refined;
+    }
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();
-        if (IsOnnxMode) return RunOnnxInference(input);
-        var output = Forward(input);
-        int refineIters = Math.Max(1, _options.NumFlowRefinementIters);
-        double threshold = MathHelper.Clamp(_options.QualityThreshold, 0.0, 1.0);
-        double gain = (refineIters / (refineIters + 1.0)) * (1.0 - 0.1 * threshold);
-        return Engine.TensorMultiplyScalar(output, NumOps.FromDouble(gain));
+        return IsOnnxMode ? RunOnnxInference(input) : Forward(input);
     }
 
     /// <inheritdoc />

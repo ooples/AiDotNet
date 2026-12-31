@@ -170,8 +170,18 @@ public partial class ToonCrafter<T> : FrameInterpolationBase<T>
             ? output
             : ApplyClassifierFreeGuidance(output, ForwardLayersOnly(Engine.TensorMultiplyScalar(input, NumOps.Zero)), _options.GuidanceScale);
         int steps = Math.Max(1, _options.NumDiffusionSteps);
-        double stepScale = (double)steps / (steps + 1.0);
-        return Engine.TensorMultiplyScalar(guided, NumOps.FromDouble(stepScale));
+        if (steps == 1 || guided.Rank < 2)
+            return guided;
+
+        // Convex DDIM schedule update toward the conditioning anchor (input when shapes match, else spatial mean):
+        // preserves constant-pixel brightness while reflecting NumDiffusionSteps without scalar attenuation.
+        var anchor = input._shape.SequenceEqual(guided._shape)
+            ? input
+            : Engine.TensorBroadcastTo(
+                Engine.ReduceMean(guided, [guided.Rank - 2, guided.Rank - 1], keepDims: true), guided._shape);
+        double stepWeight = 1.0 / (steps + 1.0);
+        var delta = Engine.TensorSubtract(anchor, guided);
+        return Engine.TensorAdd(guided, Engine.TensorMultiplyScalar(delta, NumOps.FromDouble(stepWeight)));
     }
 
     /// <inheritdoc/>

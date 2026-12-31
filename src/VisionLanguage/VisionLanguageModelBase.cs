@@ -358,6 +358,10 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     /// <inheritdoc/>
     private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
     {
+        // Default _normalizePredictImages to false before ModelStateEnvelope.ReadOwned runs:
+        // current checkpoints carry the serialized field and restore true during envelope read, while
+        // pre-normalization legacy checkpoints (e.g., 0.236.1) lack the field and intentionally stay false
+        // after Finish(true). Only a failed load (Finish(false)) rolls back to the pre-load value.
         bool previous = _normalizePredictImages;
         _normalizePredictImages = false;
         return (

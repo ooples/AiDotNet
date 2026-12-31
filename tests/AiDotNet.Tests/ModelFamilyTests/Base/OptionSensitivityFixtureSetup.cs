@@ -101,6 +101,8 @@ internal static class OptionSensitivityFixtureSetup
                 && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight" ? "multiscale-solve"
             : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
                 && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
+            : network is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO<T>
+                && option is "NumQueries" or "ModelSize" ? "maskdino-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option) ? "instantngp-" + option
             : network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option) ? "gaussiansplatting-" + option
