@@ -212,16 +212,19 @@ public class ColdReloadAndLatentParityTests
     [Fact]
     public void Pix2Pix_AcceptsRank2FlattenedImages()
     {
-        var arch = new NeuralNetworkArchitecture<float>(
-            inputType: InputType.ThreeDimensional,
-            taskType: NeuralNetworkTaskType.Generative,
-            complexity: NetworkComplexity.Simple,
-            inputHeight: 16,
-            inputWidth: 16,
-            inputDepth: 3,
-            outputSize: 3 * 16 * 16);
-        var pix2pix = new Pix2Pix<float>(arch);
-        var flat = new Tensor<float>(new[] { 2, 3 * 16 * 16 });
+        var pix2pix = new Pix2Pix<float>(new AiDotNet.NeuralNetworks.Options.Pix2PixOptions
+        {
+            ImageHeight = 32,
+            ImageWidth = 32,
+            InputChannels = 3,
+            OutputChannels = 3,
+            GeneratorChannels = 8,
+            DiscriminatorChannels = 8,
+            UNetDepth = 5,
+            DiscriminatorLayers = 1,
+            DropoutRate = 0.0
+        });
+        var flat = new Tensor<float>(new[] { 2, 3 * 32 * 32 });
         for (int i = 0; i < flat.Length; i++) flat[i] = 0.01f * (i % 7);
 
         var output = pix2pix.Predict(flat);
