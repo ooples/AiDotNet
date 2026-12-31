@@ -59,6 +59,17 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     private int? _samplingSeed;
 
+    /// <inheritdoc />
+    private protected override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    {
+        base.RegisterInternalState(state);
+        AiDotNet.Helpers.FitSeed.Declare(
+            state,
+            "MCDropoutNeuralNetwork._samplingSeed",
+            () => _samplingSeed,
+            seed => _samplingSeed = seed);
+    }
+
     /// <summary>
     /// Each Predict frees its intermediates as it ends when no layer keeps a result between calls, as
     /// <see cref="NeuralNetwork{T}"/> does. The Monte Carlo passes then reuse one pass's buffers instead of allocating

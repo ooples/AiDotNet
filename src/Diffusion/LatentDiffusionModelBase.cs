@@ -459,10 +459,47 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         {
             var batched = EncodeToLatent(
                 Engine.Reshape(sample, new[] { 1, sample.Shape[0], sample.Shape[1], sample.Shape[2] }), sampleMode: true);
-            return Engine.Reshape(batched, new[] { batched.Shape[1], batched.Shape[2], batched.Shape[3] });
+            var unbatched = Engine.Reshape(batched, new[] { batched.Shape[1], batched.Shape[2], batched.Shape[3] });
+            return MatchLatentChannels(unbatched);
         }
 
-        return EncodeToLatent(sample, sampleMode: true);
+        return MatchLatentChannels(EncodeToLatent(sample, sampleMode: true));
+    }
+
+    /// <summary>
+    /// Adapts an image-VAE latent whose channel depth differs from <see cref="LatentChannels"/>
+    /// (for example 4-channel image VAEs paired with 6-channel Point-E, 16-channel Stable Cascade
+    /// Stage C, or 1024-channel Shap-E predictors) deterministically so training and prediction
+    /// always feed the predictor its declared channel depth.
+    /// </summary>
+    private Tensor<T> MatchLatentChannels(Tensor<T> encoded)
+    {
+        int target = LatentChannels;
+        if (target <= 0 || (encoded.Rank != 3 && encoded.Rank != 4))
+            return encoded;
+
+        int channelAxis = encoded.Rank - 3;
+        int current = encoded.Shape[channelAxis];
+        if (current == target || current <= 0)
+            return encoded;
+
+        int repeats = (target + current - 1) / current;
+        Tensor<T> expanded = encoded;
+        if (repeats > 1)
+        {
+            var tileFactors = new int[encoded.Rank];
+            for (int i = 0; i < tileFactors.Length; i++) tileFactors[i] = 1;
+            tileFactors[channelAxis] = repeats;
+            expanded = Engine.TensorTile(encoded, tileFactors);
+        }
+
+        if (expanded.Shape[channelAxis] == target)
+            return expanded;
+
+        var starts = new int[expanded.Rank];
+        var lengths = (int[])expanded._shape.Clone();
+        lengths[channelAxis] = target;
+        return Engine.TensorSlice(expanded, starts, lengths);
     }
 
     private static void RequireChannels(Tensor<T> sample, int channels, string what, string source, string remedy)
