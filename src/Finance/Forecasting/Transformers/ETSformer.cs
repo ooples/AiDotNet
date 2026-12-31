@@ -135,6 +135,12 @@ public partial class ETSformer<T> : ForecastingModelBase<T>
     private readonly IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> _optimizer;
     private protected override bool StreamWithDefaultSettings => true;
 
+    /// <inheritdoc />
+    // RevIN ApplyInstanceNormalization computes per-batch mean/std under NoGradScope and caches
+    // them on _instanceMean/_instanceStd; opting out avoids a declined step-1 compiled trace that
+    // would otherwise advance DropoutLayer RNG state before falling back to the eager tape.
+    private protected override bool HostPreprocessesTrainingInput => _useInstanceNormalization;
+
     /// <summary>
     /// The loss function used for training.
     /// </summary>

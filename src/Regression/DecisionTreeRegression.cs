@@ -822,6 +822,7 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
 
     private sealed record FlatCacheEntry(DecisionTreeNode<T> Root, FlatRegressionTree Flat);
 
+    [AiDotNet.Attributes.Scratch]
     private FlatCacheEntry? _flatCache;
 
     /// <summary>

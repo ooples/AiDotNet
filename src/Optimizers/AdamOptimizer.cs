@@ -1160,9 +1160,6 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     && CoversHostRange(mArr, 0, n) && CoversHostRange(vArr, 0, n)
                     && (!useAmsgrad || CoversHostRange(vMaxArr, 0, n)))
                 {
-                    double invBc1 = 1.0 / bc1;
-                    double invBc2 = 1.0 / bc2;
-                    double stepSize = lr * invBc1;
                     int i = 0;
                     if (!useAmsgrad && System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
                     {
@@ -1172,8 +1169,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                         var v1mB1 = new System.Numerics.Vector<double>(oneMinusB1);
                         var vB2 = new System.Numerics.Vector<double>(b2);
                         var v1mB2 = new System.Numerics.Vector<double>(oneMinusB2);
-                        var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
-                        var vStepSize = new System.Numerics.Vector<double>(stepSize);
+                        var vBc1 = new System.Numerics.Vector<double>(bc1);
+                        var vBc2 = new System.Numerics.Vector<double>(bc2);
+                        var vLr = new System.Numerics.Vector<double>(lr);
                         var vEps = new System.Numerics.Vector<double>(eps);
                         for (; i <= limit; i += vecLen)
                         {
@@ -1183,8 +1181,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                             vm.CopyTo(mArr, i);
                             vv.CopyTo(vArr, i);
                             var vp = new System.Numerics.Vector<double>(paramArr, i);
-                            var vDenom = System.Numerics.Vector.SquareRoot(vv * vInvBc2) + vEps;
-                            (vp - (vStepSize * vm) / vDenom).CopyTo(paramArr, i);
+                            var vmHat = vm / vBc1;
+                            var vDenom = System.Numerics.Vector.SquareRoot(vv / vBc2) + vEps;
+                            (vp - (vLr * vmHat) / vDenom).CopyTo(paramArr, i);
                         }
                     }
                     else if (useAmsgrad && vMaxArr is not null && System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
@@ -1195,8 +1194,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                         var v1mB1 = new System.Numerics.Vector<double>(oneMinusB1);
                         var vB2 = new System.Numerics.Vector<double>(b2);
                         var v1mB2 = new System.Numerics.Vector<double>(oneMinusB2);
-                        var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
-                        var vStepSize = new System.Numerics.Vector<double>(stepSize);
+                        var vBc1 = new System.Numerics.Vector<double>(bc1);
+                        var vBc2 = new System.Numerics.Vector<double>(bc2);
+                        var vLr = new System.Numerics.Vector<double>(lr);
                         var vEps = new System.Numerics.Vector<double>(eps);
                         for (; i <= limit; i += vecLen)
                         {
@@ -1208,8 +1208,9 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                             var vvMax = System.Numerics.Vector.Max(new System.Numerics.Vector<double>(vMaxArr, i), vv);
                             vvMax.CopyTo(vMaxArr, i);
                             var vp = new System.Numerics.Vector<double>(paramArr, i);
-                            var vDenom = System.Numerics.Vector.SquareRoot(vvMax * vInvBc2) + vEps;
-                            (vp - (vStepSize * vm) / vDenom).CopyTo(paramArr, i);
+                            var vmHat = vm / vBc1;
+                            var vDenom = System.Numerics.Vector.SquareRoot(vvMax / vBc2) + vEps;
+                            (vp - (vLr * vmHat) / vDenom).CopyTo(paramArr, i);
                         }
                     }
                     for (; i < n; i++)
@@ -1219,6 +1220,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                         double vNew = b2 * vArr[i] + oneMinusB2 * g * g;
                         mArr[i] = mNew;
                         vArr[i] = vNew;
+                        double mHat = mNew / bc1;
                         double vHatEff;
                         if (useAmsgrad)
                         {
@@ -1226,13 +1228,13 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                             double vMaxPrev = (vMaxArr ?? throw new InvalidOperationException("vMaxArr is null where it is required."))[i];
                             double vMaxNew = vNew > vMaxPrev ? vNew : vMaxPrev;
                             vMaxArr[i] = vMaxNew;
-                            vHatEff = vMaxNew * invBc2;
+                            vHatEff = vMaxNew / bc2;
                         }
                         else
                         {
-                            vHatEff = vNew * invBc2;
+                            vHatEff = vNew / bc2;
                         }
-                        paramArr[i] -= stepSize * mNew / (Math.Sqrt(vHatEff) + eps);
+                        paramArr[i] -= lr * mHat / (Math.Sqrt(vHatEff) + eps);
                     }
                 }
                 else

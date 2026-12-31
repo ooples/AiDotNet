@@ -40,9 +40,10 @@ public class CUPSArchitectureTests
         // SemSegFPNHead (GN) 1,623,808 + 129 per class.
         var paper = CUPS<double>.Configuration(new CUPSOptions(), 3);
         Assert.Equal(23_508_032L + 3_346_432L + 1_623_808L + 129L * 27, CUPSNetwork<double>.ParameterCount(paper));
-        // The cascade head: RPN (3 anchors, two objectness logits each), three stages of 256*7*7 -> 1024 -> 1024 FCs
-        // with 28 classifier outputs and a class-agnostic regressor, and the four-conv mask head with 27 class masks.
-        const long rpn = 590_080 + 1_542 + 3_084;
+        // The cascade head: RPN (3 anchors, one sigmoid objectness logit each matching detectron2 StandardRPNHead),
+        // three stages of 256*7*7 -> 1024 -> 1024 FCs with 28 classifier outputs and a class-agnostic regressor,
+        // and the four-conv mask head with 27 class masks.
+        const long rpn = 590_080 + 771 + 3_084;
         const long stage = 12_846_080 + 1_049_600 + 1024 * 28 + 28 + 4_100;
         const long mask = 2_360_320 + 262_400 + 256 * 27 + 27;
         Assert.Equal(rpn + 3 * stage + mask, CUPSNetwork<double>.InstanceHeadParameterCount(paper));

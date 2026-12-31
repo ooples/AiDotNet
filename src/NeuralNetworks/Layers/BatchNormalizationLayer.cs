@@ -1033,7 +1033,8 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
             // A forward that is not a training step (the fused session's lazy-shape pass, its replay and zero-gradient
             // checks) normalizes as training does but must not advance the statistics: the step that follows would
             // see one extra EMA update (running variance off by (1 − momentum)·momentumⁿ after n steps).
-            if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward)
+            if (!AiDotNet.Training.CompiledStepRandom<T>.InNonStepForward
+                && !AiDotNet.Training.CompiledStepRandom<T>.IsHoldingRunningStats)
             {
                 using var noGrad = tapeActive ? new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>() : null;
                 // Recalibration (see OverwriteRunningStatistics) replaces the statistics outright: momentum 0.

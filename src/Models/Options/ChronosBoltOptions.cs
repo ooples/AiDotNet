@@ -98,6 +98,7 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Internal representation size for the encoder that processes historical data.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Chronos-Bolt uses a single shared model width and rejects EncoderHiddenDim != DecoderHiddenDim, so single-property perturbation cannot construct a valid model.")]
     public int EncoderHiddenDim { get; set; } = 512;
 
     /// <summary>
@@ -107,6 +108,7 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// <remarks>
     /// <para><b>For Beginners:</b> Internal representation size for the decoder that produces forecasts.</para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("Chronos-Bolt uses a single shared model width and rejects EncoderHiddenDim != DecoderHiddenDim, so single-property perturbation cannot construct a valid model.")]
     public int DecoderHiddenDim { get; set; } = 512;
 
     /// <summary>
@@ -205,5 +207,6 @@ public class ChronosBoltOptions<T> : TimeSeriesFoundationModelOptions
     /// making tiny updates past <see cref="TotalSteps"/>.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.OptionBehaviourExempt("EndLearningRate must lie in [0, LearningRate] (default LearningRate is 1e-4), so generic single-property perturbations above LearningRate or below 0 are rejected by constructor validation.")]
     public double EndLearningRate { get; set; } = 0.0;
 }

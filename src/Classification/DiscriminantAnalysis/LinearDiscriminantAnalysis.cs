@@ -557,15 +557,23 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         var logPriors = engine.TensorLog(_classPriors.AsTensor());
         T minusHalf = NumOps.FromDouble(-0.5);
 
-        // weights = means * inverse  [NumClasses, NumFeatures]
-        var weights = engine.TensorMatMul(means, inverse);
-        // quadTerm = -0.5 * sum_f(means * weights) + log(priors)  [1, NumClasses]
-        var quadTerm = engine.ReduceSum(engine.TensorMultiply(means, weights), new[] { 1 }, false);
+        // Center samples and class means on the grand mean of the class centroids before multiplying by Sigma^-1.
+        // Shifting both x and mu_c by the same constant leaves (x - mu_c) exact and prevents catastrophic
+        // cancellation in x * w^T - 0.5 * mu_c * w^T when features carry a large constant offset (e.g. 1e15).
+        // Accumulate centroid mean in double precision so Half centroids with large magnitudes do not overflow 65504.
+        var center = engine.ReduceMean(means.Cast<double>(), new[] { 0 }, keepDims: true).Cast<T>();
+        var centeredMeans = engine.TensorSubtract(means, engine.TensorBroadcastTo(center, means.Shape.ToArray()));
+        var centeredSamples = engine.TensorSubtract(samples, engine.TensorBroadcastTo(center, samples.Shape.ToArray()));
+
+        // weights = centeredMeans * inverse  [NumClasses, NumFeatures]
+        var weights = engine.TensorMatMul(centeredMeans, inverse);
+        // quadTerm = -0.5 * sum_f(centeredMeans * weights) + log(priors)  [1, NumClasses]
+        var quadTerm = engine.ReduceSum(engine.TensorMultiply(centeredMeans, weights), new[] { 1 }, false);
         var intercepts = engine.TensorAdd(engine.TensorMultiplyScalar(quadTerm, minusHalf), logPriors)
             .Reshape(1, NumClasses);
 
-        // logits = samples * weights^T + intercepts  [N, NumClasses]
-        var linear = engine.TensorMatMul(samples, engine.TensorTranspose(weights));
+        // logits = centeredSamples * weights^T + intercepts  [N, NumClasses]
+        var linear = engine.TensorMatMul(centeredSamples, engine.TensorTranspose(weights));
         return engine.TensorAdd(linear, engine.TensorBroadcastTo(intercepts, linear.Shape.ToArray()));
     }
 

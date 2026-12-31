@@ -2632,9 +2632,6 @@ public abstract class OptimizerBase<T, TInput, TOutput> : IRecordsUsedSeed, IOpt
     protected bool FitnessChangeBelow(T previous, T current, double tolerance)
     {
         if (!Options.UseEarlyStopping) return false;
-        // When a multi-epoch patience window is configured, let UpdateIterationHistoryAndCheckEarlyStopping
-        // count the consecutive non-improving epochs instead of stopping on the first flat epoch.
-        if (Options.EarlyStoppingPatience > 1) return false;
         T threshold = NumOps.FromDouble(tolerance);
         if (_scoresLoss)
         {

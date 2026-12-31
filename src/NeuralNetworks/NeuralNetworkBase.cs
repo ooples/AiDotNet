@@ -16867,7 +16867,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (scopeOwner) owner._externalStepOptimizer = configured;
                 try
                 {
-                    owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
+                    bool parentHostPreprocesses = HostPreprocessesTrainingInput;
+                    owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjectiveCore(objective, parentHostPreprocesses));
                 }
                 finally
                 {
@@ -16911,6 +16912,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// training, masked-autoencoder pretraining). The caller sets the training mode.
     /// </summary>
     protected internal T TrainDeclaredObjective(Training.TrainingObjective<T> objective)
+        => TrainDeclaredObjectiveCore(objective, parentHostPreprocesses: false);
+
+    private T TrainDeclaredObjectiveCore(Training.TrainingObjective<T> objective, bool parentHostPreprocesses)
     {
         Guard.NotNull(objective);
         var data = objective.Data;
@@ -16952,7 +16956,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 objective.TrainedParameters,
                 sessionPerOptimizer: true,
                 verifyReplayAgreement: true,
-                eagerReason: objective.EagerReason);
+                eagerReason: objective.EagerReason ?? (parentHostPreprocesses ? "Host-side training input preprocessing." : null));
         }
         finally
         {
@@ -21995,7 +21999,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
             // A layer whose gradient is a tape step the plan cannot reproduce keeps the step on the eager tape.
             GraphBreakReason = LayerGraphBreakReason(),
-            VerifyReplayAgreement = true,
+            VerifyReplayAgreement = LossFunction is not KnowledgeDistillation.DistillationLossAdapter<T>,
         };
 
         if (StagesCompiledTrainingStep)
@@ -31361,8 +31365,17 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 _ => { },
                 NewReferenceSet(),
                 NewReferenceSet());
+            _pendingLossTensor = null;
+            _fusedSession?.Dispose();
             _fusedSession = null;
-            _objectiveSessions?.Clear();
+            if (_objectiveSessions is not null)
+            {
+                foreach (var session in _objectiveSessions.Values)
+                {
+                    session.Dispose();
+                }
+                _objectiveSessions.Clear();
+            }
             _objectiveSessions = null;
             // The compiled-gradient plans read the layers' parameter tensors and hold the batch buffers.
             _compiledGradients?.Dispose();

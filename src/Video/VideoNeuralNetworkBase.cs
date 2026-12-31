@@ -313,6 +313,93 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     private protected virtual Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// Runs deterministic DDIM reverse-diffusion denoising steps over a linear beta schedule
+    /// using the model's own layer stack, with optional momentum accumulation across steps.
+    /// </summary>
+    private protected Tensor<T> ApplyDiffusionStepSchedule(
+        Tensor<T> input,
+        Tensor<T> output,
+        int numDiffusionSteps,
+        double momentumCoefficient = 0.0)
+    {
+        int steps = Math.Max(1, numDiffusionSteps);
+        if (output.Rank < 2 || (steps == 1 && Math.Abs(momentumCoefficient) < 1e-12))
+            return output;
+
+        // Deterministic DDIM reverse schedule (linear beta in [1e-4, 0.02], Song et al. 2020 Eq. 12).
+        // Step 0 uses the already-evaluated network prediction 'output'; subsequent steps re-evaluate
+        // the denoiser on the updated latent when input/output shapes match.
+        const double betaStart = 1e-4;
+        const double betaEnd = 0.02;
+        var alphasCumprod = new double[steps];
+        double cumprod = 1.0;
+        for (int s = 0; s < steps; s++)
+        {
+            double frac = steps > 1 ? (double)s / (steps - 1) : 0.0;
+            double beta = betaStart + frac * (betaEnd - betaStart);
+            cumprod *= (1.0 - beta);
+            alphasCumprod[s] = cumprod;
+        }
+
+        // Precompute scalar schedule coefficients outside the loop (avoids per-step NumOps conversions).
+        var coeffDoubles = new double[steps * 4];
+        for (int step = 0; step < steps; step++)
+        {
+            int tIdx = steps - 1 - step;
+            double alphaT = alphasCumprod[tIdx];
+            double alphaPrev = tIdx > 0 ? alphasCumprod[tIdx - 1] : 1.0;
+            int offset = step * 4;
+            coeffDoubles[offset] = Math.Sqrt(Math.Max(1e-12, 1.0 - alphaT));
+            coeffDoubles[offset + 1] = 1.0 / Math.Max(1e-6, Math.Sqrt(alphaT));
+            coeffDoubles[offset + 2] = Math.Sqrt(alphaPrev);
+            coeffDoubles[offset + 3] = Math.Sqrt(Math.Max(0.0, 1.0 - alphaPrev));
+        }
+        T[] coeffs = ConversionsHelper.FromDoubles<T>(coeffDoubles);
+
+        bool canIterateDenoiser = input._shape.SequenceEqual(output._shape);
+        double clampedMomentum = MathHelper.Clamp(momentumCoefficient, -0.95, 0.95);
+        bool useMomentum = Math.Abs(clampedMomentum) >= 1e-12;
+        T momentumT = NumOps.FromDouble(clampedMomentum);
+        T oneMinusMomentumT = NumOps.FromDouble(1.0 - clampedMomentum);
+        Tensor<T> xt = canIterateDenoiser ? input : output;
+        Tensor<T>? velocity = null;
+
+        for (int step = 0; step < steps; step++)
+        {
+            int tIdx = steps - 1 - step;
+            int offset = step * 4;
+
+            Tensor<T> eps = step == 0
+                ? output
+                : (canIterateDenoiser ? ForwardLayersOnly(xt) : output);
+
+            if (useMomentum)
+            {
+                velocity = velocity is null
+                    ? eps
+                    : Engine.TensorAdd(
+                        Engine.TensorMultiplyScalar(velocity, momentumT),
+                        Engine.TensorMultiplyScalar(eps, oneMinusMomentumT));
+                eps = velocity;
+            }
+
+            // x0_pred = (x_t - sqrt(1 - alpha_t) * eps) / sqrt(alpha_t)
+            var x0Pred = Engine.TensorMultiplyScalar(
+                Engine.TensorSubtract(xt, Engine.TensorMultiplyScalar(eps, coeffs[offset])),
+                coeffs[offset + 1]);
+
+            // x_{t-1} = sqrt(alpha_{t-1}) * x0_pred + sqrt(1 - alpha_{t-1}) * eps
+            xt = tIdx > 0
+                ? Engine.TensorAdd(
+                    Engine.TensorMultiplyScalar(x0Pred, coeffs[offset + 2]),
+                    Engine.TensorMultiplyScalar(eps, coeffs[offset + 3]))
+                : x0Pred;
+        }
+
+        return xt;
+    }
+
+    /// <summary>
     /// Runs the base layer stack without invoking <see cref="PostProcessForward"/>.
     /// </summary>
     private protected Tensor<T> ForwardLayersOnly(Tensor<T> input)

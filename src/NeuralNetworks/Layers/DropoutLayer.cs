@@ -323,16 +323,19 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
 
         // Fast CPU path: generate dropout mask via SplitMix64 integer threshold comparison
         // (avoids per-element INumericOperations<T> / NextDouble overhead in Engine.TensorDropoutMask)
-        // and fuses the element-wise multiply when no gradient tape is recording.
+        // and fuses the element-wise multiply when no gradient tape or graph capture is active.
+        // Keeping mask generation identical across eager and GraphMode trace ensures bit-exact
+        // compiled-vs-uncompiled parity with RefreshMaskTensorInPlace.
         if (Engine.GetType() == typeof(CpuEngine)
-            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
             && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
         {
             var mask = TensorAllocator.Rent<T>(input._shape);
             _dropoutMask = mask;
             AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(mask, _refreshMaskDelegate ??= RefreshMaskTensorInPlace, onDevice: true);
 
-            if (!AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>() && input.IsContiguous)
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+                && input.IsContiguous)
             {
                 var output = TensorAllocator.Rent<T>(input._shape);
                 ApplyDropoutCpuFused(input, mask, output, _dropoutRateDouble, _scaleDouble, perCallSeed);

@@ -80,6 +80,12 @@ public static class CompiledStepRandom<T>
     [ThreadStatic]
     private static int t_holdStateDepth;
 
+    // Depth of scopes that check a step without advancing running statistics (e.g. BatchNorm EMA in partner networks
+    // such as a GAN discriminator evaluated inside a generator objective) while still allowing CaptureDraws/StepCounter
+    // to record and replay the exact dropout/random draws of the step.
+    [ThreadStatic]
+    private static int t_holdRunningStatsDepth;
+
     private static readonly ConditionalWeakTable<object, RecordedDraw[]> DrawsByPlan = new();
 
     /// <summary>A tensor of independent standard-normal samples, redrawn on every compiled replay.</summary>
@@ -270,9 +276,8 @@ public static class CompiledStepRandom<T>
     {
         Guard.NotNull(sample);
         Guard.NotNull(sampleTensors);
-        if (t_replay is { } replay && t_replayCounterIndex < replay.Counters.Count)
+        if (t_replay is { } replay && t_replayIndex < replay.Draws.Count)
         {
-            t_replayCounterIndex++;
             bool wrote = false;
             foreach (var tensor in sampleTensors())
             {
@@ -293,7 +298,6 @@ public static class CompiledStepRandom<T>
         sample();
         if (t_captured is { } captured)
         {
-            captured.Counters.Add(0UL);
             foreach (var tensor in sampleTensors())
             {
                 if (tensor is null) continue;
@@ -489,6 +493,13 @@ public static class CompiledStepRandom<T>
     internal static bool InNonStepForward => t_suppressDepth > 0 || t_holdStateDepth > 0;
 
     /// <summary>
+    /// Whether BatchNorm-style running statistics must not advance on this thread (active during non-step forwards
+    /// and pre-trace/replay-agreement check forwards so partner networks outside the primary request's layer list
+    /// cannot advance their EMA statistics twice on one step).
+    /// </summary>
+    internal static bool IsHoldingRunningStats => InNonStepForward || t_holdRunningStatsDepth > 0;
+
+    /// <summary>
     /// Whether this thread is tracing a compiled plan, capturing closure draws, or replaying captured draws.
     /// </summary>
     internal static bool IsCapturingOrReplaying => t_recording is not null || t_captured is not null || t_replay is not null;
@@ -555,6 +566,27 @@ public static class CompiledStepRandom<T>
             if (_disposed) return;
             _disposed = true;
             t_holdStateDepth--;
+        }
+    }
+
+    /// <summary>
+    /// Prevents BatchNorm-style running statistics from advancing on this thread during a check forward while leaving
+    /// <see cref="StepCounter"/> and <see cref="CaptureDraws"/> active. Dispose to restore.
+    /// </summary>
+    internal static RunningStatsHoldScope HoldRunningStats() => new RunningStatsHoldScope();
+
+    /// <summary>A scope in which running statistics do not advance while draws and step counters still run.</summary>
+    internal sealed class RunningStatsHoldScope : IDisposable
+    {
+        private bool _disposed;
+
+        internal RunningStatsHoldScope() => t_holdRunningStatsDepth++;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            t_holdRunningStatsDepth--;
         }
     }
 
