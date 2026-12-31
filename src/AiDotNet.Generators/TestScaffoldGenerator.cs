@@ -6405,7 +6405,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "EfficientTAM" && model.TypeParameterCount == 1)
             {
@@ -6420,7 +6420,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "VitEmbeddingDimension = 16, VitDepth = 2, VitHeadCount = 2, VitWindowSize = 2, VitGlobalAttentionBlockIndexes = new[] { 1 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "MedicalSAM2" && model.TypeParameterCount == 1)
             {
@@ -6438,7 +6438,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "MedSAM" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Medical.", System.StringComparison.Ordinal))
@@ -7686,7 +7686,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "SAM" && model.TypeParameterCount == 1 &&
                      model.FullyQualifiedName.IndexOf(
@@ -9914,7 +9914,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "SpanEmbeddingDimension = 16, NumLabels = 9, MaxSequenceLength = 16, " +
-                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 1e-5 })";
+                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 5e-5 })";
             }
             else if (model.ClassName == "PyramidNER" && model.TypeParameterCount == 1)
             {
@@ -9930,7 +9930,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "new AiDotNet.NER.Options.SpanBasedNEROptions { HiddenDimension = 32, " +
                     "NumAttentionHeads = 4, NumTransformerLayers = 2, IntermediateDimension = 64, " +
                     "SpanEmbeddingDimension = 16, NumLabels = 9, MaxSequenceLength = 16, " +
-                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 1e-5 })";
+                    "MaxSpanLength = 4, DropoutRate = 0.0, LearningRate = 5e-5 })";
             }
             else if (model.ClassName == "CogVLM" && model.TypeParameterCount == 1)
             {

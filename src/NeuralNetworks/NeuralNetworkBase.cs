@@ -16859,7 +16859,8 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 if (scopeOwner) owner._externalStepOptimizer = configured;
                 try
                 {
-                    owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjective(objective));
+                    bool parentHostPreprocesses = HostPreprocessesTrainingInput;
+                    owner.RunWithOptimizerStepHooks(() => loss = owner.TrainDeclaredObjectiveCore(objective, parentHostPreprocesses));
                 }
                 finally
                 {
@@ -16903,6 +16904,9 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     /// training, masked-autoencoder pretraining). The caller sets the training mode.
     /// </summary>
     protected internal T TrainDeclaredObjective(Training.TrainingObjective<T> objective)
+        => TrainDeclaredObjectiveCore(objective, parentHostPreprocesses: false);
+
+    private T TrainDeclaredObjectiveCore(Training.TrainingObjective<T> objective, bool parentHostPreprocesses)
     {
         Guard.NotNull(objective);
         var data = objective.Data;
@@ -16944,7 +16948,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 objective.TrainedParameters,
                 sessionPerOptimizer: true,
                 verifyReplayAgreement: true,
-                eagerReason: objective.EagerReason);
+                eagerReason: objective.EagerReason ?? (parentHostPreprocesses ? "Host-side training input preprocessing." : null));
         }
         finally
         {

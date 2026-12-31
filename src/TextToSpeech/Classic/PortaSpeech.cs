@@ -454,6 +454,10 @@ public partial class PortaSpeech<T> : TtsModelBase<T>, IAcousticModel<T>
         => RequiredSupervision != TtsSupervision.None;
 
     /// <inheritdoc />
+    // Paper-layer sample training draws VAE noise and builds host objective state outside TrainWithCustomObjective.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

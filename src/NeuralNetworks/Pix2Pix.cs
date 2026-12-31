@@ -196,6 +196,11 @@ public partial class Pix2Pix<T> : ImageTranslationModelLayoutBase<T>
     /// generated and the real pairs, then the generator on the updated discriminator's verdict plus the weighted L1
     /// distance. The discriminator stays in training mode while it judges for the generator.
     /// </remarks>
+    /// <inheritdoc />
+    // DefineTrainingObjectives runs Generator.ForwardForTrainingDetached (which advances UNet decoder dropout RNG)
+    // outside the objective closures before compiled tape capture.
+    private protected override bool HostPreprocessesTrainingInput => true;
+
     protected override IReadOnlyList<TrainingObjective<T>>? DefineTrainingObjectives(Tensor<T> input, Tensor<T> target)
     {
         var (source, preparedTarget) = PrepareTrainingPair(input, target, 0);

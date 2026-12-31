@@ -424,6 +424,10 @@ public partial class ProDiff<T> : VarianceAdaptorTtsModelBase<T>, IAcousticModel
     }
 
     /// <inheritdoc />
+    // Paper-layer sample training draws diffusion step/noise into _pendingDraw outside TrainWithCustomObjective.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();
