@@ -767,19 +767,12 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         return ((terms, phi), rows * Math.Log(variance) + (termCount + p) * Math.Log(rows));
     }
 
-    // Least squares by QR, or the minimum-norm solution by SVD when the design is rank deficient.
+    // Minimum-norm least squares via SVD (matches statsmodels' pinv OLS for both full-rank and rank-deficient designs).
     private static double[] SolveMinimumNorm(List<double[]> columns, double[] target)
     {
         var design = Matrix<double>.FromColumnVectors(columns.Select(column => new Vector<double>(column)));
         var rhs = new Vector<double>(target);
-        try
-        {
-            return MatrixSolutionHelper.SolveLinearSystem(design, rhs, MatrixDecompositionType.Qr).ToArray();
-        }
-        catch (AiDotNet.Exceptions.MatrixFactorizationException)
-        {
-            return new SvdDecomposition<double>(design).Solve(rhs).ToArray();
-        }
+        return new SvdDecomposition<double>(design).Solve(rhs).ToArray();
     }
 
     // Terms by least squares on the whole series, the autoregression on the deviations from them, then the
