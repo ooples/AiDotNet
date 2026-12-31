@@ -1482,6 +1482,12 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
         double tolerance)
     {
         if (epoch <= 0) return false;
+        // A strictly flat score (e.g. quantized accuracy or a constant plateau before patience expires)
+        // is governed by EarlyStoppingPatience rather than stopping after a single flat epoch.
+        if (Options.EarlyStoppingPatience > 1
+            && epoch < Options.EarlyStoppingPatience
+            && NumOps.Equals(previous.FitnessScore, current.FitnessScore))
+            return false;
         return FitnessChangeBelow(previous.FitnessScore, current.FitnessScore, tolerance);
     }
 

@@ -21538,6 +21538,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         var typeName = GeneratorHelpers.StripGenericSuffix(layer.FullyQualifiedName);
         string numericType = layer.RequiresDoublePrecisionGradients ? "double" : "float";
         string constructorArgs = string.IsNullOrEmpty(layer.TestConstructorArgs) ? "" : layer.TestConstructorArgs;
+        string? testInputShapeOverride = layer.TestInputShape;
         if (layer.ClassName == "DepthwiseSeparableConvolutionalLayer")
         {
             // The production constructor correctly defaults to ReLU, but the
@@ -21548,6 +21549,15 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             constructorArgs =
                 $"2, 3, 1, 0, (AiDotNet.Interfaces.IActivationFunction<{numericType}>)" +
                 $"new AiDotNet.ActivationFunctions.IdentityActivation<{numericType}>()";
+        }
+        else if (layer.ClassName == "ViTCoMerSegmentationLayer")
+        {
+            // Default constructor sizes a 512x512 / 150-class segmentation graph that OOMs
+            // numerical gradient verification on 16 GB CI runners. Keep the full ViT-CoMer
+            // topology at CI-smoke width/resolution matching ViTCoMerTests.
+            constructorArgs =
+                "3, 32, 32, 16, new int[] { 8, 12, 16, 24 }, new int[] { 1, 1, 1, 1 }, 8, 4, 0.0";
+            testInputShapeOverride = "3, 32, 32";
         }
         else if (numericType == "float")
         {
@@ -21581,9 +21591,9 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
         sb.AppendLine($"        => {constructorExpr};");
 
         // Override InputShape if specified
-        if (!string.IsNullOrEmpty(layer.TestInputShape))
+        if (!string.IsNullOrEmpty(testInputShapeOverride))
         {
-            sb.AppendLine($"    protected override int[] InputShape => new[] {{ {layer.TestInputShape} }};");
+            sb.AppendLine($"    protected override int[] InputShape => new[] {{ {testInputShapeOverride} }};");
         }
 
         // Override ExpectsTrainableParameters

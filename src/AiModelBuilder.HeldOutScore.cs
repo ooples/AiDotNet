@@ -48,7 +48,16 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         score = error = MathHelper.GetNumericOperations<T>().Zero;
         if (!rows.TryJoin(backend, out var inputs, out var targets, out var predictions)) return false;
         var scoring = UnwrapOptimizer(_optimizer) ?? new NormalOptimizer<T, TInput, TOutput>(null);
-        score = scoring.ScorePredictions(rows.Calculator, model, inputs, targets, predictions);
+        try
+        {
+            score = scoring.ScorePredictions(rows.Calculator, model, inputs, targets, predictions);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("is not available"))
+        {
+            // Predictions and targets do not match elementwise (e.g. class logits vs class-index targets)
+            // for an error-stats calculator; fall back to the training objective validation loss.
+            return false;
+        }
         error = rows.Calculator.IsHigherScoreBetter ? MathHelper.GetNumericOperations<T>().Negate(score) : score;
         return true;
     }

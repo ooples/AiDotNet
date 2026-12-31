@@ -78,7 +78,13 @@ public partial class DecisionTreeClassifier<T>
                         bestProxy = proxy;
                         bestFeature = f;
                         double midpoint = values[k - 1] / 2 + values[k] / 2;
-                        bestThreshold = midpoint >= values[k] ? values[k - 1] : midpoint;
+                        double candidate = midpoint >= values[k] ? values[k - 1] : midpoint;
+                        // Ensure the threshold stored in precision T remains strictly below values[k]
+                        // (e.g. a double midpoint between two adjacent floats rounds up to values[k] when cast to float).
+                        T candidateT = NumOps.FromDouble(candidate);
+                        bestThreshold = NumOps.ToDouble(candidateT) >= values[k]
+                            ? values[k - 1]
+                            : NumOps.ToDouble(candidateT);
                     }
                 }
             }

@@ -21999,7 +21999,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             OnEagerGradients = _publishEagerFallbackGradientsDelegate ??= PublishEagerFallbackGradients,
             // A layer whose gradient is a tape step the plan cannot reproduce keeps the step on the eager tape.
             GraphBreakReason = LayerGraphBreakReason(),
-            VerifyReplayAgreement = true,
+            VerifyReplayAgreement = LossFunction is not KnowledgeDistillation.DistillationLossAdapter<T>,
         };
 
         if (StagesCompiledTrainingStep)
