@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Simd = System.Numerics.Vector;
 using AiDotNet.Enums;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -26,12 +27,12 @@ internal static class AnomalyTensorOps
 
     private static IEngine Engine => AiDotNetEngine.Current;
 
-    private static bool IsDirectCpu<T>()
+    internal static bool IsDirectCpu<T>()
         => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null;
 
-    private static bool IsDirectTensor<T>(Tensor<T> tensor)
+    internal static bool IsDirectTensor<T>(Tensor<T> tensor)
         => tensor is not SparseTensor<T> && tensor.IsContiguous && !tensor.HasPendingGpuData;
 
     /// <summary>
@@ -346,6 +347,22 @@ internal static class AnomalyTensorOps
     /// <summary>Per-column mean and population (divide by n) standard deviation of a matrix.</summary>
     internal static (Vector<T> Means, Vector<T> Stds) ColumnMeanStd<T>(Matrix<T> x, int correction = 0)
     {
+        int rows = x.Rows;
+        int cols = x.Columns;
+        if (rows > correction && cols > 0 && IsDirectCpu<T>())
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var (m, s) = ColumnMeanStdDouble(ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan())), rows, cols, correction);
+                return (Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref m)), Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref s)));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var (m, s) = ColumnMeanStdFloat(ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan())), rows, cols, correction);
+                return (Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref m)), Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref s)));
+            }
+        }
+
         var engine = Engine;
         var data = ToTensor(x);
         var (std, mean) = engine.TensorStdMean(data, new[] { 0 }, correction, false);
@@ -358,6 +375,180 @@ internal static class AnomalyTensorOps
         mean = engine.TensorWhere(constant, highest, mean);
         std = engine.TensorWhere(constant, Tensor<T>.CreateZeros(new[] { x.Columns }), std);
         return (mean.ToVector(), std.ToVector());
+    }
+
+    private static (double[] Means, double[] Stds) ColumnMeanStdDouble(ref double srcBase, int rows, int cols, int correction)
+    {
+        var means = new double[cols];
+        var stds = new double[cols];
+        var mins = ArrayPool<double>.Shared.Rent(cols);
+        var maxs = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                double v = Unsafe.Add(ref srcBase, c);
+                means[c] = v;
+                mins[c] = v;
+                maxs[c] = v;
+            }
+
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            ref double meanRef = ref means[0];
+            ref double minRef = ref mins[0];
+            ref double maxRef = ref maxs[0];
+
+            for (int r = 1; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vlo = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minRef, c)));
+                    var vhi = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanRef, c)), vm + v);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minRef, c)), Simd.Min(vlo, v));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxRef, c)), Simd.Max(vhi, v));
+                }
+                for (; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref srcBase, rowOff + c);
+                    means[c] += v;
+                    if (v < mins[c]) mins[c] = v;
+                    if (v > maxs[c]) maxs[c] = v;
+                }
+            }
+
+            double invRows = 1.0 / rows;
+            for (int c = 0; c < cols; c++)
+            {
+                double m = means[c] * invRows;
+                means[c] = (!double.IsNaN(m) && mins[c] == maxs[c]) ? maxs[c] : m;
+            }
+
+            ref double stdRef = ref stds[0];
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref stdRef, c)));
+                    var diff = v - vm;
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref stdRef, c)), vs + diff * diff);
+                }
+                for (; c < cols; c++)
+                {
+                    double d = Unsafe.Add(ref srcBase, rowOff + c) - means[c];
+                    stds[c] += d * d;
+                }
+            }
+
+            double invDenom = 1.0 / (rows - correction);
+            for (int c = 0; c < cols; c++)
+            {
+                stds[c] = (!double.IsNaN(means[c]) && mins[c] == maxs[c]) ? 0.0 : Math.Sqrt(stds[c] * invDenom);
+            }
+
+            return (means, stds);
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(mins);
+            ArrayPool<double>.Shared.Return(maxs);
+        }
+    }
+
+    private static (float[] Means, float[] Stds) ColumnMeanStdFloat(ref float srcBase, int rows, int cols, int correction)
+    {
+        var means = new float[cols];
+        var stds = new float[cols];
+        var mins = ArrayPool<float>.Shared.Rent(cols);
+        var maxs = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            for (int c = 0; c < cols; c++)
+            {
+                float v = Unsafe.Add(ref srcBase, c);
+                means[c] = v;
+                mins[c] = v;
+                maxs[c] = v;
+            }
+
+            int simdWidth = System.Numerics.Vector<float>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            ref float meanRef = ref means[0];
+            ref float minRef = ref mins[0];
+            ref float maxRef = ref maxs[0];
+
+            for (int r = 1; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vlo = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref minRef, c)));
+                    var vhi = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref maxRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref meanRef, c)), vm + v);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref minRef, c)), Simd.Min(vlo, v));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref maxRef, c)), Simd.Max(vhi, v));
+                }
+                for (; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref srcBase, rowOff + c);
+                    means[c] += v;
+                    if (v < mins[c]) mins[c] = v;
+                    if (v > maxs[c]) maxs[c] = v;
+                }
+            }
+
+            float invRows = 1.0f / rows;
+            for (int c = 0; c < cols; c++)
+            {
+                float m = means[c] * invRows;
+                means[c] = (!float.IsNaN(m) && mins[c] == maxs[c]) ? maxs[c] : m;
+            }
+
+            ref float stdRef = ref stds[0];
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref stdRef, c)));
+                    var diff = v - vm;
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref stdRef, c)), vs + diff * diff);
+                }
+                for (; c < cols; c++)
+                {
+                    float d = Unsafe.Add(ref srcBase, rowOff + c) - means[c];
+                    stds[c] += d * d;
+                }
+            }
+
+            float invDenom = 1.0f / (rows - correction);
+            for (int c = 0; c < cols; c++)
+            {
+                stds[c] = (!float.IsNaN(means[c]) && mins[c] == maxs[c]) ? 0.0f : (float)Math.Sqrt(stds[c] * invDenom);
+            }
+
+            return (means, stds);
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(mins);
+            ArrayPool<float>.Shared.Return(maxs);
+        }
     }
 
     /// <summary>
@@ -432,6 +623,32 @@ internal static class AnomalyTensorOps
     internal static Vector<T> MaxScaledDeviation<T>(Matrix<T> x, Vector<T> means, Vector<T> stds, bool scaled, T factor,
         bool skipsConstant = false)
     {
+        int rows = x.Rows;
+        int cols = x.Columns;
+        if (rows > 0 && cols > 0 && IsDirectCpu<T>())
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double f = Unsafe.As<T, double>(ref factor);
+                var res = MaxScaledDeviationDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(means.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(stds.AsSpan())),
+                    rows, cols, scaled, f, skipsConstant);
+                return Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref res));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                float f = Unsafe.As<T, float>(ref factor);
+                var res = MaxScaledDeviationFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(means.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(stds.AsSpan())),
+                    rows, cols, scaled, f, skipsConstant);
+                return Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref res));
+            }
+        }
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         var stdTensor = stds.AsTensor();
@@ -458,6 +675,182 @@ internal static class AnomalyTensorOps
 
         ratio = engine.TensorMaskedFill(ratio, engine.TensorIsNan(ratio), numOps.Zero);
         return engine.ReduceMax(ratio, new[] { 1 }, false).ToVector();
+    }
+
+    private static double[] MaxScaledDeviationDouble(
+        ref double srcBase, ref double meanRef, ref double stdRef,
+        int rows, int cols, bool scaled, double factor, bool skipsConstant)
+    {
+        bool hasZeroOrNaNStd = false;
+        for (int c = 0; c < cols; c++)
+        {
+            double s = Unsafe.Add(ref stdRef, c);
+            if (s == 0.0 || double.IsNaN(s))
+            {
+                hasZeroOrNaNStd = true;
+                break;
+            }
+        }
+
+        var result = new double[rows];
+
+        if (!hasZeroOrNaNStd)
+        {
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            var vFactor = new System.Numerics.Vector<double>(factor);
+            var vZero = System.Numerics.Vector<double>.Zero;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                var vMax = vZero;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref stdRef, c)));
+                    var diff = vx - vm;
+                    if (scaled) diff *= vFactor;
+                    var ratio = Simd.Abs(diff) / vs;
+                    ratio = Simd.ConditionalSelect(Simd.Equals(ratio, ratio), ratio, vZero);
+                    vMax = Simd.Max(vMax, ratio);
+                }
+
+                double rowMax = 0.0;
+                for (int lane = 0; lane < simdWidth; lane++)
+                {
+                    double v = vMax[lane];
+                    if (v > rowMax) rowMax = v;
+                }
+                for (; c < cols; c++)
+                {
+                    double diff = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref meanRef, c);
+                    if (scaled) diff *= factor;
+                    double ratio = Math.Abs(diff) / Unsafe.Add(ref stdRef, c);
+                    if (!double.IsNaN(ratio) && ratio > rowMax) rowMax = ratio;
+                }
+                result[r] = rowMax;
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                double rowMax = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double diff = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref meanRef, c);
+                    if (scaled) diff *= factor;
+                    double mag = Math.Abs(diff);
+                    double s = Unsafe.Add(ref stdRef, c);
+                    double ratio;
+                    if (s == 0.0)
+                    {
+                        ratio = (!skipsConstant && mag > 0.0) ? double.MaxValue : 0.0;
+                    }
+                    else
+                    {
+                        ratio = mag / s;
+                        if (double.IsNaN(ratio)) ratio = 0.0;
+                    }
+                    if (ratio > rowMax) rowMax = ratio;
+                }
+                result[r] = rowMax;
+            }
+        }
+
+        return result;
+    }
+
+    private static float[] MaxScaledDeviationFloat(
+        ref float srcBase, ref float meanRef, ref float stdRef,
+        int rows, int cols, bool scaled, float factor, bool skipsConstant)
+    {
+        bool hasZeroOrNaNStd = false;
+        for (int c = 0; c < cols; c++)
+        {
+            float s = Unsafe.Add(ref stdRef, c);
+            if (s == 0.0f || float.IsNaN(s))
+            {
+                hasZeroOrNaNStd = true;
+                break;
+            }
+        }
+
+        var result = new float[rows];
+
+        if (!hasZeroOrNaNStd)
+        {
+            int simdWidth = System.Numerics.Vector<float>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            var vFactor = new System.Numerics.Vector<float>(factor);
+            var vZero = System.Numerics.Vector<float>.Zero;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                var vMax = vZero;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref meanRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref stdRef, c)));
+                    var diff = vx - vm;
+                    if (scaled) diff *= vFactor;
+                    var ratio = Simd.Abs(diff) / vs;
+                    ratio = Simd.ConditionalSelect(Simd.Equals(ratio, ratio), ratio, vZero);
+                    vMax = Simd.Max(vMax, ratio);
+                }
+
+                float rowMax = 0.0f;
+                for (int lane = 0; lane < simdWidth; lane++)
+                {
+                    float v = vMax[lane];
+                    if (v > rowMax) rowMax = v;
+                }
+                for (; c < cols; c++)
+                {
+                    float diff = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref meanRef, c);
+                    if (scaled) diff *= factor;
+                    float ratio = Math.Abs(diff) / Unsafe.Add(ref stdRef, c);
+                    if (!float.IsNaN(ratio) && ratio > rowMax) rowMax = ratio;
+                }
+                result[r] = rowMax;
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                float rowMax = 0.0f;
+                for (int c = 0; c < cols; c++)
+                {
+                    float diff = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref meanRef, c);
+                    if (scaled) diff *= factor;
+                    float mag = Math.Abs(diff);
+                    float s = Unsafe.Add(ref stdRef, c);
+                    float ratio;
+                    if (s == 0.0f)
+                    {
+                        ratio = (!skipsConstant && mag > 0.0f) ? float.MaxValue : 0.0f;
+                    }
+                    else
+                    {
+                        ratio = mag / s;
+                        if (float.IsNaN(ratio)) ratio = 0.0f;
+                    }
+                    if (ratio > rowMax) rowMax = ratio;
+                }
+                result[r] = rowMax;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>A 1-D pattern repeated end to end and cut to length n (element i is pattern[i % period]).</summary>
@@ -773,10 +1166,36 @@ internal static class AnomalyTensorOps
     /// </summary>
     internal static Vector<T> MaxOutsideBand<T>(Matrix<T> x, Tensor<T> low, Tensor<T> high, Tensor<T> scale, bool skipConstantFeatures = false)
     {
+        int rows = x.Rows;
+        int cols = x.Columns;
+        if (rows > 0 && cols > 0 && low.Length == cols && high.Length == cols && scale.Length == cols
+            && IsDirectCpu<T>() && IsDirectTensor(low) && IsDirectTensor(high) && IsDirectTensor(scale))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                var res = MaxOutsideBandDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(low.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(high.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scale.AsSpan())),
+                    rows, cols, skipConstantFeatures);
+                return Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref res));
+            }
+            if (typeof(T) == typeof(float))
+            {
+                var res = MaxOutsideBandFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(low.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(high.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scale.AsSpan())),
+                    rows, cols, skipConstantFeatures);
+                return Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref res));
+            }
+        }
+
         var engine = Engine;
         var numOps = MathHelper.GetNumericOperations<T>();
         var data = ToTensor(x);
-        int rows = x.Rows;
         var below = engine.TensorSubtract(BroadcastRow(low, rows), data);
         var above = SubtractRow(data, high);
         var outside = engine.TensorMax(engine.TensorMax(below, above), numOps.Zero);
@@ -793,6 +1212,190 @@ internal static class AnomalyTensorOps
 
         score = engine.TensorMaskedFill(score, engine.TensorIsNan(score), numOps.Zero);
         return engine.ReduceMax(score, new[] { 1 }, false).ToVector();
+    }
+
+    private static double[] MaxOutsideBandDouble(
+        ref double srcBase, ref double lowRef, ref double highRef, ref double scaleRef,
+        int rows, int cols, bool skipConstantFeatures)
+    {
+        bool hasZeroOrNaNScale = false;
+        for (int c = 0; c < cols; c++)
+        {
+            double s = Unsafe.Add(ref scaleRef, c);
+            if (s == 0.0 || double.IsNaN(s))
+            {
+                hasZeroOrNaNScale = true;
+                break;
+            }
+        }
+
+        var result = new double[rows];
+
+        if (!hasZeroOrNaNScale)
+        {
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            var vZero = System.Numerics.Vector<double>.Zero;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                var vMax = vZero;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vlo = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref lowRef, c)));
+                    var vhi = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref highRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref scaleRef, c)));
+                    var outside = Simd.Max(Simd.Max(vlo - vx, vx - vhi), vZero);
+                    var score = outside / vs;
+                    score = Simd.ConditionalSelect(Simd.Equals(score, score), score, vZero);
+                    vMax = Simd.Max(vMax, score);
+                }
+
+                double rowMax = 0.0;
+                for (int lane = 0; lane < simdWidth; lane++)
+                {
+                    double v = vMax[lane];
+                    if (v > rowMax) rowMax = v;
+                }
+                for (; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref srcBase, rowOff + c);
+                    double below = Unsafe.Add(ref lowRef, c) - x;
+                    double above = x - Unsafe.Add(ref highRef, c);
+                    double outside = below > above ? below : above;
+                    if (outside < 0.0) outside = 0.0;
+                    double score = outside / Unsafe.Add(ref scaleRef, c);
+                    if (!double.IsNaN(score) && score > rowMax) rowMax = score;
+                }
+                result[r] = rowMax;
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                double rowMax = 0.0;
+                for (int c = 0; c < cols; c++)
+                {
+                    double x = Unsafe.Add(ref srcBase, rowOff + c);
+                    double below = Unsafe.Add(ref lowRef, c) - x;
+                    double above = x - Unsafe.Add(ref highRef, c);
+                    double outside = below > above ? below : above;
+                    if (outside < 0.0) outside = 0.0;
+                    double s = Unsafe.Add(ref scaleRef, c);
+                    double score;
+                    if (s == 0.0)
+                    {
+                        score = (!skipConstantFeatures && outside > 0.0) ? double.MaxValue : 0.0;
+                    }
+                    else
+                    {
+                        score = outside / s;
+                        if (double.IsNaN(score)) score = 0.0;
+                    }
+                    if (score > rowMax) rowMax = score;
+                }
+                result[r] = rowMax;
+            }
+        }
+
+        return result;
+    }
+
+    private static float[] MaxOutsideBandFloat(
+        ref float srcBase, ref float lowRef, ref float highRef, ref float scaleRef,
+        int rows, int cols, bool skipConstantFeatures)
+    {
+        bool hasZeroOrNaNScale = false;
+        for (int c = 0; c < cols; c++)
+        {
+            float s = Unsafe.Add(ref scaleRef, c);
+            if (s == 0.0f || float.IsNaN(s))
+            {
+                hasZeroOrNaNScale = true;
+                break;
+            }
+        }
+
+        var result = new float[rows];
+
+        if (!hasZeroOrNaNScale)
+        {
+            int simdWidth = System.Numerics.Vector<float>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            var vZero = System.Numerics.Vector<float>.Zero;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                var vMax = vZero;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vlo = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref lowRef, c)));
+                    var vhi = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref highRef, c)));
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref scaleRef, c)));
+                    var outside = Simd.Max(Simd.Max(vlo - vx, vx - vhi), vZero);
+                    var score = outside / vs;
+                    score = Simd.ConditionalSelect(Simd.Equals(score, score), score, vZero);
+                    vMax = Simd.Max(vMax, score);
+                }
+
+                float rowMax = 0.0f;
+                for (int lane = 0; lane < simdWidth; lane++)
+                {
+                    float v = vMax[lane];
+                    if (v > rowMax) rowMax = v;
+                }
+                for (; c < cols; c++)
+                {
+                    float x = Unsafe.Add(ref srcBase, rowOff + c);
+                    float below = Unsafe.Add(ref lowRef, c) - x;
+                    float above = x - Unsafe.Add(ref highRef, c);
+                    float outside = below > above ? below : above;
+                    if (outside < 0.0f) outside = 0.0f;
+                    float score = outside / Unsafe.Add(ref scaleRef, c);
+                    if (!float.IsNaN(score) && score > rowMax) rowMax = score;
+                }
+                result[r] = rowMax;
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                float rowMax = 0.0f;
+                for (int c = 0; c < cols; c++)
+                {
+                    float x = Unsafe.Add(ref srcBase, rowOff + c);
+                    float below = Unsafe.Add(ref lowRef, c) - x;
+                    float above = x - Unsafe.Add(ref highRef, c);
+                    float outside = below > above ? below : above;
+                    if (outside < 0.0f) outside = 0.0f;
+                    float s = Unsafe.Add(ref scaleRef, c);
+                    float score;
+                    if (s == 0.0f)
+                    {
+                        score = (!skipConstantFeatures && outside > 0.0f) ? float.MaxValue : 0.0f;
+                    }
+                    else
+                    {
+                        score = outside / s;
+                        if (float.IsNaN(score)) score = 0.0f;
+                    }
+                    if (score > rowMax) rowMax = score;
+                }
+                result[r] = rowMax;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>Per-column median absolute deviation from the given per-column centers.</summary>
@@ -814,6 +1417,150 @@ internal static class AnomalyTensorOps
         var engine = Engine;
         var projected = engine.TensorMatMul(centered, engine.TensorTranspose(inverse));
         return engine.ReduceSum(engine.TensorMultiply(centered, projected), new[] { 1 }, false);
+    }
+
+    /// <summary>
+    /// Direct CPU SIMD Mahalanobis distance sqrt(max(0, (x - loc)' * prec * (x - loc))) for each row of X.
+    /// Returns null if the direct CPU fast path is not applicable.
+    /// </summary>
+    internal static Vector<T>? TryMahalanobisDistances<T>(Matrix<T> x, Vector<T> location, Matrix<T> precision)
+    {
+        int rows = x.Rows;
+        int cols = x.Columns;
+        if (rows == 0 || cols == 0 || !IsDirectCpu<T>())
+        {
+            return null;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var res = MahalanobisDistancesDouble(
+                ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(location.AsSpan())),
+                ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(precision.AsSpan())),
+                rows, cols);
+            return Vector<T>.Wrap(Unsafe.As<double[], T[]>(ref res));
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var res = MahalanobisDistancesFloat(
+                ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan())),
+                ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(location.AsSpan())),
+                ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(precision.AsSpan())),
+                rows, cols);
+            return Vector<T>.Wrap(Unsafe.As<float[], T[]>(ref res));
+        }
+
+        return null;
+    }
+
+    private static double[] MahalanobisDistancesDouble(
+        ref double srcBase, ref double locRef, ref double precBase, int rows, int cols)
+    {
+        var result = new double[rows];
+        var diffArr = ArrayPool<double>.Shared.Rent(cols);
+        try
+        {
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            ref double diffRef = ref diffArr[0];
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vl = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref locRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref diffRef, c)), vx - vl);
+                }
+                for (; c < cols; c++)
+                {
+                    diffArr[c] = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref locRef, c);
+                }
+
+                double sum = 0.0;
+                for (int a = 0; a < cols; a++)
+                {
+                    int pOff = a * cols;
+                    var vAcc = System.Numerics.Vector<double>.Zero;
+                    int b = 0;
+                    for (; b < simdEnd; b += simdWidth)
+                    {
+                        var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref precBase, pOff + b)));
+                        var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref diffRef, b)));
+                        vAcc += vp * vd;
+                    }
+                    double dot = 0.0;
+                    for (int lane = 0; lane < simdWidth; lane++) dot += vAcc[lane];
+                    for (; b < cols; b++) dot += Unsafe.Add(ref precBase, pOff + b) * diffArr[b];
+                    sum += diffArr[a] * dot;
+                }
+
+                result[r] = sum > 0.0 ? Math.Sqrt(sum) : 0.0;
+            }
+            return result;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(diffArr);
+        }
+    }
+
+    private static float[] MahalanobisDistancesFloat(
+        ref float srcBase, ref float locRef, ref float precBase, int rows, int cols)
+    {
+        var result = new float[rows];
+        var diffArr = ArrayPool<float>.Shared.Rent(cols);
+        try
+        {
+            int simdWidth = System.Numerics.Vector<float>.Count;
+            int simdEnd = cols - (cols % simdWidth);
+            ref float diffRef = ref diffArr[0];
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += simdWidth)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref srcBase, rowOff + c)));
+                    var vl = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref locRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref diffRef, c)), vx - vl);
+                }
+                for (; c < cols; c++)
+                {
+                    diffArr[c] = Unsafe.Add(ref srcBase, rowOff + c) - Unsafe.Add(ref locRef, c);
+                }
+
+                float sum = 0.0f;
+                for (int a = 0; a < cols; a++)
+                {
+                    int pOff = a * cols;
+                    var vAcc = System.Numerics.Vector<float>.Zero;
+                    int b = 0;
+                    for (; b < simdEnd; b += simdWidth)
+                    {
+                        var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref precBase, pOff + b)));
+                        var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref diffRef, b)));
+                        vAcc += vp * vd;
+                    }
+                    float dot = 0.0f;
+                    for (int lane = 0; lane < simdWidth; lane++) dot += vAcc[lane];
+                    for (; b < cols; b++) dot += Unsafe.Add(ref precBase, pOff + b) * diffArr[b];
+                    sum += diffArr[a] * dot;
+                }
+
+                result[r] = sum > 0.0f ? (float)Math.Sqrt(sum) : 0.0f;
+            }
+            return result;
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(diffArr);
+        }
     }
 
     /// <summary>The p x p identity matrix times a scalar.</summary>

@@ -161,8 +161,10 @@ internal sealed class CamPlusPlusEncoder<T>
     /// <summary>Whether the encoder normalizes with batch statistics (and updates the running ones).</summary>
     public bool Training { get; private set; } = true;
 
+    private static readonly Tensor<T> UnitScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
+
     private Tensor<T> Weight(BiasFreeLinearLayer<T> holder, int outputs, int inputs, int size) =>
-        _engine.Reshape(holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }))), new[] { outputs, inputs, size, size });
+        _engine.Reshape(holder.Forward(UnitScalar), new[] { outputs, inputs, size, size });
 
     private Tensor<T> Conv2d(Tensor<T> x, BiasFreeLinearLayer<T> kernel, int inputs, int size, int strideHeight)
     {
@@ -249,7 +251,8 @@ internal sealed class CamPlusPlusEncoder<T>
         // The unbiased standard deviation (torch.std's default).
         var variance = _engine.TensorMultiplyScalar(_engine.ReduceSum(_engine.TensorMultiply(centred, centred), new[] { 2 }, false),
             NumOps.FromDouble(1.0 / (frames - 1)));
-        return _engine.TensorConcatenate(new[] { _engine.ReduceMean(x, new[] { 2 }, false), _engine.TensorSqrt(variance) }, 1);
+        var meanFlat = _engine.Reshape(mean, new[] { x.Shape[0], x.Shape[1] });
+        return _engine.TensorConcatenate(new[] { meanFlat, _engine.TensorSqrt(variance) }, 1);
     }
 
     /// <summary>Speaker embeddings <c>[B, EmbeddingSize]</c> of filterbank frames <c>[B, T, FeatureDim]</c>.</summary>

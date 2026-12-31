@@ -907,9 +907,10 @@ public static class MatrixHelper<T>
                     // Divide rather than multiply by 1/pivot: the reciprocal of a subnormal pivot is infinite.
                     double factor = Unsafe.Add(ref a, rowOff + col) / pivot;
                     if (factor == 0.0) continue;
-                    for (int j = col + 1; j < n; j++)
+                    int rem = n - col - 1;
+                    if (rem > 0)
                     {
-                        Unsafe.Add(ref a, rowOff + j) -= factor * Unsafe.Add(ref a, colOff + j);
+                        SimdAxpyD(ref Unsafe.Add(ref a, rowOff + col + 1), -factor, ref Unsafe.Add(ref a, colOff + col + 1), rem);
                     }
                 }
             }
@@ -998,9 +999,7 @@ public static class MatrixHelper<T>
             ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
             for (int i = 0; i < rows; i++)
             {
-                double ai = Unsafe.Add(ref aRef, i);
-                int rowOff = i * cols;
-                for (int j = 0; j < cols; j++) Unsafe.Add(ref rRef, rowOff + j) = ai * Unsafe.Add(ref bRef, j);
+                SimdScaleCopyD(ref bRef, Unsafe.Add(ref aRef, i), ref Unsafe.Add(ref rRef, i * cols), cols);
             }
         }
         else
@@ -1010,9 +1009,7 @@ public static class MatrixHelper<T>
             ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
             for (int i = 0; i < rows; i++)
             {
-                float ai = Unsafe.Add(ref aRef, i);
-                int rowOff = i * cols;
-                for (int j = 0; j < cols; j++) Unsafe.Add(ref rRef, rowOff + j) = ai * Unsafe.Add(ref bRef, j);
+                SimdScaleCopyF(ref bRef, Unsafe.Add(ref aRef, i), ref Unsafe.Add(ref rRef, i * cols), cols);
             }
         }
 
@@ -1025,27 +1022,13 @@ public static class MatrixHelper<T>
         if (typeof(T) == typeof(double))
         {
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values.AsSpan()));
-            double sum = 0.0;
-            for (int i = 0; i < len; i++)
-            {
-                double v = Unsafe.Add(ref src, i);
-                sum += v * v;
-            }
-
-            double r = Math.Sqrt(sum);
+            double r = Math.Sqrt(SimdDotD(ref src, ref src, len));
             return Unsafe.As<double, T>(ref r);
         }
         else
         {
             ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values.AsSpan()));
-            float sum = 0.0f;
-            for (int i = 0; i < len; i++)
-            {
-                float v = Unsafe.Add(ref src, i);
-                sum += v * v;
-            }
-
-            float r = (float)Math.Sqrt(sum);
+            float r = (float)Math.Sqrt(SimdDotF(ref src, ref src, len));
             return Unsafe.As<float, T>(ref r);
         }
     }
@@ -1189,7 +1172,25 @@ public static class MatrixHelper<T>
             double sd = Unsafe.As<T, double>(ref s);
             ref double ri = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(H.GetRowSpan(i).Slice(kStart, length)));
             ref double rj = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(H.GetRowSpan(j).Slice(kStart, length)));
-            for (int k = 0; k < length; k++)
+            int k = 0;
+            int vecLen = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= vecLen)
+            {
+                var vc = new System.Numerics.Vector<double>(cd);
+                var vs = new System.Numerics.Vector<double>(sd);
+                int limit = length - vecLen + 1;
+                for (; k < limit; k += vecLen)
+                {
+                    ref byte pi = ref Unsafe.As<double, byte>(ref Unsafe.Add(ref ri, k));
+                    ref byte pj = ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rj, k));
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref pi);
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref pj);
+                    Unsafe.WriteUnaligned(ref pi, vc * va + vs * vb);
+                    Unsafe.WriteUnaligned(ref pj, vc * vb - vs * va);
+                }
+            }
+
+            for (; k < length; k++)
             {
                 double a = Unsafe.Add(ref ri, k);
                 double b = Unsafe.Add(ref rj, k);
@@ -1203,7 +1204,25 @@ public static class MatrixHelper<T>
             float sf = Unsafe.As<T, float>(ref s);
             ref float ri = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(H.GetRowSpan(i).Slice(kStart, length)));
             ref float rj = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(H.GetRowSpan(j).Slice(kStart, length)));
-            for (int k = 0; k < length; k++)
+            int k = 0;
+            int vecLen = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= vecLen)
+            {
+                var vc = new System.Numerics.Vector<float>(cf);
+                var vs = new System.Numerics.Vector<float>(sf);
+                int limit = length - vecLen + 1;
+                for (; k < limit; k += vecLen)
+                {
+                    ref byte pi = ref Unsafe.As<float, byte>(ref Unsafe.Add(ref ri, k));
+                    ref byte pj = ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rj, k));
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref pi);
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref pj);
+                    Unsafe.WriteUnaligned(ref pi, vc * va + vs * vb);
+                    Unsafe.WriteUnaligned(ref pj, vc * vb - vs * va);
+                }
+            }
+
+            for (; k < length; k++)
             {
                 float a = Unsafe.Add(ref ri, k);
                 float b = Unsafe.Add(ref rj, k);
@@ -1282,30 +1301,41 @@ public static class MatrixHelper<T>
         {
             double vi = Unsafe.Add(ref v, i);
             int aRow = (k + 1 + i) * cols + k;
-            for (int c = 0; c < leftCols; c++)
-            {
-                Unsafe.Add(ref scratch, c) += vi * Unsafe.Add(ref a, aRow + c);
-            }
+            SimdAxpyD(ref scratch, vi, ref Unsafe.Add(ref a, aRow), leftCols);
         }
 
         for (int i = 0; i < span; i++)
         {
-            double twoVi = 2.0 * Unsafe.Add(ref v, i);
+            double negTwoVi = -2.0 * Unsafe.Add(ref v, i);
             int aRow = (k + 1 + i) * cols + k;
-            for (int c = 0; c < leftCols; c++)
-            {
-                Unsafe.Add(ref a, aRow + c) -= twoVi * Unsafe.Add(ref scratch, c);
-            }
+            SimdAxpyD(ref Unsafe.Add(ref a, aRow), negTwoVi, ref scratch, leftCols);
         }
 
+        int vecLen = System.Numerics.Vector<double>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && span >= vecLen;
+        var vTwo = new System.Numerics.Vector<double>(2.0);
         for (int r = 0; r < rows; r++)
         {
             int aRow = r * cols + k + 1;
-            double dot = 0.0;
-            for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
+            ref double rowRef = ref Unsafe.Add(ref a, aRow);
+            double dot = SimdDotD(ref rowRef, ref v, span);
             // dot * (2 * v_i) rather than (2 * dot) * v_i: doubling the dot first can overflow when each
             // scaled correction still fits.
-            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= dot * (2.0 * Unsafe.Add(ref v, i));
+            int i = 0;
+            if (useSimd)
+            {
+                var vDot = new System.Numerics.Vector<double>(dot);
+                int limit = span - vecLen + 1;
+                for (; i < limit; i += vecLen)
+                {
+                    ref byte pa = ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, i));
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref pa);
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref v, i)));
+                    Unsafe.WriteUnaligned(ref pa, va - vDot * (vTwo * vv));
+                }
+            }
+
+            for (; i < span; i++) Unsafe.Add(ref rowRef, i) -= dot * (2.0 * Unsafe.Add(ref v, i));
         }
     }
 
@@ -1318,28 +1348,39 @@ public static class MatrixHelper<T>
         {
             float vi = Unsafe.Add(ref v, i);
             int aRow = (k + 1 + i) * cols + k;
-            for (int c = 0; c < leftCols; c++)
-            {
-                Unsafe.Add(ref scratch, c) += vi * Unsafe.Add(ref a, aRow + c);
-            }
+            SimdAxpyF(ref scratch, vi, ref Unsafe.Add(ref a, aRow), leftCols);
         }
 
         for (int i = 0; i < span; i++)
         {
-            float twoVi = 2.0f * Unsafe.Add(ref v, i);
+            float negTwoVi = -2.0f * Unsafe.Add(ref v, i);
             int aRow = (k + 1 + i) * cols + k;
-            for (int c = 0; c < leftCols; c++)
-            {
-                Unsafe.Add(ref a, aRow + c) -= twoVi * Unsafe.Add(ref scratch, c);
-            }
+            SimdAxpyF(ref Unsafe.Add(ref a, aRow), negTwoVi, ref scratch, leftCols);
         }
 
+        int vecLen = System.Numerics.Vector<float>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && span >= vecLen;
+        var vTwo = new System.Numerics.Vector<float>(2.0f);
         for (int r = 0; r < rows; r++)
         {
             int aRow = r * cols + k + 1;
-            float dot = 0.0f;
-            for (int i = 0; i < span; i++) dot += Unsafe.Add(ref a, aRow + i) * Unsafe.Add(ref v, i);
-            for (int i = 0; i < span; i++) Unsafe.Add(ref a, aRow + i) -= dot * (2.0f * Unsafe.Add(ref v, i));
+            ref float rowRef = ref Unsafe.Add(ref a, aRow);
+            float dot = SimdDotF(ref rowRef, ref v, span);
+            int i = 0;
+            if (useSimd)
+            {
+                var vDot = new System.Numerics.Vector<float>(dot);
+                int limit = span - vecLen + 1;
+                for (; i < limit; i += vecLen)
+                {
+                    ref byte pa = ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, i));
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref pa);
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref v, i)));
+                    Unsafe.WriteUnaligned(ref pa, va - vDot * (vTwo * vv));
+                }
+            }
+
+            for (; i < span; i++) Unsafe.Add(ref rowRef, i) -= dot * (2.0f * Unsafe.Add(ref v, i));
         }
     }
 
@@ -1487,9 +1528,7 @@ public static class MatrixHelper<T>
                     double norm2 = 0.0;
                     for (int i = 0; i < n; i++)
                     {
-                        int aRow = i * n;
-                        double sum = 0.0;
-                        for (int j = 0; j < n; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref b, j);
+                        double sum = SimdDotD(ref Unsafe.Add(ref a, i * n), ref b, n);
                         Unsafe.Add(ref b2, i) = sum;
                         newEig += Unsafe.Add(ref b, i) * sum;
                         norm2 += sum * sum;
@@ -1497,7 +1536,7 @@ public static class MatrixHelper<T>
 
                     double norm = Math.Sqrt(norm2);
                     double invNorm = 1.0 / norm;
-                    for (int i = 0; i < n; i++) Unsafe.Add(ref b2, i) *= invNorm;
+                    SimdScaleInPlaceD(ref b2, invNorm, n);
                     if (Math.Abs(newEig - eigenvalue) < tol) break;
                     eigenvalue = newEig;
                     for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = Unsafe.Add(ref b2, i);
@@ -1528,9 +1567,7 @@ public static class MatrixHelper<T>
                     float norm2 = 0.0f;
                     for (int i = 0; i < n; i++)
                     {
-                        int aRow = i * n;
-                        float sum = 0.0f;
-                        for (int j = 0; j < n; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref b, j);
+                        float sum = SimdDotF(ref Unsafe.Add(ref a, i * n), ref b, n);
                         Unsafe.Add(ref b2, i) = sum;
                         newEig += Unsafe.Add(ref b, i) * sum;
                         norm2 += sum * sum;
@@ -1538,7 +1575,7 @@ public static class MatrixHelper<T>
 
                     float norm = (float)Math.Sqrt(norm2);
                     float invNorm = 1.0f / norm;
-                    for (int i = 0; i < n; i++) Unsafe.Add(ref b2, i) *= invNorm;
+                    SimdScaleInPlaceF(ref b2, invNorm, n);
                     if (Math.Abs(newEig - eigenvalue) < tol) break;
                     eigenvalue = newEig;
                     for (int i = 0; i < n; i++) Unsafe.Add(ref b, i) = Unsafe.Add(ref b2, i);
@@ -1598,10 +1635,9 @@ public static class MatrixHelper<T>
                     ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
                     for (int i = 0; i < rows; i++)
                     {
-                        int aRow = i * cols;
-                        double sum = 0.0;
-                        for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
-                        for (int j = 0; j < cols; j++) Unsafe.Add(ref w, j) += Unsafe.Add(ref a, aRow + j) * sum;
+                        ref double aRow = ref Unsafe.Add(ref a, i * cols);
+                        double sum = SimdDotD(ref aRow, ref v, cols);
+                        SimdAxpyD(ref w, sum, ref aRow, cols);
                     }
                 }
                 else
@@ -1642,9 +1678,7 @@ public static class MatrixHelper<T>
                 ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsSpan()));
                 for (int i = 0; i < rows; i++)
                 {
-                    int aRow = i * cols;
-                    double sum = 0.0;
-                    for (int j = 0; j < cols; j++) sum += Unsafe.Add(ref a, aRow + j) * Unsafe.Add(ref v, j);
+                    double sum = SimdDotD(ref Unsafe.Add(ref a, i * cols), ref v, cols);
                     sigma2 += sum * sum;
                 }
             }
@@ -1782,13 +1816,8 @@ public static class MatrixHelper<T>
                 int baseCol = i - leftSide;
                 int jStart = baseCol < 0 ? -baseCol : 0;
                 int jEnd = baseCol + bandWidth > size ? size - baseCol : bandWidth;
-                double sum = 0.0;
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    sum += Unsafe.Add(ref m, rowOff + j) * Unsafe.Add(ref x, baseCol + j);
-                }
-
-                Unsafe.Add(ref y, i) = sum;
+                int len = jEnd - jStart;
+                Unsafe.Add(ref y, i) = len > 0 ? SimdDotD(ref Unsafe.Add(ref m, rowOff + jStart), ref Unsafe.Add(ref x, baseCol + jStart), len) : 0.0;
             }
         }
         else
@@ -1802,14 +1831,195 @@ public static class MatrixHelper<T>
                 int baseCol = i - leftSide;
                 int jStart = baseCol < 0 ? -baseCol : 0;
                 int jEnd = baseCol + bandWidth > size ? size - baseCol : bandWidth;
-                float sum = 0.0f;
-                for (int j = jStart; j < jEnd; j++)
-                {
-                    sum += Unsafe.Add(ref m, rowOff + j) * Unsafe.Add(ref x, baseCol + j);
-                }
-
-                Unsafe.Add(ref y, i) = sum;
+                int len = jEnd - jStart;
+                Unsafe.Add(ref y, i) = len > 0 ? SimdDotF(ref Unsafe.Add(ref m, rowOff + jStart), ref Unsafe.Add(ref x, baseCol + jStart), len) : 0.0f;
             }
         }
+    }
+
+    private static double SimdDotD(ref double a, ref double b, int n)
+    {
+        int i = 0;
+        double sum = 0.0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var acc0 = System.Numerics.Vector<double>.Zero;
+            var acc1 = System.Numerics.Vector<double>.Zero;
+            int step2 = vecLen * 2;
+            int limit2 = n - step2 + 1;
+            for (; i < limit2; i += step2)
+            {
+                var va0 = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i)));
+                var vb0 = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i)));
+                var va1 = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i + vecLen)));
+                var vb1 = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i + vecLen)));
+                acc0 += va0 * vb0;
+                acc1 += va1 * vb1;
+            }
+
+            acc0 += acc1;
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i)));
+                acc0 += va * vb;
+            }
+
+            sum = System.Numerics.Vector.Dot(acc0, System.Numerics.Vector<double>.One);
+        }
+
+        for (; i < n; i++) sum += Unsafe.Add(ref a, i) * Unsafe.Add(ref b, i);
+        return sum;
+    }
+
+    private static float SimdDotF(ref float a, ref float b, int n)
+    {
+        int i = 0;
+        float sum = 0.0f;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var acc0 = System.Numerics.Vector<float>.Zero;
+            var acc1 = System.Numerics.Vector<float>.Zero;
+            int step2 = vecLen * 2;
+            int limit2 = n - step2 + 1;
+            for (; i < limit2; i += step2)
+            {
+                var va0 = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i)));
+                var vb0 = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i)));
+                var va1 = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i + vecLen)));
+                var vb1 = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i + vecLen)));
+                acc0 += va0 * vb0;
+                acc1 += va1 * vb1;
+            }
+
+            acc0 += acc1;
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i)));
+                acc0 += va * vb;
+            }
+
+            sum = System.Numerics.Vector.Dot(acc0, System.Numerics.Vector<float>.One);
+        }
+
+        for (; i < n; i++) sum += Unsafe.Add(ref a, i) * Unsafe.Add(ref b, i);
+        return sum;
+    }
+
+    private static void SimdAxpyD(ref double y, double alpha, ref double x, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var va = new System.Numerics.Vector<double>(alpha);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                ref byte py = ref Unsafe.As<double, byte>(ref Unsafe.Add(ref y, i));
+                var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref py);
+                var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref x, i)));
+                Unsafe.WriteUnaligned(ref py, vy + va * vx);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref y, i) += alpha * Unsafe.Add(ref x, i);
+    }
+
+    private static void SimdAxpyF(ref float y, float alpha, ref float x, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var va = new System.Numerics.Vector<float>(alpha);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                ref byte py = ref Unsafe.As<float, byte>(ref Unsafe.Add(ref y, i));
+                var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref py);
+                var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref x, i)));
+                Unsafe.WriteUnaligned(ref py, vy + va * vx);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref y, i) += alpha * Unsafe.Add(ref x, i);
+    }
+
+    private static void SimdScaleCopyD(ref double src, double scale, ref double dst, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<double>(scale);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, i)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, i)), v * vs);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * scale;
+    }
+
+    private static void SimdScaleCopyF(ref float src, float scale, ref float dst, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<float>(scale);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, i)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, i)), v * vs);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref dst, i) = Unsafe.Add(ref src, i) * scale;
+    }
+
+    private static void SimdScaleInPlaceD(ref double data, double scale, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<double>(scale);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                ref byte p = ref Unsafe.As<double, byte>(ref Unsafe.Add(ref data, i));
+                Unsafe.WriteUnaligned(ref p, Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref p) * vs);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref data, i) *= scale;
+    }
+
+    private static void SimdScaleInPlaceF(ref float data, float scale, int n)
+    {
+        int i = 0;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= vecLen)
+        {
+            var vs = new System.Numerics.Vector<float>(scale);
+            int limit = n - vecLen + 1;
+            for (; i < limit; i += vecLen)
+            {
+                ref byte p = ref Unsafe.As<float, byte>(ref Unsafe.Add(ref data, i));
+                Unsafe.WriteUnaligned(ref p, Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref p) * vs);
+            }
+        }
+
+        for (; i < n; i++) Unsafe.Add(ref data, i) *= scale;
     }
 }

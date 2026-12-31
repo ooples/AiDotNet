@@ -2790,7 +2790,15 @@ public abstract partial class DiffusionModelBase<T> : IRecordsUsedSeed, IDiffusi
             return _cachedTrainableParameters;
 
         var allParams = new List<Tensor<T>>();
-        CollectLayerParameters(TrainingParameterRoot, allParams);
+        var root = TrainingParameterRoot;
+        if (ReferenceEquals(root, this)
+            && this is LatentDiffusionModelBase<T> latent
+            && latent.TrainsNoisePredictorOnly
+            && latent.NoisePredictor is not null)
+        {
+            root = latent.NoisePredictor;
+        }
+        CollectLayerParameters(root, allParams);
 
         // Only cache non-empty results. An empty result usually means lazy
         // initialization hasn't run yet — don't pin that empty list.

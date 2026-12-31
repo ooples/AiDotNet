@@ -214,18 +214,112 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
             ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, n);
 
         // One forecast path covers every row past the end of training.
-        int furthest = positions.Length == 0 ? -1 : positions.Max();
-        T[]? forecast = furthest >= n ? Forecast(series, ArimaEstimation.EnsureHorizon((long)furthest - n + 1)).ToArray() : null;
-
-        var predictions = new List<T>(positions.Length);
-        foreach (int position in positions)
+        int furthest = -1;
+        bool needsMean = false;
+        int effectiveOrder = Math.Min(_arOrder, _arCoefficients.Length);
+        for (int i = 0; i < positions.Length; i++)
         {
-            // Inside training: the one-step prediction from the observations before that time, never the
-            // observation itself. Past it: that many steps ahead.
-            predictions.Add(position < n || forecast is null ? PredictAtIndex(series, position, 0) : forecast[position - n]);
+            int pos = positions[i];
+            if (pos > furthest) furthest = pos;
+            if (pos < effectiveOrder) needsMean = true;
         }
 
-        return new Vector<T>(predictions);
+        Vector<T>? forecast = furthest >= n ? Forecast(series, ArimaEstimation.EnsureHorizon((long)furthest - n + 1)) : null;
+
+        double[]? phi = null;
+        (double Level, double Slope, double[] Seasonal) mean = default;
+        if (needsMean)
+        {
+            phi = ArimaEstimation.ToDoubles(_arCoefficients);
+            mean = MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
+        }
+
+        var predictions = new Vector<T>(positions.Length);
+        if (series is Vector<double> dSeries && _arCoefficients is Vector<double> dCoeffs && predictions is Vector<double> dPreds)
+        {
+            var seriesSpan = dSeries.AsSpan();
+            var coeffSpan = dCoeffs.AsSpan();
+            var predSpan = dPreds.AsWritableSpan();
+            ReadOnlySpan<double> forecastSpan = forecast is Vector<double> dForecast ? dForecast.AsSpan() : ReadOnlySpan<double>.Empty;
+            double interceptVal = NumOps.ToDouble(_intercept);
+            int period = _seasonalEffects.Length;
+
+            for (int i = 0; i < positions.Length; i++)
+            {
+                int position = positions[i];
+                if (position >= n && forecast is not null)
+                {
+                    predSpan[i] = forecastSpan[position - n];
+                    continue;
+                }
+
+                int availableHistory = Math.Min(effectiveOrder, position);
+                double pred = interceptVal + _trendSlope * position;
+                if (period > 0) pred += _seasonalEffects[((position % period) + period) % period];
+                for (int k = 0; k < availableHistory; k++)
+                {
+                    pred += coeffSpan[k] * seriesSpan[position - 1 - k];
+                }
+                if (availableHistory < effectiveOrder && phi is not null)
+                {
+                    for (int lag = availableHistory + 1; lag <= effectiveOrder; lag++)
+                        pred += phi[lag - 1] * TermsAt(mean, position - lag);
+                }
+                predSpan[i] = pred;
+            }
+            return predictions;
+        }
+
+        if (series is Vector<float> fSeries && _arCoefficients is Vector<float> fCoeffs && predictions is Vector<float> fPreds)
+        {
+            var seriesSpan = fSeries.AsSpan();
+            var coeffSpan = fCoeffs.AsSpan();
+            var predSpan = fPreds.AsWritableSpan();
+            ReadOnlySpan<float> forecastSpan = forecast is Vector<float> fForecast ? fForecast.AsSpan() : ReadOnlySpan<float>.Empty;
+            double interceptVal = NumOps.ToDouble(_intercept);
+            int period = _seasonalEffects.Length;
+
+            for (int i = 0; i < positions.Length; i++)
+            {
+                int position = positions[i];
+                if (position >= n && forecast is not null)
+                {
+                    predSpan[i] = forecastSpan[position - n];
+                    continue;
+                }
+
+                int availableHistory = Math.Min(effectiveOrder, position);
+                double pred = interceptVal + _trendSlope * position;
+                if (period > 0) pred += _seasonalEffects[((position % period) + period) % period];
+                float dot = 0f;
+                for (int k = 0; k < availableHistory; k++)
+                {
+                    dot += coeffSpan[k] * seriesSpan[position - 1 - k];
+                }
+                pred += dot;
+                if (availableHistory < effectiveOrder && phi is not null)
+                {
+                    for (int lag = availableHistory + 1; lag <= effectiveOrder; lag++)
+                        pred += phi[lag - 1] * TermsAt(mean, position - lag);
+                }
+                predSpan[i] = (float)pred;
+            }
+            return predictions;
+        }
+
+        var predOutSpan = predictions.AsWritableSpan();
+        var forecastInSpan = forecast is not null ? forecast.AsSpan() : ReadOnlySpan<T>.Empty;
+        for (int i = 0; i < positions.Length; i++)
+        {
+            int position = positions[i];
+            // Inside training: the one-step prediction from the observations before that time, never the
+            // observation itself. Past it: that many steps ahead.
+            predOutSpan[i] = position < n || forecast is null
+                ? PredictAtIndex(series, position, 0, phi, mean)
+                : forecastInSpan[position - n];
+        }
+
+        return predictions;
     }
 
     /// <summary>
@@ -251,7 +345,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
     /// The method handles cases where we don't have enough history (e.g., at the beginning
     /// of the series) by only using the available information.
     /// </remarks>
-    private T PredictAtIndex(Vector<T> y, int t, int timeOffset)
+    private T PredictAtIndex(Vector<T> y, int t, int timeOffset, double[]? cachedPhi = null, (double Level, double Slope, double[] Seasonal) cachedMean = default)
     {
         // ŷ[t] = c + δ·t + s[t mod m] + Σ φ_i y[t-i] (statsmodels AutoReg). A lag before the start of the history
         // takes the process mean at that time, so with no history at all the prediction is the mean itself.
@@ -271,8 +365,8 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
 
         if (availableHistory < effectiveOrder)
         {
-            double[] phi = ArimaEstimation.ToDoubles(_arCoefficients);
-            var mean = MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
+            double[] phi = cachedPhi ?? ArimaEstimation.ToDoubles(_arCoefficients);
+            var mean = cachedPhi is not null ? cachedMean : MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
             double missing = 0.0;
             for (int i = availableHistory + 1; i <= effectiveOrder; i++) missing += phi[i - 1] * TermsAt(mean, time - i);
             prediction = NumOps.Add(prediction, NumOps.FromDouble(missing));
@@ -540,6 +634,95 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Model must be trained before making forecasts.");
         }
 
+        int effectiveOrder = Math.Min(_arOrder, _arCoefficients.Length);
+        int timeOffset = TimeOffsetOf(history.Length);
+        int keepHistory = Math.Min(history.Length, effectiveOrder);
+        double[]? phi = null;
+        (double Level, double Slope, double[] Seasonal) mean = default;
+        if (history.Length < effectiveOrder)
+        {
+            phi = ArimaEstimation.ToDoubles(_arCoefficients);
+            mean = MeanPath(_intercept, _trendSlope, _seasonalEffects, phi);
+        }
+
+        if (history is Vector<double> dHist && _arCoefficients is Vector<double> dCoeffs)
+        {
+            var histSpan = dHist.AsSpan();
+            var coeffSpan = dCoeffs.AsSpan();
+            double interceptVal = NumOps.ToDouble(_intercept);
+            int period = _seasonalEffects.Length;
+
+            var buf = new double[keepHistory + horizon];
+            if (keepHistory > 0)
+            {
+                histSpan.Slice(history.Length - keepHistory, keepHistory).CopyTo(buf);
+            }
+
+            for (int h = 0; h < horizon; h++)
+            {
+                int bufIdx = keepHistory + h;
+                int t = history.Length + h;
+                int time = t + timeOffset;
+                int availableHistory = Math.Min(effectiveOrder, t);
+                double pred = interceptVal + _trendSlope * time;
+                if (period > 0) pred += _seasonalEffects[((time % period) + period) % period];
+                for (int k = 0; k < availableHistory; k++)
+                {
+                    pred += coeffSpan[k] * buf[bufIdx - 1 - k];
+                }
+                if (availableHistory < effectiveOrder && phi is not null)
+                {
+                    for (int lag = availableHistory + 1; lag <= effectiveOrder; lag++)
+                        pred += phi[lag - 1] * TermsAt(mean, time - lag);
+                }
+                buf[bufIdx] = pred;
+            }
+
+            var result = new double[horizon];
+            Array.Copy(buf, keepHistory, result, 0, horizon);
+            return (Vector<T>)(object)new Vector<double>(result);
+        }
+
+        if (history is Vector<float> fHist && _arCoefficients is Vector<float> fCoeffs)
+        {
+            var histSpan = fHist.AsSpan();
+            var coeffSpan = fCoeffs.AsSpan();
+            double interceptVal = NumOps.ToDouble(_intercept);
+            int period = _seasonalEffects.Length;
+
+            var buf = new float[keepHistory + horizon];
+            if (keepHistory > 0)
+            {
+                histSpan.Slice(history.Length - keepHistory, keepHistory).CopyTo(buf);
+            }
+
+            for (int h = 0; h < horizon; h++)
+            {
+                int bufIdx = keepHistory + h;
+                int t = history.Length + h;
+                int time = t + timeOffset;
+                int availableHistory = Math.Min(effectiveOrder, t);
+                double pred = interceptVal + _trendSlope * time;
+                if (period > 0) pred += _seasonalEffects[((time % period) + period) % period];
+                float dot = 0f;
+                for (int k = 0; k < availableHistory; k++)
+                {
+                    dot += coeffSpan[k] * buf[bufIdx - 1 - k];
+                }
+                pred += dot;
+                if (availableHistory < effectiveOrder && phi is not null)
+                {
+                    for (int lag = availableHistory + 1; lag <= effectiveOrder; lag++)
+                        pred += phi[lag - 1] * TermsAt(mean, time - lag);
+                }
+                buf[bufIdx] = (float)pred;
+            }
+
+            var result = new float[horizon];
+            Array.Copy(buf, keepHistory, result, 0, horizon);
+            return (Vector<T>)(object)new Vector<float>(result);
+        }
+
         // Create an extended history that will include predictions
         Vector<T> extendedHistory = new Vector<T>(history.Length + horizon);
         for (int i = 0; i < history.Length; i++)
@@ -550,7 +733,7 @@ public partial class ARModel<T> : TimeSeriesModelBase<T>
         // Generate predictions one by one
         for (int t = history.Length; t < extendedHistory.Length; t++)
         {
-            extendedHistory[t] = PredictAtIndex(extendedHistory, t, TimeOffsetOf(history.Length));
+            extendedHistory[t] = PredictAtIndex(extendedHistory, t, timeOffset, phi, mean);
         }
 
         // Extract just the forecasted values

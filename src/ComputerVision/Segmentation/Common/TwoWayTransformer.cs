@@ -162,11 +162,12 @@ internal sealed class TwoWayTransformer<T>
                 queries = _engine.TensorAdd(queries, Attend(block.SelfAttention, qp, qp, queries));
             }
             queries = Rows(block.Norm1, queries);
+            var kp = _engine.TensorAdd(keys, keyPositional);
             queries = Rows(block.Norm2, _engine.TensorAdd(queries,
-                Attend(block.TokenToImage, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));
+                Attend(block.TokenToImage, _engine.TensorAdd(queries, queryPositional), kp, keys)));
             queries = Rows(block.Norm3, _engine.TensorAdd(queries, Rows(block.Mlp2, _engine.ReLU(Rows(block.Mlp1, queries)))));
             keys = Rows(block.Norm4, _engine.TensorAdd(keys,
-                Attend(block.ImageToToken, _engine.TensorAdd(keys, keyPositional), _engine.TensorAdd(queries, queryPositional), queries)));
+                Attend(block.ImageToToken, kp, _engine.TensorAdd(queries, queryPositional), queries)));
         }
         queries = Rows(FinalNorm, _engine.TensorAdd(queries,
             Attend(FinalAttention, _engine.TensorAdd(queries, queryPositional), _engine.TensorAdd(keys, keyPositional), keys)));

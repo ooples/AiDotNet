@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -158,11 +163,116 @@ public class LocallyPeriodicKernel<T> : IKernelFunction<T>
     /// </remarks>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
+        if (x1.Length == x2.Length && AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double sq = ComputeSquaredDistanceDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                T lsCopy = _lengthScale;
+                T pCopy = _period;
+                T ampCopy = _amplitude;
+                double ls = Unsafe.As<T, double>(ref lsCopy);
+                double p = Unsafe.As<T, double>(ref pCopy);
+                double amp = Unsafe.As<T, double>(ref ampCopy);
+
+                double dist = Math.Sqrt(sq);
+                double sinVal = Math.Sin(Math.PI * dist / p);
+                double res = (amp * amp) * Math.Exp((-2.0 * sinVal * sinVal) / (ls * ls));
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float sq = ComputeSquaredDistanceFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                T lsCopy = _lengthScale;
+                T pCopy = _period;
+                T ampCopy = _amplitude;
+                float ls = Unsafe.As<T, float>(ref lsCopy);
+                float p = Unsafe.As<T, float>(ref pCopy);
+                float amp = Unsafe.As<T, float>(ref ampCopy);
+
+                double dist = Math.Sqrt(sq);
+                double sinVal = Math.Sin(Math.PI * dist / p);
+                float res = (amp * amp) * (float)Math.Exp((-2.0 * sinVal * sinVal) / (ls * ls));
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         T distance = x1.EuclideanDistance(x2);
         T periodicTerm = MathHelper.Sin(_numOps.Divide(_numOps.Multiply(MathHelper.Pi<T>(), distance), _period));
         T squaredPeriodicTerm = _numOps.Square(periodicTerm);
         T expTerm = _numOps.Exp(_numOps.Negate(_numOps.Divide(_numOps.Multiply(_numOps.FromDouble(2), squaredPeriodicTerm), _numOps.Square(_lengthScale))));
 
         return _numOps.Multiply(_numOps.Square(_amplitude), expTerm);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ComputeSquaredDistanceDouble(ref double ra, ref double rb, int n)
+    {
+        double sq = 0.0;
+        int i = 0;
+
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+        {
+            int width = System.Numerics.Vector<double>.Count;
+            int limit = n - width;
+            var vSum = System.Numerics.Vector<double>.Zero;
+            for (; i <= limit; i += width)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref ra, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rb, i)));
+                var diff = va - vb;
+                vSum += diff * diff;
+            }
+            sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+        }
+
+        for (; i < n; i++)
+        {
+            double d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            sq += d * d;
+        }
+
+        return sq;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float ComputeSquaredDistanceFloat(ref float ra, ref float rb, int n)
+    {
+        float sq = 0.0f;
+        int i = 0;
+
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+        {
+            int width = System.Numerics.Vector<float>.Count;
+            int limit = n - width;
+            var vSum = System.Numerics.Vector<float>.Zero;
+            for (; i <= limit; i += width)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref ra, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rb, i)));
+                var diff = va - vb;
+                vSum += diff * diff;
+            }
+            sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<float>.One);
+        }
+
+        for (; i < n; i++)
+        {
+            float d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            sq += d * d;
+        }
+
+        return sq;
     }
 }

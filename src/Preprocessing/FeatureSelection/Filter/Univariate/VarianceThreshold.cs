@@ -159,8 +159,6 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int p = _nInputFeatures;
         var columnsToProcess = GetColumnsToProcess(p);
         byte[] processed = ArrayPool<byte>.Shared.Rent(p);
-        double[] means = ArrayPool<double>.Shared.Rent(p);
-        double[] variances = ArrayPool<double>.Shared.Rent(p);
         int[] selectedBuf = ArrayPool<int>.Shared.Rent(p);
 
         try
@@ -169,31 +167,100 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             for (int i = 0; i < columnsToProcess.Length; i++)
                 processed[columnsToProcess[i]] = 1;
 
-            Array.Clear(means, 0, p);
-            Array.Clear(variances, 0, p);
-
             var dataSpan = data.AsSpan();
-            double invN = 1.0 / n;
             bool isDouble = typeof(T) == typeof(double);
+            var varVec = new Vector<T>(p);
+            int selCount = 0;
 
             if (isDouble)
             {
-                ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
-                for (int r = 0; r < n; r++)
+                double[] means = ArrayPool<double>.Shared.Rent(p);
+                double[] variances = ArrayPool<double>.Shared.Rent(p);
+                try
                 {
-                    int rowOff = r * p;
-                    for (int c = 0; c < p; c++)
-                        means[c] += Unsafe.Add(ref dRef, rowOff + c);
-                }
-                for (int c = 0; c < p; c++) means[c] *= invN;
-                for (int r = 0; r < n; r++)
-                {
-                    int rowOff = r * p;
+                    Array.Clear(means, 0, p);
+                    Array.Clear(variances, 0, p);
+                    double invN = 1.0 / n;
+                    ref double dRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref double mRef = ref MemoryMarshal.GetReference(means.AsSpan());
+                    ref double varRef = ref MemoryMarshal.GetReference(variances.AsSpan());
+                    int simdWidth = System.Numerics.Vector<double>.Count;
+                    int vecLimit = p - simdWidth;
+
+                    for (int r = 0; r < n; r++)
+                    {
+                        int rowOff = r * p;
+                        int c = 0;
+                        if (p >= simdWidth)
+                        {
+                            for (; c <= vecLimit; c += simdWidth)
+                            {
+                                var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, rowOff + c)));
+                                var vAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)), vAcc + vSrc);
+                            }
+                        }
+                        for (; c < p; c++)
+                            Unsafe.Add(ref mRef, c) += Unsafe.Add(ref dRef, rowOff + c);
+                    }
+
+                    {
+                        int c = 0;
+                        if (p >= simdWidth)
+                        {
+                            var vInvN = new System.Numerics.Vector<double>(invN);
+                            for (; c <= vecLimit; c += simdWidth)
+                            {
+                                var vAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)), vAcc * vInvN);
+                            }
+                        }
+                        for (; c < p; c++)
+                            Unsafe.Add(ref mRef, c) *= invN;
+                    }
+
+                    for (int r = 0; r < n; r++)
+                    {
+                        int rowOff = r * p;
+                        int c = 0;
+                        if (p >= simdWidth)
+                        {
+                            for (; c <= vecLimit; c += simdWidth)
+                            {
+                                var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, rowOff + c)));
+                                var vMean = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                                var vDiff = vSrc - vMean;
+                                var vSqAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref varRef, c)));
+                                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref varRef, c)), vSqAcc + vDiff * vDiff);
+                            }
+                        }
+                        for (; c < p; c++)
+                        {
+                            double diff = Unsafe.Add(ref dRef, rowOff + c) - Unsafe.Add(ref mRef, c);
+                            Unsafe.Add(ref varRef, c) += diff * diff;
+                        }
+                    }
+
+                    ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
                     for (int c = 0; c < p; c++)
                     {
-                        double diff = Unsafe.Add(ref dRef, rowOff + c) - means[c];
-                        variances[c] += diff * diff;
+                        double v = Unsafe.Add(ref varRef, c) * invN;
+                        if (processed[c] != 0)
+                        {
+                            Unsafe.Add(ref vRef, c) = v;
+                            if (v > _threshold) selectedBuf[selCount++] = c;
+                        }
+                        else
+                        {
+                            Unsafe.Add(ref vRef, c) = double.MaxValue;
+                            selectedBuf[selCount++] = c;
+                        }
                     }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(means);
+                    ArrayPool<double>.Shared.Return(variances);
                 }
             }
             else
@@ -206,68 +273,73 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     Array.Clear(variancesF, 0, p);
                     float nF = n;
                     ref float dRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dataSpan));
+                    ref float mRef = ref MemoryMarshal.GetReference(meansF.AsSpan());
+                    ref float varRef = ref MemoryMarshal.GetReference(variancesF.AsSpan());
+                    int simdWidth = System.Numerics.Vector<float>.Count;
+                    int vecLimit = p - simdWidth;
+
                     for (int r = 0; r < n; r++)
                     {
                         int rowOff = r * p;
-                        for (int c = 0; c < p; c++)
-                            meansF[c] += Unsafe.Add(ref dRef, rowOff + c);
-                    }
-                    for (int c = 0; c < p; c++) meansF[c] /= nF;
-                    for (int r = 0; r < n; r++)
-                    {
-                        int rowOff = r * p;
-                        for (int c = 0; c < p; c++)
+                        int c = 0;
+                        if (p >= simdWidth)
                         {
-                            float diff = Unsafe.Add(ref dRef, rowOff + c) - meansF[c];
-                            variancesF[c] += diff * diff;
+                            for (; c <= vecLimit; c += simdWidth)
+                            {
+                                var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dRef, rowOff + c)));
+                                var vAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)), vAcc + vSrc);
+                            }
+                        }
+                        for (; c < p; c++)
+                            Unsafe.Add(ref mRef, c) += Unsafe.Add(ref dRef, rowOff + c);
+                    }
+
+                    for (int c = 0; c < p; c++) Unsafe.Add(ref mRef, c) /= nF;
+
+                    for (int r = 0; r < n; r++)
+                    {
+                        int rowOff = r * p;
+                        int c = 0;
+                        if (p >= simdWidth)
+                        {
+                            for (; c <= vecLimit; c += simdWidth)
+                            {
+                                var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dRef, rowOff + c)));
+                                var vMean = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                                var vDiff = vSrc - vMean;
+                                var vSqAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref varRef, c)));
+                                Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref varRef, c)), vSqAcc + vDiff * vDiff);
+                            }
+                        }
+                        for (; c < p; c++)
+                        {
+                            float diff = Unsafe.Add(ref dRef, rowOff + c) - Unsafe.Add(ref mRef, c);
+                            Unsafe.Add(ref varRef, c) += diff * diff;
                         }
                     }
-                    for (int c = 0; c < p; c++) variances[c] = variancesF[c] / nF;
+
+                    float threshF = (float)_threshold;
+                    ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
+                    for (int c = 0; c < p; c++)
+                    {
+                        float v = Unsafe.Add(ref varRef, c) / nF;
+                        if (processed[c] != 0)
+                        {
+                            Unsafe.Add(ref vRef, c) = v;
+                            if (v > threshF) selectedBuf[selCount++] = c;
+                        }
+                        else
+                        {
+                            Unsafe.Add(ref vRef, c) = float.MaxValue;
+                            selectedBuf[selCount++] = c;
+                        }
+                    }
                 }
                 finally
                 {
                     ArrayPool<float>.Shared.Return(meansF);
                     ArrayPool<float>.Shared.Return(variancesF);
-                }
-            }
-
-            var varVec = new Vector<T>(p);
-            int selCount = 0;
-            if (isDouble)
-            {
-                ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
-                for (int c = 0; c < p; c++)
-                {
-                    double v = variances[c] * invN;
-                    if (processed[c] != 0)
-                    {
-                        Unsafe.Add(ref vRef, c) = v;
-                        if (v > _threshold) selectedBuf[selCount++] = c;
-                    }
-                    else
-                    {
-                        Unsafe.Add(ref vRef, c) = double.MaxValue;
-                        selectedBuf[selCount++] = c;
-                    }
-                }
-            }
-            else
-            {
-                float threshF = (float)_threshold;
-                ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
-                for (int c = 0; c < p; c++)
-                {
-                    float v = (float)variances[c];
-                    if (processed[c] != 0)
-                    {
-                        Unsafe.Add(ref vRef, c) = v;
-                        if (v > threshF) selectedBuf[selCount++] = c;
-                    }
-                    else
-                    {
-                        Unsafe.Add(ref vRef, c) = float.MaxValue;
-                        selectedBuf[selCount++] = c;
-                    }
                 }
             }
 
@@ -286,8 +358,6 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         finally
         {
             ArrayPool<byte>.Shared.Return(processed);
-            ArrayPool<double>.Shared.Return(means);
-            ArrayPool<double>.Shared.Return(variances);
             ArrayPool<int>.Shared.Return(selectedBuf);
         }
     }
@@ -297,15 +367,24 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int rows = data.Rows;
         int srcCols = data.Columns;
         int dstCols = selectedIndices.Length;
+        bool isIdentity = dstCols == srcCols;
         for (int c = 0; c < dstCols; c++)
         {
-            if ((uint)selectedIndices[c] >= (uint)srcCols)
+            int col = selectedIndices[c];
+            if ((uint)col >= (uint)srcCols)
                 throw new ArgumentOutOfRangeException(nameof(selectedIndices),
-                    $"Selected column index {selectedIndices[c]} is out of range for matrix with {srcCols} columns.");
+                    $"Selected column index {col} is out of range for matrix with {srcCols} columns.");
+            if (isIdentity && col != c)
+                isIdentity = false;
         }
         var result = new Matrix<T>(rows, dstCols);
         var srcSpan = data.AsSpan();
         var dstSpan = result.AsWritableSpan();
+        if (isIdentity)
+        {
+            srcSpan.CopyTo(dstSpan);
+            return result;
+        }
 
         if (typeof(T) == typeof(double))
         {

@@ -28,5 +28,5 @@ internal sealed class GlorotNormalInitializationStrategy<T> : InitializationStra
     public override void InitializeBiases(Tensor<T> biases) => Fill(biases, _biasDeviation ?? _lastDeviation);
 
     private void Fill(Tensor<T> values, double deviation)
-        => ConversionsHelper.FillFromSamples(values.AsWritableSpan(), () => SampleGaussian(0.0, deviation));
+        => FillGaussian(values.AsWritableSpan(), 0.0, deviation);
 }

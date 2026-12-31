@@ -138,6 +138,7 @@ internal sealed record RepViTConfiguration
 internal abstract class SamImageEncoder<T>
 {
     protected static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static readonly Tensor<T> OneScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
     private readonly IEngine _constructionEngine;
     protected IEngine Engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
     private readonly Func<LayerBase<T>, LayerBase<T>> _own;
@@ -197,7 +198,7 @@ internal abstract class SamImageEncoder<T>
     // ------------------------------------------------------------------ tensor helpers
 
     protected Tensor<T> Value(BiasFreeLinearLayer<T> holder)
-        => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+        => holder.Forward(OneScalar);
 
     /// <summary>A layer applied to the last axis of a tensor of any rank.</summary>
     protected Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)

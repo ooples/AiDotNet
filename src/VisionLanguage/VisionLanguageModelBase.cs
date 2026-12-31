@@ -472,10 +472,36 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
             && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
         {
-            return PreprocessImage(image);
+            return AdaptImageForTokenEncoder(PreprocessImage(image));
         }
 
         return image;
+    }
+
+    /// <summary>
+    /// Converts a 4D image tensor <c>[B, C, H, W]</c> to a 3D spatial token sequence <c>[B, H*W, C]</c>
+    /// only when the model's own default stack (not caller-supplied <c>Architecture.Layers</c>) is
+    /// configured for 3D image inputs and starts with a linear token projection (<see cref="DenseLayer{T}"/>)
+    /// feeding transformer attention blocks (e.g. CoCa, GIT, PaLI), so <see cref="MultiHeadAttentionLayer{T}"/>
+    /// receives <c>[B, seqLen, embedDim]</c> instead of a rank-4 image tensor.
+    /// </summary>
+    private protected Tensor<T> AdaptImageForTokenEncoder(Tensor<T> tensor)
+    {
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && Architecture.Layers is not { Count: > 0 }
+            && tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
+            && Layers.Count > 1 && Layers[0] is DenseLayer<T>
+            && Layers.Any(layer => layer is MultiHeadAttentionLayer<T>))
+        {
+            int batch = tensor._shape[0];
+            int channels = tensor._shape[1];
+            int height = tensor._shape[2];
+            int width = tensor._shape[3];
+            var nhwc = Engine.TensorPermute(tensor, new[] { 0, 2, 3, 1 });
+            return Engine.Reshape(nhwc, new[] { batch, height * width, channels });
+        }
+
+        return tensor;
     }
 
     private static readonly double[] s_clipDefaultMean = [0.48145466, 0.4578275, 0.40821073];
@@ -521,7 +547,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (input.Length == 0)
-            return input;
+            return AdaptImageForTokenEncoder(input);
 
         int channels = ImageChannels;
         if ((_normalizePredictImages || !IsUntouchedDefaultNormalization(mean, std))
@@ -529,13 +555,13 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
-            return NormalizeImage(input, mean, std);
+            return AdaptImageForTokenEncoder(NormalizeImage(input, mean, std));
         }
 
-        // Preserve exact historical Predict(image) parity for non-image tensors when options carry untouched
-        // CLIP/ImageNet defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
+        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
+        // defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
         if (IsUntouchedDefaultNormalization(mean, std))
-            return input;
+            return AdaptImageForTokenEncoder(input);
 
         var resolvedMean = mean ?? s_clipMean;
         var resolvedStd = std ?? s_clipStd;

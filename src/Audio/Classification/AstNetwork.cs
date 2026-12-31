@@ -108,8 +108,10 @@ internal sealed class AstNetwork<T>
 
     public DenseLayer<T> Head { get; }
 
+    private static readonly Tensor<T> UnitScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
+
     private Tensor<T> Value(BiasFreeLinearLayer<T> holder)
-        => holder.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One })));
+        => holder.Forward(UnitScalar);
 
     private Tensor<T> Rows(LayerBase<T> layer, Tensor<T> x)
     {
