@@ -132,9 +132,41 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
             {
-                sum += Unsafe.Add(ref yRef, i) * LogProbability(Unsafe.Add(ref pRef, i));
+                int vecSize = System.Numerics.Vector<double>.Count;
+                int limit = n - vecSize;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                for (; i <= limit; i += vecSize)
+                {
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    if (System.Numerics.Vector.EqualsAll(vy, vZero)
+                        && System.Numerics.Vector.EqualsAll(vp, vp))
+                    {
+                        continue;
+                    }
+
+                    int end = i + vecSize;
+                    for (int j = i; j < end; j++)
+                    {
+                        double y = Unsafe.Add(ref yRef, j);
+                        double p = Unsafe.Add(ref pRef, j);
+                        if (y == 0.0 && !double.IsNaN(p)) continue;
+                        sum += y * LogProbability(p);
+                    }
+                }
+            }
+
+            for (; i < n; i++)
+            {
+                double y = Unsafe.Add(ref yRef, i);
+                double p = Unsafe.Add(ref pRef, i);
+                if (y == 0.0 && !double.IsNaN(p)) continue;
+                sum += y * LogProbability(p);
             }
 
             double res = -(sum / n);
@@ -144,9 +176,41 @@ public class CrossEntropyLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
             {
-                sum += Unsafe.Add(ref yRef, i) * LogProbability(Unsafe.Add(ref pRef, i));
+                int vecSize = System.Numerics.Vector<float>.Count;
+                int limit = n - vecSize;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                for (; i <= limit; i += vecSize)
+                {
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    if (System.Numerics.Vector.EqualsAll(vy, vZero)
+                        && System.Numerics.Vector.EqualsAll(vp, vp))
+                    {
+                        continue;
+                    }
+
+                    int end = i + vecSize;
+                    for (int j = i; j < end; j++)
+                    {
+                        float y = Unsafe.Add(ref yRef, j);
+                        float p = Unsafe.Add(ref pRef, j);
+                        if (y == 0f && !float.IsNaN(p)) continue;
+                        sum += y * LogProbability(p);
+                    }
+                }
+            }
+
+            for (; i < n; i++)
+            {
+                float y = Unsafe.Add(ref yRef, i);
+                float p = Unsafe.Add(ref pRef, i);
+                if (y == 0f && !float.IsNaN(p)) continue;
+                sum += y * LogProbability(p);
             }
 
             float res = (float)(-(sum / n));

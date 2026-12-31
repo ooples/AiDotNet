@@ -1,6 +1,9 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SNVector = System.Numerics.Vector;
+using SNVectorD = System.Numerics.Vector<double>;
+using SNVectorF = System.Numerics.Vector<float>;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -78,14 +81,15 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
+            int[]? selectedCols = ColumnIndices is null ? null : GetColumnsToProcess(numColumns);
             if (typeof(T) == typeof(double))
             {
-                FitCoreDouble(data, GetColumnsToProcess(numColumns));
+                FitCoreDouble(data, selectedCols);
                 return;
             }
             if (typeof(T) == typeof(float))
             {
-                FitCoreFloat(data, GetColumnsToProcess(numColumns));
+                FitCoreFloat(data, selectedCols);
                 return;
             }
         }
@@ -152,33 +156,36 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return ScalerTensorOps.ScaleThenShift(data, _maxAbs, ScalerTensorOps.FilledVector(_maxAbs.Length, NumOps.Zero));
     }
 
-    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    private void FitCoreDouble(Matrix<T> data, int[]? selectedCols)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var maxVec = new Vector<T>(cols);
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(maxVec.AsWritableSpan()));
         double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
 
-        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
-        try
+        if (selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols))
         {
-            Array.Clear(selected, 0, cols);
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1.0;
-            for (int i = 0; i < selectedCols.Length; i++)
-            {
-                int col = selectedCols[i];
-                selected[col] = true;
-                Unsafe.Add(ref dst, col) = double.MinValue;
-            }
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = double.MinValue;
 
-            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            int vecSize = SNVectorD.Count;
+            int simdEnd = cols - (cols % vecSize);
+
             for (int r = 0; r < rows; r++)
             {
                 int rowOff = r * cols;
-                for (int c = 0; c < cols; c++)
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
                 {
-                    if (!selected[c]) continue;
+                    var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var absVec = SNVector.Abs(vVec);
+                    var curVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, c)));
+                    var gtMask = SNVector.GreaterThan(absVec, curVec);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, c)), SNVector.ConditionalSelect(gtMask, absVec, curVec));
+                }
+                for (; c < cols; c++)
+                {
                     double v = Math.Abs(Unsafe.Add(ref src, rowOff + c));
                     if (!double.IsNaN(v) && v > Unsafe.Add(ref dst, c))
                     {
@@ -189,47 +196,87 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int c = 0; c < cols; c++)
             {
-                if (selected[c] && Unsafe.Add(ref dst, c) < thresh)
+                if (Unsafe.Add(ref dst, c) < thresh)
                 {
                     Unsafe.Add(ref dst, c) = 1.0;
                 }
             }
         }
-        finally
+        else
         {
-            ArrayPool<bool>.Shared.Return(selected);
+            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+            try
+            {
+                Array.Clear(selected, 0, cols);
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1.0;
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    int col = selectedCols[i];
+                    selected[col] = true;
+                    Unsafe.Add(ref dst, col) = double.MinValue;
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        double v = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (!double.IsNaN(v) && v > Unsafe.Add(ref dst, c))
+                        {
+                            Unsafe.Add(ref dst, c) = v;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected[c] && Unsafe.Add(ref dst, c) < thresh)
+                    {
+                        Unsafe.Add(ref dst, c) = 1.0;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+            }
         }
 
         _maxAbs = maxVec;
     }
 
-    private void FitCoreFloat(Matrix<T> data, int[] selectedCols)
+    private void FitCoreFloat(Matrix<T> data, int[]? selectedCols)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var maxVec = new Vector<T>(cols);
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(maxVec.AsWritableSpan()));
         float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
 
-        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
-        try
+        if (selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols))
         {
-            Array.Clear(selected, 0, cols);
-            for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1f;
-            for (int i = 0; i < selectedCols.Length; i++)
-            {
-                int col = selectedCols[i];
-                selected[col] = true;
-                Unsafe.Add(ref dst, col) = float.MinValue;
-            }
+            for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = float.MinValue;
 
-            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            int vecSize = SNVectorF.Count;
+            int simdEnd = cols - (cols % vecSize);
+
             for (int r = 0; r < rows; r++)
             {
                 int rowOff = r * cols;
-                for (int c = 0; c < cols; c++)
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
                 {
-                    if (!selected[c]) continue;
+                    var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var absVec = SNVector.Abs(vVec);
+                    var curVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, c)));
+                    var gtMask = SNVector.GreaterThan(absVec, curVec);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, c)), SNVector.ConditionalSelect(gtMask, absVec, curVec));
+                }
+                for (; c < cols; c++)
+                {
                     float v = Math.Abs(Unsafe.Add(ref src, rowOff + c));
                     if (!float.IsNaN(v) && v > Unsafe.Add(ref dst, c))
                     {
@@ -240,15 +287,52 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
             for (int c = 0; c < cols; c++)
             {
-                if (selected[c] && Unsafe.Add(ref dst, c) < thresh)
+                if (Unsafe.Add(ref dst, c) < thresh)
                 {
                     Unsafe.Add(ref dst, c) = 1f;
                 }
             }
         }
-        finally
+        else
         {
-            ArrayPool<bool>.Shared.Return(selected);
+            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+            try
+            {
+                Array.Clear(selected, 0, cols);
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 1f;
+                for (int i = 0; i < selectedCols.Length; i++)
+                {
+                    int col = selectedCols[i];
+                    selected[col] = true;
+                    Unsafe.Add(ref dst, col) = float.MinValue;
+                }
+
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int c = 0; c < cols; c++)
+                    {
+                        if (!selected[c]) continue;
+                        float v = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (!float.IsNaN(v) && v > Unsafe.Add(ref dst, c))
+                        {
+                            Unsafe.Add(ref dst, c) = v;
+                        }
+                    }
+                }
+
+                for (int c = 0; c < cols; c++)
+                {
+                    if (selected[c] && Unsafe.Add(ref dst, c) < thresh)
+                    {
+                        Unsafe.Add(ref dst, c) = 1f;
+                    }
+                }
+            }
+            finally
+            {
+                ArrayPool<bool>.Shared.Return(selected);
+            }
         }
 
         _maxAbs = maxVec;
@@ -266,13 +350,43 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
         ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(maxAbs.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int vecSize = SNVectorD.Count;
+        int simdEnd = cols - (cols % vecSize);
+
+        if (inverse)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
             {
-                double v = Unsafe.Add(ref src, rowOff + c);
-                Unsafe.Add(ref dst, rowOff + c) = inverse ? v * Unsafe.Add(ref sRef, c) : v / Unsafe.Add(ref sRef, c);
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var sVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec * sVec);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c);
+                }
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var sVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec / sVec);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / Unsafe.Add(ref sRef, c);
+                }
             }
         }
 
@@ -291,13 +405,43 @@ public class MaxAbsScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
         ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(maxAbs.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int vecSize = SNVectorF.Count;
+        int simdEnd = cols - (cols % vecSize);
+
+        if (inverse)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            for (int r = 0; r < rows; r++)
             {
-                float v = Unsafe.Add(ref src, rowOff + c);
-                Unsafe.Add(ref dst, rowOff + c) = inverse ? v * Unsafe.Add(ref sRef, c) : v / Unsafe.Add(ref sRef, c);
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var sVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec * sVec);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c);
+                }
+            }
+        }
+        else
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var sVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec / sVec);
+                }
+                for (; c < cols; c++)
+                {
+                    Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / Unsafe.Add(ref sRef, c);
+                }
             }
         }
 

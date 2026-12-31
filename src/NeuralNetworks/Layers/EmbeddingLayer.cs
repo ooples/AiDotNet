@@ -636,7 +636,8 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
             using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
             {
                 var integerInput = indicesAlreadyChecked ? input : Engine.TensorTrunc(input);
-                flatIndices = Engine.Reshape(integerInput, [totalIndices]).Cast<int>();
+                var flatInput = integerInput.Rank == 1 ? integerInput : Engine.Reshape(integerInput, [totalIndices]);
+                flatIndices = flatInput.Cast<int>();
             }
             flatOutput = Engine.TensorEmbeddingLookup<T, int>(_embeddingTensor, flatIndices);
         }
@@ -824,11 +825,8 @@ public partial class EmbeddingLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, I
         if (_embeddingGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        var scaledGradient = Engine.TensorMultiplyScalar(_embeddingGradient, learningRate);
-        Engine.TensorSubtractInPlace(_embeddingTensor, scaledGradient);
-
-        // Notify GPU that tensor data has changed
-        Engine.InvalidatePersistentTensor(_embeddingTensor);
+        // Zero-allocation fused in-place SGD update (avoids allocating a full vocab*dim temporary tensor)
+        CoreLayerSgdHelper.SgdStepInPlace(Engine, _embeddingTensor, _embeddingGradient, learningRate, NumOps);
     }
 
     /// <summary>

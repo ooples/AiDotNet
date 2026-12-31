@@ -227,12 +227,24 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         // Find neighbors for each point and identify core points
         var neighbors = new List<int>[n];
 
-        for (int i = 0; i < n; i++)
+        if (neighborFinder is KDTree<T> kdTreeFinder)
         {
-            BuildCancellation.ThrowIfRequested();
-            var query = GetRow(x, i);
-            neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
-            _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            for (int i = 0; i < n; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                neighbors[i] = kdTreeFinder.QueryRadiusIndicesUnordered(x.GetRowReadOnlySpan(i), epsilonT);
+                _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                var query = GetRow(x, i);
+                neighbors[i] = FindNeighbors(neighborFinder, x, query, epsilonT);
+                _corePointMask[i] = neighbors[i].Count >= _options.MinPoints;
+            }
         }
 
         // Cluster expansion
@@ -458,7 +470,8 @@ public partial class DBSCAN<T> : ClusteringBase<T>
     /// </summary>
     private int[] AssignByCorePoints(Matrix<T> x)
     {
-        var assigned = Enumerable.Repeat(NoiseLabel, x.Rows).ToArray();
+        var assigned = new int[x.Rows];
+        for (int i = 0; i < assigned.Length; i++) assigned[i] = NoiseLabel;
         if (_corePoints is null || _coreLabels is null || _corePoints.Rows == 0 || x.Rows == 0)
         {
             return assigned;
@@ -469,6 +482,50 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             ? ClusteringTensorOps.Standardize(x, _featureMeans, _featureStds)
             : x;
         var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && distanceMetric.GetType() == typeof(EuclideanDistance<T>) && NumOps.ToDouble(_fittedEpsilon) < Math.Sqrt(double.MaxValue))
+        {
+            double eps = NumOps.ToDouble(_fittedEpsilon);
+            int numCore = _corePoints.Rows;
+            int cols = rows.Columns;
+            for (int i = 0; i < rows.Rows; i++)
+            {
+                var qSpan = rows.GetRowReadOnlySpan(i);
+                var qRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(qSpan)),
+                    qSpan.Length);
+                double bestDistSq = double.PositiveInfinity;
+                int bestCore = -1;
+                for (int c = 0; c < numCore; c++)
+                {
+                    var cSpan = _corePoints.GetRowReadOnlySpan(c);
+                    var cRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(cSpan)),
+                        cSpan.Length);
+                    double sq = 0.0;
+                    for (int j = 0; j < cols; j++)
+                    {
+                        double d = qRow[j] - cRow[j];
+                        sq += d * d;
+                    }
+
+                    if (sq < bestDistSq)
+                    {
+                        bestDistSq = sq;
+                        bestCore = c;
+                    }
+                }
+
+                if (bestCore >= 0 && Math.Sqrt(bestDistSq) <= eps)
+                {
+                    assigned[i] = _coreLabels[bestCore];
+                }
+            }
+
+            return assigned;
+        }
+#endif
+
         var distances = distanceMetric.ComputePairwise(rows, _corePoints);
         var nearest = ClusteringTensorOps.ArgMinRows(distances);
         var reached = ClusteringTensorOps.LessOrEqualFlags(ClusteringTensorOps.MinRows(distances), _fittedEpsilon);

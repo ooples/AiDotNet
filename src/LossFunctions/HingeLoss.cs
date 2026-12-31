@@ -119,7 +119,31 @@ public class HingeLoss<T> : LossFunctionBase<T>
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vY = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var vH = vOne - vY * vP;
+                    vSum += System.Numerics.Vector.Max(vZero, vH);
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    sum += vSum[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 double h = 1.0 - Unsafe.Add(ref yRef, i) * Unsafe.Add(ref pRef, i);
                 if (h > 0.0)
@@ -135,7 +159,31 @@ public class HingeLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vSum = System.Numerics.Vector<float>.Zero;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vY = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var vH = vOne - vY * vP;
+                    vSum += System.Numerics.Vector.Max(vZero, vH);
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    sum += vSum[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 double h = 1.0 - (double)Unsafe.Add(ref yRef, i) * Unsafe.Add(ref pRef, i);
                 if (h > 0.0)

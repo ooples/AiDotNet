@@ -194,27 +194,62 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
     /// <summary>A share of the largest variance (over n) of a feature over all rows, in double.</summary>
     private double LargestFeatureVariance(Matrix<T> x, double share)
     {
-        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
-        double largest = 0.0;
-        for (int column = 0; column < Math.Min(x.Columns, NumFeatures); column++)
+        int rows = x.Rows;
+        int stride = x.Columns;
+        int cols = Math.Min(stride, NumFeatures);
+        if (rows == 0 || cols == 0) return 0.0;
+
+        double[] values = DoubleArrays.From(x);
+
+        // Pass 1 (row-major for cache locality): find max magnitude per column.
+        var magnitudes = new double[cols];
+        for (int row = 0; row < rows; row++)
         {
+            int rowOffset = row * stride;
+            for (int col = 0; col < cols; col++)
+            {
+                double abs = Math.Abs(values[rowOffset + col]);
+                if (abs > magnitudes[col]) magnitudes[col] = abs;
+            }
+        }
+
+        var scales = new double[cols];
+        var invScales = new double[cols];
+        for (int col = 0; col < cols; col++)
+        {
+            if (magnitudes[col] == 0.0) continue;
             // The variance itself can overflow where the share of it doesn't, so it is taken of values divided by their
             // magnitude. That is a power of two, which divides without rounding.
-            double magnitude = 0.0;
-            for (int row = 0; row < x.Rows; row++) magnitude = Math.Max(magnitude, Math.Abs(values[row * x.Columns + column]));
-            if (magnitude == 0.0) continue;
-            double scale = Math.Pow(2.0, Math.Floor(Math.Log(magnitude, 2.0)));
+            double scale = Math.Pow(2.0, Math.Floor(Math.Log(magnitudes[col], 2.0)));
+            scales[col] = scale;
+            invScales[col] = 1.0 / scale;
+        }
 
-            double mean = 0.0, squares = 0.0;
-            for (int row = 0; row < x.Rows; row++)
+        // Pass 2 (row-major): Welford online mean and sum of squared deviations per column.
+        var means = new double[cols];
+        var squares = new double[cols];
+        for (int row = 0; row < rows; row++)
+        {
+            int rowOffset = row * stride;
+            double invCount = 1.0 / (row + 1);
+            for (int col = 0; col < cols; col++)
             {
-                double value = values[row * x.Columns + column] / scale;
-                double delta = value - mean;
-                mean += delta / (row + 1);
-                squares += delta * (value - mean);
+                double invScale = invScales[col];
+                if (invScale == 0.0) continue;
+                double value = values[rowOffset + col] * invScale;
+                double delta = value - means[col];
+                means[col] += delta * invCount;
+                squares[col] += delta * (value - means[col]);
             }
+        }
 
-            largest = Math.Max(largest, share * (squares / x.Rows) * scale * scale);
+        double largest = 0.0;
+        for (int col = 0; col < cols; col++)
+        {
+            double scale = scales[col];
+            if (scale == 0.0) continue;
+            double v = share * (squares[col] / rows) * scale * scale;
+            if (v > largest) largest = v;
         }
 
         return largest;
@@ -228,31 +263,130 @@ public partial class GaussianNaiveBayes<T> : NaiveBayesBase<T>
             throw new InvalidOperationException("Model must be trained before computing log-likelihood.");
         }
 
-        var engine = Engine;
         int n = input.Rows;
-        if (n == 0 || NumClasses == 0)
+        int numClasses = NumClasses;
+        int numFeatures = NumFeatures;
+        if (n == 0 || numClasses == 0)
         {
-            return new Tensor<T>(new[] { n, NumClasses });
+            return new Tensor<T>(new[] { n, numClasses });
         }
 
+        // Fast path for double: avoids allocating 4x 3D [rows, NumClasses, NumFeatures] tensors.
+        if (input is Matrix<double> inputD && _means is Matrix<double> meansD && _variances is Matrix<double> variancesD)
+        {
+            double log2Pi = Math.Log(2.0 * Math.PI);
+            var meansSpan = meansD.AsSpan();
+            var variancesSpan = variancesD.AsSpan();
+            var inputSpan = inputD.AsSpan();
+            int inputStride = inputD.Columns;
+
+            var invStdArr = new double[numClasses * numFeatures];
+            var constTerms = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                double constSum = 0.0;
+                int offset = c * numFeatures;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    double variance = variancesSpan[offset + f];
+                    invStdArr[offset + f] = 1.0 / Math.Sqrt(variance);
+                    constSum += log2Pi + Math.Log(variance);
+                }
+
+                constTerms[c] = -0.5 * constSum;
+            }
+
+            var outputTensor = new Tensor<double>(new[] { n, numClasses });
+            var outputSpan = outputTensor.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int inRow = i * inputStride;
+                int outRow = i * numClasses;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    int cOffset = c * numFeatures;
+                    double sqSum = 0.0;
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double z = (inputSpan[inRow + f] - meansSpan[cOffset + f]) * invStdArr[cOffset + f];
+                        sqSum += z * z;
+                    }
+
+                    outputSpan[outRow + c] = constTerms[c] - 0.5 * sqSum;
+                }
+            }
+
+            return (Tensor<T>)(object)outputTensor;
+        }
+
+        // Fast path for float: avoids allocating 4x 3D [rows, NumClasses, NumFeatures] tensors.
+        if (input is Matrix<float> inputF && _means is Matrix<float> meansF && _variances is Matrix<float> variancesF)
+        {
+            double log2Pi = Math.Log(2.0 * Math.PI);
+            var meansSpan = meansF.AsSpan();
+            var variancesSpan = variancesF.AsSpan();
+            var inputSpan = inputF.AsSpan();
+            int inputStride = inputF.Columns;
+
+            var invStdArr = new double[numClasses * numFeatures];
+            var constTerms = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                double constSum = 0.0;
+                int offset = c * numFeatures;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    double variance = variancesSpan[offset + f];
+                    invStdArr[offset + f] = 1.0 / Math.Sqrt(variance);
+                    constSum += log2Pi + Math.Log(variance);
+                }
+
+                constTerms[c] = -0.5 * constSum;
+            }
+
+            var outputTensor = new Tensor<float>(new[] { n, numClasses });
+            var outputSpan = outputTensor.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int inRow = i * inputStride;
+                int outRow = i * numClasses;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    int cOffset = c * numFeatures;
+                    double sqSum = 0.0;
+                    for (int f = 0; f < numFeatures; f++)
+                    {
+                        double z = (inputSpan[inRow + f] - meansSpan[cOffset + f]) * invStdArr[cOffset + f];
+                        sqSum += z * z;
+                    }
+
+                    outputSpan[outRow + c] = (float)(constTerms[c] - 0.5 * sqSum);
+                }
+            }
+
+            return (Tensor<T>)(object)outputTensor;
+        }
+
+        var engine = Engine;
+
         // log P(x|c) per feature: -0.5 * (log(2*pi) + log(variance) + (x-mean)^2/variance), summed over features
-        var means = Tensor<T>.FromMatrix(_means).Reshape(1, NumClasses, NumFeatures);
-        var variances = Tensor<T>.FromMatrix(_variances).Reshape(1, NumClasses, NumFeatures);
+        var means = Tensor<T>.FromMatrix(_means).Reshape(1, numClasses, numFeatures);
+        var variances = Tensor<T>.FromMatrix(_variances).Reshape(1, numClasses, numFeatures);
         var logNormalizer = engine.TensorAddScalar(engine.TensorLog(variances), _log2Pi);
         var standardDeviations = engine.TensorSqrt(variances);
         var features = Tensor<T>.FromMatrix(input);
-        if (input.Columns != NumFeatures)
+        if (input.Columns != numFeatures)
         {
-            features = features.Slice(1, 0, NumFeatures);
+            features = features.Slice(1, 0, numFeatures);
         }
 
         T negHalf = NumOps.Negate(NumOps.FromDouble(0.5));
-        int batch = Math.Max(1, (1 << 22) / Math.Max(1, NumClasses * NumFeatures));
+        int batch = Math.Max(1, (1 << 22) / Math.Max(1, numClasses * numFeatures));
         var blocks = new List<Tensor<T>>();
         for (int start = 0; start < n; start += batch)
         {
             int rows = Math.Min(batch, n - start);
-            var block = features.Slice(0, start, start + rows).Reshape(rows, 1, NumFeatures);
+            var block = features.Slice(0, start, start + rows).Reshape(rows, 1, numFeatures);
             var diff = engine.TensorSubtract(block, means);
             // ((x - mean) / sd)^2: dividing before squaring keeps (x - mean)^2 from overflowing Half
             var z = engine.TensorDivide(diff, standardDeviations);

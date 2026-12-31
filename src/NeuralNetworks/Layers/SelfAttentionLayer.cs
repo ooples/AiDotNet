@@ -616,6 +616,8 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
     /// or types of questions.
     /// </para>
     /// </remarks>
+    private static readonly int[] Permute0213 = [0, 2, 1, 3];
+
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         // Materialize lazy-init weights before any Q/K/V projection runs — same
@@ -627,7 +629,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         int rank = input.Shape.Length;
 
         // Handle any-rank tensor: need at least 2D [seqLen, embedDim]
-        Tensor<T> input3D;
+        Tensor<T> input2D;
         int batchSize;
         int sequenceLength;
         int embeddingDimension;
@@ -637,11 +639,13 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         // tape and silently disconnect the attention block from backward flow.
         if (rank == 2)
         {
-            // 2D: [seqLen, embedDim] -> add batch dim
+            // 2D: [seqLen, embedDim] is already [batchSize * seqLen, embedDim] with batchSize = 1
             batchSize = 1;
             sequenceLength = input.Shape[0];
             embeddingDimension = input.Shape[1];
-            input3D = Engine.Reshape(input, new[] { 1, sequenceLength, embeddingDimension });
+            input2D = embeddingDimension == _embeddingDimension
+                ? input
+                : Engine.Reshape(input, [sequenceLength, _embeddingDimension]);
         }
         else if (rank == 3)
         {
@@ -649,7 +653,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
             batchSize = input.Shape[0];
             sequenceLength = input.Shape[1];
             embeddingDimension = input.Shape[2];
-            input3D = input;
+            input2D = Engine.Reshape(input, [batchSize * sequenceLength, _embeddingDimension]);
         }
         else if (rank > 3)
         {
@@ -660,16 +664,12 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
             batchSize = flatBatch;
             sequenceLength = input.Shape[rank - 2];
             embeddingDimension = input.Shape[rank - 1];
-            input3D = Engine.Reshape(input, new[] { flatBatch, sequenceLength, embeddingDimension });
+            input2D = Engine.Reshape(input, [flatBatch * sequenceLength, _embeddingDimension]);
         }
         else
         {
             throw new ArgumentException($"SelfAttentionLayer requires at least 2D input, got {rank}D");
         }
-
-        // 1. Project Input to Q, K, V
-        // Reshape input to 2D [Batch*Seq, EmbedDim] for efficient MatrixMultiply
-        var input2D = Engine.Reshape(input3D, new[] { batchSize * sequenceLength, _embeddingDimension });
 
         // Compute Projections: [B*S, E] @ [E, E] -> [B*S, E]
         // Using Engine.TensorMatMul for GPU acceleration.
@@ -684,8 +684,8 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         // weight matmuls) instead of three. The fused weight column layout is [qW | kW | vW], so
         // output columns [0,E)/[E,2E)/[2E,3E) reproduce the three separate GEMMs bit-identically.
         // The custom backward never runs without a tape, so the unfused weights are not needed here.
-        bool qkvTapeActive = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
-        if (ForwardScratchGate.FusedQkv && !qkvTapeActive && CanUseDerivedParameterCache)
+        bool tapeActive = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
+        if (ForwardScratchGate.FusedQkv && !tapeActive && CanUseDerivedParameterCache)
         {
             int threeE = 3 * _embeddingDimension;
             Tensor<T> fusedW = GetOrBuildFusedQkvWeights();
@@ -736,28 +736,29 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         }
 
         // Reshape to [Batch, Seq, HeadCount, HeadDim]
-        var queries = Engine.Reshape(Q_flat, new[] { batchSize, sequenceLength, _headCount, _headDimension });
-        var keys = Engine.Reshape(K_flat, new[] { batchSize, sequenceLength, _headCount, _headDimension });
-        var values = Engine.Reshape(V_flat, new[] { batchSize, sequenceLength, _headCount, _headDimension });
+        int[] qkv4DShape = [batchSize, sequenceLength, _headCount, _headDimension];
+        var queries = Engine.Reshape(Q_flat, qkv4DShape);
+        var keys = Engine.Reshape(K_flat, qkv4DShape);
+        var values = Engine.Reshape(V_flat, qkv4DShape);
 
         // Transpose for multi-head attention: [Batch, HeadCount, Seq, HeadDim]
         // This aligns dimensions for batched matrix multiplication
-        var Q = Engine.TensorPermute(queries, new[] { 0, 2, 1, 3 });
-        var K = Engine.TensorPermute(keys, new[] { 0, 2, 1, 3 });
-        var V = Engine.TensorPermute(values, new[] { 0, 2, 1, 3 });
+        var Q = Engine.TensorPermute(queries, Permute0213);
+        var K = Engine.TensorPermute(keys, Permute0213);
+        var V = Engine.TensorPermute(values, Permute0213);
 
         // 2. Compute Scaled Dot-Product Attention
         // ScaledDotProductAttention computes: softmax(Q @ K^T / scale) @ V
         // Input shapes: [batch, heads, seq, head_dim]
         // Output shape: [batch, heads, seq, head_dim]
         Tensor<T> output4D;
+        double scale = 1.0 / Math.Sqrt(_headDimension);
         // #1672 destination-buffer fast path: when the scratch gate is ON and we are NOT
         // recording a gradient tape (inference), compute SDPA straight into a reused
         // per-layer buffer instead of allocating the scores/weights/output tensors. The
         // attention-weight matrix is only needed by this layer's custom backward, which
         // never runs without a tape — so discarding it here is safe. Bit-identical math.
-        bool sdpaTapeActive = AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>();
-        if (ForwardScratchGate.Sdpa && !sdpaTapeActive)
+        if (ForwardScratchGate.Sdpa && !tapeActive)
         {
             int sq = Q.Shape[2];
             var needShape = new[] { batchSize, _headCount, sq, _headDimension };
@@ -765,7 +766,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
                 _sdpaOutScratch = new Tensor<T>(needShape);
             Engine.ScaledDotProductAttentionInto(
                 _sdpaOutScratch, Q, K, V,
-                scale: 1.0 / Math.Sqrt(_headDimension));
+                scale: scale);
             output4D = _sdpaOutScratch;
             // No attention-weight cache: inference-only path, no backward.
             _lastAttentionScores = null;
@@ -775,7 +776,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
             output4D = Engine.ScaledDotProductAttention(
                 Q, K, V,
                 mask: null,
-                scale: 1.0 / Math.Sqrt(_headDimension),
+                scale: scale,
                 out var attentionWeights4D);
 
             // The [B, H, S, S] weights are read only by ComputeAuxiliaryLoss (this layer's backward
@@ -788,7 +789,7 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         }
 
         // 3. Reshape and Project Output
-        var outputTransposed = Engine.TensorPermute(output4D, new[] { 0, 2, 1, 3 });
+        var outputTransposed = Engine.TensorPermute(output4D, Permute0213);
         var outputFlat = Engine.Reshape(outputTransposed, new[] { batchSize, sequenceLength, embeddingDimension });
 
         // 7. Add Bias with engine broadcast for GPU acceleration.
@@ -898,16 +899,11 @@ public partial class SelfAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T
         }
         else
         {
-            _queryWeights = _queryWeights.Subtract(_queryWeightsGradient.Multiply(learningRate));
-            _keyWeights = _keyWeights.Subtract(_keyWeightsGradient.Multiply(learningRate));
-            _valueWeights = _valueWeights.Subtract(_valueWeightsGradient.Multiply(learningRate));
-            _outputBias = _outputBias.Subtract(_outputBiasGradient.Multiply(learningRate));
-
-            // Notify GPU that tensor data has changed
-            Engine.InvalidatePersistentTensor(_queryWeights);
-            Engine.InvalidatePersistentTensor(_keyWeights);
-            Engine.InvalidatePersistentTensor(_valueWeights);
-            Engine.InvalidatePersistentTensor(_outputBias);
+            // Zero-allocation fused in-place SGD updates (eliminates 8 temporary tensors per step)
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _queryWeights, _queryWeightsGradient, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _keyWeights, _keyWeightsGradient, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _valueWeights, _valueWeightsGradient, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _outputBias, _outputBiasGradient, learningRate, NumOps);
         }
     }
 

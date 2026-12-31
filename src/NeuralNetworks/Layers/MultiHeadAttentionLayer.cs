@@ -1733,10 +1733,11 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             batchV *= value.Shape[i];
         if (value.Rank == 2) batchV = 1;
 
-        // Reshape to 3D for processing
-        query = Engine.Reshape(query, [batchQ, seqLenQ, dimQ]);
-        key = keyIsQuery ? query : Engine.Reshape(key, [batchK, seqLenK, dimK]);
-        value = valueIsKey ? key : valueIsQuery ? query : Engine.Reshape(value, [batchV, seqLenV, dimV]);
+        // Reshape to 3D for processing (skip when already rank-3 to avoid redundant reshape + tape node)
+        if (query.Rank != 3)
+            query = Engine.Reshape(query, [batchQ, seqLenQ, dimQ]);
+        key = keyIsQuery ? query : (key.Rank != 3 ? Engine.Reshape(key, [batchK, seqLenK, dimK]) : key);
+        value = valueIsKey ? key : valueIsQuery ? query : (value.Rank != 3 ? Engine.Reshape(value, [batchV, seqLenV, dimV]) : value);
 
         // #1624: these _last* fields are manual-backward caches that are write-only
         // under tape autodiff (the engine ops record their own backward state, and
@@ -2285,12 +2286,12 @@ public partial class MultiHeadAttentionLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
         else
         {
-            // Update weights using tensor operations (production-ready pattern - no conversions)
-            _queryWeights = _queryWeights.Subtract(_queryWeightsGradient.Multiply(learningRate));
-            _keyWeights = _keyWeights.Subtract(_keyWeightsGradient.Multiply(learningRate));
-            _valueWeights = _valueWeights.Subtract(_valueWeightsGradient.Multiply(learningRate));
-            _outputWeights = _outputWeights.Subtract(_outputWeightsGradient.Multiply(learningRate));
-            _outputBias = _outputBias.Subtract(_outputBiasGradient.Multiply(learningRate));
+            // Zero-allocation in-place SIMD update to preserve tensor identity and avoid 10 temporary tensor allocations per step
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_queryWeights, _queryWeightsGradient, learningRate, Engine);
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_keyWeights, _keyWeightsGradient, learningRate, Engine);
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_valueWeights, _valueWeightsGradient, learningRate, Engine);
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_outputWeights, _outputWeightsGradient, learningRate, Engine);
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_outputBias, _outputBiasGradient, learningRate, Engine);
 
             // Notify GPU that tensor data has changed
             Engine.InvalidatePersistentTensor(_queryWeights);

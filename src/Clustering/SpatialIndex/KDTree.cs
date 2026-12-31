@@ -43,6 +43,8 @@ public class KDTree<T>
     private int _dimensions;
     private int[][]? _ranks;
 
+    private readonly bool _isPlainEuclidean;
+
     /// <summary>
     /// Initializes a new KD-Tree instance.
     /// </summary>
@@ -52,6 +54,7 @@ public class KDTree<T>
     {
         _numOps = MathHelper.GetNumericOperations<T>();
         _distanceMetric = distanceMetric ?? new EuclideanDistance<T>();
+        _isPlainEuclidean = _distanceMetric.GetType() == typeof(EuclideanDistance<T>);
         _leafSize = leafSize;
     }
 
@@ -178,6 +181,42 @@ public class KDTree<T>
         QueryRadiusIndicesRecursive(_root, query, squaredRadius, results, 0);
 
         return results.ToArray();
+    }
+
+    /// <summary>
+    /// Finds all point indices within <paramref name="radius"/> of <paramref name="query"/> without sorting or
+    /// allocating intermediate distance tuples.
+    /// </summary>
+    internal List<int> QueryRadiusIndicesUnordered(ReadOnlySpan<T> query, T radius)
+    {
+        if (_root is null || _data is null)
+        {
+            throw new InvalidOperationException("Tree must be built before querying.");
+        }
+
+        if (query.Length != _dimensions)
+        {
+            throw new ArgumentException(
+                $"Query dimension ({query.Length}) must match tree dimension ({_dimensions}).");
+        }
+
+        var results = new List<int>();
+#if NET7_0_OR_GREATER
+        if (_isPlainEuclidean && typeof(T) == typeof(double))
+        {
+            double radiusD = _numOps.ToDouble(radius);
+            double radiusSq = radiusD * radiusD;
+            var queryD = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(query)),
+                query.Length);
+            QueryRadiusIndicesDoubleRecursive(_root, queryD, radiusD, radiusSq, results);
+            return results;
+        }
+#endif
+        var queryVec = new Vector<T>(query.ToArray());
+        QueryRadiusIndicesGenericRecursive(_root, queryVec, radius, results);
+
+        return results;
     }
 
     private KDNode BuildRecursive(int[] indices, int start, int end, int depth)
@@ -418,9 +457,98 @@ public class KDTree<T>
         }
     }
 
+#if NET7_0_OR_GREATER
+    private void QueryRadiusIndicesDoubleRecursive(KDNode node, ReadOnlySpan<double> query, double radius, double radiusSq, List<int> results)
+    {
+        var data = _data!;
+        if (node.IsLeaf)
+        {
+            foreach (int idx in (node.Indices ?? throw new InvalidOperationException("KDTree: Leaf node has null indices.")))
+            {
+                if (Math.Sqrt(ComputeSquaredDistanceDouble(data, query, idx)) <= radius)
+                {
+                    results.Add(idx);
+                }
+            }
+            return;
+        }
+
+        if (node.PointIndex >= 0)
+        {
+            if (Math.Sqrt(ComputeSquaredDistanceDouble(data, query, node.PointIndex)) <= radius)
+            {
+                results.Add(node.PointIndex);
+            }
+        }
+
+        double queryValue = query[node.SplitDimension];
+        double splitValue = _numOps.ToDouble(node.SplitValue);
+
+        if (node.Left is not null && queryValue - radius <= splitValue)
+        {
+            QueryRadiusIndicesDoubleRecursive(node.Left, query, radius, radiusSq, results);
+        }
+
+        if (node.Right is not null && queryValue + radius >= splitValue)
+        {
+            QueryRadiusIndicesDoubleRecursive(node.Right, query, radius, radiusSq, results);
+        }
+    }
+
+    private static double ComputeSquaredDistanceDouble(Matrix<T> data, ReadOnlySpan<double> query, int dataIndex)
+    {
+        var rowSpan = data.GetRowReadOnlySpan(dataIndex);
+        var row = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rowSpan)),
+            rowSpan.Length);
+        double sum = 0.0;
+        for (int j = 0; j < query.Length; j++)
+        {
+            double d = query[j] - row[j];
+            sum += d * d;
+        }
+        return sum;
+    }
+#endif
+
+    private void QueryRadiusIndicesGenericRecursive(KDNode node, Vector<T> query, T radius, List<int> results)
+    {
+        if (node.IsLeaf)
+        {
+            foreach (int idx in (node.Indices ?? throw new InvalidOperationException("KDTree: Leaf node has null indices.")))
+            {
+                if (IsWithin(ComputeDistance(query, idx), radius))
+                {
+                    results.Add(idx);
+                }
+            }
+            return;
+        }
+
+        if (node.PointIndex >= 0)
+        {
+            if (IsWithin(ComputeDistance(query, node.PointIndex), radius))
+            {
+                results.Add(node.PointIndex);
+            }
+        }
+
+        T queryValue = query[node.SplitDimension];
+        if (node.Left is not null && _numOps.LessThanOrEquals(_numOps.Subtract(queryValue, radius), node.SplitValue))
+        {
+            QueryRadiusIndicesGenericRecursive(node.Left, query, radius, results);
+        }
+
+        if (node.Right is not null && _numOps.GreaterThanOrEquals(_numOps.Add(queryValue, radius), node.SplitValue))
+        {
+            QueryRadiusIndicesGenericRecursive(node.Right, query, radius, results);
+        }
+    }
+
     private T ComputeDistance(Vector<T> query, int dataIndex)
     {
-        var point = (_data ?? throw new InvalidOperationException("KDTree: Data not initialized.")).GetRow(dataIndex);
+        var data = _data ?? throw new InvalidOperationException("KDTree: Data not initialized.");
+        var point = data.GetRow(dataIndex);
         return _distanceMetric.Compute(query, point);
     }
 

@@ -117,14 +117,34 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
         if (input.Length > 0 && CanUseDirectCpu())
         {
             int n = input.Length;
+            var result = new Vector<T>(n);
             var inSpan = input.AsSpan();
+            var outSpan = result.AsWritableSpan();
             if (typeof(T) == typeof(double))
             {
-                var arr = new double[n];
                 ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
-                ref double outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
                 const double invSix = 1.0 / 6.0;
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<double>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<double>.Zero;
+                    var vThree = new System.Numerics.Vector<double>(3.0);
+                    var vSix = new System.Numerics.Vector<double>(6.0);
+                    var vInvSix = new System.Numerics.Vector<double>(invSix);
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var clamped = System.Numerics.Vector.Min(vSix, System.Numerics.Vector.Max(vZero, vx + vThree));
+                        var vr = vx * (clamped * vInvSix);
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     double x = Unsafe.Add(ref inRef, i);
                     double c = x + 3.0;
@@ -132,16 +152,32 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
                     else if (c > 6.0) c = 6.0;
                     Unsafe.Add(ref outRef, i) = x * (c * invSix);
                 }
-
-                return new Vector<T>(Unsafe.As<double[], T[]>(ref arr));
             }
             else
             {
-                var arr = new float[n];
                 ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
-                ref float outRef = ref MemoryMarshal.GetReference(arr.AsSpan());
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
                 const float invSix = 1.0f / 6.0f;
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<float>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<float>.Zero;
+                    var vThree = new System.Numerics.Vector<float>(3.0f);
+                    var vSix = new System.Numerics.Vector<float>(6.0f);
+                    var vInvSix = new System.Numerics.Vector<float>(invSix);
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var clamped = System.Numerics.Vector.Min(vSix, System.Numerics.Vector.Max(vZero, vx + vThree));
+                        var vr = vx * (clamped * vInvSix);
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     float x = Unsafe.Add(ref inRef, i);
                     float c = x + 3.0f;
@@ -149,18 +185,12 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
                     else if (c > 6.0f) c = 6.0f;
                     Unsafe.Add(ref outRef, i) = x * (c * invSix);
                 }
-
-                return new Vector<T>(Unsafe.As<float[], T[]>(ref arr));
             }
+
+            return result;
         }
 
-        return input.Transform(x =>
-        {
-            T xPlusThree = NumOps.Add(x, _three);
-            T clamped = MathHelper.Min(_six, MathHelper.Max(NumOps.Zero, xPlusThree));
-            T scaled = NumOps.Multiply(clamped, _oneSixth);
-            return NumOps.Multiply(x, scaled);
-        });
+        return base.Activate(input);
     }
 
     /// <summary>
@@ -229,7 +259,7 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
@@ -237,7 +267,31 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
             const double invSix = 1.0 / 6.0;
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                var vTwo = new System.Numerics.Vector<double>(2.0);
+                var vThree = new System.Numerics.Vector<double>(3.0);
+                var vNegThree = new System.Numerics.Vector<double>(-3.0);
+                var vInvSix = new System.Numerics.Vector<double>(invSix);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var mid = (vTwo * vx + vThree) * vInvSix;
+                    var upper = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThanOrEqual(vx, vThree), vOne, mid);
+                    var vr = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.LessThanOrEqual(vx, vNegThree), vZero, upper);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x <= -3.0 ? 0.0 : (x >= 3.0 ? 1.0 : (2.0 * x + 3.0) * invSix);
@@ -248,7 +302,31 @@ public class HardSwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             const float invSix = 1.0f / 6.0f;
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                var vTwo = new System.Numerics.Vector<float>(2.0f);
+                var vThree = new System.Numerics.Vector<float>(3.0f);
+                var vNegThree = new System.Numerics.Vector<float>(-3.0f);
+                var vInvSix = new System.Numerics.Vector<float>(invSix);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var mid = (vTwo * vx + vThree) * vInvSix;
+                    var upper = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThanOrEqual(vx, vThree), vOne, mid);
+                    var vr = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.LessThanOrEqual(vx, vNegThree), vZero, upper);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x <= -3.0f ? 0.0f : (x >= 3.0f ? 1.0f : (2.0f * x + 3.0f) * invSix);

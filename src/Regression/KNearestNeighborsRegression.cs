@@ -1,4 +1,4 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Regression;
@@ -209,9 +209,127 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
 
         RegressionTrainingRows.ValidateQuery(input, fitted: true, _xTrain.Columns);
 
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && Math.Min(_options.K, _xTrain.Rows) <= 64)
+        {
+            return PredictDoubleBatch(input);
+        }
+#endif
+
         // Note: KNN is a distance-based method - no data transformation is applied
         return new Vector<T>(input.GetRows().Select(PredictSingle));
     }
+
+#if NET7_0_OR_GREATER
+    private Vector<T> PredictDoubleBatch(Matrix<T> input)
+    {
+        int nQuery = input.Rows;
+        int nTrain = _xTrain.Rows;
+        int cols = _xTrain.Columns;
+        int k = Math.Min(_options.K, nTrain);
+        var result = new T[nQuery];
+        var resultD = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan())),
+            nQuery);
+        if (k <= 0)
+        {
+            for (int r = 0; r < nQuery; r++) resultD[r] = double.NaN;
+            return new Vector<T>(result);
+        }
+
+        bool distanceWeighted = _options.Weights == WeightingScheme.Distance;
+        var ySpan = _yTrain.AsSpan();
+        var yTrainSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(ySpan)),
+            ySpan.Length);
+        var topDists = new double[k];
+        var topIndices = new int[k];
+
+        for (int r = 0; r < nQuery; r++)
+        {
+            var qSpan = input.GetRowReadOnlySpan(r);
+            var qRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(qSpan)),
+                cols);
+            int count = 0;
+
+            for (int t = 0; t < nTrain; t++)
+            {
+                var tSpan = _xTrain.GetRowReadOnlySpan(t);
+                var tRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(tSpan)),
+                    cols);
+                double sq = 0.0;
+                for (int j = 0; j < cols; j++)
+                {
+                    double d = qRow[j] - tRow[j];
+                    sq += d * d;
+                }
+                double dist = Math.Sqrt(sq);
+
+                // Stable insertion into sorted top-k buffer: ties keep the lower training index first
+                if (count < k)
+                {
+                    int pos = count;
+                    while (pos > 0 && dist < topDists[pos - 1])
+                    {
+                        topDists[pos] = topDists[pos - 1];
+                        topIndices[pos] = topIndices[pos - 1];
+                        pos--;
+                    }
+                    topDists[pos] = dist;
+                    topIndices[pos] = t;
+                    count++;
+                }
+                else if (dist < topDists[k - 1])
+                {
+                    int pos = k - 1;
+                    while (pos > 0 && dist < topDists[pos - 1])
+                    {
+                        topDists[pos] = topDists[pos - 1];
+                        topIndices[pos] = topIndices[pos - 1];
+                        pos--;
+                    }
+                    topDists[pos] = dist;
+                    topIndices[pos] = t;
+                }
+            }
+
+            if (!distanceWeighted)
+            {
+                double sum = 0.0;
+                for (int i = 0; i < k; i++) sum += yTrainSpan[topIndices[i]];
+                resultD[r] = sum / k;
+            }
+            else if (topDists[0] == 0.0)
+            {
+                double sum = 0.0;
+                int exactCount = 0;
+                for (int i = 0; i < k && topDists[i] == 0.0; i++)
+                {
+                    sum += yTrainSpan[topIndices[i]];
+                    exactCount++;
+                }
+                resultD[r] = sum / exactCount;
+            }
+            else
+            {
+                double nearestDist = topDists[0];
+                double weightedSum = 0.0;
+                double totalWeight = 0.0;
+                for (int i = 0; i < k; i++)
+                {
+                    double w = nearestDist / topDists[i];
+                    weightedSum += w * yTrainSpan[topIndices[i]];
+                    totalWeight += w;
+                }
+                resultD[r] = weightedSum / totalWeight;
+            }
+        }
+
+        return new Vector<T>(result);
+    }
+#endif
 
     /// <summary>
     /// Predicts the target value for a single input feature vector.

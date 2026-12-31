@@ -158,7 +158,32 @@ public class HuberLoss<T> : LossFunctionBase<T>
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecSize = System.Numerics.Vector<double>.Count;
+                int limit = n - vecSize;
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vDelta = new System.Numerics.Vector<double>(delta);
+                var vHalf = new System.Numerics.Vector<double>(0.5);
+                var vHalfDelta = new System.Numerics.Vector<double>(halfDelta);
+                for (; i <= limit; i += vecSize)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref yRef, i)));
+                    var va = System.Numerics.Vector.Abs(vp - vy);
+                    var vQuad = vHalf * va * va;
+                    var vLin = vDelta * (va - vHalfDelta);
+                    vSum += System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.LessThanOrEqual(va, vDelta), vQuad, vLin);
+                }
+
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+            }
+
+            for (; i < n; i++)
             {
                 double a = Math.Abs(Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
                 sum += a <= delta ? 0.5 * a * a : delta * (a - halfDelta);
@@ -171,7 +196,42 @@ public class HuberLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecSize = System.Numerics.Vector<float>.Count;
+                int limit = n - vecSize;
+                var vSumLo = System.Numerics.Vector<double>.Zero;
+                var vSumHi = System.Numerics.Vector<double>.Zero;
+                var vDelta = new System.Numerics.Vector<double>(delta);
+                var vHalf = new System.Numerics.Vector<double>(0.5);
+                var vHalfDelta = new System.Numerics.Vector<double>(halfDelta);
+                for (; i <= limit; i += vecSize)
+                {
+                    var vp = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vy = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref yRef, i)));
+                    System.Numerics.Vector.Widen(vp, out var vpLo, out var vpHi);
+                    System.Numerics.Vector.Widen(vy, out var vyLo, out var vyHi);
+
+                    var vaLo = System.Numerics.Vector.Abs(vpLo - vyLo);
+                    var vQuadLo = vHalf * vaLo * vaLo;
+                    var vLinLo = vDelta * (vaLo - vHalfDelta);
+                    vSumLo += System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.LessThanOrEqual(vaLo, vDelta), vQuadLo, vLinLo);
+
+                    var vaHi = System.Numerics.Vector.Abs(vpHi - vyHi);
+                    var vQuadHi = vHalf * vaHi * vaHi;
+                    var vLinHi = vDelta * (vaHi - vHalfDelta);
+                    vSumHi += System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.LessThanOrEqual(vaHi, vDelta), vQuadHi, vLinHi);
+                }
+
+                sum = System.Numerics.Vector.Dot(vSumLo + vSumHi, System.Numerics.Vector<double>.One);
+            }
+
+            for (; i < n; i++)
             {
                 double a = Math.Abs((double)Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
                 sum += a <= delta ? 0.5 * a * a : delta * (a - halfDelta);

@@ -398,12 +398,41 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
                 $"The input has {x.Columns} features but the model was trained on {Coefficients.Length}.", nameof(x));
         }
 
-        double[] intercepts = DoubleArrays.From(ClassIntercepts);
-        int columns = intercepts.Length;
-        if (x.Rows == 0) return (Array.Empty<double>(), columns);
-        double[] scores = DoubleArrays.From(x.Multiply(ClassCoefficients.Transpose()));
-        for (int u = 0; u < scores.Length; u++) scores[u] += intercepts[u % columns];
-        return (scores, columns);
+        int rows = x.Rows;
+        if (_multinomialWeights is not { } weights)
+        {
+            if (rows == 0) return (Array.Empty<double>(), 1);
+            double intercept = NumOps.ToDouble(Intercept);
+            double[] scores = DoubleArrays.From(x.Multiply(Coefficients));
+            for (int i = 0; i < scores.Length; i++) scores[i] += intercept;
+            return (scores, 1);
+        }
+
+        int classes = weights.Rows;
+        if (rows == 0) return (Array.Empty<double>(), classes);
+        int features = weights.Columns - 1;
+        double[] weightValues = DoubleArrays.From(weights);
+        var intercepts = new double[classes];
+        int stride = features + 1;
+        for (int c = 0; c < classes; c++) intercepts[c] = weightValues[c * stride + features];
+
+        var transposedWeights = new Matrix<T>(features, classes);
+        var dstSpan = transposedWeights.AsWritableSpan();
+        var srcSpan = weights.AsSpan();
+        for (int c = 0; c < classes; c++)
+        {
+            int srcOffset = c * stride;
+            for (int j = 0; j < features; j++) dstSpan[j * classes + c] = srcSpan[srcOffset + j];
+        }
+
+        double[] multiScores = DoubleArrays.From(x.Multiply(transposedWeights));
+        for (int i = 0; i < rows; i++)
+        {
+            int offset = i * classes;
+            for (int c = 0; c < classes; c++) multiScores[offset + c] += intercepts[c];
+        }
+
+        return (multiScores, classes);
     }
 
     /// <summary>
@@ -413,7 +442,53 @@ public partial class LogisticRegression<T> : RegressionBase<T>, IFitReport<T>, I
     /// <returns>[rows, classes], with columns in the order of <see cref="ClassLabels"/>. Each row sums to one.
     /// If the largest score overflows, the classes tied at that maximum share the probability equally.</returns>
     public Matrix<T> PredictProbabilities(Matrix<T> x)
-        => DoubleArrays.ToMatrix<T>(Probabilities(x), x.Rows, _fittedClasses);
+    {
+        if (typeof(T) == typeof(double))
+        {
+            var (scores, columns) = Scores(x);
+            int rows = x.Rows;
+            int classes = _fittedClasses;
+            var result = new Matrix<T>(rows, classes);
+            if (result is Matrix<double> resultD)
+            {
+                var dst = resultD.AsWritableSpan();
+                for (int i = 0; i < rows; i++)
+                {
+                    int row = i * classes;
+                    if (columns == 1)
+                    {
+                        double tail = Math.Exp(-Math.Abs(scores[i]));
+                        int best = scores[i] > 0.0 ? 1 : 0;
+                        double denom = 1.0 + tail;
+                        dst[row + best] = 1.0 / denom;
+                        dst[row + 1 - best] = tail / denom;
+                        continue;
+                    }
+
+                    double largest = double.NegativeInfinity;
+                    for (int c = 0; c < classes; c++) largest = Math.Max(largest, scores[row + c]);
+                    if (double.IsInfinity(largest))
+                    {
+                        int ties = 0;
+                        for (int c = 0; c < classes; c++) if (scores[row + c] == largest) ties++;
+                        double share = 1.0 / ties;
+                        for (int c = 0; c < classes; c++)
+                            if (scores[row + c] == largest) dst[row + c] = share;
+                        continue;
+                    }
+
+                    double total = 0.0;
+                    for (int c = 0; c < classes; c++) total += dst[row + c] = Math.Exp(scores[row + c] - largest);
+                    double invTotal = 1.0 / total;
+                    for (int c = 0; c < classes; c++) dst[row + c] *= invTotal;
+                }
+
+                return result;
+            }
+        }
+
+        return DoubleArrays.ToMatrix<T>(Probabilities(x), x.Rows, _fittedClasses);
+    }
 
     private double[] Probabilities(Matrix<T> x)
     {

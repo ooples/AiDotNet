@@ -484,6 +484,7 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         declaredOutput[resolved.Length - 1] = _embeddingSize;
 
         ResolveShapes(resolved, declaredOutput);
+        _inputPortsCache = null;
     }
 
     /// <summary>
@@ -570,14 +571,17 @@ public partial class TransformerDecoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     }
 
 
+    private IReadOnlyList<LayerPort>? _inputPortsCache;
+
     /// <summary>
     /// Declares named input ports for this multi-input layer.
     /// </summary>
     public override IReadOnlyList<LayerPort> InputPorts =>
-    [
-        new LayerPort("decoder_input", GetInputShape()),
-        new LayerPort("encoder_output", GetInputShape(), Required: false)
-    ];
+        _inputPortsCache ??=
+        [
+            new LayerPort("decoder_input", GetInputShape()),
+            new LayerPort("encoder_output", GetInputShape(), Required: false)
+        ];
 
     /// <summary>
     /// Named multi-input forward pass.
