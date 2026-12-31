@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
@@ -67,6 +68,20 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <param name="data">The training data matrix where each column is a feature.</param>
     protected override void FitCore(Matrix<T> data)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data);
+                return;
+            }
+        }
+
         int numColumns = data.Columns;
         var columnsToProcess = new HashSet<int>(GetColumnsToProcess(numColumns));
 
@@ -78,6 +93,154 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 ? PreprocessingTensorOps.SortedUnique(PreprocessingTensorOps.Column(data, col))
                 : new Tensor<T>(new[] { 0 })));
         }
+    }
+
+    private void FitCoreDouble(Matrix<T> data)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        double[] colBuf = numRows > 0 ? ArrayPool<double>.Shared.Rent(numRows) : Array.Empty<double>();
+        try
+        {
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            _categories = new List<Tensor<T>>(numCols);
+            ref double src = ref (numRows > 0 && numCols > 0
+                ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<double>());
+
+            for (int col = 0; col < numCols; col++)
+            {
+                if (!processMask[col] || numRows == 0)
+                {
+                    _categories.Add(new Tensor<T>(new[] { 0 }));
+                    continue;
+                }
+
+                for (int r = 0; r < numRows; r++)
+                    colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
+
+                Array.Sort(colBuf, 0, numRows);
+                int uniqueCount = DeduplicateSortedDouble(colBuf, numRows);
+                var catTensor = new Tensor<T>(new[] { uniqueCount });
+                ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catTensor.AsWritableSpan()));
+                for (int i = 0; i < uniqueCount; i++)
+                    Unsafe.Add(ref dst, i) = colBuf[i];
+                _categories.Add(catTensor);
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
+            if (numRows > 0) ArrayPool<double>.Shared.Return(colBuf);
+        }
+    }
+
+    private void FitCoreFloat(Matrix<T> data)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        float[] colBuf = numRows > 0 ? ArrayPool<float>.Shared.Rent(numRows) : Array.Empty<float>();
+        try
+        {
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            _categories = new List<Tensor<T>>(numCols);
+            ref float src = ref (numRows > 0 && numCols > 0
+                ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<float>());
+
+            for (int col = 0; col < numCols; col++)
+            {
+                if (!processMask[col] || numRows == 0)
+                {
+                    _categories.Add(new Tensor<T>(new[] { 0 }));
+                    continue;
+                }
+
+                for (int r = 0; r < numRows; r++)
+                    colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
+
+                Array.Sort(colBuf, 0, numRows);
+                int uniqueCount = DeduplicateSortedFloat(colBuf, numRows);
+                var catTensor = new Tensor<T>(new[] { uniqueCount });
+                ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catTensor.AsWritableSpan()));
+                for (int i = 0; i < uniqueCount; i++)
+                    Unsafe.Add(ref dst, i) = colBuf[i];
+                _categories.Add(catTensor);
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
+            if (numRows > 0) ArrayPool<float>.Shared.Return(colBuf);
+        }
+    }
+
+    private static int DeduplicateSortedDouble(double[] sorted, int count)
+    {
+        if (count <= 0) return 0;
+        int write = 0;
+        double prev = sorted[0];
+        bool prevNaN = double.IsNaN(prev);
+        sorted[write++] = prev;
+        for (int i = 1; i < count; i++)
+        {
+            double cur = sorted[i];
+            bool curNaN = double.IsNaN(cur);
+            if (curNaN)
+            {
+                if (!prevNaN)
+                {
+                    sorted[write++] = cur;
+                    prevNaN = true;
+                }
+            }
+            else if (prevNaN || cur != prev)
+            {
+                sorted[write++] = cur;
+                prev = cur;
+                prevNaN = false;
+            }
+        }
+        return write;
+    }
+
+    private static int DeduplicateSortedFloat(float[] sorted, int count)
+    {
+        if (count <= 0) return 0;
+        int write = 0;
+        float prev = sorted[0];
+        bool prevNaN = float.IsNaN(prev);
+        sorted[write++] = prev;
+        for (int i = 1; i < count; i++)
+        {
+            float cur = sorted[i];
+            bool curNaN = float.IsNaN(cur);
+            if (curNaN)
+            {
+                if (!prevNaN)
+                {
+                    sorted[write++] = cur;
+                    prevNaN = true;
+                }
+            }
+            else if (prevNaN || cur != prev)
+            {
+                sorted[write++] = cur;
+                prev = cur;
+                prevNaN = false;
+            }
+        }
+        return write;
     }
 
     /// <summary>
@@ -172,32 +335,44 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, numCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
-        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-
-        for (int j = 0; j < numCols; j++)
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        try
         {
-            // Unselected columns pass through without touching the fitted table (it may not cover them).
-            int nCats = processSet.Contains(j) ? categories[j].Length : 0;
-            if (!processSet.Contains(j) || nCats == 0)
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int j = 0; j < numCols; j++)
             {
+                // Unselected columns pass through without touching the fitted table (it may not cover them).
+                int nCats = processMask[j] ? categories[j].Length : 0;
+                if (!processMask[j] || nCats == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + j;
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    }
+                    continue;
+                }
+
+                ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + j;
-                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    double val = Unsafe.Add(ref src, pos);
+                    int idx = BinarySearchDouble(ref cats, nCats, val);
+                    Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0;
                 }
-                continue;
             }
-
-            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
-            for (int r = 0; r < numRows; r++)
-            {
-                int pos = r * numCols + j;
-                double val = Unsafe.Add(ref src, pos);
-                int idx = BinarySearchDouble(ref cats, nCats, val);
-                Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0;
-            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
         }
 
         return result;
@@ -211,32 +386,44 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, numCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
-        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
-        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-
-        for (int j = 0; j < numCols; j++)
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        try
         {
-            // Unselected columns pass through without touching the fitted table (it may not cover them).
-            int nCats = processSet.Contains(j) ? categories[j].Length : 0;
-            if (!processSet.Contains(j) || nCats == 0)
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int j = 0; j < numCols; j++)
             {
+                // Unselected columns pass through without touching the fitted table (it may not cover them).
+                int nCats = processMask[j] ? categories[j].Length : 0;
+                if (!processMask[j] || nCats == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + j;
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    }
+                    continue;
+                }
+
+                ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + j;
-                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    float val = Unsafe.Add(ref src, pos);
+                    int idx = BinarySearchFloat(ref cats, nCats, val);
+                    Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0f;
                 }
-                continue;
             }
-
-            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
-            for (int r = 0; r < numRows; r++)
-            {
-                int pos = r * numCols + j;
-                float val = Unsafe.Add(ref src, pos);
-                int idx = BinarySearchFloat(ref cats, nCats, val);
-                Unsafe.Add(ref dst, pos) = idx >= 0 ? idx : -1.0f;
-            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
         }
 
         return result;
@@ -250,40 +437,52 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, numCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
-        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-
-        for (int j = 0; j < numCols; j++)
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        try
         {
-            // Unselected columns pass through without touching the fitted table (it may not cover them).
-            int nCats = processSet.Contains(j) ? categories[j].Length : 0;
-            if (!processSet.Contains(j) || nCats == 0)
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int j = 0; j < numCols; j++)
             {
+                // Unselected columns pass through without touching the fitted table (it may not cover them).
+                int nCats = processMask[j] ? categories[j].Length : 0;
+                if (!processMask[j] || nCats == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + j;
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    }
+                    continue;
+                }
+
+                ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + j;
-                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
-                }
-                continue;
-            }
-
-            ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
-            for (int r = 0; r < numRows; r++)
-            {
-                int pos = r * numCols + j;
-                double val = Unsafe.Add(ref src, pos);
-                if (!double.IsNaN(val) && !double.IsInfinity(val))
-                {
-                    double trunc = Math.Truncate(val);
-                    if (trunc >= 0.0 && trunc < nCats)
+                    double val = Unsafe.Add(ref src, pos);
+                    if (!double.IsNaN(val) && !double.IsInfinity(val))
                     {
-                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
-                        continue;
+                        double trunc = Math.Truncate(val);
+                        if (trunc >= 0.0 && trunc < nCats)
+                        {
+                            Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
+                            continue;
+                        }
                     }
+                    Unsafe.Add(ref dst, pos) = val;
                 }
-                Unsafe.Add(ref dst, pos) = val;
             }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
         }
 
         return result;
@@ -297,40 +496,52 @@ public class LabelEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         var result = new Matrix<T>(numRows, numCols);
         if (numRows == 0 || numCols == 0) return result;
 
-        var processSet = new HashSet<int>(GetColumnsToProcess(numCols));
-        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
-        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-
-        for (int j = 0; j < numCols; j++)
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        try
         {
-            // Unselected columns pass through without touching the fitted table (it may not cover them).
-            int nCats = processSet.Contains(j) ? categories[j].Length : 0;
-            if (!processSet.Contains(j) || nCats == 0)
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+            for (int j = 0; j < numCols; j++)
             {
+                // Unselected columns pass through without touching the fitted table (it may not cover them).
+                int nCats = processMask[j] ? categories[j].Length : 0;
+                if (!processMask[j] || nCats == 0)
+                {
+                    for (int r = 0; r < numRows; r++)
+                    {
+                        int pos = r * numCols + j;
+                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
+                    }
+                    continue;
+                }
+
+                ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
                 for (int r = 0; r < numRows; r++)
                 {
                     int pos = r * numCols + j;
-                    Unsafe.Add(ref dst, pos) = Unsafe.Add(ref src, pos);
-                }
-                continue;
-            }
-
-            ref float cats = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(categories[j].AsSpan()));
-            for (int r = 0; r < numRows; r++)
-            {
-                int pos = r * numCols + j;
-                float val = Unsafe.Add(ref src, pos);
-                if (!float.IsNaN(val) && !float.IsInfinity(val))
-                {
-                    double trunc = Math.Truncate(val);
-                    if (trunc >= 0.0 && trunc < nCats)
+                    float val = Unsafe.Add(ref src, pos);
+                    if (!float.IsNaN(val) && !float.IsInfinity(val))
                     {
-                        Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
-                        continue;
+                        double trunc = Math.Truncate(val);
+                        if (trunc >= 0.0 && trunc < nCats)
+                        {
+                            Unsafe.Add(ref dst, pos) = Unsafe.Add(ref cats, (int)trunc);
+                            continue;
+                        }
                     }
+                    Unsafe.Add(ref dst, pos) = val;
                 }
-                Unsafe.Add(ref dst, pos) = val;
             }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
         }
 
         return result;

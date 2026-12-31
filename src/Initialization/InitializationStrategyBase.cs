@@ -144,23 +144,29 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
         var span = weights.AsWritableSpan();
         var rng = Random;
 
-        // Fast path: avoid NumOps.FromDouble virtual dispatch for double/float
+        // Fast path: avoid NumOps.FromDouble virtual dispatch and per-element Unsafe.As for double/float
         if (typeof(T) == typeof(double))
         {
+            if (span.IsEmpty) return;
+            double range = 2.0 * limit;
+            ref double dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
             for (int i = 0; i < span.Length; i++)
             {
-                double value = rng.NextDouble() * 2 * limit - limit;
-                span[i] = System.Runtime.CompilerServices.Unsafe.As<double, T>(ref value);
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = rng.NextDouble() * range - limit;
             }
             return;
         }
 
         if (typeof(T) == typeof(float))
         {
+            if (span.IsEmpty) return;
+            double range = 2.0 * limit;
+            ref float dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
             for (int i = 0; i < span.Length; i++)
             {
-                float value = (float)(rng.NextDouble() * 2 * limit - limit);
-                span[i] = System.Runtime.CompilerServices.Unsafe.As<float, T>(ref value);
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = (float)(rng.NextDouble() * range - limit);
             }
             return;
         }
@@ -568,8 +574,8 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             int chunkStart = c * ParallelInitializationThreshold;
             int chunkEnd = GetParallelChunkEnd(chunkStart, length);
             if (chunkStart >= chunkEnd) return;
-            // Per-thread seeded RNG — System.Random is NOT thread-safe.
-            var chunkRng = RandomHelper.CreateSeededRandom(seeds[c]);
+            // Per-thread unlocked seeded RNG — each chunk is owned by a single thread.
+            var chunkRng = CreateUnlockedSeededRandom(seeds[c]);
             UniformFillChunkDouble(dst.AsSpan(offset + chunkStart, chunkEnd - chunkStart), limit, chunkRng);
         });
     }
@@ -606,7 +612,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
             int chunkStart = c * ParallelInitializationThreshold;
             int chunkEnd = GetParallelChunkEnd(chunkStart, length);
             if (chunkStart >= chunkEnd) return;
-            var chunkRng = RandomHelper.CreateSeededRandom(seeds[c]);
+            var chunkRng = CreateUnlockedSeededRandom(seeds[c]);
             UniformFillChunkFloat(dst.AsSpan(offset + chunkStart, chunkEnd - chunkStart), limit, chunkRng);
         });
     }
@@ -616,5 +622,134 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
         double range = 2.0 * limit;
         for (int i = 0; i < dst.Length; i++)
             dst[i] = (float)(rng.NextDouble() * range - limit);
+    }
+
+    /// <summary>
+    /// Zero-allocation symmetric uniform fill <c>U(-bound, bound)</c> preserving exact per-element draw order.
+    /// </summary>
+    internal void FillUniformSymmetric(Span<T> span, double bound)
+    {
+        if (span.IsEmpty) return;
+        var rng = Random;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = (rng.NextDouble() * 2.0 - 1.0) * bound;
+            }
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = (float)((rng.NextDouble() * 2.0 - 1.0) * bound);
+            }
+            return;
+        }
+
+        ConversionsHelper.FillFromSamples(span, () => (rng.NextDouble() * 2.0 - 1.0) * bound);
+    }
+
+    /// <summary>
+    /// Zero-allocation Box-Muller Gaussian fill <c>N(mean, stddev)</c> preserving exact <see cref="SampleGaussian"/> draw order.
+    /// </summary>
+    internal void FillGaussian(Span<T> span, double mean, double stddev)
+    {
+        if (span.IsEmpty) return;
+        var rng = Random;
+        const double twoPi = 2.0 * Math.PI;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                double u1 = 1.0 - rng.NextDouble();
+                double u2 = rng.NextDouble();
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) =
+                    mean + stddev * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2);
+            }
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                double u1 = 1.0 - rng.NextDouble();
+                double u2 = rng.NextDouble();
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) =
+                    (float)(mean + stddev * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2));
+            }
+            return;
+        }
+
+        ConversionsHelper.FillFromSamples(span, () => SampleGaussian(mean, stddev));
+    }
+
+    /// <summary>
+    /// Zero-allocation truncated normal fill <c>N(0, stddev)</c> redrawing beyond <c>±clipSigma</c> standard deviations.
+    /// </summary>
+    internal void FillTruncatedNormal(Span<T> span, double stddev, double clipSigma = 2.0)
+    {
+        if (span.IsEmpty) return;
+        var rng = Random;
+        const double twoPi = 2.0 * Math.PI;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                double value;
+                do
+                {
+                    double u1 = 1.0 - rng.NextDouble();
+                    double u2 = rng.NextDouble();
+                    value = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2);
+                }
+                while (Math.Abs(value) > clipSigma);
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = value * stddev;
+            }
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span));
+            for (int i = 0; i < span.Length; i++)
+            {
+                double value;
+                do
+                {
+                    double u1 = 1.0 - rng.NextDouble();
+                    double u2 = rng.NextDouble();
+                    value = Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2);
+                }
+                while (Math.Abs(value) > clipSigma);
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = (float)(value * stddev);
+            }
+            return;
+        }
+
+        ConversionsHelper.FillFromSamples(span, () =>
+        {
+            double value;
+            do { value = SampleGaussian(0.0, 1.0); }
+            while (Math.Abs(value) > clipSigma);
+            return value * stddev;
+        });
     }
 }

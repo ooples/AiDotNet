@@ -128,7 +128,19 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         }
 
         // More rows than columns that vary; rows on fewer dimensions than that always span them
-        int varying = Enumerable.Range(0, d).Count(j => Enumerable.Range(1, n - 1).Any(i => values[i * d + j] != values[j]));
+        int varying = 0;
+        for (int j = 0; j < d; j++)
+        {
+            double firstVal = values[j];
+            for (int i = 1; i < n; i++)
+            {
+                if (values[i * d + j] != firstVal)
+                {
+                    varying++;
+                    break;
+                }
+            }
+        }
         if (n <= varying)
         {
             throw new ArgumentException(
@@ -226,6 +238,12 @@ public partial class EllipticEnvelopeDetector<T> : AnomalyDetectorBase<T>
         }
 
         // Mahalanobis distance: sqrt((x - mu)' * Precision * (x - mu)), scikit-learn's sqrt(mahalanobis(X))
+        var direct = AnomalyTensorOps.TryMahalanobisDistances(X, location, precMat);
+        if (direct is not null)
+        {
+            return direct;
+        }
+
         return Engine.TensorSqrt(SquaredDistances(AnomalyTensorOps.ToTensor(X), location.AsTensor(),
             AnomalyTensorOps.ToTensor(precMat))).ToVector();
     }

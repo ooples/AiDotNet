@@ -11,6 +11,6 @@ internal sealed class KaimingNormalInitializationStrategy<T> : TorchDefaultIniti
         // The bias bound follows the fan-in the base remembers.
         base.InitializeWeights(weights, inputSize, outputSize);
         double deviation = Math.Sqrt(2.0 / Math.Max(1, inputSize));
-        ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), () => SampleGaussian(0.0, deviation));
+        FillGaussian(weights.AsWritableSpan(), 0.0, deviation);
     }
 }

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.DistanceMetrics;
@@ -5,6 +7,9 @@ using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 
 namespace AiDotNet.Clustering.Partitioning;
@@ -172,34 +177,34 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         }
 
         var centers = Tensor<T>.FromMatrix(initial ?? InitializeCenters(x)).Contiguous().Cast<double>().ToArray();
+        var updated = new double[k * d];
         var counts = new double[k];
+        var rows = new int[batchSize];
+        var labels = new int[batchSize];
+        var sums = new double[k * d];
+        var added = new double[k];
+        var move = new bool[k];
+        var orderScratch = new int[k];
+        var pointsScratch = new int[batchSize];
+
         double? ewaInertia = null, ewaInertiaMin = null;
         int noImprovement = 0, sinceReassign = 0;
         long steps = (long)_options.MaxIterations * n / batchSize;
         int step = 0;
         for (; step < steps; step++)
         {
-            var rows = DrawWithReplacement(n, batchSize);
-            var batch = new double[batchSize * d];
-            for (int b = 0; b < batchSize; b++)
-                Array.Copy(data, rows[b] * d, batch, b * d, d);
+            DrawWithReplacementInto(n, rows);
 
-            // Assign the batch to the current centers
-            var labels = new int[batchSize];
+            // Assign the batch to the current centers directly from data (zero batch copy)
             double batchInertia = 0;
             for (int b = 0; b < batchSize; b++)
             {
+                int rowOff = rows[b] * d;
                 int best = 0;
                 double bestDistance = double.PositiveInfinity;
                 for (int c = 0; c < k; c++)
                 {
-                    double distance = 0;
-                    for (int j = 0; j < d; j++)
-                    {
-                        double diff = batch[b * d + j] - centers[c * d + j];
-                        distance += diff * diff;
-                    }
-
+                    double distance = SquaredDistanceDouble(data, rowOff, centers, c * d, d);
                     if (distance < bestDistance)
                     {
                         bestDistance = distance;
@@ -212,41 +217,51 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
             }
 
             // Each center moves to the running mean of every point assigned to it so far
-            var updated = (double[])centers.Clone();
-            var sums = new double[k * d];
-            var added = new double[k];
+            Array.Clear(sums, 0, sums.Length);
+            Array.Clear(added, 0, added.Length);
             for (int b = 0; b < batchSize; b++)
             {
-                added[labels[b]]++;
-                for (int j = 0; j < d; j++) sums[labels[b] * d + j] += batch[b * d + j];
+                int lbl = labels[b];
+                added[lbl]++;
+                AddRowDouble(sums, lbl * d, data, rows[b] * d, d);
             }
 
+            bool hasZeroCount = false;
             for (int c = 0; c < k; c++)
             {
-                if (added[c] == 0) continue;
-                double total = counts[c] + added[c];
-                for (int j = 0; j < d; j++)
-                    updated[c * d + j] = (centers[c * d + j] * counts[c] + sums[c * d + j]) / total;
+                int cOff = c * d;
+                double addC = added[c];
+                if (addC == 0)
+                {
+                    Array.Copy(centers, cOff, updated, cOff, d);
+                    if (counts[c] == 0) hasZeroCount = true;
+                    continue;
+                }
+
+                double prior = counts[c];
+                double total = prior + addC;
+                double invTotal = 1.0 / total;
+                UpdateCenterRowDouble(updated, centers, sums, cOff, d, prior, invTotal);
                 counts[c] = total;
             }
 
             // Random reassignment of centers that collect too few points
             sinceReassign += batchSize;
-            bool reassign = counts.Any(c => c == 0) || sinceReassign >= 10 * k;
-            if (reassign) sinceReassign = 0;
-            if (reassign) ReassignSmallCenters(updated, counts, batch, batchSize, d);
+            bool reassign = hasZeroCount || sinceReassign >= 10 * k;
+            if (reassign)
+            {
+                sinceReassign = 0;
+                ReassignSmallCenters(updated, counts, data, rows, batchSize, d, move, orderScratch, pointsScratch);
+            }
 
             double centerShift = 0;
             if (tolerance > 0)
             {
-                for (int i = 0; i < updated.Length; i++)
-                {
-                    double diff = updated[i] - centers[i];
-                    centerShift += diff * diff;
-                }
+                centerShift = SquaredDistanceDouble(updated, 0, centers, 0, updated.Length);
             }
 
-            centers = updated;
+            // Swap buffers to avoid cloning centers every step
+            (centers, updated) = (updated, centers);
 
             // Early stopping on the center shift and the exponentially smoothed mean batch inertia
             if (step == 0) continue;
@@ -284,39 +299,71 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     /// ReassignEmptyClusters is set, the centers no point has reached) to distinct random batch points, at most half
     /// the batch keeping the largest counts, and gives them the smallest remaining count.
     /// </summary>
-    private void ReassignSmallCenters(double[] centers, double[] counts, double[] batch, int batchSize, int d)
+    private void ReassignSmallCenters(
+        double[] centers,
+        double[] counts,
+        double[] data,
+        int[] rows,
+        int batchSize,
+        int d,
+        bool[] move,
+        int[] orderScratch,
+        int[] pointsScratch)
     {
         int k = counts.Length;
-        double max = counts.Max();
-        var move = new bool[k];
+        double max = double.NegativeInfinity;
         for (int c = 0; c < k; c++)
         {
-            move[c] = (_options.ReassignmentRatio > 0 && counts[c] < _options.ReassignmentRatio * max)
-                || (_options.ReassignEmptyClusters && counts[c] == 0);
+            if (counts[c] > max) max = counts[c];
         }
 
-        if (move.Count(m => m) > 0.5 * batchSize)
+        int moving = 0;
+        double threshold = _options.ReassignmentRatio * max;
+        bool checkRatio = _options.ReassignmentRatio > 0;
+        bool reassignEmpty = _options.ReassignEmptyClusters;
+        for (int c = 0; c < k; c++)
         {
-            var keep = Enumerable.Range(0, k).OrderBy(c => counts[c]).Skip((int)(0.5 * batchSize));
-            foreach (int c in keep) move[c] = false;
+            bool shouldMove = (checkRatio && counts[c] < threshold) || (reassignEmpty && counts[c] == 0);
+            move[c] = shouldMove;
+            if (shouldMove) moving++;
         }
 
-        int moving = move.Count(m => m);
+        int maxMove = (int)(0.5 * batchSize);
+        if (moving > 0.5 * batchSize)
+        {
+            for (int c = 0; c < k; c++) orderScratch[c] = c;
+            Array.Sort(orderScratch, (a, b) => counts[a].CompareTo(counts[b]));
+            for (int i = maxMove; i < k; i++)
+            {
+                int c = orderScratch[i];
+                if (move[c])
+                {
+                    move[c] = false;
+                    moving--;
+                }
+            }
+        }
+
         if (moving == 0 || moving == k) return;
 
-        var points = Enumerable.Range(0, batchSize).ToArray();
+        for (int i = 0; i < batchSize; i++) pointsScratch[i] = i;
         for (int i = 0; i < moving; i++)
         {
             int j = _random.Next(i, batchSize);
-            (points[i], points[j]) = (points[j], points[i]);
+            (pointsScratch[i], pointsScratch[j]) = (pointsScratch[j], pointsScratch[i]);
         }
 
-        double smallestKept = Enumerable.Range(0, k).Where(c => !move[c]).Min(c => counts[c]);
+        double smallestKept = double.PositiveInfinity;
+        for (int c = 0; c < k; c++)
+        {
+            if (!move[c] && counts[c] < smallestKept) smallestKept = counts[c];
+        }
+
         int next = 0;
         for (int c = 0; c < k; c++)
         {
             if (!move[c]) continue;
-            Array.Copy(batch, points[next++] * d, centers, c * d, d);
+            Array.Copy(data, rows[pointsScratch[next++]] * d, centers, c * d, d);
             counts[c] = smallestKept;
         }
     }
@@ -324,31 +371,149 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     /// <summary>The mean over features of the population variance of each feature.</summary>
     private static double MeanFeatureVariance(double[] data, int n, int d)
     {
-        double total = 0;
-        for (int j = 0; j < d; j++)
+        if (n == 0 || d == 0) return 0.0;
+        var means = new double[d];
+        for (int i = 0; i < n; i++)
         {
-            double mean = 0;
-            for (int i = 0; i < n; i++) mean += data[i * d + j];
-            mean /= n;
-            double variance = 0;
-            for (int i = 0; i < n; i++)
-            {
-                double diff = data[i * d + j] - mean;
-                variance += diff * diff;
-            }
-
-            total += variance / n;
+            AddRowDouble(means, 0, data, i * d, d);
         }
 
-        return total / d;
+        double invN = 1.0 / n;
+        for (int j = 0; j < d; j++) means[j] *= invN;
+
+        double total = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            total += SquaredDistanceDouble(data, i * d, means, 0, d);
+        }
+
+        return total / ((double)n * d);
     }
 
     /// <summary><paramref name="count"/> row indices drawn uniformly with replacement.</summary>
     private int[] DrawWithReplacement(int n, int count)
     {
         var rows = new int[count];
-        for (int i = 0; i < count; i++) rows[i] = _random.Next(n);
+        DrawWithReplacementInto(n, rows);
         return rows;
+    }
+
+    private void DrawWithReplacementInto(int n, int[] rows)
+    {
+        for (int i = 0; i < rows.Length; i++) rows[i] = _random.Next(n);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double SquaredDistanceDouble(double[] a, int aOff, double[] b, int bOff, int len)
+    {
+        ref double aRef = ref MemoryMarshal.GetReference(a.AsSpan());
+        ref double bRef = ref MemoryMarshal.GetReference(b.AsSpan());
+        return SquaredDistanceDoubleRef(ref Unsafe.Add(ref aRef, aOff), ref Unsafe.Add(ref bRef, bOff), len);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double SquaredDistanceDoubleRef(ref double aRef, ref double bRef, int len)
+    {
+        int j = 0;
+        double sum = 0.0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var acc = System.Numerics.Vector<double>.Zero;
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
+                var diff = va - vb;
+                acc += diff * diff;
+            }
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+        }
+
+        for (; j < len; j++)
+        {
+            double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            sum += diff * diff;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float SquaredDistanceFloatRef(ref float aRef, ref float bRef, int len)
+    {
+        int j = 0;
+        float sum = 0.0f;
+        int vecLen = System.Numerics.Vector<float>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var acc = System.Numerics.Vector<float>.Zero;
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRef, j)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref bRef, j)));
+                var diff = va - vb;
+                acc += diff * diff;
+            }
+            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<float>.One);
+        }
+
+        for (; j < len; j++)
+        {
+            float diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            sum += diff * diff;
+        }
+        return sum;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AddRowDouble(double[] dst, int dstOff, double[] src, int srcOff, int len)
+    {
+        ref double dRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(dst.AsSpan()), dstOff);
+        ref double sRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(src.AsSpan()), srcOff);
+        int j = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var vd = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, j)));
+                var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, j)), vd + vs);
+            }
+        }
+        for (; j < len; j++)
+        {
+            Unsafe.Add(ref dRef, j) += Unsafe.Add(ref sRef, j);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void UpdateCenterRowDouble(double[] dst, double[] centers, double[] sums, int off, int len, double prior, double invTotal)
+    {
+        ref double dRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(dst.AsSpan()), off);
+        ref double cRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(centers.AsSpan()), off);
+        ref double sRef = ref Unsafe.Add(ref MemoryMarshal.GetReference(sums.AsSpan()), off);
+        int j = 0;
+        int vecLen = System.Numerics.Vector<double>.Count;
+        if (System.Numerics.Vector.IsHardwareAccelerated && len >= vecLen)
+        {
+            var vPrior = new System.Numerics.Vector<double>(prior);
+            var vInvTotal = new System.Numerics.Vector<double>(invTotal);
+            int limit = len - vecLen;
+            for (; j <= limit; j += vecLen)
+            {
+                var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cRef, j)));
+                var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, j)));
+                Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dRef, j)), (vc * vPrior + vs) * vInvTotal);
+            }
+        }
+        for (; j < len; j++)
+        {
+            Unsafe.Add(ref dRef, j) = (Unsafe.Add(ref cRef, j) * prior + Unsafe.Add(ref sRef, j)) * invTotal;
+        }
     }
 
     /// <summary>
@@ -547,8 +712,71 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
     private Vector<T> AssignLabels(Matrix<T> x, Matrix<T> centers)
     {
         var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        if (CanUseDirectEuclideanHostPath(distanceMetric))
+        {
+            int n = x.Rows;
+            int d = x.Columns;
+            int k = centers.Rows;
+            var result = new Vector<T>(n);
+            if (n == 0 || k == 0) return result;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref double cRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(centers.AsSpan()));
+                ref double rRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    ref double xi = ref Unsafe.Add(ref xRef, i * d);
+                    int best = 0;
+                    double bestDist = double.PositiveInfinity;
+                    for (int c = 0; c < k; c++)
+                    {
+                        double dist = SquaredDistanceDoubleRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            best = c;
+                        }
+                    }
+                    Unsafe.Add(ref rRef, i) = best;
+                }
+                return result;
+            }
+            else
+            {
+                ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+                ref float cRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(centers.AsSpan()));
+                ref float rRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    ref float xi = ref Unsafe.Add(ref xRef, i * d);
+                    int best = 0;
+                    float bestDist = float.PositiveInfinity;
+                    for (int c = 0; c < k; c++)
+                    {
+                        float dist = SquaredDistanceFloatRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            best = c;
+                        }
+                    }
+                    Unsafe.Add(ref rRef, i) = best;
+                }
+                return result;
+            }
+        }
+
         return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(distanceMetric, x, centers));
     }
+
+    private static bool CanUseDirectEuclideanHostPath(IDistanceMetric<T> metric)
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && metric is EuclideanDistance<T>
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
 
     private new T ComputeInertia(Matrix<T> x, Vector<T> labels, Matrix<T> centers)
     {
