@@ -156,6 +156,13 @@ internal class InferenceOptimizer<T>
         _int8Storage = MeasureInt8Storage(workingModel);
         anyApplied |= Initialize(workingModel);
 
+        // A new layer starts in training mode, and predicting only switches the layers of a network that is itself in
+        // training mode. A loaded network is not, so its new layers would keep predicting through their training path.
+        if (anyApplied)
+        {
+            foreach (var layer in workingModel.Layers) layer.SetTrainingMode(workingModel.IsTrainingMode);
+        }
+
         return (workingModel, anyApplied);
     }
 
