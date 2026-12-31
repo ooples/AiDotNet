@@ -4765,7 +4765,6 @@
 1	Uncompiled|AiDotNet.NeuralNetworks.SyntheticData.TimeGANGenerator`1|Single.NoCompilableOperations
 1	Uncompiled|AiDotNet.NeuralNetworks.Tabular.NODENetwork`1|Single.HeterogeneousOutput
 1	Uncompiled|AiDotNet.NeuralNetworks.UNet3D`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.NeuralNetworks.VariationalAutoencoder`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.VideoCLIPNeuralNetwork`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.NeuralNetworks.Zamba2LanguageModel`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.NeuralRadianceFields.Models.GaussianSplatting`1|Single.NoCompilableOperations
