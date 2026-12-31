@@ -347,11 +347,11 @@ internal static class DiffusionModelCatalog
         // diffusers 0.43 from_config: UNet2DConditionModel from the timbrooks/instruct-pix2pix unet config (in_channels 8) (859,532,484) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.ImageEditing.UltraEditModel"] = 943186347L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.MotionGeneration.MoMaskModel"] = 874035319L,
+        ["AiDotNet.Diffusion.MotionGeneration.MoMaskModel"] = 33536823L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffuseModel"] = 874035319L,
+        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffuseModel"] = 59844791L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffusionModel"] = 880950075L,
+        ["AiDotNet.Diffusion.MotionGeneration.MotionDiffusionModel"] = 63343739L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.Panorama.CubeDiffModel"] = 943174827L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
@@ -495,7 +495,7 @@ internal static class DiffusionModelCatalog
         // Unverified: the default build's count; no reference config has been checked for this model.
         ["AiDotNet.Diffusion.ThreeD.DreamFusionModel"] = 58487887L,
         // Unverified: the default build's count; no reference config has been checked for this model.
-        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 1029399723L,
+        ["AiDotNet.Diffusion.ThreeD.Zero123Model"] = 170438059L,
         ["AiDotNet.Diffusion.Video.AllegroModel"] = 2857885083L,
         // diffusers 0.43 from_config: UNet2DConditionModel from the stable-diffusion-v1-5/stable-diffusion-v1-5 unet config (859,520,964) + AutoencoderKL from the stable-diffusion-v1-5/stable-diffusion-v1-5 vae config (83,653,863).
         ["AiDotNet.Diffusion.Video.AnimateDiffModel"] = 943174827L,
