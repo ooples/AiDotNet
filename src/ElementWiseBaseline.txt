@@ -25,7 +25,6 @@
 2	ADNELEM001|AiDotNet.AiModelBuilder<T, TInput, TOutput>.TryStackTensorBatch(AiDotNet.Tensors.LinearAlgebra.Tensor<T>[], out AiDotNet.Tensors.LinearAlgebra.Tensor<T>?)
 1	ADNELEM001|AiDotNet.AnomalyDetection.NeuralNetwork.AutoencoderDetector<T>.InitializeWeightMatrix(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, double)
 1	ADNELEM001|AiDotNet.AnomalyDetection.TreeBased.ExtendedIsolationForest<T>.ExtendedIsolationTree.Build(AiDotNet.Tensors.LinearAlgebra.Matrix<T>, int, int)
-1	ADNELEM001|AiDotNet.Audio.Codecs.FramedComplexStft<T>.Forward(AiDotNet.Tensors.LinearAlgebra.Tensor<T>)
 1	ADNELEM001|AiDotNet.Audio.Codecs.LossBalancer<T>.Balance(AiDotNet.Tensors.LinearAlgebra.Tensor<T>, System.Collections.Generic.IReadOnlyDictionary<string, System.Func<AiDotNet.Tensors.LinearAlgebra.Tensor<T>, AiDotNet.Tensors.LinearAlgebra.Tensor<T>>>, System.Span<T>)
 1	ADNELEM001|AiDotNet.Audio.Codecs.Mimi<T>.Decode(int[*,*])
 1	ADNELEM001|AiDotNet.Audio.Codecs.Mimi<T>.Encode(double[], int?)

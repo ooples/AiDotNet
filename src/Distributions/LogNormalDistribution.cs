@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -22,8 +25,17 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class LogNormalDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["mu", "sigma"];
+    private static readonly double SqrtTwoPiDouble = Math.Sqrt(2.0 * Math.PI);
+    private static readonly double HalfLogTwoPiDouble = 0.5 * Math.Log(2.0 * Math.PI);
+
     private T _mu;      // μ - mean of log(X)
     private T _sigma;   // σ - std dev of log(X)
+    private double _muDouble;
+    private double _sigmaDouble;
+    private double _invSigma;
+    private double _invSigmaSqrtTwoPi;
+    private double _negLogNorm;
 
     /// <summary>
     /// Initializes a new Log-Normal distribution.
@@ -37,6 +49,16 @@ public class LogNormalDistribution<T> : DistributionBase<T>
 
         _mu = mu;
         _sigma = sigma;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _muDouble = NumOps.ToDouble(_mu);
+        _sigmaDouble = NumOps.ToDouble(_sigma);
+        _invSigma = 1.0 / _sigmaDouble;
+        _invSigmaSqrtTwoPi = _invSigma / SqrtTwoPiDouble;
+        _negLogNorm = -HalfLogTwoPiDouble - Math.Log(_sigmaDouble);
     }
 
     /// <summary>
@@ -62,11 +84,12 @@ public class LogNormalDistribution<T> : DistributionBase<T>
 
             _mu = value[0];
             _sigma = value[1];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["mu", "sigma"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <summary>
     /// Gets the mu parameter (mean of log(X)).
@@ -104,48 +127,37 @@ public class LogNormalDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Pdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return Zero;
 
-        double xVal = NumOps.ToDouble(x);
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
-
-        double logX = Math.Log(xVal);
-        double z = (logX - mu) / sigma;
-
-        double pdf = Math.Exp(-0.5 * z * z) / (xVal * sigma * Math.Sqrt(2 * Math.PI));
+        double z = (Math.Log(xVal) - _muDouble) * _invSigma;
+        double pdf = Math.Exp(-0.5 * z * z) * _invSigmaSqrtTwoPi / xVal;
         return NumOps.FromDouble(pdf);
     }
 
     /// <inheritdoc/>
     public override T LogPdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return NumOps.MinValue;
 
-        double xVal = NumOps.ToDouble(x);
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
-
         double logX = Math.Log(xVal);
-        double z = (logX - mu) / sigma;
+        double z = (logX - _muDouble) * _invSigma;
 
-        double logPdf = -0.5 * Math.Log(2 * Math.PI) - Math.Log(sigma) - Math.Log(xVal) - 0.5 * z * z;
+        double logPdf = _negLogNorm - logX - 0.5 * z * z;
         return NumOps.FromDouble(logPdf);
     }
 
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return Zero;
 
-        double xVal = NumOps.ToDouble(x);
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
-
-        double z = (Math.Log(xVal) - mu) / sigma;
+        double z = (Math.Log(xVal) - _muDouble) * _invSigma;
         return NumOps.FromDouble(StandardNormalCdf(z));
     }
 
@@ -153,39 +165,38 @@ public class LogNormalDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (pVal < 0.0 || pVal > 1.0)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
-        if (pVal == 0) return Zero;
-        if (pVal == 1) return NumOps.MaxValue;
-
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
+        if (pVal == 0.0) return Zero;
+        if (pVal == 1.0) return NumOps.MaxValue;
 
         double z = StandardNormalInverseCdf(pVal);
-        return NumOps.FromDouble(Math.Exp(mu + sigma * z));
+        return NumOps.FromDouble(Math.Exp(_muDouble + _sigmaDouble * z));
     }
 
     /// <inheritdoc/>
     public override Vector<T> GradLogPdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
-            return new Vector<T>(new[] { NumOps.FromDouble(double.NaN), NumOps.FromDouble(double.NaN) });
-
         double xVal = NumOps.ToDouble(x);
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
+        var grad = new Vector<T>(2);
+        if (xVal <= 0.0)
+        {
+            T nan = NumOps.FromDouble(double.NaN);
+            grad[0] = nan;
+            grad[1] = nan;
+            return grad;
+        }
 
-        double logX = Math.Log(xVal);
-        double z = (logX - mu) / sigma;
+        double z = (Math.Log(xVal) - _muDouble) * _invSigma;
 
         // d/d(mu) log(pdf) = (log(x) - μ) / σ²
-        double gradMu = z / sigma;
+        grad[0] = NumOps.FromDouble(z * _invSigma);
 
         // d/d(sigma) log(pdf) = -1/σ + (log(x) - μ)² / σ³
-        double gradSigma = -1 / sigma + z * z / sigma;
+        grad[1] = NumOps.FromDouble((z * z - 1.0) * _invSigma);
 
-        return new Vector<T>(new[] { NumOps.FromDouble(gradMu), NumOps.FromDouble(gradSigma) });
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -215,11 +226,44 @@ public class LogNormalDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Sample(Random random)
     {
-        double mu = NumOps.ToDouble(_mu);
-        double sigma = NumOps.ToDouble(_sigma);
-
         double z = BoxMullerNormal(random);
-        return NumOps.FromDouble(Math.Exp(mu + sigma * z));
+        return NumOps.FromDouble(Math.Exp(_muDouble + _sigmaDouble * z));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential LogNormal variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
+    {
+        double mu = _muDouble;
+        double sigma = _sigmaDouble;
+        int count = destination.Length;
+        if (typeof(T) == typeof(double))
+        {
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            int i = 0;
+            for (; i + 1 < count; i += 2)
+            {
+                BoxMullerNormalPair(random, out double z0, out double z1);
+                Unsafe.Add(ref destRef, i) = Math.Exp(mu + sigma * z0);
+                Unsafe.Add(ref destRef, i + 1) = Math.Exp(mu + sigma * z1);
+            }
+            if (i < count)
+            {
+                Unsafe.Add(ref destRef, i) = Math.Exp(mu + sigma * BoxMullerNormal(random));
+            }
+            return;
+        }
+
+        int j = 0;
+        for (; j + 1 < count; j += 2)
+        {
+            BoxMullerNormalPair(random, out double z0, out double z1);
+            destination[j] = NumOps.FromDouble(Math.Exp(mu + sigma * z0));
+            destination[j + 1] = NumOps.FromDouble(Math.Exp(mu + sigma * z1));
+        }
+        if (j < count)
+        {
+            destination[j] = NumOps.FromDouble(Math.Exp(mu + sigma * BoxMullerNormal(random)));
+        }
     }
 
     /// <summary>

@@ -1,4 +1,7 @@
 using System;
+#if NET8_0_OR_GREATER
+using System.Buffers;
+#endif
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -43,9 +46,18 @@ namespace AiDotNet.Tokenization.Algorithms
     public class BpeTokenizer : TokenizerBase
     {
         private static readonly TimeSpan RegexTimeout = TimeSpan.FromSeconds(1);
+        private static readonly string[] AsciiStrings = CreateAsciiStrings();
         private readonly Dictionary<(string, string), int> _bpeMerges;
         private readonly Dictionary<string, List<string>> _cache;
         private readonly Regex _patternRegex;
+
+        private static string[] CreateAsciiStrings()
+        {
+            var arr = new string[128];
+            for (int i = 0; i < 128; i++)
+                arr[i] = ((char)i).ToString();
+            return arr;
+        }
 
         // Byte-level BPE (GPT-2 / Radford et al. 2019): the vocabulary and merges live in a "byte-mapped"
         // alphabet where every one of the 256 byte values is a single visible Unicode character (space is
@@ -57,6 +69,8 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly bool _byteLevel;
         private readonly Dictionary<byte, char>? _byteEncoder;
         private readonly Dictionary<char, byte>? _byteDecoder;
+        private readonly char[]? _byteEncoderTable;
+        private readonly short[]? _byteDecoderTable;
 
         // Added/control tokens (e.g. GPT-2 "<|endoftext|>", ChatML "<|im_start|>") are matched as whole units
         // before byte-level BPE, exactly like Hugging Face's added-token handling: the text is split on them,
@@ -130,9 +144,16 @@ namespace AiDotNet.Tokenization.Algorithms
             {
                 _byteEncoder = BuildByteToUnicode();
                 _byteDecoder = new Dictionary<char, byte>(_byteEncoder.Count);
+                _byteEncoderTable = new char[256];
+                _byteDecoderTable = new short[512];
+                for (int i = 0; i < _byteDecoderTable.Length; i++)
+                    _byteDecoderTable[i] = -1;
                 foreach (var kv in _byteEncoder)
                 {
                     _byteDecoder[kv.Value] = kv.Key;
+                    _byteEncoderTable[kv.Key] = kv.Value;
+                    if (kv.Value < _byteDecoderTable.Length)
+                        _byteDecoderTable[kv.Value] = kv.Key;
                 }
             }
 
@@ -206,9 +227,34 @@ namespace AiDotNet.Tokenization.Algorithms
         // Maps a pre-token to the GPT-2 byte-level alphabet: UTF-8 bytes -> visible characters.
         private string ToByteLevel(string word)
         {
-            var encoder = _byteEncoder
+            var table = _byteEncoderTable
                 ?? throw new InvalidOperationException("Byte-level encoder is not initialized.");
-            return MapBytes(word, encoder);
+            return MapBytesTable(word, table);
+        }
+
+        // UTF-8-encodes a string and maps each byte through a 256-entry lookup table.
+        private static string MapBytesTable(string word, char[] encoderTable)
+        {
+#if NET8_0_OR_GREATER
+            int maxBytes = Encoding.UTF8.GetMaxByteCount(word.Length);
+            if (maxBytes <= 512)
+            {
+                Span<byte> byteBuf = stackalloc byte[maxBytes];
+                int byteCount = Encoding.UTF8.GetBytes(word.AsSpan(), byteBuf);
+                Span<char> charBuf = stackalloc char[byteCount];
+                for (int i = 0; i < byteCount; i++)
+                    charBuf[i] = encoderTable[byteBuf[i]];
+                return new string(charBuf);
+            }
+#endif
+            var bytes = Encoding.UTF8.GetBytes(word);
+            var chars = new char[bytes.Length];
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                chars[i] = encoderTable[bytes[i]];
+            }
+
+            return new string(chars);
         }
 
         // UTF-8-encodes a string and maps each byte through the GPT-2 byte-to-Unicode table.
@@ -346,8 +392,17 @@ namespace AiDotNet.Tokenization.Algorithms
                 if (pairFreqs.Count == 0)
                     break;
 
-                // Find most frequent pair
-                var bestPair = pairFreqs.OrderByDescending(p => p.Value).First().Key;
+                // Find most frequent pair in O(N) without sorting
+                (string, string) bestPair = default;
+                int bestFreq = -1;
+                foreach (var kvp in pairFreqs)
+                {
+                    if (kvp.Value > bestFreq)
+                    {
+                        bestFreq = kvp.Value;
+                        bestPair = kvp.Key;
+                    }
+                }
 
                 // Add merge
                 merges[bestPair] = mergeOrder++;
@@ -356,28 +411,30 @@ namespace AiDotNet.Tokenization.Algorithms
                 var newToken = bestPair.Item1 + bestPair.Item2;
                 vocabulary.AddToken(newToken);
 
-                // Update splits
-                var newSplits = new Dictionary<string, List<string>>();
-                foreach (var (word, split) in splits)
+                // Update splits in-place only for words containing bestPair
+                var bp1 = bestPair.Item1;
+                var bp2 = bestPair.Item2;
+                foreach (var split in splits.Values)
                 {
-                    var newSplit = new List<string>();
+                    int write = 0;
                     int i = 0;
-                    while (i < split.Count)
+                    int count = split.Count;
+                    while (i < count)
                     {
-                        if (i < split.Count - 1 && split[i] == bestPair.Item1 && split[i + 1] == bestPair.Item2)
+                        if (i < count - 1 && split[i] == bp1 && split[i + 1] == bp2)
                         {
-                            newSplit.Add(newToken);
+                            split[write++] = newToken;
                             i += 2;
                         }
                         else
                         {
-                            newSplit.Add(split[i]);
+                            split[write++] = split[i];
                             i++;
                         }
                     }
-                    newSplits[word] = newSplit;
+                    if (write < count)
+                        split.RemoveRange(write, count - write);
                 }
-                splits = newSplits;
             }
 
             return new BpeTokenizer(vocabulary, merges, specialTokens, pattern, byteLevel);
@@ -461,6 +518,24 @@ namespace AiDotNet.Tokenization.Algorithms
 
                 aligned = current;
                 normalized = current.Text;
+            }
+
+            if (_pipeline is null)
+            {
+                if (normalized.Length == 0)
+                    return;
+
+                foreach (Match m in _patternRegex.Matches(normalized))
+                {
+                    if (m.Length == 0)
+                        continue;
+                    var rawWord = m.Value;
+                    if (_byteLevel)
+                        EncodeByteLevelWord(rawWord, m.Index, aligned, fullText, tokens, offsets);
+                    else
+                        EncodeCharacterWord(rawWord, m.Index, aligned, fullText, tokens, offsets);
+                }
+                return;
             }
 
             foreach (var (index, length) in PreTokenize(normalized))
@@ -672,8 +747,9 @@ namespace AiDotNet.Tokenization.Algorithms
             var tokens = new List<string>(word.Length);
             for (int i = 0; i < word.Length;)
             {
-                int n = _pipeline is not null && char.IsHighSurrogate(word[i]) && i + 1 < word.Length && char.IsLowSurrogate(word[i + 1]) ? 2 : 1;
-                tokens.Add(word.Substring(i, n));
+                char ch = word[i];
+                int n = _pipeline is not null && char.IsHighSurrogate(ch) && i + 1 < word.Length && char.IsLowSurrogate(word[i + 1]) ? 2 : 1;
+                tokens.Add(n == 1 && ch < 128 ? AsciiStrings[ch] : word.Substring(i, n));
                 i += n;
             }
 
@@ -684,7 +760,8 @@ namespace AiDotNet.Tokenization.Algorithms
             while (tokens.Count > 1)
             {
                 // Find the best pair to merge
-                var bestPair = ((string, string)?)null;
+                string? bestFirst = null;
+                string? bestSecond = null;
                 var bestRank = int.MaxValue;
 
                 for (int i = 0; i < tokens.Count - 1; i++)
@@ -692,31 +769,34 @@ namespace AiDotNet.Tokenization.Algorithms
                     var pair = (tokens[i], tokens[i + 1]);
                     if (_bpeMerges.TryGetValue(pair, out var rank) && rank < bestRank)
                     {
-                        bestPair = pair;
+                        bestFirst = pair.Item1;
+                        bestSecond = pair.Item2;
                         bestRank = rank;
                     }
                 }
 
-                if (bestPair == null)
+                if (bestFirst == null || bestSecond == null)
                     break;
 
-                // Merge the best pair
-                var newTokens = new List<string>();
+                // Merge the best pair in-place
+                string merged = bestFirst + bestSecond;
+                int write = 0;
                 int j = 0;
-                while (j < tokens.Count)
+                int count = tokens.Count;
+                while (j < count)
                 {
-                    if (j < tokens.Count - 1 && tokens[j] == bestPair.Value.Item1 && tokens[j + 1] == bestPair.Value.Item2)
+                    if (j < count - 1 && tokens[j] == bestFirst && tokens[j + 1] == bestSecond)
                     {
-                        newTokens.Add(bestPair.Value.Item1 + bestPair.Value.Item2);
+                        tokens[write++] = merged;
                         j += 2;
                     }
                     else
                     {
-                        newTokens.Add(tokens[j]);
+                        tokens[write++] = tokens[j];
                         j++;
                     }
                 }
-                tokens = newTokens;
+                tokens.RemoveRange(write, count - write);
             }
 
             return tokens;
@@ -788,12 +868,80 @@ namespace AiDotNet.Tokenization.Algorithms
             // (e.g. an un-skipped special token) fall back to their own UTF-8 bytes.
             var decoder = _byteDecoder
                 ?? throw new InvalidOperationException("Byte-level decoder is not initialized.");
-            var bytes = new List<byte>(tokens.Sum(t => t.Length));
-            foreach (var token in tokens)
+            var decoderTable = _byteDecoderTable;
+            int totalChars = 0;
+            for (int i = 0; i < tokens.Count; i++)
+                totalChars += tokens[i].Length;
+
+#if NET8_0_OR_GREATER
+            var rented = ArrayPool<byte>.Shared.Rent(Math.Max(16, totalChars * 3));
+            Span<byte> utf8 = stackalloc byte[4];
+            try
             {
-                foreach (var c in token)
+                int pos = 0;
+                for (int t = 0; t < tokens.Count; t++)
                 {
-                    if (decoder.TryGetValue(c, out var b))
+                    var token = tokens[t];
+                    for (int i = 0; i < token.Length; i++)
+                    {
+                        char c = token[i];
+                        if (decoderTable is not null && c < decoderTable.Length && decoderTable[c] >= 0)
+                        {
+                            if (pos >= rented.Length)
+                            {
+                                var bigger = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
+                                Buffer.BlockCopy(rented, 0, bigger, 0, pos);
+                                ArrayPool<byte>.Shared.Return(rented);
+                                rented = bigger;
+                            }
+                            rented[pos++] = (byte)decoderTable[c];
+                        }
+                        else if (decoder.TryGetValue(c, out var b))
+                        {
+                            if (pos >= rented.Length)
+                            {
+                                var bigger = ArrayPool<byte>.Shared.Rent(rented.Length * 2);
+                                Buffer.BlockCopy(rented, 0, bigger, 0, pos);
+                                ArrayPool<byte>.Shared.Return(rented);
+                                rented = bigger;
+                            }
+                            rented[pos++] = b;
+                        }
+                        else
+                        {
+                            int written = Encoding.UTF8.GetBytes(token.AsSpan(i, 1), utf8);
+                            if (pos + written > rented.Length)
+                            {
+                                var bigger = ArrayPool<byte>.Shared.Rent(Math.Max(rented.Length * 2, pos + written));
+                                Buffer.BlockCopy(rented, 0, bigger, 0, pos);
+                                ArrayPool<byte>.Shared.Return(rented);
+                                rented = bigger;
+                            }
+                            for (int k = 0; k < written; k++)
+                                rented[pos++] = utf8[k];
+                        }
+                    }
+                }
+
+                return Encoding.UTF8.GetString(rented, 0, pos);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+#else
+            var bytes = new List<byte>(totalChars);
+            for (int t = 0; t < tokens.Count; t++)
+            {
+                var token = tokens[t];
+                for (int i = 0; i < token.Length; i++)
+                {
+                    char c = token[i];
+                    if (decoderTable is not null && c < decoderTable.Length && decoderTable[c] >= 0)
+                    {
+                        bytes.Add((byte)decoderTable[c]);
+                    }
+                    else if (decoder.TryGetValue(c, out var b))
                     {
                         bytes.Add(b);
                     }
@@ -805,6 +953,7 @@ namespace AiDotNet.Tokenization.Algorithms
             }
 
             return Encoding.UTF8.GetString(bytes.ToArray());
+#endif
         }
     }
 }

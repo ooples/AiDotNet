@@ -26941,29 +26941,69 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 for (int i = 0; i < partitionSizes.Count; i++) writer.Write(partitionSizes[i]);
             }
             writer.Write(layers.Count);
-            for (int i = 0; i < layers.Count; i++)
+            bool canSeek = writer.BaseStream.CanSeek;
+            MemoryStream? scratchBuffer = canSeek ? null : new MemoryStream();
+            try
             {
-                var layer = layers[i];
-                writer.Write(GetPersistentLayerTypeName(layer));
-                WriteInt32Array(writer, layer.GetInputShape());
-                WriteInt32Array(writer, layer.GetOutputShape());
-
-                var metadata = layer is LayerBase<T> layerBase
-                    ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
-                    : new Dictionary<string, string>(StringComparer.Ordinal);
-                writer.Write(metadata.Count);
-                foreach (var pair in metadata)
+                for (int i = 0; i < layers.Count; i++)
                 {
-                    writer.Write(pair.Key ?? string.Empty);
-                    writer.Write(pair.Value ?? string.Empty);
-                }
+                    var layer = layers[i];
+                    writer.Write(GetPersistentLayerTypeName(layer));
+                    WriteInt32Array(writer, layer.GetInputShape());
+                    WriteInt32Array(writer, layer.GetOutputShape());
 
-                using var buffer = new MemoryStream();
-                using (var stateWriter = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true))
-                    ((LayerBase<T>)layer).Serialize(stateWriter);
-                byte[] state = buffer.ToArray();
-                writer.Write(state.Length);
-                writer.Write(state);
+                    var metadata = layer is LayerBase<T> layerBase
+                        ? AiDotNet.Serialization.NestedLayerValues.Describe(layerBase)
+                        : new Dictionary<string, string>(StringComparer.Ordinal);
+                    writer.Write(metadata.Count);
+                    foreach (var pair in metadata)
+                    {
+                        writer.Write(pair.Key ?? string.Empty);
+                        writer.Write(pair.Value ?? string.Empty);
+                    }
+
+                    if (canSeek)
+                    {
+                        writer.Flush();
+                        long lengthPosition = writer.BaseStream.Position;
+                        writer.Write(0);
+                        writer.Flush();
+                        long startPosition = writer.BaseStream.Position;
+                        ((LayerBase<T>)layer).Serialize(writer);
+                        writer.Flush();
+                        long endPosition = writer.BaseStream.Position;
+                        long stateLength = endPosition - startPosition;
+                        if (stateLength > int.MaxValue)
+                        {
+                            throw new InvalidOperationException(
+                                $"Serialized auxiliary layer '{layer.GetType().Name}' exceeds 2 GiB ({stateLength} bytes).");
+                        }
+                        writer.BaseStream.Position = lengthPosition;
+                        writer.Write((int)stateLength);
+                        writer.Flush();
+                        writer.BaseStream.Position = endPosition;
+                    }
+                    else if (scratchBuffer is not null)
+                    {
+                        scratchBuffer.SetLength(0);
+                        using (var stateWriter = new BinaryWriter(scratchBuffer, System.Text.Encoding.UTF8, leaveOpen: true))
+                            ((LayerBase<T>)layer).Serialize(stateWriter);
+                        int stateLength = checked((int)scratchBuffer.Length);
+                        writer.Write(stateLength);
+                        if (scratchBuffer.TryGetBuffer(out var segment) && segment.Array is not null)
+                        {
+                            writer.Write(segment.Array, segment.Offset, stateLength);
+                        }
+                        else
+                        {
+                            writer.Write(scratchBuffer.ToArray());
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                scratchBuffer?.Dispose();
             }
         }
     }

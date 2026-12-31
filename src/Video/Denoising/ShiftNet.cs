@@ -11,6 +11,7 @@ using AiDotNet.NeuralNetworks.Layers;
 using AiDotNet.Onnx;
 using AiDotNet.Optimizers;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Training;
 using AiDotNet.Video.Options;
@@ -449,17 +450,72 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
     {
         int frames = x.Shape[0], c = x.Shape[1], s = c / 2;
         if (frames == 1 || s == 0) return x;
+        int h = x.Shape[2], w = x.Shape[3];
+        int hw = h * w;
+        var src = x.Contiguous();
+        var output = new Tensor<T>(new[] { frames, c, h, w });
+        var srcSpan = src.Data.Span;
+        var dstSpan = output.Data.Span;
         if (!reverse)
         {
-            var previousTail = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, c - s, s), 0, 0, frames - 1);
-            var ownHead = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, 0, c - s), 0, 1, frames - 1);
-            var shifted = Engine.TensorConcatenate(new[] { previousTail, ownHead }, 1);
-            return Engine.TensorConcatenate(new[] { Engine.TensorNarrow(x, 0, 0, 1), shifted }, 0);
+            srcSpan.Slice(0, c * hw).CopyTo(dstSpan.Slice(0, c * hw));
+            for (int f = 1; f < frames; f++)
+            {
+                int prevOff = (f - 1) * c * hw;
+                int curOff = f * c * hw;
+                srcSpan.Slice(prevOff + (c - s) * hw, s * hw).CopyTo(dstSpan.Slice(curOff, s * hw));
+                srcSpan.Slice(curOff, (c - s) * hw).CopyTo(dstSpan.Slice(curOff + s * hw, (c - s) * hw));
+            }
         }
-        var ownTail = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, s, c - s), 0, 0, frames - 1);
-        var nextHead = Engine.TensorNarrow(Engine.TensorNarrow(x, 1, 0, s), 0, 1, frames - 1);
-        var back = Engine.TensorConcatenate(new[] { ownTail, nextHead }, 1);
-        return Engine.TensorConcatenate(new[] { back, Engine.TensorNarrow(x, 0, frames - 1, 1) }, 0);
+        else
+        {
+            for (int f = 0; f < frames - 1; f++)
+            {
+                int curOff = f * c * hw;
+                int nextOff = (f + 1) * c * hw;
+                srcSpan.Slice(curOff + s * hw, (c - s) * hw).CopyTo(dstSpan.Slice(curOff, (c - s) * hw));
+                srcSpan.Slice(nextOff, s * hw).CopyTo(dstSpan.Slice(curOff + (c - s) * hw, s * hw));
+            }
+            int lastOff = (frames - 1) * c * hw;
+            srcSpan.Slice(lastOff, c * hw).CopyTo(dstSpan.Slice(lastOff, c * hw));
+        }
+
+        DifferentiableOps.RecordUnary("ShiftNetTemporalShift", output, x, (gradOutput, inputs, _, _, eng, grads) =>
+        {
+            var gSrc = gradOutput.Contiguous().Data.Span;
+            var gradIn = new Tensor<T>(new[] { frames, c, h, w });
+            var gDst = gradIn.Data.Span;
+            if (!reverse)
+            {
+                gSrc.Slice(0, c * hw).CopyTo(gDst.Slice(0, c * hw));
+                for (int f = 1; f < frames; f++)
+                {
+                    int prevOff = (f - 1) * c * hw;
+                    int curOff = f * c * hw;
+                    int prevTail = prevOff + (c - s) * hw;
+                    var prevTailSpan = gDst.Slice(prevTail, s * hw);
+                    NumOps.Add(prevTailSpan, gSrc.Slice(curOff, s * hw), prevTailSpan);
+                    var dstHeadSpan = gDst.Slice(curOff, (c - s) * hw);
+                    NumOps.Add(dstHeadSpan, gSrc.Slice(curOff + s * hw, (c - s) * hw), dstHeadSpan);
+                }
+            }
+            else
+            {
+                int lastOff = (frames - 1) * c * hw;
+                gSrc.Slice(lastOff, c * hw).CopyTo(gDst.Slice(lastOff, c * hw));
+                for (int f = 0; f < frames - 1; f++)
+                {
+                    int curOff = f * c * hw;
+                    int nextOff = (f + 1) * c * hw;
+                    var curTailSpan = gDst.Slice(curOff + s * hw, (c - s) * hw);
+                    NumOps.Add(curTailSpan, gSrc.Slice(curOff, (c - s) * hw), curTailSpan);
+                    var nextHeadSpan = gDst.Slice(nextOff, s * hw);
+                    NumOps.Add(nextHeadSpan, gSrc.Slice(curOff + (c - s) * hw, s * hw), nextHeadSpan);
+                }
+            }
+            DifferentiableOps.AccumulateGrad(grads, inputs[0], gradIn, eng);
+        });
+        return output;
     }
 
     // spatial_shift2: 16 groups of n2 channels on the ring at distance 2s and 8 groups of n1 at distance s, as
@@ -481,27 +537,69 @@ public partial class ShiftNet<T> : VideoDenoisingBase<T>
     /// </summary>
     internal Tensor<T> SpatialShift(Tensor<T> hw)
     {
-        int number = hw.Shape[1] / 8, n2 = (number - 1) / 2, n1 = number - 2 * n2, s = _options.ShiftStride;
-        var parts = new List<Tensor<T>>();
-        int channel = 0;
-        foreach (var (dy, dx) in OuterRing)
+        int frames = hw.Shape[0], channels = hw.Shape[1], h = hw.Shape[2], w = hw.Shape[3];
+        int number = channels / 8, n2 = (number - 1) / 2, n1 = number - 2 * n2, s = _options.ShiftStride;
+        var src = hw.Contiguous();
+        var output = new Tensor<T>(new[] { frames, channels, h, w });
+        ApplySpatialShift(src.Data.Span, output.Data.Span, frames, channels, h, w, n2, n1, s, adjoint: false);
+
+        DifferentiableOps.RecordUnary("ShiftNetSpatialShift", output, hw, (gradOutput, inputs, _, _, eng, grads) =>
         {
-            if (n2 > 0) parts.Add(Shift(Engine.TensorNarrow(hw, 1, channel, n2), dy * s, dx * s));
-            channel += n2;
-        }
-        foreach (var (dy, dx) in InnerRing)
-        {
-            parts.Add(Shift(Engine.TensorNarrow(hw, 1, channel, n1), dy * s, dx * s));
-            channel += n1;
-        }
-        return Engine.TensorConcatenate(parts.ToArray(), 1);
+            var gradIn = new Tensor<T>(new[] { frames, channels, h, w });
+            ApplySpatialShift(gradOutput.Contiguous().Data.Span, gradIn.Data.Span, frames, channels, h, w, n2, n1, s, adjoint: true);
+            DifferentiableOps.AccumulateGrad(grads, inputs[0], gradIn, eng);
+        });
+        return output;
     }
 
-    private Tensor<T> Shift(Tensor<T> x, int dy, int dx)
+    private static void ApplySpatialShift(
+        ReadOnlySpan<T> src, Span<T> dst, int frames, int channels, int h, int w, int n2, int n1, int s, bool adjoint)
     {
-        int h = x.Shape[2], w = x.Shape[3];
-        var padded = Engine.Pad(x, Math.Max(dy, 0), Math.Max(-dy, 0), Math.Max(dx, 0), Math.Max(-dx, 0), NumOps.Zero);
-        return Engine.TensorNarrow(Engine.TensorNarrow(padded, 2, Math.Max(-dy, 0), h), 3, Math.Max(-dx, 0), w);
+        int hwStride = h * w;
+        int frameStride = channels * hwStride;
+        for (int f = 0; f < frames; f++)
+        {
+            int frameBase = f * frameStride;
+            int channel = 0;
+            if (n2 > 0)
+            {
+                foreach (var (dyUnit, dxUnit) in OuterRing)
+                {
+                    ShiftChannelGroup(src, dst, frameBase, channel, n2, h, w, dyUnit * s, dxUnit * s, adjoint);
+                    channel += n2;
+                }
+            }
+            foreach (var (dyUnit, dxUnit) in InnerRing)
+            {
+                ShiftChannelGroup(src, dst, frameBase, channel, n1, h, w, dyUnit * s, dxUnit * s, adjoint);
+                channel += n1;
+            }
+        }
+    }
+
+    private static void ShiftChannelGroup(
+        ReadOnlySpan<T> src, Span<T> dst, int frameBase, int channelStart, int count, int h, int w, int dy, int dx, bool adjoint)
+    {
+        int hwStride = h * w;
+        int sy = adjoint ? -dy : dy;
+        int sx = adjoint ? -dx : dx;
+        int dstYStart = Math.Max(0, sy);
+        int dstYEnd = Math.Min(h, h + sy);
+        int dstXStart = Math.Max(0, sx);
+        int dstXEnd = Math.Min(w, w + sx);
+        int copyLen = dstXEnd - dstXStart;
+        if (dstYStart >= dstYEnd || copyLen <= 0) return;
+
+        for (int c = 0; c < count; c++)
+        {
+            int chBase = frameBase + (channelStart + c) * hwStride;
+            for (int y = dstYStart; y < dstYEnd; y++)
+            {
+                int srcRow = chBase + (y - sy) * w + (dstXStart - sx);
+                int dstRow = chBase + y * w + dstXStart;
+                src.Slice(srcRow, copyLen).CopyTo(dst.Slice(dstRow, copyLen));
+            }
+        }
     }
 
     private Tensor<T> ShiftStage(Tensor<T> x, bool reverse)

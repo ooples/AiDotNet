@@ -54,8 +54,14 @@ internal sealed class FramedComplexStft<T>
         if (length < _fft) throw new ArgumentException($"The STFT needs at least {_fft} samples, got {length}.", nameof(audio));
         int frames = 1 + (length - _fft) / _hop;
         var index = new Tensor<int>(new[] { frames * _fft });
+        var indexSpan = index.AsWritableSpan();
+        int pos = 0;
         for (int f = 0; f < frames; f++)
-            for (int n = 0; n < _fft; n++) index[f * _fft + n] = f * _hop + n;
+        {
+            int frameStart = f * _hop;
+            for (int n = 0; n < _fft; n++)
+                indexSpan[pos++] = frameStart + n;
+        }
         var framed = _engine.Reshape(_engine.TensorIndexSelect(_engine.Reshape(audio, new[] { length, 1 }), index, 0), new[] { frames, _fft });
         return (_engine.TensorMatMul(framed, _cos), _engine.TensorMatMul(framed, _sin));
     }

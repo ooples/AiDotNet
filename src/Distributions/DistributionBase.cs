@@ -95,12 +95,17 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         if (count <= 0)
             throw new ArgumentOutOfRangeException(nameof(count), "Count must be positive.");
 
-        var samples = new T[count];
-        for (int i = 0; i < count; i++)
+        var samples = new Vector<T>(count);
+        FillSamples(random, samples.AsWritableSpan());
+        return samples;
+    }
+
+    internal virtual void FillSamples(Random random, Span<T> destination)
+    {
+        for (int i = 0; i < destination.Length; i++)
         {
-            samples[i] = Sample(random);
+            destination[i] = Sample(random);
         }
-        return new Vector<T>(samples);
     }
 
     /// <inheritdoc/>
@@ -119,6 +124,59 @@ public abstract class DistributionBase<T> : ISamplingDistribution<T>
         double u1 = 1.0 - random.NextDouble(); // Avoid log(0)
         double u2 = random.NextDouble();
         return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Cos(2.0 * Math.PI * u2);
+    }
+
+    internal static void BoxMullerNormalPair(Random random, out double z0, out double z1)
+    {
+        double u1 = 1.0 - random.NextDouble();
+        double u2 = random.NextDouble();
+        double r = Math.Sqrt(-2.0 * Math.Log(u1));
+        double theta = 2.0 * Math.PI * u2;
+        z0 = r * Math.Cos(theta);
+        z1 = r * Math.Sin(theta);
+    }
+
+    internal static void ComputeGammaSampleParams(double shape, out double d, out double c, out double invShape)
+    {
+        double effectiveShape = shape < 1.0 ? shape + 1.0 : shape;
+        d = effectiveShape - 1.0 / 3.0;
+        c = 1.0 / Math.Sqrt(9.0 * d);
+        invShape = 1.0 / shape;
+    }
+
+    internal static double SampleGammaFast(Random random, double shape, double d, double c, double invRate, double invShape, ref bool hasSpare, ref double spare)
+    {
+        double raw;
+        while (true)
+        {
+            double x, v;
+            do
+            {
+                if (hasSpare)
+                {
+                    x = spare;
+                    hasSpare = false;
+                }
+                else
+                {
+                    BoxMullerNormalPair(random, out x, out spare);
+                    hasSpare = true;
+                }
+                v = 1.0 + c * x;
+            } while (v <= 0.0);
+
+            v = v * v * v;
+            double u = random.NextDouble();
+            double x2 = x * x;
+
+            if (u < 1.0 - 0.0331 * x2 * x2 || Math.Log(u) < 0.5 * x2 + d * (1.0 - v + Math.Log(v)))
+            {
+                raw = d * v * invRate;
+                break;
+            }
+        }
+
+        return shape < 1.0 ? raw * Math.Pow(random.NextDouble(), invShape) : raw;
     }
 
     /// <summary>
