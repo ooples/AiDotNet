@@ -81,6 +81,18 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
         return NumOps.One; // Default to constant derivative of 1
     }
 
+    internal virtual bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        result = input;
+        return false;
+    }
+
+    internal virtual bool TryDerivativeVectorDirectCpu(Vector<T> input, out Matrix<T> result)
+    {
+        result = null!;
+        return false;
+    }
+
     /// <summary>
     /// Applies the activation function to each element in a vector.
     /// </summary>
@@ -89,6 +101,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Activate(T) over contiguous spans without allocating a Func<T, T> delegate per call")]
     public virtual Vector<T> Activate(Vector<T> input)
     {
+        if (TryActivateVectorDirectCpu(input, out var fastResult))
+        {
+            return fastResult;
+        }
+
         int length = input.Length;
         var result = new Vector<T>(length);
         var src = input.AsSpan();
@@ -115,6 +132,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     /// </remarks>
     public virtual Matrix<T> Derivative(Vector<T> input)
     {
+        if (TryDerivativeVectorDirectCpu(input, out var fastResult))
+        {
+            return fastResult;
+        }
+
         return ScalarDiagonalJacobian(input);
     }
 

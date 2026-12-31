@@ -100,10 +100,6 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
     /// <inheritdoc />
     public override TOutput Regularize(TOutput gradient, TOutput coefficients)
     {
-        var regularizationStrength = NumOps.FromDouble(Options.Strength);
-        var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
-        var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
-
         if (gradient is Vector<T> gradientVector && coefficients is Vector<T> coefficientVector)
         {
             if (CanUseDirectCpu() && gradientVector.Length == coefficientVector.Length)
@@ -113,6 +109,9 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
                 return (TOutput)(object)direct;
             }
 
+            var regularizationStrength = NumOps.FromDouble(Options.Strength);
+            var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
+            var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
             var result = gradientVector.Add(coefficientVector.Transform(c =>
             {
                 var l1Part = NumOps.Multiply(regularizationStrength, NumOps.Multiply(l1Ratio, NumOps.SignOrZero(c)));
@@ -137,6 +136,10 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
                 AddElasticGradDirectCpu(gradientTensor.AsSpan(), coefficientTensor.AsSpan(), pooled.AsWritableSpan(), Options.Strength, Options.L1Ratio);
                 return (TOutput)(object)pooled;
             }
+
+            var regularizationStrength = NumOps.FromDouble(Options.Strength);
+            var l1Ratio = NumOps.FromDouble(Options.L1Ratio);
+            var l2Ratio = NumOps.FromDouble(1 - Options.L1Ratio);
 
             // Convert tensors to vectors for calculation
             var gradientFlattenedVector = gradientTensor.ToVector();
@@ -260,7 +263,31 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
             ref double g = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(gradSpan));
             ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vL1 = new System.Numerics.Vector<double>(l1Coeff);
+                var vNegL1 = new System.Numerics.Vector<double>(-l1Coeff);
+                var vL2 = new System.Numerics.Vector<double>(l2Coeff);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref c, i)));
+                    var l1 = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vc, vZero),
+                        vL1,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vc, vZero),
+                            vNegL1,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vg + l1 + vL2 * vc);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 double cv = Unsafe.Add(ref c, i);
                 double l1 = cv > 0.0 ? l1Coeff : (cv < 0.0 ? -l1Coeff : 0.0);
@@ -274,7 +301,31 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
             ref float g = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(gradSpan));
             ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vL1 = new System.Numerics.Vector<float>(l1F);
+                var vNegL1 = new System.Numerics.Vector<float>(-l1F);
+                var vL2 = new System.Numerics.Vector<float>(l2F);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref c, i)));
+                    var l1 = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vc, vZero),
+                        vL1,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vc, vZero),
+                            vNegL1,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vg + l1 + vL2 * vc);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 float cv = Unsafe.Add(ref c, i);
                 float l1 = cv > 0.0f ? l1F : (cv < 0.0f ? -l1F : 0.0f);
@@ -294,7 +345,34 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
             double l1Thresh = Unsafe.As<T, double>(ref threshold);
             double l2Shrink = Unsafe.As<T, double>(ref shrink);
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vThresh = new System.Numerics.Vector<double>(l1Thresh);
+                var vShrink = new System.Numerics.Vector<double>(l2Shrink);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref s, i)));
+                    var vAbs = System.Numerics.Vector.Abs(vv);
+                    var vMag = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vAbs, vThresh),
+                        vAbs - vThresh,
+                        vZero);
+                    var vL1 = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vv, vZero),
+                        vMag,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vv, vZero),
+                            -vMag,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vL1 * vShrink);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 double v = Unsafe.Add(ref s, i);
                 double abs = Math.Abs(v);
@@ -309,7 +387,34 @@ public class ElasticNetRegularization<T, TInput, TOutput> : RegularizationBase<T
             float shrinkF = Unsafe.As<T, float>(ref shrink);
             ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vThresh = new System.Numerics.Vector<float>(threshF);
+                var vShrink = new System.Numerics.Vector<float>(shrinkF);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref s, i)));
+                    var vAbs = System.Numerics.Vector.Abs(vv);
+                    var vMag = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vAbs, vThresh),
+                        vAbs - vThresh,
+                        vZero);
+                    var vL1 = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(vv, vZero),
+                        vMag,
+                        System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.LessThan(vv, vZero),
+                            -vMag,
+                            vZero));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vL1 * vShrink);
+                }
+            }
+
+            for (; i < len; i++)
             {
                 float v = Unsafe.Add(ref s, i);
                 float abs = Math.Abs(v);

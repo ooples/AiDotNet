@@ -1433,7 +1433,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // real tensor while preserving the strict InputDepth check below. Without this, the
         // convolution computed the correct HxW result but continued reporting the materialization
         // probe's 1x1 extent to shape validation, serialization, and downstream layer sizing.
-        int[] reportedInputShape = GetInputShape();
+        int[] reportedInputShape = InputShape;
         int spatialShapeOffset = input.Rank == 4 ? 1 : 0;
         if ((input.Rank == 3 || input.Rank == 4)
             && reportedInputShape.Length == 3
@@ -1517,8 +1517,8 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         {
             // Empty-shape sentinel matches the ctor's initial state and lets
             // ParameterCount / Serialize logic that reads _lastInput.Shape continue
-            // to work without an NRE.
-            _lastInput = new Tensor<T>([0, 0, 0, 0]);
+            // to work without an NRE. Reused statically to avoid per-forward allocation.
+            _lastInput = Empty4DSentinel;
         }
 
         // === Convolution ===
@@ -1529,7 +1529,6 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         int outputHeight = CalculateOutputDimension(input4D.Shape[2], KernelSize, Stride, Padding);
         int outputWidth = CalculateOutputDimension(input4D.Shape[3], KernelSize, Stride, Padding);
         int batchSize_conv = input4D.Shape[0];
-        int[] expectedShape = [batchSize_conv, OutputDepth, outputHeight, outputWidth];
 
         // === Try FusedConv2D: Conv + Bias + Activation in single kernel ===
         // Eliminates 2 intermediate allocations and enables kernel-level optimization
@@ -1598,6 +1597,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
             Tensor<T> TrackedConv2DInto()
             {
                 const int dilation = 1;
+                int[] expectedShape = [batchSize_conv, OutputDepth, outputHeight, outputWidth];
 
                 object[] CreateBackwardState() =>
                 [
@@ -1782,7 +1782,7 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            _lastOutput = new Tensor<T>([0, 0, 0, 0]);
+            _lastOutput = Empty4DSentinel;
         }
 
         // Return with matching dimensions to preserve original tensor rank
@@ -1834,6 +1834,8 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         // Reshape back to 4D
         return flatResult.Reshape(gradOutput._shape);
     }
+
+    private static readonly Tensor<T> Empty4DSentinel = new Tensor<T>([0, 0, 0, 0]);
 
     [AiDotNet.Attributes.Buffer]
     private Tensor<T>? _kernelsVelocity;
@@ -1897,13 +1899,11 @@ public partial class ConvolutionalLayer<T> : LayerBase<T>, IShapeContract
         }
         else
         {
-            // CPU SGD using in-place ops to preserve tensor identity (cached references like _biasReshaped4D)
-            var scaledKernelGrad = Engine.TensorMultiplyScalar(_kernelsGradient, learningRate);
-            Engine.TensorSubtractInPlace(_kernels, scaledKernelGrad);
+            // CPU SGD using zero-allocation in-place SIMD ops to preserve tensor identity (cached references like _biasReshaped4D)
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_kernels, _kernelsGradient, learningRate, Engine);
             if (UseBias && _biasesGradient is not null)
             {
-                var scaledBiasGrad = Engine.TensorMultiplyScalar(_biasesGradient, learningRate);
-                Engine.TensorSubtractInPlace(_biases, scaledBiasGrad);
+                LayerParameterUpdateHelper.SgdUpdateInPlace(_biases, _biasesGradient, learningRate, Engine);
             }
         }
 

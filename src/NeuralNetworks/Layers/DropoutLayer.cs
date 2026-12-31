@@ -140,6 +140,11 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private ulong _seedCounter;
 
+    /// <summary>
+    /// Cached delegate for <see cref="RefreshMaskTensorInPlace"/> to avoid a per-forward delegate allocation.
+    /// </summary>
+    private Action<Tensor<T>>? _refreshMaskDelegate;
+
     /// <inheritdoc />
     internal override long? StochasticDrawCounter
     {
@@ -316,7 +321,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
         // TensorDropoutMask generates the mask with proper scaling in a single GPU/SIMD-accelerated call
         var mask = Engine.TensorDropoutMask<T>(input._shape, _dropoutRate, _scale, perCallSeed);
         _dropoutMask = mask;
-        AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(mask, RefreshMaskTensorInPlace, onDevice: true);
+        AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(mask, _refreshMaskDelegate ??= RefreshMaskTensorInPlace, onDevice: true);
 
         // Apply mask using Engine for GPU/CPU accelerated element-wise multiplication
         return Engine.TensorMultiply(input, mask);

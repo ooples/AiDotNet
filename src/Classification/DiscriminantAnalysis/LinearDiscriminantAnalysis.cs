@@ -234,21 +234,35 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     private WithinClassCovariance WithinClasses(Matrix<T> x, Vector<T> y)
     {
         int[] classes = GetClassIndexTensor(y).ToArray();
+        int rows = x.Rows;
         int columns = NumFeatures;
         var means = new double[NumClasses * columns];
         var counts = new int[NumClasses];
-        double[] values = Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
-        for (int r = 0; r < x.Rows; r++)
+        double[] values = DoubleArrays.From(x);
+        for (int r = 0; r < rows; r++)
         {
-            int count = ++counts[classes[r]];
+            int cls = classes[r];
+            int count = ++counts[cls];
+            double invCount = 1.0 / count;
+            int rowOffset = r * columns;
+            int meanOffset = cls * columns;
             for (int c = 0; c < columns; c++)
             {
-                double value = values[r * columns + c];
-                means[classes[r] * columns + c] += (value - means[classes[r] * columns + c]) / count;
+                double value = values[rowOffset + c];
+                means[meanOffset + c] += (value - means[meanOffset + c]) * invCount;
             }
         }
 
-        for (int i = 0; i < values.Length; i++) values[i] -= means[classes[i / columns] * columns + i % columns];
+        for (int r = 0; r < rows; r++)
+        {
+            int rowOffset = r * columns;
+            int meanOffset = classes[r] * columns;
+            for (int c = 0; c < columns; c++)
+            {
+                values[rowOffset + c] -= means[meanOffset + c];
+            }
+        }
+
         return new WithinClassCovariance(values, columns);
     }
 
@@ -312,13 +326,18 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
     /// <inheritdoc/>
     public override Vector<T> Predict(Matrix<T> input)
     {
-        var probs = PredictProbabilities(input);
-        if (ClassLabels is null)
+        if (_classMeans is null || _covarianceInverse is null || _classPriors is null || ClassLabels is null)
         {
-            throw new InvalidOperationException("Model has not been fitted.");
+            throw new InvalidOperationException("Model has not been trained.");
         }
 
-        return input.Rows == 0 ? new Vector<T>(0) : ClassIndicesToLabels(ArgMaxRows(probs));
+        if (input.Rows == 0)
+        {
+            return new Vector<T>(0);
+        }
+
+        var logits = ComputeLinearDiscriminants(input);
+        return ClassIndicesToLabels(ArgMaxRows(logits.ToMatrix()));
     }
 
     /// <inheritdoc/>
@@ -334,26 +353,36 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
             return new Matrix<T>(0, NumClasses);
         }
 
+        var logits = ComputeLinearDiscriminants(input);
+        return Engine.Softmax(logits, 1).ToMatrix();
+    }
+
+    /// <summary>
+    /// Computes the linear discriminant scores: x * (Sigma^-1 * mu_c) - 0.5 * mu_c^T * Sigma^-1 * mu_c + log(prior_c).
+    /// Because the quadratic term -0.5 * x^T * Sigma^-1 * x is shared across all classes, it cancels out in both
+    /// softmax and argmax, reducing complexity from O(C * N * F^2) to O(C * F^2 + N * F * C).
+    /// </summary>
+    private Tensor<T> ComputeLinearDiscriminants(Matrix<T> input)
+    {
         var engine = Engine;
         var samples = Tensor<T>.FromMatrix(input.Columns == NumFeatures
             ? input
             : input.GetSubMatrix(0, 0, input.Rows, NumFeatures));
+        var means = Tensor<T>.FromMatrix(_classMeans);
         var inverse = Tensor<T>.FromMatrix(_covarianceInverse);
-        var logPriors = engine.TensorLog(_classPriors.AsTensor()).ToArray();
+        var logPriors = engine.TensorLog(_classPriors.AsTensor());
         T minusHalf = NumOps.FromDouble(-0.5);
 
-        // Log posterior per class = log(prior) - 0.5 * (x - mu_c)^T Sigma^(-1) (x - mu_c)
-        var columns = new Vector<T>[NumClasses];
-        for (int c = 0; c < NumClasses; c++)
-        {
-            var diff = engine.TensorSubtract(samples, Tensor<T>.FromMatrix(_classMeans.GetSubMatrix(c, 0, 1, NumFeatures)));
-            var mahalanobis = engine.ReduceSum(
-                engine.TensorMultiply(engine.TensorMatMul(diff, inverse), diff), new[] { 1 }, false);
-            columns[c] = engine.TensorAddScalar(engine.TensorMultiplyScalar(mahalanobis, minusHalf), logPriors[c]).ToVector();
-        }
+        // weights = means * inverse  [NumClasses, NumFeatures]
+        var weights = engine.TensorMatMul(means, inverse);
+        // quadTerm = -0.5 * sum_f(means * weights) + log(priors)  [1, NumClasses]
+        var quadTerm = engine.ReduceSum(engine.TensorMultiply(means, weights), new[] { 1 }, false);
+        var intercepts = engine.TensorAdd(engine.TensorMultiplyScalar(quadTerm, minusHalf), logPriors)
+            .Reshape(1, NumClasses);
 
-        // Convert to probabilities using softmax (log-sum-exp trick)
-        return engine.Softmax(Tensor<T>.FromMatrix(StackColumns(columns)), 1).ToMatrix();
+        // logits = samples * weights^T + intercepts  [N, NumClasses]
+        var linear = engine.TensorMatMul(samples, engine.TensorTranspose(weights));
+        return engine.TensorAdd(linear, engine.TensorBroadcastTo(intercepts, linear.Shape.ToArray()));
     }
 
     /// <inheritdoc/>

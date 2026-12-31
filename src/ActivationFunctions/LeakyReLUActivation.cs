@@ -152,7 +152,24 @@ public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
                 double alpha = NumOps.ToDouble(_alpha);
                 ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
                 ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<double>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<double>.Zero;
+                    var vAlpha = new System.Numerics.Vector<double>(alpha);
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var mask = System.Numerics.Vector.GreaterThan(vx, vZero);
+                        var vr = System.Numerics.Vector.ConditionalSelect(mask, vx, vAlpha * vx);
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     double x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0 ? x : alpha * x;
@@ -163,7 +180,24 @@ public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
                 float alpha = (float)NumOps.ToDouble(_alpha);
                 ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
                 ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+                {
+                    int vecCount = System.Numerics.Vector<float>.Count;
+                    int lastVec = n - vecCount;
+                    var vZero = System.Numerics.Vector<float>.Zero;
+                    var vAlpha = new System.Numerics.Vector<float>(alpha);
+                    for (; i <= lastVec; i += vecCount)
+                    {
+                        var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                        var mask = System.Numerics.Vector.GreaterThan(vx, vZero);
+                        var vr = System.Numerics.Vector.ConditionalSelect(mask, vx, vAlpha * vx);
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                    }
+                }
+                for (; i < n; i++)
                 {
                     float x = Unsafe.Add(ref inRef, i);
                     Unsafe.Add(ref outRef, i) = x > 0.0f ? x : alpha * x;
@@ -173,7 +207,7 @@ public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             return result;
         }
 
-        return input.Transform(x => Activate(x));
+        return base.Activate(input);
     }
 
     /// <summary>
@@ -270,14 +304,32 @@ public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input, double alpha)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                var vAlpha = new System.Numerics.Vector<double>(alpha);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var mask = System.Numerics.Vector.GreaterThan(vx, vZero);
+                    var vr = System.Numerics.Vector.ConditionalSelect(mask, vOne, vAlpha);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 Unsafe.Add(ref outRef, i) = Unsafe.Add(ref inRef, i) > 0.0 ? 1.0 : alpha;
             }
@@ -287,7 +339,25 @@ public class LeakyReLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedAct
             float alphaF = (float)alpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                var vAlpha = new System.Numerics.Vector<float>(alphaF);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var mask = System.Numerics.Vector.GreaterThan(vx, vZero);
+                    var vr = System.Numerics.Vector.ConditionalSelect(mask, vOne, vAlpha);
+                    Unsafe.WriteUnaligned(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
+                }
+            }
+            for (; i < n; i++)
             {
                 Unsafe.Add(ref outRef, i) = Unsafe.Add(ref inRef, i) > 0.0f ? 1.0f : alphaF;
             }

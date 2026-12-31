@@ -1789,13 +1789,11 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         }
         else
         {
-            // In-place update to preserve tensor identity (cached references, tape tracking)
-            var scaledWeightGrad = Engine.TensorMultiplyScalar(_weightsGradient, learningRate);
-            Engine.TensorSubtractInPlace(_weights, scaledWeightGrad);
+            // In-place zero-allocation SIMD update to preserve tensor identity (cached references, tape tracking)
+            LayerParameterUpdateHelper.SgdUpdateInPlace(_weights, _weightsGradient, learningRate, Engine);
             if (UseBias && _biasesGradient is not null)
             {
-                var scaledBiasGrad = Engine.TensorMultiplyScalar(_biasesGradient, learningRate);
-                Engine.TensorSubtractInPlace(_biases, scaledBiasGrad);
+                LayerParameterUpdateHelper.SgdUpdateInPlace(_biases, _biasesGradient, learningRate, Engine);
             }
 
             // Notify engine that weights/biases have changed (for GPU cache invalidation)

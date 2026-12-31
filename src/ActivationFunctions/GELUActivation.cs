@@ -158,6 +158,121 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         );
     }
 
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            var inSpan = input.AsSpan();
+            var outSpan = result.AsWritableSpan();
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    if (x > 10.0)
+                    {
+                        Unsafe.Add(ref outRef, i) = x;
+                    }
+                    else if (x < -10.0)
+                    {
+                        Unsafe.Add(ref outRef, i) = 0.0;
+                    }
+                    else
+                    {
+                        double x3 = x * x * x;
+                        double inner = x + CubicCoefficient * x3;
+                        Unsafe.Add(ref outRef, i) = 0.5 * x * (1.0 + Math.Tanh(SqrtTwoOverPi * inner));
+                    }
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+                float sqrt2OverPi = (float)SqrtTwoOverPi;
+                const float cubic = (float)CubicCoefficient;
+                for (int i = 0; i < n; i++)
+                {
+                    float x = Unsafe.Add(ref inRef, i);
+                    if (x > 10.0f)
+                    {
+                        Unsafe.Add(ref outRef, i) = x;
+                    }
+                    else if (x < -10.0f)
+                    {
+                        Unsafe.Add(ref outRef, i) = 0.0f;
+                    }
+                    else
+                    {
+                        float x3 = x * x * x;
+                        float inner = x + cubic * x3;
+                        Unsafe.Add(ref outRef, i) = 0.5f * x * (1.0f + (float)Math.Tanh(sqrt2OverPi * inner));
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
+    internal override bool TryDerivativeVectorDirectCpu(Vector<T> input, out Matrix<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Matrix<T>(n, n);
+            var inSpan = input.AsSpan();
+            var cells = result.AsWritableSpan();
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double x = Unsafe.Add(ref inRef, i);
+                    double x3 = x * x * x;
+                    double term1 = InnerCubicCoefficient * x3 + SqrtTwoOverPi * x;
+                    double term2 = SlopeCubicCoefficient * x3 + HalfSqrtTwoOverPi * x;
+                    double tanhTerm = Math.Tanh(term1);
+                    double sech2 = 1.0 - tanhTerm * tanhTerm;
+                    Unsafe.Add(ref outRef, i * stride) = 0.5 * tanhTerm + term2 * sech2 + 0.5;
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cells));
+                float innerCubic = (float)InnerCubicCoefficient;
+                float sqrtTwoOverPi = (float)SqrtTwoOverPi;
+                float slopeCubic = (float)SlopeCubicCoefficient;
+                float halfSqrtTwoOverPi = (float)HalfSqrtTwoOverPi;
+                for (int i = 0; i < n; i++)
+                {
+                    float x = Unsafe.Add(ref inRef, i);
+                    float x3 = x * x * x;
+                    float term1 = innerCubic * x3 + sqrtTwoOverPi * x;
+                    float term2 = slopeCubic * x3 + halfSqrtTwoOverPi * x;
+                    float tanhTerm = (float)Math.Tanh(term1);
+                    float sech2 = 1f - tanhTerm * tanhTerm;
+                    Unsafe.Add(ref outRef, i * stride) = 0.5f * tanhTerm + term2 * sech2 + 0.5f;
+                }
+            }
+
+            return true;
+        }
+
+        result = null!;
+        return false;
+    }
+
     /// <summary>
     /// Applies the GELU activation function to each element in a tensor.
     /// </summary>
@@ -181,10 +296,7 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return new Tensor<T>(input._shape);
         }
 
-        if (GetType() == typeof(GELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
-            && !GraphMode.IsActive
-            && GradientTape<T>.Current is null
-            && (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        if (CanUseDirectCpu()
             && input is not SparseTensor<T>
             && input.IsContiguous
             && !input.HasPendingGpuData)
@@ -215,10 +327,18 @@ public class GELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             NumOps.FromDouble(0.5));
     }
 
+    private bool CanUseDirectCpu()
+    {
+        return GetType() == typeof(GELUActivation<T>) && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))

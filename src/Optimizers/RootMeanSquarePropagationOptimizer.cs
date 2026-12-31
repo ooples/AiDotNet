@@ -405,6 +405,14 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
                     _tapeMomentum[param] = velocity;
                 }
 
+                if (TryFusedHostRmsPropExtendedStep(
+                    param, grad, sqGrad, _options.Centered ? meanGrad : null, velocity,
+                    learningRateValue, _options.Decay, _options.Epsilon, NumOps.ToDouble(momentum),
+                    _options.Centered, _options.EpsilonInsideRoot, _options.UsePyTorchFormula, _options.VelocityIncludesLearningRate))
+                {
+                    continue;
+                }
+
                 var denominator = UpdateSecondMomentsAndDenominator(
                     grad, sqGrad, _options.Centered ? meanGrad : null, decay, oneMinusDecay, epsilon);
                 bool rateInVelocity = _options.VelocityIncludesLearningRate;
@@ -418,6 +426,11 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
                 continue;
             }
 
+            if (TryFusedHostRmsPropPlainStep(param, grad, sqGrad, learningRateValue, _options.Decay, _options.Epsilon))
+            {
+                continue;
+            }
+
             // Momentum-free, uncentered path retained for fused/eager parity.
             var sqGradNew = Engine.TensorAdd(
                 Engine.TensorMultiplyScalar(sqGrad, decay),
@@ -428,6 +441,240 @@ public partial class RootMeanSquarePropagationOptimizer<T, TInput, TOutput> : Gr
             var update = Engine.TensorMultiplyScalar(Engine.TensorDivide(grad, denom), CurrentLearningRate);
             Engine.TensorSubtractInPlace(param, update);
         }
+    }
+
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host RMSProp update (uncentered, momentum-free) for contiguous
+    /// <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostRmsPropPlainStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> sqGrad,
+        double learningRate, double decay, double epsilon)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != sqGrad.Length
+            || !param.IsContiguous || !grad.IsContiguous || !sqGrad.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        double oneMinusDecay = 1.0 - decay;
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var sqA = ((Tensor<float>)(object)sqGrad).GetCpuBackingForContiguousWrite(out int sqO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(sqA, sqO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float lr = (float)learningRate;
+            float d = (float)decay;
+            float omd = (float)oneMinusDecay;
+            float eps = (float)epsilon;
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<float>(lr);
+                var vD = new System.Numerics.Vector<float>(d);
+                var vOmd = new System.Numerics.Vector<float>(omd);
+                var vEps = new System.Numerics.Vector<float>(eps);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vsq = new System.Numerics.Vector<float>(sqA, sqO + i);
+                    vsq = vsq * vD + (vg * vg) * vOmd;
+                    vsq.CopyTo(sqA, sqO + i);
+                    var vDenom = System.Numerics.Vector.SquareRoot(vsq) + vEps;
+                    (vp - (vg / vDenom) * vLr).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float sq = sqA[sqO + i] * d + g * g * omd;
+                sqA[sqO + i] = sq;
+                pA[pO + i] -= (g / ((float)Math.Sqrt(sq) + eps)) * lr;
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var sqA = ((Tensor<double>)(object)sqGrad).GetCpuBackingForContiguousWrite(out int sqO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(sqA, sqO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<double>(learningRate);
+                var vD = new System.Numerics.Vector<double>(decay);
+                var vOmd = new System.Numerics.Vector<double>(oneMinusDecay);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vsq = new System.Numerics.Vector<double>(sqA, sqO + i);
+                    vsq = vsq * vD + (vg * vg) * vOmd;
+                    vsq.CopyTo(sqA, sqO + i);
+                    var vDenom = System.Numerics.Vector.SquareRoot(vsq) + vEps;
+                    (vp - (vg / vDenom) * vLr).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double sq = sqA[sqO + i] * decay + g * g * oneMinusDecay;
+                sqA[sqO + i] = sq;
+                pA[pO + i] -= (g / (Math.Sqrt(sq) + epsilon)) * learningRate;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        sqGrad.IncrementVersion();
+        return true;
+    }
+
+    /// <summary>
+    /// Zero-allocation, single-pass host RMSProp update for extended modes (centered, momentum,
+    /// epsilon-inside-root, PyTorch formula, or rate-scaled velocity) on contiguous
+    /// <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostRmsPropExtendedStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> sqGrad, Tensor<T>? meanGrad, Tensor<T> velocity,
+        double learningRate, double decay, double epsilon, double momentum,
+        bool centered, bool epsilonInsideRoot, bool usePyTorchFormula, bool rateInVelocity)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != sqGrad.Length || param.Length != velocity.Length
+            || (meanGrad is not null && param.Length != meanGrad.Length)
+            || !param.IsContiguous || !grad.IsContiguous || !sqGrad.IsContiguous || !velocity.IsContiguous
+            || (meanGrad is not null && !meanGrad.IsContiguous))
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        double oneMinusDecay = 1.0 - decay;
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var sqA = ((Tensor<float>)(object)sqGrad).GetCpuBackingForContiguousWrite(out int sqO);
+            var velA = ((Tensor<float>)(object)velocity).GetCpuBackingForContiguousWrite(out int velO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? mA = null;
+            int mO = 0;
+            if (meanGrad is not null)
+                mA = ((Tensor<float>)(object)meanGrad).GetCpuBackingForContiguousWrite(out mO);
+
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(sqA, sqO, length)
+                || !CoversHostRange(velA, velO, length) || !CoversHostRange(gA, gO, length)
+                || (meanGrad is not null && !CoversHostRange(mA, mO, length)))
+                return false;
+
+            float lr = (float)learningRate;
+            float d = (float)decay;
+            float omd = (float)oneMinusDecay;
+            float eps = (float)epsilon;
+            float mom = (float)momentum;
+
+            for (int i = 0; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float sq = sqA[sqO + i] * d + g * g * omd;
+                sqA[sqO + i] = sq;
+
+                float denom;
+                if (centered && mA is not null)
+                {
+                    float m = mA[mO + i] * d + g * omd;
+                    mA[mO + i] = m;
+                    float variance = sq - m * m;
+                    if (variance < 0f) variance = 0f;
+                    denom = usePyTorchFormula
+                        ? (float)Math.Sqrt(variance) + eps
+                        : (float)Math.Sqrt(variance + eps);
+                }
+                else
+                {
+                    denom = epsilonInsideRoot
+                        ? (float)Math.Sqrt(sq + eps)
+                        : (float)Math.Sqrt(sq) + eps;
+                }
+
+                float normalizedStep = (rateInVelocity ? g * lr : g) / denom;
+                float nextVel = velA[velO + i] * mom + normalizedStep;
+                velA[velO + i] = nextVel;
+                pA[pO + i] -= rateInVelocity ? nextVel : nextVel * lr;
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var sqA = ((Tensor<double>)(object)sqGrad).GetCpuBackingForContiguousWrite(out int sqO);
+            var velA = ((Tensor<double>)(object)velocity).GetCpuBackingForContiguousWrite(out int velO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? mA = null;
+            int mO = 0;
+            if (meanGrad is not null)
+                mA = ((Tensor<double>)(object)meanGrad).GetCpuBackingForContiguousWrite(out mO);
+
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(sqA, sqO, length)
+                || !CoversHostRange(velA, velO, length) || !CoversHostRange(gA, gO, length)
+                || (meanGrad is not null && !CoversHostRange(mA, mO, length)))
+                return false;
+
+            for (int i = 0; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double sq = sqA[sqO + i] * decay + g * g * oneMinusDecay;
+                sqA[sqO + i] = sq;
+
+                double denom;
+                if (centered && mA is not null)
+                {
+                    double m = mA[mO + i] * decay + g * oneMinusDecay;
+                    mA[mO + i] = m;
+                    double variance = sq - m * m;
+                    if (variance < 0.0) variance = 0.0;
+                    denom = usePyTorchFormula
+                        ? Math.Sqrt(variance) + epsilon
+                        : Math.Sqrt(variance + epsilon);
+                }
+                else
+                {
+                    denom = epsilonInsideRoot
+                        ? Math.Sqrt(sq + epsilon)
+                        : Math.Sqrt(sq) + epsilon;
+                }
+
+                double normalizedStep = (rateInVelocity ? g * learningRate : g) / denom;
+                double nextVel = velA[velO + i] * momentum + normalizedStep;
+                velA[velO + i] = nextVel;
+                pA[pO + i] -= rateInVelocity ? nextVel : nextVel * learningRate;
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        sqGrad.IncrementVersion();
+        meanGrad?.IncrementVersion();
+        velocity.IncrementVersion();
+        return true;
     }
 
     /// <summary>

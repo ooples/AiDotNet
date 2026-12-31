@@ -199,24 +199,33 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
     }
 
     /// <summary>
-    /// Creates a bootstrap sample of indices, and marks the rows it left out of the bag.
+    /// Creates a bootstrap sample of indices, and marks the rows it left out of the bag when OOB scoring is enabled.
     /// </summary>
     private (int[] Bootstrap, bool[] OutOfBag) CreateBootstrapSample(int nSamples)
     {
         var bootstrapIndices = new int[nSamples];
-        var outOfBag = new bool[nSamples];
+        bool trackOob = Options.OobScore && Options.Bootstrap;
+        var outOfBag = trackOob ? new bool[nSamples] : Array.Empty<bool>();
 
         if (Options.Bootstrap)
         {
             var random = _random ?? throw new InvalidOperationException("_random has not been initialized.");
-            for (int i = 0; i < nSamples; i++) outOfBag[i] = true;
-
-            // Sample with replacement
-            for (int i = 0; i < nSamples; i++)
+            if (trackOob)
             {
-                int idx = random.Next(nSamples);
-                bootstrapIndices[i] = idx;
-                outOfBag[idx] = false;
+                for (int i = 0; i < nSamples; i++) outOfBag[i] = true;
+                for (int i = 0; i < nSamples; i++)
+                {
+                    int idx = random.Next(nSamples);
+                    bootstrapIndices[i] = idx;
+                    outOfBag[idx] = false;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < nSamples; i++)
+                {
+                    bootstrapIndices[i] = random.Next(nSamples);
+                }
             }
         }
         else
@@ -275,7 +284,18 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
             for (int r = 0; r < rows; r++)
             {
                 var source = input.GetRowReadOnlySpan(start + r);
-                for (int j = 0; j < columns; j++) data[r * columns + j] = NumOps.ToDouble(source[j]);
+#if NET7_0_OR_GREATER
+                if (typeof(T) == typeof(double))
+                {
+                    System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)),
+                        columns).CopyTo(data.AsSpan(r * columns, columns));
+                }
+                else
+#endif
+                {
+                    for (int j = 0; j < columns; j++) data[r * columns + j] = NumOps.ToDouble(source[j]);
+                }
                 for (int c = 0; c < classes; c++) sums[r * classes + c] = NumOps.Zero;
             }
 
