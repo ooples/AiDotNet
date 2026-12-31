@@ -6438,7 +6438,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "HieraInitialHeadCount = 1, HieraWindowSizes = new[] { 8, 4, 2, 1 }, HieraGlobalAttentionBlockIndexes = new[] { 2 }, " +
                     "ModelDimension = 16, MemoryDimension = 8, DecoderHeadCount = 4, MemoryAttentionLayerCount = 4, " +
                     "MemoryAttentionFeedForwardDimension = 64, MemoryFuserDimension = 32, MaskDecoderMlpDimension = 64, " +
-                    "WarmupSteps = 0, LearningRate = 3e-3, ImageEncoderLearningRate = 3e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
+                    "WarmupSteps = 0, LearningRate = 1e-3, ImageEncoderLearningRate = 1e-3, CorrectionPoints = 1, MemoryBankSize = 2 })";
             }
             else if (model.ClassName == "MedSAM" && model.TypeParameterCount == 1
                      && typeName.StartsWith("AiDotNet.ComputerVision.Segmentation.Medical.", System.StringComparison.Ordinal))

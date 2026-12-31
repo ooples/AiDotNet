@@ -189,7 +189,7 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
                     else
                     {
                         double s = 1.0 / (1.0 + Math.Exp(-x));
-                        Unsafe.Add(ref outRef, i * stride) = s + x * s * (1.0 - s);
+                        Unsafe.Add(ref outRef, i * stride) = s + x * (s * (1.0 - s));
                     }
                 }
             }
@@ -208,7 +208,7 @@ public class SwishActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivat
                     {
                         double x = xF;
                         double s = 1.0 / (1.0 + Math.Exp(-x));
-                        Unsafe.Add(ref outRef, i * stride) = (float)(s + x * s * (1.0 - s));
+                        Unsafe.Add(ref outRef, i * stride) = (float)(s + x * (s * (1.0 - s)));
                     }
                 }
             }

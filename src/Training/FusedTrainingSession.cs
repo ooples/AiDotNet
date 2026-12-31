@@ -1181,6 +1181,7 @@ internal sealed class FusedTrainingSession<T>
     private static TResult WithoutAdvancingStepState<TResult>(Tensor<T>[] live, Func<TResult> check)
     {
         var before = Capture(live);
+        using var holdStats = CompiledStepRandom<T>.HoldRunningStats();
         try
         {
             return check();

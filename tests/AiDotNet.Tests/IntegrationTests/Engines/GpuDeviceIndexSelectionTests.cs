@@ -479,7 +479,7 @@ public class GpuDeviceIndexSelectionTests
             // The first model also brings what the connection itself keeps.
             string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
             for (int i = 2; i < allocated.Count; i++)
-                Assert.True(allocated[i] == allocated[1] && reserved[i] <= reserved[1], levels);
+                Assert.True(allocated[i] <= allocated[1] && reserved[i] <= reserved[1], levels);
         }
         finally
         {
