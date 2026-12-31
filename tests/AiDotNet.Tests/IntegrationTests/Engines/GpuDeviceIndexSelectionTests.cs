@@ -471,15 +471,21 @@ public class GpuDeviceIndexSelectionTests
                 }
 
                 Assert.NotNull(connection);
+                // Drain any finalizer-released device buffers from the disposed model before sampling so
+                // GC timing cannot cause a transient dip-and-rebound across consecutive iterations.
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
                 var account = ((IDeviceMemoryAccounted)connection).MemoryAccount;
                 allocated.Add(account.AllocatedBytes);
                 reserved.Add(account.ReservedBytes);
             }
 
-            // The first model also brings what the connection itself keeps.
+            // The first model also brings what the connection itself keeps. Subsequent iterations may stay flat
+            // or decrease, but any growth from the preceding iteration indicates a leak.
             string levels = $"allocated {string.Join(", ", allocated)}; reserved {string.Join(", ", reserved)}";
             for (int i = 2; i < allocated.Count; i++)
-                Assert.True(allocated[i] <= allocated[1] && reserved[i] <= reserved[1], levels);
+                Assert.True(allocated[i] <= allocated[i - 1] && reserved[i] <= reserved[i - 1], levels);
         }
         finally
         {

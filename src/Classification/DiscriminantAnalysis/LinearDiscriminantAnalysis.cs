@@ -376,7 +376,8 @@ public partial class LinearDiscriminantAnalysis<T> : ProbabilisticClassifierBase
         // Center samples and class means on the grand mean of the class centroids before multiplying by Sigma^-1.
         // Shifting both x and mu_c by the same constant leaves (x - mu_c) exact and prevents catastrophic
         // cancellation in x * w^T - 0.5 * mu_c * w^T when features carry a large constant offset (e.g. 1e15).
-        var center = engine.ReduceMean(means, new[] { 0 }, keepDims: true);
+        // Accumulate centroid mean in double precision so Half centroids with large magnitudes do not overflow 65504.
+        var center = engine.ReduceMean(means.Cast<double>(), new[] { 0 }, keepDims: true).Cast<T>();
         var centeredMeans = engine.TensorSubtract(means, engine.TensorBroadcastTo(center, means.Shape.ToArray()));
         var centeredSamples = engine.TensorSubtract(samples, engine.TensorBroadcastTo(center, samples.Shape.ToArray()));
 
