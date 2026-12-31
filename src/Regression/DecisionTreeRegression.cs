@@ -744,6 +744,80 @@ public partial class DecisionTreeRegression<T> : DecisionTreeRegressionBase<T>
             }
             return LeafValue[idx];
         }
+
+        private const int EnsembleRowsPerBlock = 64;
+        private const long ParallelEnsembleWorkThreshold = 1 << 16;
+
+        [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
+        internal static async Task<Vector<T>> PredictEnsembleAsync(
+            Matrix<T> input,
+            FlatRegressionTree[] trees,
+            double initialValue,
+            double treeScale,
+            INumericOperations<T> numOps)
+        {
+            var result = new T[input.Rows];
+            int blocks = (input.Rows + EnsembleRowsPerBlock - 1) / EnsembleRowsPerBlock;
+            if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * trees.Length >= ParallelEnsembleWorkThreshold)
+            {
+                await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>
+                    PredictEnsembleRange(
+                        input, trees, result,
+                        b * EnsembleRowsPerBlock,
+                        Math.Min(input.Rows, (b + 1) * EnsembleRowsPerBlock),
+                        initialValue, treeScale, numOps)))
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                PredictEnsembleRange(input, trees, result, 0, input.Rows, initialValue, treeScale, numOps);
+            }
+
+            return new Vector<T>(result);
+        }
+
+        [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
+        private static void PredictEnsembleRange(
+            Matrix<T> input,
+            FlatRegressionTree[] trees,
+            T[] result,
+            int start,
+            int end,
+            double initialValue,
+            double treeScale,
+            INumericOperations<T> numOps)
+        {
+            int cols = input.Columns;
+#if NET7_0_OR_GREATER
+            bool isDouble = typeof(T) == typeof(double);
+#else
+            bool isDouble = false;
+#endif
+            double[]? rowBuf = isDouble ? null : new double[cols];
+            for (int i = start; i < end; i++)
+            {
+                ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+                if (isDouble)
+                {
+                    var src = input.GetRowReadOnlySpan(i);
+                    rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                            ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+                }
+                else
+#endif
+                {
+                    var src = input.GetRowReadOnlySpan(i);
+                    for (int c = 0; c < cols; c++) rowBuf![c] = numOps.ToDouble(src[c]);
+                    rowSpan = rowBuf;
+                }
+
+                double sum = 0.0;
+                for (int t = 0; t < trees.Length; t++) sum += trees[t].PredictRow(rowSpan);
+                result[i] = numOps.FromDouble(initialValue + sum * treeScale);
+            }
+        }
     }
 
     private sealed record FlatCacheEntry(DecisionTreeNode<T> Root, FlatRegressionTree Flat);

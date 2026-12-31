@@ -391,6 +391,10 @@ public partial class DecisionTreeRegression<T>
             double totalSum = totals.Sum;
             double invN = 1.0 / count;
             double totalTerm = totalSum * totalSum * invN;
+            if (double.IsInfinity(totalTerm))
+            {
+                totalTerm = (totalSum * invN) * totalSum;
+            }
             double origin = totals.Origin;
             var target = fit.Target;
             double fastLeftSum = 0.0;
@@ -403,6 +407,11 @@ public partial class DecisionTreeRegression<T>
                 {
                     double rightSum = totalSum - fastLeftSum;
                     double score = (fastLeftSum * fastLeftSum / nextP) + (rightSum * rightSum / (count - nextP));
+                    if (double.IsInfinity(score))
+                    {
+                        score = (fastLeftSum / nextP) * fastLeftSum
+                            + (rightSum / (count - nextP)) * rightSum;
+                    }
                     double reduction = (score - totalTerm) * invN;
                     if (reduction > best.Reduction)
                     {

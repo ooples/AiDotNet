@@ -592,11 +592,11 @@ internal static class GaussianProcessEngineOps
             }
 
             if (kernel is AiDotNet.Kernels.MaternKernel<T> mk
-                && (Math.Abs(mk.Nu - 0.5) < 0.01 || Math.Abs(mk.Nu - 1.5) < 0.01 || Math.Abs(mk.Nu - 2.5) < 0.01))
+                && mk.ClosedFormKind != AiDotNet.Kernels.MaternKernel<T>.MaternClosedFormKind.None)
             {
                 if (typeof(T) == typeof(double))
                 {
-                    ComputeMaternMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, mk.Nu, mk.LengthScale, mk.Variance, symmetric);
+                    ComputeMaternMatrixDouble(X1.AsSpan(), X2.AsSpan(), K.AsWritableSpan(), n1, n2, d, mk.ClosedFormKind, mk.LengthScale, mk.Variance, symmetric);
                     return K;
                 }
             }
@@ -908,32 +908,19 @@ internal static class GaussianProcessEngineOps
 
     private static void ComputeMaternMatrixDouble<T>(
         ReadOnlySpan<T> x1Span, ReadOnlySpan<T> x2Span, Span<T> dstSpan,
-        int n1, int n2, int d, double nu, double lengthScale, double variance, bool symmetric)
+        int n1, int n2, int d,
+        AiDotNet.Kernels.MaternKernel<T>.MaternClosedFormKind kind,
+        double lengthScale, double variance, bool symmetric)
     {
         ref double s1 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1Span));
         ref double s2 = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2Span));
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
 
         double invL = 1.0 / lengthScale;
-        int kind = Math.Abs(nu - 0.5) < 0.01 ? 0 : (Math.Abs(nu - 1.5) < 0.01 ? 1 : 2);
-        double sqrt3 = Math.Sqrt(3.0);
-        double sqrt5 = Math.Sqrt(5.0);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         double Eval(double sq)
-        {
-            double r = Math.Sqrt(sq);
-            if (r < 1e-10) return variance;
-            double scaled = r * invL;
-            if (kind == 0) return variance * Math.Exp(-scaled);
-            if (kind == 1)
-            {
-                double s3 = sqrt3 * scaled;
-                return variance * (1.0 + s3) * Math.Exp(-s3);
-            }
-            double s5 = sqrt5 * scaled;
-            return variance * (1.0 + s5 + (s5 * s5) / 3.0) * Math.Exp(-s5);
-        }
+            => AiDotNet.Kernels.MaternKernel<T>.EvaluateClosedFormDouble(Math.Sqrt(sq), kind, invL, variance);
 
         if (symmetric && n1 == n2)
         {

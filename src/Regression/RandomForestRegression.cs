@@ -249,19 +249,9 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
 
             if (allFlat)
             {
-                double invTrees = 1.0 / flatTrees.Length;
-                if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * flatTrees.Length >= ParallelPredictionWork)
-                {
-                    await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>
-                        PredictRowsFlat(input, flatTrees, result, b * RowsPerBlock, Math.Min(input.Rows, (b + 1) * RowsPerBlock), invTrees)))
-                        .ConfigureAwait(false);
-                }
-                else
-                {
-                    PredictRowsFlat(input, flatTrees, result, 0, input.Rows, invTrees);
-                }
-
-                return new Vector<T>(result);
+                return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                    input, flatTrees, 0.0, 1.0 / flatTrees.Length, NumOps)
+                    .ConfigureAwait(false);
             }
         }
 
@@ -277,42 +267,6 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         }
 
         return new Vector<T>(result);
-    }
-
-    [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
-    private void PredictRowsFlat(
-        Matrix<T> input, DecisionTreeRegression<T>.FlatRegressionTree[] trees, T[] result, int start, int end, double invTrees)
-    {
-        int cols = input.Columns;
-#if NET7_0_OR_GREATER
-        bool isDouble = typeof(T) == typeof(double);
-#else
-        bool isDouble = false;
-#endif
-        double[]? rowBuf = isDouble ? null : new double[cols];
-        for (int i = start; i < end; i++)
-        {
-            ReadOnlySpan<double> rowSpan;
-#if NET7_0_OR_GREATER
-            if (isDouble)
-            {
-                var src = input.GetRowReadOnlySpan(i);
-                rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
-                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
-                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
-            }
-            else
-#endif
-            {
-                var src = input.GetRowReadOnlySpan(i);
-                for (int c = 0; c < cols; c++) rowBuf![c] = NumOps.ToDouble(src[c]);
-                rowSpan = rowBuf;
-            }
-
-            double sum = 0.0;
-            for (int t = 0; t < trees.Length; t++) sum += trees[t].PredictRow(rowSpan);
-            result[i] = NumOps.FromDouble(sum * invTrees);
-        }
     }
 
     /// <summary>Rows times trees below which a prediction runs on the calling thread.</summary>

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -169,62 +171,24 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
                     $"Noise vector length ({noise.Length}) must match sample length ({len}).",
                     nameof(noise));
             }
+#if NET7_0_OR_GREATER
             if (typeof(T) == typeof(float))
             {
-                var result = new Vector<T>(len);
-                if (len == 0) return result;
-                float cs = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref cSample);
-                float ce = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref cEps);
-                ref float sf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(sample.AsSpan()));
-                ref float ef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(modelOutput.AsSpan()));
-                ref float rf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan()));
-                if (hasNoise && noise is not null)
-                {
-                    float sg = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref sigma);
-                    ref float nf = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(noise.AsSpan()));
-                    for (int i = 0; i < len; i++)
-                        System.Runtime.CompilerServices.Unsafe.Add(ref rf, i) =
-                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sf, i)
-                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ef, i)
-                            + sg * System.Runtime.CompilerServices.Unsafe.Add(ref nf, i);
-                }
-                else
-                {
-                    for (int i = 0; i < len; i++)
-                        System.Runtime.CompilerServices.Unsafe.Add(ref rf, i) =
-                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sf, i)
-                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ef, i);
-                }
-                return result;
+                return FusedStep(
+                    sample, modelOutput, noise, hasNoise,
+                    Unsafe.As<T, float>(ref cSample),
+                    Unsafe.As<T, float>(ref cEps),
+                    Unsafe.As<T, float>(ref sigma));
             }
             if (typeof(T) == typeof(double))
             {
-                var result = new Vector<T>(len);
-                if (len == 0) return result;
-                double cs = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref cSample);
-                double ce = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref cEps);
-                ref double sd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(sample.AsSpan()));
-                ref double ed = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(modelOutput.AsSpan()));
-                ref double rd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan()));
-                if (hasNoise && noise is not null)
-                {
-                    double sg = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref sigma);
-                    ref double nd = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(noise.AsSpan()));
-                    for (int i = 0; i < len; i++)
-                        System.Runtime.CompilerServices.Unsafe.Add(ref rd, i) =
-                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sd, i)
-                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ed, i)
-                            + sg * System.Runtime.CompilerServices.Unsafe.Add(ref nd, i);
-                }
-                else
-                {
-                    for (int i = 0; i < len; i++)
-                        System.Runtime.CompilerServices.Unsafe.Add(ref rd, i) =
-                            cs * System.Runtime.CompilerServices.Unsafe.Add(ref sd, i)
-                            + ce * System.Runtime.CompilerServices.Unsafe.Add(ref ed, i);
-                }
-                return result;
+                return FusedStep(
+                    sample, modelOutput, noise, hasNoise,
+                    Unsafe.As<T, double>(ref cSample),
+                    Unsafe.As<T, double>(ref cEps),
+                    Unsafe.As<T, double>(ref sigma));
             }
+#endif
         }
 
         // Fallback for non-Epsilon prediction types, ClipSample, or non-float/double T.
@@ -244,5 +208,58 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 
         return prevSample;
     }
+
+#if NET7_0_OR_GREATER
+    private static Vector<T> FusedStep<TElem>(
+        Vector<T> sample,
+        Vector<T> modelOutput,
+        Vector<T>? noise,
+        bool hasNoise,
+        TElem cs,
+        TElem ce,
+        TElem sg)
+        where TElem : struct, System.Numerics.IFloatingPoint<TElem>
+    {
+        int len = sample.Length;
+        var result = new Vector<T>(len);
+        if (len == 0)
+        {
+            return result;
+        }
+
+        ReadOnlySpan<TElem> sSpan = MemoryMarshal.CreateReadOnlySpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(sample.AsSpan())), len);
+        ReadOnlySpan<TElem> eSpan = MemoryMarshal.CreateReadOnlySpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(modelOutput.AsSpan())), len);
+        Span<TElem> rSpan = MemoryMarshal.CreateSpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(result.AsSpan())), len);
+
+        if (hasNoise && noise is not null)
+        {
+            if (noise.Length != len)
+            {
+                throw new ArgumentException(
+                    $"Noise vector length ({noise.Length}) must match sample length ({len}).",
+                    nameof(noise));
+            }
+
+            ReadOnlySpan<TElem> nSpan = MemoryMarshal.CreateReadOnlySpan(
+                ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(noise.AsSpan())), len);
+            for (int i = 0; i < rSpan.Length; i++)
+            {
+                rSpan[i] = cs * sSpan[i] + ce * eSpan[i] + sg * nSpan[i];
+            }
+        }
+        else
+        {
+            for (int i = 0; i < rSpan.Length; i++)
+            {
+                rSpan[i] = cs * sSpan[i] + ce * eSpan[i];
+            }
+        }
+
+        return result;
+    }
+#endif
 }
 

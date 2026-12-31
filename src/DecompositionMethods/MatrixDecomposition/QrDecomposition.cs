@@ -38,6 +38,10 @@ namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 public class QrDecomposition<T> : MatrixDecompositionBase<T>
 {
     /// <summary>
+    /// Minimum remaining column count and reflector length required before parallelizing Householder reflection.
+    /// </summary>
+    private const int MinParallelReflectorDimension = 64;
+    /// <summary>
     /// Gets the orthogonal matrix Q from the decomposition.
     /// </summary>
     /// <remarks>
@@ -313,7 +317,7 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             diagR[k] = beta * maxVal;
 
             int remCols = n - (k + 1);
-            if (remCols >= 64 && len >= 64)
+            if (remCols >= MinParallelReflectorDimension && len >= MinParallelReflectorDimension)
             {
                 Parallel.For(k + 1, n, j =>
                 {
@@ -347,7 +351,7 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             int colOff = k * m + k;
             int len = m - k;
             int remCols = qCols - k;
-            if (remCols >= 64 && len >= 64)
+            if (remCols >= MinParallelReflectorDimension && len >= MinParallelReflectorDimension)
             {
                 Parallel.For(k, qCols, j =>
                 {
