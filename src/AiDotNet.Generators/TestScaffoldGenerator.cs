@@ -11727,6 +11727,21 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
                     "options: new AiDotNet.ComputerVision.Segmentation.Semantic.ViTCoMerOptions " +
                     "{ NumClasses = 4, ModelSize = AiDotNet.Enums.ViTCoMerModelSize.Small, DropRate = 0.0, LearningRate = 6e-5 })";
             }
+            else if (model.ClassName == "ViTAdapter" && model.TypeParameterCount == 1)
+            {
+                // ViT-Adapter already exhausted the timeout ladder's FP32 and iteration-cap rungs,
+                // and Base (embedDim=768, NumClasses=150) OOMed 7 tests on the 16 GB runner.
+                // Use the published Small variant at 32x32 / 4 classes (exact same staged encoder
+                // and UPerNet decode head topology, ~4x smaller parameter/tape footprint).
+                // Production Base defaults are unchanged.
+                constructorExpr = $"new {typeName}<double>(new AiDotNet.NeuralNetworks.NeuralNetworkArchitecture<double>(" +
+                    "inputType: AiDotNet.Enums.InputType.ThreeDimensional, " +
+                    "taskType: AiDotNet.Enums.NeuralNetworkTaskType.ImageSegmentation, " +
+                    "inputHeight: 32, inputWidth: 32, inputDepth: 3, outputSize: 4), " +
+                    "optimizer: null, lossFunction: null, " +
+                    "options: new AiDotNet.ComputerVision.Segmentation.Semantic.ViTAdapterOptions " +
+                    "{ NumClasses = 4, ModelSize = AiDotNet.Enums.ViTAdapterModelSize.Small, DropRate = 0.0 })";
+            }
             else if (model.ClassName == "Vocos" && model.TypeParameterCount == 1)
             {
                 // Exercise the real Vocos topology (ConvNeXt at mel-frame resolution followed by the
@@ -16575,7 +16590,7 @@ public partial class TestScaffoldGenerator : IIncrementalGenerator
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
             sb.AppendLine("    protected override int[] OutputShape => new[] { 3, 32, 32 };");
         }
-        else if (model.ClassName == "ViTCoMer")
+        else if (model.ClassName is "ViTCoMer" or "ViTAdapter")
         {
             // The bounded paper-topology fixture emits 1/4-resolution dense logits.
             sb.AppendLine("    protected override int[] InputShape => new[] { 3, 32, 32 };");
