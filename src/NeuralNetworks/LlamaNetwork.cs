@@ -377,6 +377,16 @@ internal sealed class LlamaNetwork<T>
     }
 
     private bool _training;
+    private double[]? _defaultInverseFrequencies;
+    private double[]? _alibiSlopes;
+
+    private static int[] MakeLastAxisShape(int rank, int width)
+    {
+        var row = new int[rank];
+        for (int i = 0; i < rank - 1; i++) row[i] = 1;
+        row[rank - 1] = width;
+        return row;
+    }
 
     /// <summary>The token table; null for a bare decoder (<see cref="LlamaConfiguration.VocabSize"/> 0).</summary>
     public BiasFreeLinearLayer<T>? Embeddings { get; }
@@ -461,8 +471,8 @@ internal sealed class LlamaNetwork<T>
         int rank = shape.Length;
         var centred = _engine.TensorSubtract(x, _engine.TensorBroadcastTo(_engine.ReduceMean(x, new[] { rank - 1 }, true), shape));
         var variance = _engine.ReduceMean(_engine.TensorMultiply(centred, centred), new[] { rank - 1 }, true);
-        var inverse = _engine.TensorPower(_engine.TensorAddScalar(variance, NumOps.FromDouble(Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
-        var row = Enumerable.Repeat(1, rank - 1).Concat(new[] { shape[rank - 1] }).ToArray();
+        var inverse = _engine.TensorRsqrt(_engine.TensorAddScalar(variance, NumOps.FromDouble(Configuration.RmsEpsilon)));
+        var row = MakeLastAxisShape(rank, shape[rank - 1]);
         var w = _engine.TensorBroadcastTo(_engine.Reshape(Value(weight), row), shape);
         var b = _engine.TensorBroadcastTo(_engine.Reshape(Value(bias), row), shape);
         return _engine.TensorAdd(_engine.TensorMultiply(_engine.TensorMultiply(centred, _engine.TensorBroadcastTo(inverse, shape)), w), b);
@@ -473,8 +483,8 @@ internal sealed class LlamaNetwork<T>
         var shape = x._shape;
         int rank = shape.Length;
         var meanSquare = _engine.ReduceMean(_engine.TensorMultiply(x, x), new[] { rank - 1 }, true);
-        var inverse = _engine.TensorPower(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(Configuration.RmsEpsilon)), NumOps.FromDouble(-0.5));
-        var w = _engine.Reshape(Value(weight), Enumerable.Repeat(1, rank - 1).Concat(new[] { shape[rank - 1] }).ToArray());
+        var inverse = _engine.TensorRsqrt(_engine.TensorAddScalar(meanSquare, NumOps.FromDouble(Configuration.RmsEpsilon)));
+        var w = _engine.Reshape(Value(weight), MakeLastAxisShape(rank, shape[rank - 1]));
         return _engine.TensorMultiply(_engine.TensorMultiply(x, _engine.TensorBroadcastTo(inverse, shape)), _engine.TensorBroadcastTo(w, shape));
     }
 
@@ -507,29 +517,29 @@ internal sealed class LlamaNetwork<T>
             throw new ArgumentException("This decoder has one rotary axis.", nameof(axisPositions));
         int b = embeddings.Shape[0], l = embeddings.Shape[1], rd = c.RotaryDim, half = rd / 2;
         int past = cache?.Length ?? 0, total = past + l;
-        if (positionIds is null)
-        {
-            positionIds = new int[b, l];
-            for (int i = 0; i < b; i++) for (int j = 0; j < l; j++) positionIds[i, j] = past + j;
-        }
+        bool sharedPositions = positionIds is null && axisPositions is null;
 
         // Rotary tables per (batch, position): cos and sin of position times the inverse frequencies, repeated for both halves.
         var frequencies = InverseFrequencies(total);
         var axes = axisPositions is null ? null
             : (c.RotarySections ?? Array.Empty<int>()).SelectMany((size, section) => Enumerable.Repeat(section % 3, size)).ToArray();
         double attentionScale = LongRopeScale();
-        var cos = new Tensor<T>(new[] { b, 1, l, rd });
-        var sin = new Tensor<T>(new[] { b, 1, l, rd });
+        int rotaryBatch = sharedPositions ? 1 : b;
+        var cos = new Tensor<T>(new[] { rotaryBatch, 1, l, rd });
+        var sin = new Tensor<T>(new[] { rotaryBatch, 1, l, rd });
         var cosine = cos.AsWritableSpan();
         var sine = sin.AsWritableSpan();
         var cosRow = new double[half];
         var sinRow = new double[half];
-        for (int i = 0; i < b; i++)
+        for (int i = 0; i < rotaryBatch; i++)
             for (int j = 0; j < l; j++)
             {
+                int defaultPosition = past + j;
                 for (int k = 0; k < half; k++)
                 {
-                    int position = axisPositions is not null && axes is not null ? axisPositions[axes[k], i, j] : positionIds[i, j];
+                    int position = axisPositions is not null && axes is not null
+                        ? axisPositions[axes[k], i, j]
+                        : (positionIds is not null ? positionIds[i, j] : defaultPosition);
                     double angle = position * frequencies[k];
                     cosRow[k] = attentionScale * Math.Cos(angle);
                     sinRow[k] = attentionScale * Math.Sin(angle);
@@ -545,7 +555,7 @@ internal sealed class LlamaNetwork<T>
             }
 
         // Causal mask plus key padding, as torch.finfo(dtype).min added to the scores; with ALiBi, per head.
-        var slopes = c.SqrtAlibi ? AlibiSlopes(c.Heads) : null;
+        var slopes = c.SqrtAlibi ? (_alibiSlopes ??= AlibiSlopes(c.Heads)) : null;
         int biasHeads = slopes?.Length ?? 1;
         var bias = new Tensor<T>(new[] { b, biasHeads, l, total });
         var biasValues = bias.AsWritableSpan();
@@ -595,14 +605,19 @@ internal sealed class LlamaNetwork<T>
     internal double[] InverseFrequencies(int sequenceLength = 0)
     {
         var c = Configuration;
+        bool useLong = sequenceLength > c.RopeOriginalMaxPositions && c.LongRopeLongFactors is not null;
+        if (!useLong && _defaultInverseFrequencies is not null)
+            return _defaultInverseFrequencies;
         int rd = c.RotaryDim;
-        var factors = sequenceLength > c.RopeOriginalMaxPositions && c.LongRopeLongFactors is not null ? c.LongRopeLongFactors : c.LongRopeShortFactors;
+        var factors = useLong ? c.LongRopeLongFactors : c.LongRopeShortFactors;
         // One implementation with the pretrained loaders' rope_scaling (RotaryFrequencies): the unscaled rule with
         // LongRoPE's divisors, or the Llama 3 rule (float32 like transformers' _compute_default_rope_parameters).
-        return c.RopeScalingFactor <= 0
+        var result = c.RopeScalingFactor <= 0
             ? RotaryFrequencies.Default(c.RopeTheta, rd, factors)
             : RotaryFrequencies.Llama3(c.RopeTheta, rd, c.RopeScalingFactor, c.RopeLowFrequencyFactor,
                 c.RopeHighFrequencyFactor, c.RopeOriginalMaxPositions, factors);
+        if (!useLong) _defaultInverseFrequencies = result;
+        return result;
     }
 
     // LongRoPE's scale on cos and sin: √(1 + ln(s) / ln(original)) for the context extension s, 1 without one.
@@ -660,8 +675,8 @@ internal sealed class LlamaNetwork<T>
             var y = Adapted(projection, lora, normed);
             if (projectionBias is not null)
             {
-                var shape = y.Shape.ToArray();
-                var row = _engine.Reshape(Value(projectionBias), Enumerable.Repeat(1, shape.Length - 1).Concat(new[] { shape[^1] }).ToArray());
+                var shape = y._shape;
+                var row = _engine.Reshape(Value(projectionBias), MakeLastAxisShape(shape.Length, shape[^1]));
                 y = _engine.TensorAdd(y, _engine.TensorBroadcastTo(row, shape));
             }
             return y;

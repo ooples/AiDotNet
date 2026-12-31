@@ -76,25 +76,7 @@ public class AUCROCMetric<T> : IProbabilisticClassificationMetric<T>
     }
 
     private T ComputeBinaryAUC(ReadOnlySpan<T> probs, ReadOnlySpan<T> actuals)
-        => ComputeBinaryAUC(EvaluationTensorOps<T>.ToTensor(probs), EvaluationTensorOps<T>.ToTensor(actuals));
-
-    private static T ComputeBinaryAUC(Tensor<T> probs, Tensor<T> actuals)
-    {
-        // Mann-Whitney U statistic: the fraction of (positive, negative) pairs ranked correctly, ties counting
-        // one half, which is the trapezoidal area under the ROC curve over its distinct thresholds.
-        Tensor<T> positiveMask;
-        using (new NoGradScope<T>())
-        {
-            positiveMask = AiDotNetEngine.Current.TensorGreaterThan(actuals, NumOps.FromDouble(0.5));
-        }
-
-        int positives = EvaluationTensorOps<T>.Count(positiveMask);
-        int negatives = probs.Length - positives;
-
-        if (positives == 0 || negatives == 0) return NumOps.FromDouble(0.5);
-
-        return EvaluationTensorOps<T>.RocAuc(probs, positiveMask);
-    }
+        => EvaluationTensorOps<T>.RocAucBinarySpan(probs, actuals);
 
     private T ComputeMultiClassAUC(ReadOnlySpan<T> probs, ReadOnlySpan<T> actuals, int numClasses)
     {

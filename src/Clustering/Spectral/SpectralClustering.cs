@@ -174,6 +174,12 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
     private Matrix<T> BuildRBFAffinity(Matrix<T> x, int n)
     {
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && metric.GetType() == typeof(EuclideanDistance<T>))
+        {
+            return BuildRBFAffinityDoubleEuclidean(x, n);
+        }
+#endif
 
         // Gamma defaults to 1.0 as in scikit-learn; null asks for the data-scaled "scale" heuristic,
         // 1 / (sum of the per-feature variances), or 1/n_features when every feature is constant.
@@ -197,6 +203,85 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         var similarity = Engine.TensorExp(Engine.TensorNegate(Engine.TensorMultiplyScalar(Engine.TensorSquare(distances), gamma)));
         return Engine.TensorWhere(Engine.TensorEye<T>(n), Engine.TensorOnesLike(similarity), similarity).ToMatrix();
     }
+
+#if NET7_0_OR_GREATER
+    private static Span<double> AsWritableDoubles(Span<T> span)
+        => System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span)),
+            span.Length);
+
+    private Matrix<T> BuildRBFAffinityDoubleEuclidean(Matrix<T> x, int n)
+    {
+        int d = x.Columns;
+        double gamma;
+        if (_options.Gamma.HasValue)
+        {
+            gamma = _options.Gamma.Value;
+        }
+        else
+        {
+            double totalVar = 0.0;
+            if (n > 0 && d > 0)
+            {
+                var means = new double[d];
+                for (int i = 0; i < n; i++)
+                {
+                    var row = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(i));
+                    for (int j = 0; j < d; j++) means[j] += row[j];
+                }
+                double invN = 1.0 / n;
+                for (int j = 0; j < d; j++) means[j] *= invN;
+                for (int i = 0; i < n; i++)
+                {
+                    var row = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(i));
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = row[j] - means[j];
+                        totalVar += diff * diff;
+                    }
+                }
+                totalVar *= invN;
+            }
+            gamma = totalVar > 1e-10 ? 1.0 / totalVar : (d > 0 ? 1.0 / d : 1.0);
+        }
+
+        double negGamma = -gamma;
+        var result = new Matrix<T>(n, n);
+        int vecWidth = System.Numerics.Vector<double>.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var dstI = AsWritableDoubles(result.GetRowSpan(i));
+            dstI[i] = 1.0;
+            var rowI = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(i));
+            for (int j = i + 1; j < n; j++)
+            {
+                var rowJ = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(j));
+                double sq = 0.0;
+                int k = 0;
+                if (d >= vecWidth)
+                {
+                    var acc = System.Numerics.Vector<double>.Zero;
+                    for (; k <= d - vecWidth; k += vecWidth)
+                    {
+                        var diff = new System.Numerics.Vector<double>(rowI.Slice(k, vecWidth))
+                                 - new System.Numerics.Vector<double>(rowJ.Slice(k, vecWidth));
+                        acc += diff * diff;
+                    }
+                    sq = System.Numerics.Vector.Sum(acc);
+                }
+                for (; k < d; k++)
+                {
+                    double diff = rowI[k] - rowJ[k];
+                    sq += diff * diff;
+                }
+                double sim = Math.Exp(negGamma * sq);
+                dstI[j] = sim;
+                AsWritableDoubles(result.GetRowSpan(j))[i] = sim;
+            }
+        }
+        return result;
+    }
+#endif
 
     private Matrix<T> BuildNearestNeighborsAffinity(Matrix<T> x, int n)
     {
@@ -231,6 +316,12 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
 
     private (Matrix<T> Laplacian, Tensor<T> SqrtDegree) ComputeLaplacian(Matrix<T> affinity, int n)
     {
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeLaplacianDouble(affinity, n);
+        }
+#endif
         T epsilon = NumericTolerance.Of<T>(1e-10);
         var shape = new[] { n, n };
         var identity = Engine.TensorEye<T>(n);
@@ -262,6 +353,69 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         return (normalized, sqrtDegree);
     }
 
+#if NET7_0_OR_GREATER
+    private (Matrix<T> Laplacian, Tensor<T> SqrtDegree) ComputeLaplacianDouble(Matrix<T> affinity, int n)
+    {
+        const double epsilon = 1e-10;
+        var laplacian = new Matrix<T>(n, n);
+        var degrees = new double[n];
+        var sqrtDegArr = new double[n];
+
+        // Symmetrize affinity with zeroed diagonal and accumulate row degrees
+        for (int i = 0; i < n; i++)
+        {
+            var aRowI = ClusteringTensorOps.AsDoubles(affinity.GetRowReadOnlySpan(i));
+            var lRowI = AsWritableDoubles(laplacian.GetRowSpan(i));
+            lRowI[i] = 0.0;
+            for (int j = i + 1; j < n; j++)
+            {
+                double w = 0.5 * (aRowI[j] + ClusteringTensorOps.AsDoubles(affinity.GetRowReadOnlySpan(j))[i]);
+                lRowI[j] = w;
+                AsWritableDoubles(laplacian.GetRowSpan(j))[i] = w;
+                degrees[i] += w;
+                degrees[j] += w;
+            }
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            double safeDeg = degrees[i] < epsilon ? 1.0 : degrees[i];
+            sqrtDegArr[i] = Math.Sqrt(safeDeg);
+        }
+
+        var sqrtDegreeTensor = new Tensor<double>(sqrtDegArr, new[] { n, 1 }).Cast<T>();
+
+        if (_options.Normalization == LaplacianNormalization.Unnormalized)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                var lRow = AsWritableDoubles(laplacian.GetRowSpan(i));
+                for (int j = 0; j < n; j++)
+                {
+                    lRow[j] = i == j ? degrees[i] : -lRow[j];
+                }
+            }
+            return (laplacian, sqrtDegreeTensor);
+        }
+
+        // L_sym = I - D^(-1/2) * W * D^(-1/2)
+        for (int i = 0; i < n; i++)
+        {
+            var lRow = AsWritableDoubles(laplacian.GetRowSpan(i));
+            double invSqrtI = 1.0 / sqrtDegArr[i];
+            lRow[i] = 1.0;
+            for (int j = i + 1; j < n; j++)
+            {
+                double val = -lRow[j] * invSqrtI / sqrtDegArr[j];
+                lRow[j] = val;
+                AsWritableDoubles(laplacian.GetRowSpan(j))[i] = val;
+            }
+        }
+
+        return (laplacian, sqrtDegreeTensor);
+    }
+#endif
+
     private Matrix<T> ComputeEigenvectors(Matrix<T> laplacian, int n, int k)
     {
         if (k == 0)
@@ -286,6 +440,45 @@ public partial class SpectralClustering<T> : ClusteringBase<T>
         {
             return embedding;
         }
+
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            int rows = embedding.Rows;
+            int cols = embedding.Columns;
+            var result = new Matrix<T>(rows, cols);
+            var flips = new bool[cols];
+            var maxAbs = new double[cols];
+            for (int c = 0; c < cols; c++) maxAbs[c] = -1.0;
+
+            for (int r = 0; r < rows; r++)
+            {
+                var row = ClusteringTensorOps.AsDoubles(embedding.GetRowReadOnlySpan(r));
+                for (int c = 0; c < cols; c++)
+                {
+                    double v = row[c];
+                    double a = Math.Abs(v);
+                    if (a > maxAbs[c])
+                    {
+                        maxAbs[c] = a;
+                        flips[c] = v < 0.0;
+                    }
+                }
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                var src = ClusteringTensorOps.AsDoubles(embedding.GetRowReadOnlySpan(r));
+                var dst = AsWritableDoubles(result.GetRowSpan(r));
+                for (int c = 0; c < cols; c++)
+                {
+                    dst[c] = flips[c] ? -src[c] : src[c];
+                }
+            }
+
+            return result;
+        }
+#endif
 
         // Multiply each column by the sign of its first largest-magnitude entry. Comparing max + min against
         // zero cannot resolve a column such as [-1, 1], whose largest magnitudes tie with opposite signs.

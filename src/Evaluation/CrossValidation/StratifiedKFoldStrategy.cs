@@ -75,21 +75,25 @@ public class StratifiedKFoldStrategy<T> : ICrossValidationStrategy<T>
         {
             double labelValue = NumOps.ToDouble(labelsArray[i]);
 
-            // Find existing key within tolerance, or use the label value as a new key
-            double? existingKey = null;
-            foreach (var key in classSamples.Keys)
+            if (!classSamples.TryGetValue(labelValue, out var list))
             {
-                if (Math.Abs(key - labelValue) < tolerance)
+                foreach (var kvp in classSamples)
                 {
-                    existingKey = key;
-                    break;
+                    if (Math.Abs(kvp.Key - labelValue) < tolerance)
+                    {
+                        list = kvp.Value;
+                        break;
+                    }
+                }
+
+                if (list is null)
+                {
+                    list = new List<int>();
+                    classSamples[labelValue] = list;
                 }
             }
 
-            double classLabel = existingKey ?? labelValue;
-            if (!classSamples.ContainsKey(classLabel))
-                classSamples[classLabel] = new List<int>();
-            classSamples[classLabel].Add(i);
+            list.Add(i);
         }
 
         // Shuffle within each class if requested
@@ -107,6 +111,7 @@ public class StratifiedKFoldStrategy<T> : ICrossValidationStrategy<T>
 
         // Create fold assignments for each class
         var foldAssignments = new int[dataSize];
+        var foldCounts = new int[_k];
         foreach (var kvp in classSamples)
         {
             var samples = kvp.Value;
@@ -118,6 +123,7 @@ public class StratifiedKFoldStrategy<T> : ICrossValidationStrategy<T>
             for (int fold = 0; fold < _k; fold++)
             {
                 int foldSize = baseFoldSize + (fold < remainder ? 1 : 0);
+                foldCounts[fold] += foldSize;
                 for (int i = 0; i < foldSize && sampleIdx < n; i++)
                 {
                     foldAssignments[samples[sampleIdx++]] = fold;
@@ -128,18 +134,21 @@ public class StratifiedKFoldStrategy<T> : ICrossValidationStrategy<T>
         // Generate train/validation splits for each fold
         for (int fold = 0; fold < _k; fold++)
         {
-            var validationIndices = new List<int>();
-            var trainIndices = new List<int>();
+            int valCount = foldCounts[fold];
+            var validationIndices = new int[valCount];
+            var trainIndices = new int[dataSize - valCount];
+            int valIdx = 0;
+            int trainIdx = 0;
 
             for (int i = 0; i < dataSize; i++)
             {
                 if (foldAssignments[i] == fold)
-                    validationIndices.Add(i);
+                    validationIndices[valIdx++] = i;
                 else
-                    trainIndices.Add(i);
+                    trainIndices[trainIdx++] = i;
             }
 
-            yield return (trainIndices.ToArray(), validationIndices.ToArray());
+            yield return (trainIndices, validationIndices);
         }
     }
 }

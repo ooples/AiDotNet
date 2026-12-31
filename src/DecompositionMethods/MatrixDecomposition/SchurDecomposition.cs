@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -161,6 +163,25 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         Matrix<T> H = hessDecomp.HessenbergMatrix;
         Matrix<T> Q_hess = hessDecomp.OrthogonalMatrix;
 
+        if (typeof(T) == typeof(double))
+        {
+            var hSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref H).AsWritableSpan();
+            var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref Q_hess).AsWritableSpan();
+
+            const int maxIter = 100;
+            const double tol = 1e-10;
+            for (int iter = 0; iter < maxIter; iter++)
+            {
+                ApplyFrancisDoubleShiftDouble(hSpan, uSpan, n);
+                if (IsUpperTriangularDouble(hSpan, n, tol))
+                {
+                    break;
+                }
+            }
+
+            return (H, Q_hess);
+        }
+
         // Start U with Q_hess (the orthogonal matrix from Hessenberg reduction)
         Matrix<T> U = Q_hess.Clone();
 
@@ -177,6 +198,132 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         return (H, U);
+    }
+
+    private static bool IsUpperTriangularDouble(ReadOnlySpan<double> h, int n, double tolerance)
+    {
+        for (int i = 1; i < n; i++)
+        {
+            int rowOff = i * n;
+            for (int j = 0; j < i; j++)
+            {
+                if (Math.Abs(h[rowOff + j]) > tolerance)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static void ApplyFrancisDoubleShiftDouble(Span<double> h, Span<double> u, int n)
+    {
+        bool allSubdiagonalZero = true;
+        for (int i = 1; i < n; i++)
+        {
+            if (Math.Abs(h[i * n + (i - 1)]) > 1e-14)
+            {
+                allSubdiagonalZero = false;
+                break;
+            }
+        }
+        if (allSubdiagonalZero)
+        {
+            return;
+        }
+
+        int p = n - 1;
+        while (p > 0 && Math.Abs(h[p * n + (p - 1)]) <= 1e-14)
+        {
+            h[p * n + (p - 1)] = 0.0;
+            p--;
+        }
+
+        if (p == 0)
+        {
+            return;
+        }
+
+        int q = p - 1;
+        while (q > 0 && Math.Abs(h[q * n + (q - 1)]) > 1e-14)
+        {
+            q--;
+        }
+
+        double d = (h[(p - 1) * n + (p - 1)] - h[p * n + p]) * 0.5;
+        double offDiag = h[p * n + (p - 1)];
+        double sign = d < 0.0 ? -1.0 : 1.0;
+        double offSq = offDiag * offDiag;
+        double shift = h[p * n + p] - offSq / (d + sign * Math.Sqrt(d * d + offSq));
+
+        double x = h[q * n + q] - shift;
+        double y = h[(q + 1) * n + q];
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        for (int k = q; k < p; k++)
+        {
+            double r = Math.Sqrt(x * x + y * y);
+            if (r < 1e-14)
+            {
+                if (k < p - 1)
+                {
+                    x = h[(k + 1) * n + k];
+                    y = k + 2 <= p ? h[(k + 2) * n + k] : 0.0;
+                }
+                continue;
+            }
+
+            double c = x / r;
+            double s2 = y / r;
+
+            // Apply Givens rotation from LEFT: G^T * H (rows k and k+1, contiguous in j)
+            var rowK = h.Slice(k * n, n);
+            var rowK1 = h.Slice((k + 1) * n, n);
+            int j = 0;
+            if (n >= simdWidth)
+            {
+                var vc = new System.Numerics.Vector<double>(c);
+                var vs = new System.Numerics.Vector<double>(s2);
+                var vK = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(rowK);
+                var vK1 = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(rowK1);
+                for (int vi = 0; vi < vK.Length; vi++)
+                {
+                    var t1 = vK[vi];
+                    var t2 = vK1[vi];
+                    vK[vi] = vc * t1 + vs * t2;
+                    vK1[vi] = vc * t2 - vs * t1;
+                }
+                j = vK.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                double t1 = rowK[j];
+                double t2 = rowK1[j];
+                rowK[j] = c * t1 + s2 * t2;
+                rowK1[j] = c * t2 - s2 * t1;
+            }
+
+            // Apply Givens rotation from RIGHT: H * G and accumulate in U (columns k and k+1)
+            for (int i = 0; i < n; i++)
+            {
+                int idx = i * n + k;
+                double h1 = h[idx];
+                double h2 = h[idx + 1];
+                h[idx] = c * h1 + s2 * h2;
+                h[idx + 1] = c * h2 - s2 * h1;
+
+                double u1 = u[idx];
+                double u2 = u[idx + 1];
+                u[idx] = c * u1 + s2 * u2;
+                u[idx + 1] = c * u2 - s2 * u1;
+            }
+
+            if (k < p - 1)
+            {
+                x = h[(k + 1) * n + k];
+                y = k + 2 <= p ? h[(k + 2) * n + k] : 0.0;
+            }
+        }
     }
 
     /// <summary>
@@ -366,6 +513,11 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b);
+        }
+
         // Step 1: Transform b to Schur coordinates: b' = Q^H * b = Q^T * b (for real matrices)
         var bPrime = UnitaryMatrix.Transpose().Multiply(b);
 
@@ -376,6 +528,81 @@ public class SchurDecomposition<T> : MatrixDecompositionBase<T>
 
         // Step 3: Transform back to original coordinates: x = Q * y
         return UnitaryMatrix.Multiply(y);
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = UnitaryMatrix.Rows;
+        var bPrime = new Vector<T>(n);
+        if (n == 0)
+        {
+            return bPrime;
+        }
+
+        var uRef = UnitaryMatrix;
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uRef).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var bpSpan = Unsafe.As<Vector<T>, Vector<double>>(ref bPrime).AsWritableSpan();
+
+        int simdWidth = System.Numerics.Vector<double>.Count;
+
+        // Step 1: b' = U^T * b directly without transposing U
+        for (int i = 0; i < n; i++)
+        {
+            double bi = bSpan[i];
+            if (bi == 0.0) continue;
+            var uRow = uSpan.Slice(i * n, n);
+            int j = 0;
+            if (n >= simdWidth)
+            {
+                var vBi = new System.Numerics.Vector<double>(bi);
+                var vBp = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(bpSpan);
+                var vU = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(uRow);
+                for (int vi = 0; vi < vBp.Length; vi++)
+                {
+                    vBp[vi] += vBi * vU[vi];
+                }
+                j = vBp.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                bpSpan[j] += bi * uRow[j];
+            }
+        }
+
+        // Step 2: Solve T * y = b' using LU decomposition
+        var luDecomp = new LuDecomposition<T>(SchurMatrix);
+        var y = luDecomp.Solve(bPrime);
+        var ySpan = Unsafe.As<Vector<T>, Vector<double>>(ref y).AsSpan();
+
+        // Step 3: x = U * y
+        var result = new Vector<T>(n);
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+        for (int i = 0; i < n; i++)
+        {
+            var uRow = uSpan.Slice(i * n, n);
+            double sum = 0.0;
+            int j = 0;
+            if (n >= simdWidth)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vU = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(uRow);
+                var vY = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(ySpan);
+                for (int vi = 0; vi < vU.Length; vi++)
+                {
+                    vSum += vU[vi] * vY[vi];
+                }
+                sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                j = vU.Length * simdWidth;
+            }
+            for (; j < n; j++)
+            {
+                sum += uRow[j] * ySpan[j];
+            }
+            xSpan[i] = sum;
+        }
+
+        return result;
     }
 
     /// <summary>

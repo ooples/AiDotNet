@@ -1,5 +1,8 @@
 using AiDotNet.Classification;
+using AiDotNet.Classification.Trees;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Helpers;
+using AiDotNet.TreeBoosting;
 
 namespace AiDotNet.Classification.Ensemble;
 
@@ -68,11 +71,108 @@ public abstract partial class EnsembleClassifierBase<T> : ProbabilisticClassifie
     /// Default implementation averages the probability predictions from all estimators.
     /// Derived classes may override this for different aggregation strategies.
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Fast path walks flat decision tree arrays per row block; double uses zero-copy spans.")]
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (Estimators.Count == 0)
         {
             throw new InvalidOperationException("Ensemble has no estimators. Model must be trained first.");
+        }
+
+        if ((typeof(T) == typeof(double) || typeof(T) == typeof(float)) && input.Rows > 0 && NumClasses > 0)
+        {
+            var flatTrees = new FlatDecisionTree<T>[Estimators.Count];
+            bool allFlat = true;
+            for (int t = 0; t < flatTrees.Length; t++)
+            {
+                if (Estimators[t].GetType() != typeof(DecisionTreeClassifier<T>)
+                    || Estimators[t].ClassLabels?.Length != NumClasses
+                    || ((DecisionTreeClassifier<T>)Estimators[t]).Flatten() is not { } flat)
+                {
+                    allFlat = false;
+                    break;
+                }
+
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                const int blockRows = 256;
+                int classes = NumClasses;
+                int columns = input.Columns;
+                T treeCount = NumOps.FromDouble(flatTrees.Length);
+                var probabilities = new Matrix<T>(input.Rows, classes);
+                int blocks = (input.Rows + blockRows - 1) / blockRows;
+                WorkSharing.For(
+                    blocks,
+                    new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, CpuParallelSettings.MaxDegreeOfParallelism) },
+                    block =>
+                    {
+                        int start = block * blockRows;
+                        int rows = Math.Min(input.Rows, start + blockRows) - start;
+#if NET7_0_OR_GREATER
+                        if (typeof(T) == typeof(double))
+                        {
+                            var sums = new double[rows * classes];
+                            foreach (var tree in flatTrees)
+                            {
+                                for (int r = 0; r < rows; r++)
+                                {
+                                    var src = input.GetRowReadOnlySpan(start + r);
+                                    var rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                            ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)),
+                                        columns);
+                                    var leaf = tree.Leaf(rowSpan);
+                                    var leafSpan = leaf.AsSpan();
+                                    int rowOffset = r * classes;
+                                    for (int c = 0; c < classes; c++)
+                                        sums[rowOffset + c] += System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                            ref System.Runtime.CompilerServices.Unsafe.AsRef(in leafSpan[c]));
+                                }
+                            }
+
+                            double treeCountDouble = flatTrees.Length;
+                            for (int r = 0; r < rows; r++)
+                            {
+                                int rowOffset = r * classes;
+                                for (int c = 0; c < classes; c++)
+                                {
+                                    double avg = sums[rowOffset + c] / treeCountDouble;
+                                    probabilities[start + r, c] = System.Runtime.CompilerServices.Unsafe.As<double, T>(ref avg);
+                                }
+                            }
+
+                            return;
+                        }
+#endif
+                        var data = new double[rows * columns];
+                        var tSums = new T[rows * classes];
+                        for (int r = 0; r < rows; r++)
+                        {
+                            var source = input.GetRowReadOnlySpan(start + r);
+                            for (int j = 0; j < columns; j++) data[r * columns + j] = NumOps.ToDouble(source[j]);
+                            for (int c = 0; c < classes; c++) tSums[r * classes + c] = NumOps.Zero;
+                        }
+
+                        foreach (var tree in flatTrees)
+                        {
+                            for (int r = 0; r < rows; r++)
+                            {
+                                var leaf = tree.Leaf(data, r * columns);
+                                for (int c = 0; c < classes; c++)
+                                    tSums[r * classes + c] = NumOps.Add(tSums[r * classes + c], leaf[c]);
+                            }
+                        }
+
+                        for (int r = 0; r < rows; r++)
+                            for (int c = 0; c < classes; c++)
+                                probabilities[start + r, c] = NumOps.Divide(tSums[r * classes + c], treeCount);
+                    });
+
+                return probabilities;
+            }
         }
 
         var aggregatedProbs = new Matrix<T>(input.Rows, NumClasses);

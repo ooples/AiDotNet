@@ -80,6 +80,16 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
     private Vector<double> _slopes = new Vector<double>(0);
     private Vector<double> _offsets = new Vector<double>(0);
 
+    // Cached prediction-time double views to avoid copying support vectors, dual coefficients, and intercepts on every Predict call.
+    [NonSerialized] private KernelMap? _cachedKernel;
+    [NonSerialized] private KernelPoints? _cachedSupportPoints;
+    [NonSerialized] private double[]? _cachedDualCoef;
+    [NonSerialized] private double[]? _cachedIntercept;
+    [NonSerialized] private Matrix<T>? _cachedDualCoefSource;
+    [NonSerialized] private Vector<T>? _cachedInterceptSource;
+    [NonSerialized] private Matrix<T>? _cachedSupportVectorsSource;
+    [NonSerialized] private int[]? _cachedSupportRowsSource;
+
     private int _iterationCount = -1;
     private int _stopReason = -1;
     private string _stopMessage = string.Empty;
@@ -214,6 +224,14 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
         _supportVectors = precomputed || fit.SupportRows.Length == 0 ? null : x.GetRows(fit.SupportRows);
         _dualCoef = DoubleArrays.ToMatrix<T>(fit.Coefficients, fit.Intercepts.Length, fit.SupportRows.Length);
         _intercept = DoubleArrays.ToVector<T>(fit.Intercepts);
+        _cachedKernel = null;
+        _cachedSupportPoints = null;
+        _cachedDualCoef = fit.Coefficients;
+        _cachedIntercept = fit.Intercepts;
+        _cachedDualCoefSource = _dualCoef;
+        _cachedInterceptSource = _intercept;
+        _cachedSupportVectorsSource = _supportVectors;
+        _cachedSupportRowsSource = _supportRows;
         _slopes = new Vector<double>(fit.Slopes ?? Array.Empty<double>());
         _offsets = new Vector<double>(fit.Offsets ?? Array.Empty<double>());
         _machines = fit.Intercepts.Length;
@@ -274,15 +292,60 @@ public abstract partial class SVMBase<T> : ProbabilisticClassifierBase<T>, IDeci
                 "This model was trained with a kernel of your own, which is not saved with it. Set CustomKernel in the options.");
         }
 
-        var kernel = new KernelMap(
-            (KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree, _fitCustomKernel ? CustomKernel(custom) : null);
-        int size = _supportRows.Length;
-        var support = _supportVectors is { } vectors
-            ? kernel.Points(DoubleArrays.From(vectors), NumFeatures, Enumerable.Range(0, size).ToArray())
-            : kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
+        KernelMap kernel;
+        KernelPoints support;
+        double[] dualCoef;
+        double[] intercept;
+        if (!_fitCustomKernel && _cachedKernel is not null && _cachedSupportPoints is not null
+            && _cachedDualCoef is not null && _cachedIntercept is not null
+            && ReferenceEquals(_cachedDualCoefSource, _dualCoef)
+            && ReferenceEquals(_cachedInterceptSource, _intercept)
+            && ReferenceEquals(_cachedSupportVectorsSource, _supportVectors)
+            && ReferenceEquals(_cachedSupportRowsSource, _supportRows))
+        {
+            kernel = _cachedKernel;
+            support = _cachedSupportPoints;
+            dualCoef = _cachedDualCoef;
+            intercept = _cachedIntercept;
+        }
+        else
+        {
+            kernel = new KernelMap(
+                (KernelType)_fitKernel, _fitGamma, _fitCoef0, _fitDegree, _fitCustomKernel ? CustomKernel(custom) : null);
+            int size = _supportRows.Length;
+            if (_supportVectors is { } vectors)
+            {
+                var rowIndices = new int[size];
+                for (int i = 0; i < size; i++) rowIndices[i] = i;
+                support = kernel.Points(DoubleArrays.From(vectors), NumFeatures, rowIndices);
+            }
+            else
+            {
+                support = kernel.Points(Array.Empty<double>(), NumFeatures, _supportRows);
+            }
+
+            dualCoef = ReferenceEquals(_cachedDualCoefSource, _dualCoef) && _cachedDualCoef is not null
+                ? _cachedDualCoef
+                : DoubleArrays.From(_dualCoef);
+            intercept = ReferenceEquals(_cachedInterceptSource, _intercept) && _cachedIntercept is not null
+                ? _cachedIntercept
+                : DoubleArrays.From(_intercept);
+            if (!_fitCustomKernel)
+            {
+                _cachedKernel = kernel;
+                _cachedSupportPoints = support;
+                _cachedDualCoef = dualCoef;
+                _cachedIntercept = intercept;
+                _cachedDualCoefSource = _dualCoef;
+                _cachedInterceptSource = _intercept;
+                _cachedSupportVectorsSource = _supportVectors;
+                _cachedSupportRowsSource = _supportRows;
+            }
+        }
+
         return KernelClassifierFit.Decide(
             SvmTrainingRows<T>.Finite(input, nameof(input)), input.Rows, NumFeatures, support, kernel,
-            DoubleArrays.From(_dualCoef), DoubleArrays.From(_intercept));
+            dualCoef, intercept);
     }
 
     // One column for two classes, else one score per class.

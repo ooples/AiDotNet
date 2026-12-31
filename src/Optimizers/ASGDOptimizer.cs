@@ -384,6 +384,10 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
 
             // g = grad + weightDecay * theta
             double parameterDecay = WeightDecayOf(param, _options.WeightDecay);
+
+            if (TryStepHostSimd(param, grad, ax, 1.0 - eta * _options.Lambda, -eta, mu, parameterDecay))
+                continue;
+
             var effectiveGradient = parameterDecay != 0.0
                 ? Engine.TensorAdd(grad, Engine.TensorMultiplyScalar(param, NumOps.FromDouble(parameterDecay)))
                 : grad;
@@ -400,6 +404,131 @@ public partial class ASGDOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                 Engine.TensorAdd(ax, Engine.TensorMultiplyScalar(Engine.TensorSubtract(param, ax), muT)),
                 ax);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> ax,
+        double decayFactor, double negEta, double mu, double weightDecay)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || ax.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !ax.IsContiguous)
+        {
+            return false;
+        }
+
+        bool hasDecay = weightDecay != 0.0;
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? axA = ((Tensor<float>)(object)ax).GetCpuBackingForContiguousWrite(out int axO);
+            if (pA is null || gA is null || axA is null
+                || pO < 0 || gO < 0 || axO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || axO + length > axA.Length)
+            {
+                return false;
+            }
+
+            float dfF = (float)decayFactor;
+            float negEtaF = (float)negEta;
+            float muF = (float)mu;
+            float wdF = (float)weightDecay;
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vDf = new System.Numerics.Vector<float>(dfF);
+                var vNegEta = new System.Numerics.Vector<float>(negEtaF);
+                var vMu = new System.Numerics.Vector<float>(muF);
+                var vWd = new System.Numerics.Vector<float>(wdF);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var p = new System.Numerics.Vector<float>(pA, pO + i);
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var gEff = hasDecay ? (g + vWd * p) : g;
+                    var pNew = p * vDf + gEff * vNegEta;
+                    pNew.CopyTo(pA, pO + i);
+
+                    var axOld = new System.Numerics.Vector<float>(axA, axO + i);
+                    var axNew = axOld + vMu * (pNew - axOld);
+                    axNew.CopyTo(axA, axO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float p = pA[pO + i];
+                float g = gA[gO + i];
+                float gEff = hasDecay ? (g + wdF * p) : g;
+                float pNew = p * dfF + gEff * negEtaF;
+                pA[pO + i] = pNew;
+
+                float axOld = axA[axO + i];
+                axA[axO + i] = axOld + muF * (pNew - axOld);
+            }
+
+            ax.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? axA = ((Tensor<double>)(object)ax).GetCpuBackingForContiguousWrite(out int axO);
+            if (pA is null || gA is null || axA is null
+                || pO < 0 || gO < 0 || axO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || axO + length > axA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vDf = new System.Numerics.Vector<double>(decayFactor);
+                var vNegEta = new System.Numerics.Vector<double>(negEta);
+                var vMu = new System.Numerics.Vector<double>(mu);
+                var vWd = new System.Numerics.Vector<double>(weightDecay);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var p = new System.Numerics.Vector<double>(pA, pO + i);
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var gEff = hasDecay ? (g + vWd * p) : g;
+                    var pNew = p * vDf + gEff * vNegEta;
+                    pNew.CopyTo(pA, pO + i);
+
+                    var axOld = new System.Numerics.Vector<double>(axA, axO + i);
+                    var axNew = axOld + vMu * (pNew - axOld);
+                    axNew.CopyTo(axA, axO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double p = pA[pO + i];
+                double g = gA[gO + i];
+                double gEff = hasDecay ? (g + weightDecay * p) : g;
+                double pNew = p * decayFactor + gEff * negEta;
+                pA[pO + i] = pNew;
+
+                double axOld = axA[axO + i];
+                axA[axO + i] = axOld + mu * (pNew - axOld);
+            }
+
+            ax.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

@@ -266,6 +266,19 @@ public partial class KernelRidgeRegression<T> : NonLinearRegressionBase<T>
     /// coefficients) having a greater impact on the prediction.
     /// </para>
     /// </remarks>
+    private protected override Vector<T>? PredictBatch(Matrix<T> input)
+    {
+        int supportCount = SupportVectors.Rows;
+        if (supportCount == 0 || input.Rows == 0)
+        {
+            return Engine.Fill(input.Rows, _yMean);
+        }
+
+        var kernel = KernelMatrix(input, SupportVectors);
+        var alphas = Alphas.Length == supportCount ? Alphas : Alphas.GetSubVector(0, supportCount);
+        return RegressionEngineOps2.AddScalar(Engine.MatrixVectorMultiply(kernel, alphas), _yMean);
+    }
+
     protected override T PredictSingle(Vector<T> input)
     {
         // f(x) = mean(y) + sum_i a_i k(x, x_i), with every kernel value computed at once. (This used to blend

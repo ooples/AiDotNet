@@ -336,6 +336,10 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
                     kernelLr, (float)_options.Beta1, (float)_options.Beta2, kernelEps, 0f, _tapeStep))
                 continue;
 
+            if (TryFusedHostAmsgradStep(param, grad, m, v, vHat, learningRateValue,
+                _options.Beta1, _options.Beta2, FirstMomentCorrection(_tapeStep), SecondMomentCorrection(_tapeStep), _options.Epsilon))
+                continue;
+
             // m = beta1 * m + (1 - beta1) * grad
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, beta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1)), m);
 
@@ -419,5 +423,163 @@ public partial class AMSGradOptimizer<T, TInput, TOutput> : GradientBasedOptimiz
     {
         var baseKey = base.GenerateGradientCacheKey(model, X, y);
         return $"{baseKey}_AMSGrad_{_options.Beta1}_{_options.Beta2}";
+    }
+
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host AMSGrad update for contiguous <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostAmsgradStep(
+        Tensor<T> param, Tensor<T> grad, Tensor<T> m, Tensor<T> v, Tensor<T> vHat,
+        double learningRate, double beta1, double beta2,
+        double biasCorrection1, double biasCorrection2, double epsilon)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != m.Length
+            || param.Length != v.Length || param.Length != vHat.Length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous || !v.IsContiguous || !vHat.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var vhA = ((Tensor<float>)(object)vHat).GetCpuBackingForContiguousWrite(out int vhO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(vhA, vhO, length)
+                || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float b1 = (float)beta1;
+            float omb1 = (float)(1.0 - beta1);
+            float b2 = (float)beta2;
+            float omb2 = (float)(1.0 - beta2);
+            float stepSize = (float)(learningRate / biasCorrection1);
+            float invBc2 = (float)(1.0 / biasCorrection2);
+            float eps = (float)epsilon;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<float>(b1);
+                var vOmb1 = new System.Numerics.Vector<float>(omb1);
+                var vB2 = new System.Numerics.Vector<float>(b2);
+                var vOmb2 = new System.Numerics.Vector<float>(omb2);
+                var vStep = new System.Numerics.Vector<float>(stepSize);
+                var vInvBc2 = new System.Numerics.Vector<float>(invBc2);
+                var vEps = new System.Numerics.Vector<float>(eps);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<float>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<float>(vA, vO + i);
+                    var vvh = new System.Numerics.Vector<float>(vhA, vhO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vv = vB2 * vv + vOmb2 * (vg * vg);
+                    vvh = System.Numerics.Vector.Max(vvh, vv);
+
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+                    vvh.CopyTo(vhA, vhO + i);
+
+                    var denom = System.Numerics.Vector.SquareRoot(vvh * vInvBc2) + vEps;
+                    (vp - vStep * (vm / denom)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float mi = b1 * mA[mO + i] + omb1 * g;
+                float vi = b2 * vA[vO + i] + omb2 * g * g;
+                float vhi = Math.Max(vhA[vhO + i], vi);
+                mA[mO + i] = mi;
+                vA[vO + i] = vi;
+                vhA[vhO + i] = vhi;
+
+                pA[pO + i] -= stepSize * (mi / ((float)Math.Sqrt(vhi * invBc2) + eps));
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            var vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            var vhA = ((Tensor<double>)(object)vHat).GetCpuBackingForContiguousWrite(out int vhO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(mA, mO, length)
+                || !CoversHostRange(vA, vO, length) || !CoversHostRange(vhA, vhO, length)
+                || !CoversHostRange(gA, gO, length))
+                return false;
+
+            double omb1 = 1.0 - beta1;
+            double omb2 = 1.0 - beta2;
+            double stepSize = learningRate / biasCorrection1;
+            double invBc2 = 1.0 / biasCorrection2;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vB1 = new System.Numerics.Vector<double>(beta1);
+                var vOmb1 = new System.Numerics.Vector<double>(omb1);
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vOmb2 = new System.Numerics.Vector<double>(omb2);
+                var vStep = new System.Numerics.Vector<double>(stepSize);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vm = new System.Numerics.Vector<double>(mA, mO + i);
+                    var vv = new System.Numerics.Vector<double>(vA, vO + i);
+                    var vvh = new System.Numerics.Vector<double>(vhA, vhO + i);
+
+                    vm = vB1 * vm + vOmb1 * vg;
+                    vv = vB2 * vv + vOmb2 * (vg * vg);
+                    vvh = System.Numerics.Vector.Max(vvh, vv);
+
+                    vm.CopyTo(mA, mO + i);
+                    vv.CopyTo(vA, vO + i);
+                    vvh.CopyTo(vhA, vhO + i);
+
+                    var denom = System.Numerics.Vector.SquareRoot(vvh * vInvBc2) + vEps;
+                    (vp - vStep * (vm / denom)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double mi = beta1 * mA[mO + i] + omb1 * g;
+                double vi = beta2 * vA[vO + i] + omb2 * g * g;
+                double vhi = Math.Max(vhA[vhO + i], vi);
+                mA[mO + i] = mi;
+                vA[vO + i] = vi;
+                vhA[vhO + i] = vhi;
+
+                pA[pO + i] -= stepSize * (mi / (Math.Sqrt(vhi * invBc2) + epsilon));
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        m.IncrementVersion();
+        v.IncrementVersion();
+        vHat.IncrementVersion();
+        return true;
     }
 }

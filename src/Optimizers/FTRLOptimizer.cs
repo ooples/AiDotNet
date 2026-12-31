@@ -243,6 +243,9 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     (float)_options.Alpha, (float)_options.Lambda1, (float)_options.Lambda2, (float)_options.Beta))
                 continue;
 
+            if (TryStepHostSimd(param, grad, z, n, _options.Alpha, _options.Beta, _options.Lambda1, _options.Lambda2))
+                continue;
+
             // n_new = n + grad^2
             var gradSq = Engine.TensorMultiply(grad, grad);
             var nNew = Engine.TensorAdd(n, gradSq);
@@ -272,6 +275,193 @@ public partial class FTRLOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             var result = Engine.TensorWhere(sparseMask, ftrlUpdate, zeros);
             Engine.TensorCopy(result, param);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> z, Tensor<T> n,
+        double alpha, double beta, double lambda1, double lambda2)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || z.Length != length || n.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !z.IsContiguous || !n.IsContiguous)
+        {
+            return false;
+        }
+
+        double invAlpha = 1.0 / alpha;
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? zA = ((Tensor<float>)(object)z).GetCpuBackingForContiguousWrite(out int zO);
+            float[]? nA = ((Tensor<float>)(object)n).GetCpuBackingForContiguousWrite(out int nO);
+            if (pA is null || gA is null || zA is null || nA is null
+                || pO < 0 || gO < 0 || zO < 0 || nO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || zO + length > zA.Length || nO + length > nA.Length)
+            {
+                return false;
+            }
+
+            float invAlphaF = (float)invAlpha;
+            float betaF = (float)beta;
+            float l1F = (float)lambda1;
+            float l2F = (float)lambda2;
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vInvAlpha = new System.Numerics.Vector<float>(invAlphaF);
+                var vBeta = new System.Numerics.Vector<float>(betaF);
+                var vL1 = new System.Numerics.Vector<float>(l1F);
+                var vL2 = new System.Numerics.Vector<float>(l2F);
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                var vNegOne = new System.Numerics.Vector<float>(-1f);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var nOld = new System.Numerics.Vector<float>(nA, nO + i);
+                    var nNew = nOld + g * g;
+                    nNew.CopyTo(nA, nO + i);
+
+                    var sqrtNOld = System.Numerics.Vector.SquareRoot(nOld);
+                    var sqrtNNew = System.Numerics.Vector.SquareRoot(nNew);
+                    var sigma = (sqrtNNew - sqrtNOld) * vInvAlpha;
+
+                    var pOld = new System.Numerics.Vector<float>(pA, pO + i);
+                    var zVal = new System.Numerics.Vector<float>(zA, zO + i) + g - sigma * pOld;
+                    zVal.CopyTo(zA, zO + i);
+
+                    var absZ = System.Numerics.Vector.Abs(zVal);
+                    var mask = System.Numerics.Vector.GreaterThan(absZ, vL1);
+                    var negSignZ = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(zVal, vZero), vNegOne,
+                        System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(zVal, vZero), vOne, vZero));
+                    var denom = vL2 + (sqrtNNew + vBeta) * vInvAlpha;
+                    var update = (negSignZ * (absZ - vL1)) / denom;
+                    var pNew = System.Numerics.Vector.ConditionalSelect(mask, update, vZero);
+                    pNew.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float nOld = nA[nO + i];
+                float nNew = nOld + g * g;
+                nA[nO + i] = nNew;
+
+                float sqrtNNew = (float)Math.Sqrt(nNew);
+                float sigma = (sqrtNNew - (float)Math.Sqrt(nOld)) * invAlphaF;
+                float zVal = zA[zO + i] + g - sigma * pA[pO + i];
+                zA[zO + i] = zVal;
+
+                float absZ = Math.Abs(zVal);
+                if (absZ > l1F)
+                {
+                    float negSignZ = zVal > 0f ? -1f : (zVal < 0f ? 1f : 0f);
+                    float denom = l2F + (sqrtNNew + betaF) * invAlphaF;
+                    pA[pO + i] = (negSignZ * (absZ - l1F)) / denom;
+                }
+                else
+                {
+                    pA[pO + i] = 0f;
+                }
+            }
+
+            z.IncrementVersion();
+            n.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? zA = ((Tensor<double>)(object)z).GetCpuBackingForContiguousWrite(out int zO);
+            double[]? nA = ((Tensor<double>)(object)n).GetCpuBackingForContiguousWrite(out int nO);
+            if (pA is null || gA is null || zA is null || nA is null
+                || pO < 0 || gO < 0 || zO < 0 || nO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || zO + length > zA.Length || nO + length > nA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vInvAlpha = new System.Numerics.Vector<double>(invAlpha);
+                var vBeta = new System.Numerics.Vector<double>(beta);
+                var vL1 = new System.Numerics.Vector<double>(lambda1);
+                var vL2 = new System.Numerics.Vector<double>(lambda2);
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                var vNegOne = new System.Numerics.Vector<double>(-1.0);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var nOld = new System.Numerics.Vector<double>(nA, nO + i);
+                    var nNew = nOld + g * g;
+                    nNew.CopyTo(nA, nO + i);
+
+                    var sqrtNOld = System.Numerics.Vector.SquareRoot(nOld);
+                    var sqrtNNew = System.Numerics.Vector.SquareRoot(nNew);
+                    var sigma = (sqrtNNew - sqrtNOld) * vInvAlpha;
+
+                    var pOld = new System.Numerics.Vector<double>(pA, pO + i);
+                    var zVal = new System.Numerics.Vector<double>(zA, zO + i) + g - sigma * pOld;
+                    zVal.CopyTo(zA, zO + i);
+
+                    var absZ = System.Numerics.Vector.Abs(zVal);
+                    var mask = System.Numerics.Vector.GreaterThan(absZ, vL1);
+                    var negSignZ = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(zVal, vZero), vNegOne,
+                        System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(zVal, vZero), vOne, vZero));
+                    var denom = vL2 + (sqrtNNew + vBeta) * vInvAlpha;
+                    var update = (negSignZ * (absZ - vL1)) / denom;
+                    var pNew = System.Numerics.Vector.ConditionalSelect(mask, update, vZero);
+                    pNew.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double nOld = nA[nO + i];
+                double nNew = nOld + g * g;
+                nA[nO + i] = nNew;
+
+                double sqrtNNew = Math.Sqrt(nNew);
+                double sigma = (sqrtNNew - Math.Sqrt(nOld)) * invAlpha;
+                double zVal = zA[zO + i] + g - sigma * pA[pO + i];
+                zA[zO + i] = zVal;
+
+                double absZ = Math.Abs(zVal);
+                if (absZ > lambda1)
+                {
+                    double negSignZ = zVal > 0.0 ? -1.0 : (zVal < 0.0 ? 1.0 : 0.0);
+                    double denom = lambda2 + (sqrtNNew + beta) * invAlpha;
+                    pA[pO + i] = (negSignZ * (absZ - lambda1)) / denom;
+                }
+                else
+                {
+                    pA[pO + i] = 0.0;
+                }
+            }
+
+            z.IncrementVersion();
+            n.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <inheritdoc/>

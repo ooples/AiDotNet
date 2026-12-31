@@ -228,7 +228,21 @@ internal static class OneClassSvmDualSolver
 
             double deltaI = _alpha[i] - oldAlphaI;
             double deltaJ = _alpha[j] - oldAlphaJ;
-            for (int k = 0; k < _activeSize; k++)
+            int k = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int width = System.Numerics.Vector<double>.Count;
+                var vDeltaI = new System.Numerics.Vector<double>(deltaI);
+                var vDeltaJ = new System.Numerics.Vector<double>(deltaJ);
+                for (; k <= _activeSize - width; k += width)
+                {
+                    var vg = new System.Numerics.Vector<double>(_gradient, k);
+                    var vi = new System.Numerics.Vector<double>(_rowI, k);
+                    var vj = new System.Numerics.Vector<double>(_rowJ, k);
+                    (vg + vi * vDeltaI + vj * vDeltaJ).CopyTo(_gradient, k);
+                }
+            }
+            for (; k < _activeSize; k++)
             {
                 _gradient[k] += _rowI[k] * deltaI + _rowJ[k] * deltaJ;
             }
@@ -276,6 +290,8 @@ internal static class OneClassSvmDualSolver
             }
 
             int i = gMaxIndex;
+            long rowIOffset = i >= 0 ? (long)_index[i] * _l : 0;
+            double diagI = i >= 0 ? _diagonal[i] : 0.0;
             for (int j = 0; j < _activeSize; j++)
             {
                 if (_status[j] == LowerBound)
@@ -291,7 +307,7 @@ internal static class OneClassSvmDualSolver
 
                 if (gradDiff > 0)
                 {
-                    double quadCoef = _diagonal[i] + _diagonal[j] - 2.0 * Q(i, j);
+                    double quadCoef = diagI + _diagonal[j] - 2.0 * _kernel[rowIOffset + _index[j]];
                     double objDiff = -(gradDiff * gradDiff) / (quadCoef > 0 ? quadCoef : Tau);
                     if (objDiff <= objDiffMin)
                     {

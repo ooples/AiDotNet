@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -135,6 +137,63 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
     {
         var svd = new SvdDecomposition<T>(A);
 
+        if (typeof(T) == typeof(double))
+        {
+            int n = A.Rows;
+            var uMat = new Matrix<T>(n, n);
+            var pMat = new Matrix<T>(n, n);
+            if (n > 0)
+            {
+                var svdU = svd.U;
+                var svdS = svd.S;
+                var svdVt = svd.Vt;
+                var uSvdSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref svdU).AsSpan();
+                var sSpan = Unsafe.As<Vector<T>, Vector<double>>(ref svdS).AsSpan();
+                var vtSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref svdVt).AsSpan();
+                var uOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsWritableSpan();
+                var pOut = Unsafe.As<Matrix<T>, Matrix<double>>(ref pMat).AsWritableSpan();
+
+                // U_polar = U_svd * V^T
+                MatMulDouble(uSvdSpan, vtSpan, uOut, n);
+
+                // P = V * diag(S) * V^T = sum_k S[k] * Vt[k, :]^T * Vt[k, :]
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                for (int k = 0; k < n; k++)
+                {
+                    double sk = sSpan[k];
+                    if (sk == 0.0) continue;
+                    int vtRow = k * n;
+                    var vtRowSpan = vtSpan.Slice(vtRow, n);
+                    for (int i = 0; i < n; i++)
+                    {
+                        double factor = sk * vtRowSpan[i];
+                        if (factor == 0.0) continue;
+                        var pRowSpan = pOut.Slice(i * n, n);
+                        int j = 0;
+                        if (n >= simdWidth)
+                        {
+                            var vFactor = new System.Numerics.Vector<double>(factor);
+                            var vP = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(pRowSpan);
+                            var vVt = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(vtRowSpan);
+                            for (int vi = 0; vi < vP.Length; vi++)
+                            {
+                                vP[vi] += vFactor * vVt[vi];
+                            }
+                            j = vP.Length * simdWidth;
+                        }
+                        for (; j < n; j++)
+                        {
+                            pRowSpan[j] += factor * vtRowSpan[j];
+                        }
+                    }
+                }
+            }
+
+            U = uMat;
+            P = pMat;
+            return;
+        }
+
         // VECTORIZED: Uses matrix multiplication and transpose operations which are already vectorized
         // Polar decomposition from SVD: A = U_svd * Σ * V^T
         // U_polar = U_svd * V^T, P = V * Σ * V^T
@@ -142,6 +201,72 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
         U = svd.U.Multiply(svd.Vt);
         var sigma = Matrix<T>.CreateDiagonal(svd.S);
         P = svd.Vt.Transpose().Multiply(sigma).Multiply(svd.Vt);
+    }
+
+    private static void MatMulDouble(ReadOnlySpan<double> a, ReadOnlySpan<double> b, Span<double> c, int n)
+    {
+        c.Clear();
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int i = 0; i < n; i++)
+        {
+            int aRow = i * n;
+            var cRow = c.Slice(aRow, n);
+            for (int k = 0; k < n; k++)
+            {
+                double aik = a[aRow + k];
+                if (aik == 0.0) continue;
+                var bRow = b.Slice(k * n, n);
+                int j = 0;
+                if (n >= simdWidth)
+                {
+                    var vAik = new System.Numerics.Vector<double>(aik);
+                    var vC = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(cRow);
+                    var vB = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(bRow);
+                    for (int vi = 0; vi < vC.Length; vi++)
+                    {
+                        vC[vi] += vAik * vB[vi];
+                    }
+                    j = vC.Length * simdWidth;
+                }
+                for (; j < n; j++)
+                {
+                    cRow[j] += aik * bRow[j];
+                }
+            }
+        }
+    }
+
+    private static void MatMulTransposeLeftDouble(ReadOnlySpan<double> a, ReadOnlySpan<double> b, Span<double> c, int n)
+    {
+        c.Clear();
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        for (int k = 0; k < n; k++)
+        {
+            int kRow = k * n;
+            var bRow = b.Slice(kRow, n);
+            for (int i = 0; i < n; i++)
+            {
+                double aki = a[kRow + i];
+                if (aki == 0.0) continue;
+                var cRow = c.Slice(i * n, n);
+                int j = 0;
+                if (n >= simdWidth)
+                {
+                    var vAki = new System.Numerics.Vector<double>(aki);
+                    var vC = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(cRow);
+                    var vB = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(bRow);
+                    for (int vi = 0; vi < vC.Length; vi++)
+                    {
+                        vC[vi] += vAki * vB[vi];
+                    }
+                    j = vC.Length * simdWidth;
+                }
+                for (; j < n; j++)
+                {
+                    cRow[j] += aki * bRow[j];
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -161,6 +286,12 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
     private void DecomposeNewtonSchulz()
     {
         int n = A.Rows;
+
+        if (typeof(T) == typeof(double))
+        {
+            DecomposeNewtonSchulzDouble(n);
+            return;
+        }
 
         // Scale the matrix to have spectral norm close to 1 for convergence
         T norm = MatrixHelper<T>.SpectralNorm(A);
@@ -195,6 +326,87 @@ public class PolarDecomposition<T> : MatrixDecompositionBase<T>
 
         U = x.ToMatrix();
         P = U.Transpose().Multiply(A);
+    }
+
+    private void DecomposeNewtonSchulzDouble(int n)
+    {
+        if (n == 0)
+        {
+            U = new Matrix<T>(0, 0);
+            P = new Matrix<T>(0, 0);
+            return;
+        }
+
+        double norm = Convert.ToDouble(MatrixHelper<T>.SpectralNorm(A));
+        double invNorm = 1.0 / norm;
+        int len = n * n;
+        var x = new double[len];
+        var xtx = new double[len];
+        var nextX = new double[len];
+
+        var aRef = A;
+        var aSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref aRef).AsSpan();
+        for (int i = 0; i < len; i++)
+        {
+            x[i] = aSpan[i] * invNorm;
+        }
+
+        const double tolerance = 1e-10;
+        const double divergence = 1e6;
+        const int maxIterations = 100;
+
+        for (int iter = 0; iter < maxIterations; iter++)
+        {
+            // xtx = X^T * X
+            MatMulTransposeLeftDouble(x, x, xtx, n);
+
+            // xtx = 3*I - xtx
+            for (int i = 0; i < len; i++)
+            {
+                xtx[i] = -xtx[i];
+            }
+            for (int i = 0; i < n; i++)
+            {
+                xtx[i * n + i] += 3.0;
+            }
+
+            // nextX = 0.5 * X * (3*I - X^T * X)
+            MatMulDouble(x, xtx, nextX, n);
+
+            double errSq = 0.0;
+            for (int i = 0; i < len; i++)
+            {
+                double nx = nextX[i] * 0.5;
+                nextX[i] = nx;
+                double diff = nx - x[i];
+                errSq += diff * diff;
+            }
+
+            var tmp = x;
+            x = nextX;
+            nextX = tmp;
+
+            double error = Math.Sqrt(errSq);
+            if (error < tolerance)
+            {
+                break;
+            }
+
+            if (error > divergence)
+            {
+                throw new InvalidOperationException("Newton-Schulz iteration diverged.");
+            }
+        }
+
+        var uMat = new Matrix<T>(n, n);
+        var pMat = new Matrix<T>(n, n);
+        var uSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref uMat).AsWritableSpan();
+        var pSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref pMat).AsWritableSpan();
+        x.AsSpan().CopyTo(uSpan);
+        MatMulTransposeLeftDouble(uSpan, aSpan, pSpan, n);
+
+        U = uMat;
+        P = pMat;
     }
 
     /// <summary>

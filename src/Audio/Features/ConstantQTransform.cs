@@ -65,6 +65,9 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     // Fixed analysis kernel, rebuilt from the constructor arguments: not trained, not saved.
     [Scratch]
     private readonly Tensor<double> _kernelImag;
+    private readonly double[][] _compactKernelReal;
+    private readonly double[][] _compactKernelImag;
+    private readonly int[] _kernelOffsets;
     private readonly double _q;
 
     /// <summary>
@@ -132,6 +135,9 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
 
         // Build the CQT kernel bank: every bin's kernel centred in one frame of the longest window's length.
         _frameLength = MaxWindowLength(_windowLengths);
+        _compactKernelReal = new double[_numBins][];
+        _compactKernelImag = new double[_numBins][];
+        _kernelOffsets = new int[_numBins];
         (_kernelReal, _kernelImag) = BuildKernelBank(windowType);
     }
 
@@ -162,14 +168,24 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
             double freq = _frequencies[k];
             double[] window = CreateWindow(N, windowType);
             double normalizer = 1.0 / N;
+            var binReal = new double[N];
+            var binImag = new double[N];
+            _kernelOffsets[k] = offset;
 
             for (int n = 0; n < N; n++)
             {
                 double phase = 2.0 * Math.PI * freq * (n - half) / _sampleRate;
+                double rVal = Math.Cos(phase) * window[n] * normalizer;
+                double iVal = -Math.Sin(phase) * window[n] * normalizer;
+                binReal[n] = rVal;
+                binImag[n] = iVal;
                 int row = (offset + n) * _numBins + k;
-                real[row] = Math.Cos(phase) * window[n] * normalizer;
-                imag[row] = -Math.Sin(phase) * window[n] * normalizer;
+                real[row] = rVal;
+                imag[row] = iVal;
             }
+
+            _compactKernelReal[k] = binReal;
+            _compactKernelImag[k] = binImag;
         }
 
         return (new Tensor<double>(real, new[] { frameLength, _numBins }), new Tensor<double>(imag, new[] { frameLength, _numBins }));
@@ -211,8 +227,38 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
     public Tensor<T> Transform(Tensor<T> audio)
     {
         var (real, imag, leading) = Analyze(audio);
+        int totalFrames = real.Shape[0];
+        var outShape = OutputShape(leading, totalFrames / Batch(leading));
+        var rSpan = real.Data.Span;
+        var iSpan = imag.Data.Span;
+        int len = rSpan.Length;
+        if (typeof(T) == typeof(float))
+        {
+            var output = new Tensor<T>(outShape);
+            var oFloat = ((Tensor<float>)(object)output).Data.Span;
+            for (int i = 0; i < len; i++)
+            {
+                double r = rSpan[i];
+                double im = iSpan[i];
+                oFloat[i] = (float)Math.Sqrt(r * r + im * im);
+            }
+            return output;
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var output = new Tensor<T>(outShape);
+            var oDouble = ((Tensor<double>)(object)output).Data.Span;
+            for (int i = 0; i < len; i++)
+            {
+                double r = rSpan[i];
+                double im = iSpan[i];
+                oDouble[i] = Math.Sqrt(r * r + im * im);
+            }
+            return output;
+        }
+
         var magnitude = Engine.TensorSqrt(Engine.TensorAdd(Engine.TensorMultiply(real, real), Engine.TensorMultiply(imag, imag)));
-        return Engine.Reshape(magnitude, OutputShape(leading, real.Shape[0] / Batch(leading))).Cast<T>();
+        return Engine.Reshape(magnitude, outShape).Cast<T>();
     }
 
     /// <summary>
@@ -272,25 +318,56 @@ public partial class ConstantQTransform<T> : ModelBase<T, Tensor<T>, Tensor<T>>
         var realOut = new double[checked(totalFrames * numBins)];
         var imagOut = new double[realOut.Length];
 
-        // Overlapping windows are materialized one bounded block at a time (at most MaxFrameBlockElements doubles),
-        // so long recordings never need a [frames, frameLength] intermediate for the whole signal.
-        int blockFrames = Math.Max(1, Math.Min(numFrames, MaxFrameBlockElements / frameLength));
-        var block = new double[blockFrames * frameLength];
+        // Compute sparse dot products over each bin's non-zero window [offset_k .. offset_k + N_k)
+        // directly from padded using SIMD Vector<double>. Avoids the 32 MB framed block allocation
+        // and ~80% zero-multiplications of the dense [frames, frameLength] x [frameLength, numBins] matmul.
+        int vecWidth = System.Numerics.Vector<double>.Count;
         for (int b = 0; b < batch; b++)
         {
             Array.Clear(padded, 0, padded.Length);
             samples.Slice(b * numSamples, numSamples).CopyTo(padded.AsSpan(pad, numSamples));
-            for (int start = 0; start < numFrames; start += blockFrames)
-            {
-                int count = Math.Min(blockFrames, numFrames - start);
-                var blockData = count == blockFrames ? block : new double[count * frameLength];
-                for (int t = 0; t < count; t++)
-                    padded.AsSpan((start + t) * _hopLength, frameLength).CopyTo(blockData.AsSpan(t * frameLength, frameLength));
+            int batchFrameBase = b * numFrames;
 
-                var frameMatrix = new Tensor<double>(blockData, new[] { count, frameLength });
-                int offset = (b * numFrames + start) * numBins;
-                Engine.TensorMatMul(frameMatrix, _kernelReal).AsSpan().CopyTo(realOut.AsSpan(offset, count * numBins));
-                Engine.TensorMatMul(frameMatrix, _kernelImag).AsSpan().CopyTo(imagOut.AsSpan(offset, count * numBins));
+            for (int k = 0; k < numBins; k++)
+            {
+                double[] kReal = _compactKernelReal[k];
+                double[] kImag = _compactKernelImag[k];
+                int winLen = kReal.Length;
+                int kOffset = _kernelOffsets[k];
+                int simdEnd = winLen - (winLen % vecWidth);
+
+                for (int t = 0; t < numFrames; t++)
+                {
+                    int sigStart = t * _hopLength + kOffset;
+                    double sumR = 0.0;
+                    double sumI = 0.0;
+                    int n = 0;
+
+                    if (vecWidth > 1 && simdEnd > 0)
+                    {
+                        var vSumR = System.Numerics.Vector<double>.Zero;
+                        var vSumI = System.Numerics.Vector<double>.Zero;
+                        for (; n < simdEnd; n += vecWidth)
+                        {
+                            var vSig = new System.Numerics.Vector<double>(padded, sigStart + n);
+                            vSumR += vSig * new System.Numerics.Vector<double>(kReal, n);
+                            vSumI += vSig * new System.Numerics.Vector<double>(kImag, n);
+                        }
+                        sumR = System.Numerics.Vector.Dot(vSumR, System.Numerics.Vector<double>.One);
+                        sumI = System.Numerics.Vector.Dot(vSumI, System.Numerics.Vector<double>.One);
+                    }
+
+                    for (; n < winLen; n++)
+                    {
+                        double s = padded[sigStart + n];
+                        sumR += s * kReal[n];
+                        sumI += s * kImag[n];
+                    }
+
+                    int outIdx = (batchFrameBase + t) * numBins + k;
+                    realOut[outIdx] = sumR;
+                    imagOut[outIdx] = sumI;
+                }
             }
         }
 

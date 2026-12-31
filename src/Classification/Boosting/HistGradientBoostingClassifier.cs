@@ -114,8 +114,27 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         T[] labels = ClassLabels?.ToArray() ?? throw new InvalidOperationException("Train the model before predicting.");
         double threshold = ValidateThreshold(labels.Length);
         double[][] raw = RawScores(input);
-        if (raw.Length > 1) return new Vector<T>(Enumerable.Range(0, input.Rows).Select(row => labels[Largest(raw, row)]));
-        return new Vector<T>(raw[0].Select(score => labels[labels.Length > 1 && IsSecondClass(score, threshold) ? 1 : 0]));
+        int rows = input.Rows;
+        var result = new T[rows];
+        if (raw.Length > 1)
+        {
+            for (int row = 0; row < rows; row++)
+            {
+                result[row] = labels[Largest(raw, row)];
+            }
+        }
+        else
+        {
+            double[] scores = raw[0];
+            bool multiLabel = labels.Length > 1;
+            T label0 = labels[0];
+            T label1 = multiLabel ? labels[1] : label0;
+            for (int row = 0; row < rows; row++)
+            {
+                result[row] = multiLabel && IsSecondClass(scores[row], threshold) ? label1 : label0;
+            }
+        }
+        return new Vector<T>(result);
     }
 
     /// <summary>The probability of each class.</summary>
@@ -197,21 +216,59 @@ public partial class HistGradientBoostingClassifier<T> : ProbabilisticClassifier
         return best;
     }
 
+    [AiDotNet.Attributes.ScalarKernel("Direct row-wise log-softmax conversion into output matrix.")]
     private Matrix<T> FromLogProbabilities(Matrix<T> input, Func<double, double> convert)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         double[][] raw = RawScores(input);
-        var rows = Enumerable.Range(0, input.Rows).Select(row =>
+        int rows = input.Rows;
+        int numClasses = NumClasses;
+        if (rows == 0) return new Matrix<T>(0, numClasses);
+
+        var result = new Matrix<T>(rows, numClasses);
+        if (numClasses == 1)
         {
-            // One class is certain; two share one score, which is the second class's with the first at 0.
-            double[] scores = NumClasses == 1 ? new double[1]
-                : raw.Length == 1 ? new[] { 0.0, raw[0][row] }
-                : raw.Select(score => score[row]).ToArray();
-            double largest = scores.Max();
-            double logSum = largest + Math.Log(scores.Sum(score => Math.Exp(score - largest)));
-            return new Vector<T>(scores.Select(score => convert(score - logSum)).Select(NumOps.FromDouble));
-        }).ToArray();
-        return rows.Length == 0 ? new Matrix<T>(0, NumClasses) : Matrix<T>.FromRows(rows);
+            T val = NumOps.FromDouble(convert(0.0));
+            for (int row = 0; row < rows; row++) result[row, 0] = val;
+            return result;
+        }
+
+        if (raw.Length == 1)
+        {
+            double[] s = raw[0];
+            for (int row = 0; row < rows; row++)
+            {
+                double score = s[row];
+                double largest = score > 0.0 ? score : 0.0;
+                double logSum = largest + Math.Log(Math.Exp(-largest) + Math.Exp(score - largest));
+                result[row, 0] = NumOps.FromDouble(convert(-logSum));
+                result[row, 1] = NumOps.FromDouble(convert(score - logSum));
+            }
+            return result;
+        }
+
+        int kCount = raw.Length;
+        for (int row = 0; row < rows; row++)
+        {
+            double largest = raw[0][row];
+            for (int k = 1; k < kCount; k++)
+            {
+                double v = raw[k][row];
+                if (v > largest) largest = v;
+            }
+            double sumExp = 0.0;
+            for (int k = 0; k < kCount; k++)
+            {
+                sumExp += Math.Exp(raw[k][row] - largest);
+            }
+            double logSum = largest + Math.Log(sumExp);
+            for (int k = 0; k < kCount; k++)
+            {
+                result[row, k] = NumOps.FromDouble(convert(raw[k][row] - logSum));
+            }
+        }
+
+        return result;
     }
 
     private double[][] RawScores(Matrix<T> input)

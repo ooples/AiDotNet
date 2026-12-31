@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.DecompositionMethods.MatrixDecomposition;
 
 /// <summary>
@@ -262,6 +265,11 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
             return (new Matrix<T>(0, 0), new Vector<T>(0));
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeUnpivotedLdlDouble(matrix);
+        }
+
         var work = Tensor<T>.FromMatrix(matrix.Clone());
         var lower = Engine.TensorEye<T>(n);
         var diagonal = new Tensor<T>(new[] { n });
@@ -288,6 +296,61 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
         }
 
         return (lower.ToMatrix(), diagonal.ToVector());
+    }
+
+    private static (Matrix<T> L, Vector<T> D) ComputeUnpivotedLdlDouble(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        var lowerMat = new Matrix<T>(n, n);
+        var diagVec = new Vector<T>(n);
+
+        var srcSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lowerMat).AsWritableSpan();
+        var dSpan = Unsafe.As<Vector<T>, Vector<double>>(ref diagVec).AsWritableSpan();
+
+        var work = new double[n * n];
+        srcSpan.CopyTo(work);
+        var colBuf = new double[n];
+
+        for (int i = 0; i < n; i++)
+        {
+            lSpan[i * n + i] = 1.0;
+        }
+
+        for (int j = 0; j < n; j++)
+        {
+            double pivot = work[j * n + j];
+            dSpan[j] = pivot;
+
+            int rest = n - j - 1;
+            if (rest == 0)
+            {
+                break;
+            }
+
+            double invPivot = 1.0 / pivot;
+            for (int i = j + 1; i < n; i++)
+            {
+                double val = work[i * n + j];
+                colBuf[i] = val;
+                lSpan[i * n + j] = val * invPivot;
+            }
+
+            var colSlice = new ReadOnlySpan<double>(colBuf, j + 1, rest);
+            for (int i = j + 1; i < n; i++)
+            {
+                double mult = lSpan[i * n + j];
+                if (mult == 0.0)
+                {
+                    continue;
+                }
+
+                var rowSlice = new Span<double>(work, i * n + j + 1, rest);
+                AxpyDouble(rowSlice, colSlice, -mult);
+            }
+        }
+
+        return (lowerMat, diagVec);
     }
 
     /// <summary>
@@ -318,6 +381,11 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
     /// </remarks>
     private protected (Matrix<T> H, Matrix<T> Q) ReduceByHouseholderSimilarity(Matrix<T> matrix)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return ReduceByHouseholderSimilarityDouble(matrix);
+        }
+
         int n = matrix.Rows;
         var h = Tensor<T>.FromMatrix(matrix.Clone());
         var q = Engine.TensorEye<T>(n);
@@ -360,6 +428,165 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
         return (h.ToMatrix(), q.ToMatrix());
     }
 
+    private static (Matrix<T> H, Matrix<T> Q) ReduceByHouseholderSimilarityDouble(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        var hMat = new Matrix<T>(n, n);
+        var qMat = new Matrix<T>(n, n);
+        if (n == 0)
+        {
+            return (hMat, qMat);
+        }
+
+        var srcSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+        var hSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref hMat).AsWritableSpan();
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsWritableSpan();
+        srcSpan.CopyTo(hSpan);
+        for (int i = 0; i < n; i++)
+        {
+            qSpan[i * n + i] = 1.0;
+        }
+
+        if (n <= 2)
+        {
+            return (hMat, qMat);
+        }
+
+        var v = new double[n];
+        var w = new double[n];
+
+        for (int k = 0; k < n - 2; k++)
+        {
+            int start = k + 1;
+            int length = n - start;
+
+            double xNormSq = 0.0;
+            for (int i = start; i < n; i++)
+            {
+                double val = hSpan[i * n + k];
+                xNormSq += val * val;
+            }
+
+            double xNorm = Math.Sqrt(xNormSq);
+            if (xNorm < 1e-14)
+            {
+                continue;
+            }
+
+            double x0 = hSpan[start * n + k];
+            double sign = x0 < 0.0 ? -1.0 : 1.0;
+            double u0 = x0 + sign * xNorm;
+            double uNormSq = u0 * u0 + (xNormSq - x0 * x0);
+            double uNorm = Math.Sqrt(uNormSq);
+            if (uNorm < 1e-14)
+            {
+                continue;
+            }
+
+            double invUNorm = 1.0 / uNorm;
+            v[start] = u0 * invUNorm;
+            for (int i = start + 1; i < n; i++)
+            {
+                v[i] = hSpan[i * n + k] * invUNorm;
+            }
+
+            var vSlice = new ReadOnlySpan<double>(v, start, length);
+
+            // Left update: H <- (I - 2 v v^T) H, columns k..n-1
+            int colCount = n - k;
+            var wSlice = new Span<double>(w, k, colCount);
+            wSlice.Clear();
+            for (int i = start; i < n; i++)
+            {
+                double vi2 = 2.0 * v[i];
+                if (vi2 != 0.0)
+                {
+                    AxpyDouble(wSlice, hSpan.Slice(i * n + k, colCount), vi2);
+                }
+            }
+
+            for (int i = start; i < n; i++)
+            {
+                double negVi = -v[i];
+                if (negVi != 0.0)
+                {
+                    AxpyDouble(hSpan.Slice(i * n + k, colCount), wSlice, negVi);
+                }
+            }
+
+            // Right update: H <- H (I - 2 v v^T), all rows 0..n-1
+            for (int i = 0; i < n; i++)
+            {
+                var rowSlice = hSpan.Slice(i * n + start, length);
+                double dot = 2.0 * DotDouble(rowSlice, vSlice);
+                if (dot != 0.0)
+                {
+                    AxpyDouble(rowSlice, vSlice, -dot);
+                }
+            }
+
+            // Q update: Q <- Q (I - 2 v v^T), rows 1..n-1 (row 0 is e1^T)
+            for (int i = 1; i < n; i++)
+            {
+                var rowSlice = qSpan.Slice(i * n + start, length);
+                double dot = 2.0 * DotDouble(rowSlice, vSlice);
+                if (dot != 0.0)
+                {
+                    AxpyDouble(rowSlice, vSlice, -dot);
+                }
+            }
+        }
+
+        return (hMat, qMat);
+    }
+
+    private protected static double DotDouble(ReadOnlySpan<double> a, ReadOnlySpan<double> b)
+    {
+        int len = a.Length;
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        double sum = 0.0;
+        int j = 0;
+        if (len >= simdWidth)
+        {
+            var vSum = System.Numerics.Vector<double>.Zero;
+            var va = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(a);
+            var vb = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(b);
+            for (int v = 0; v < va.Length; v++)
+            {
+                vSum += va[v] * vb[v];
+            }
+            sum = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+            j = va.Length * simdWidth;
+        }
+        for (; j < len; j++)
+        {
+            sum += a[j] * b[j];
+        }
+        return sum;
+    }
+
+    private protected static void AxpyDouble(Span<double> dst, ReadOnlySpan<double> src, double alpha)
+    {
+        int len = dst.Length;
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        int j = 0;
+        if (len >= simdWidth)
+        {
+            var vAlpha = new System.Numerics.Vector<double>(alpha);
+            var vd = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(dst);
+            var vs = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(src);
+            for (int v = 0; v < vd.Length; v++)
+            {
+                vd[v] += vAlpha * vs[v];
+            }
+            j = vd.Length * simdWidth;
+        }
+        for (; j < len; j++)
+        {
+            dst[j] += alpha * src[j];
+        }
+    }
+
     /// <summary>
     /// Rescales a reduction H = Q^T A Q by D = diag(±1) so that every subdiagonal entry
     /// H[k+1,k] is non-negative (H' = D H D, Q' = Q D).
@@ -378,6 +605,11 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
             return (hMatrix, qMatrix);
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return NormalizeSubdiagonalSignsDouble(hMatrix, qMatrix);
+        }
+
         var h = Tensor<T>.FromMatrix(hMatrix);
         var subdiagonal = Engine.TensorDiagonal(Engine.TensorSlice(h, new[] { 1, 0 }, new[] { n - 1, n - 1 }));
         var signs = Engine.TensorSign(subdiagonal);
@@ -393,6 +625,42 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
         var scaledH = Engine.TensorMultiply(Engine.TensorMultiply(h, rowScale), columnScale);
         var scaledQ = Engine.TensorMultiply(Tensor<T>.FromMatrix(qMatrix), columnScale);
         return (scaledH.ToMatrix(), scaledQ.ToMatrix());
+    }
+
+    private static (Matrix<T> H, Matrix<T> Q) NormalizeSubdiagonalSignsDouble(Matrix<T> hMatrix, Matrix<T> qMatrix)
+    {
+        int n = hMatrix.Rows;
+        var hSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref hMatrix).AsWritableSpan();
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMatrix).AsWritableSpan();
+
+        var d = new double[n];
+        d[0] = 1.0;
+        for (int k = 0; k < n - 1; k++)
+        {
+            double sub = hSpan[(k + 1) * n + k];
+            double s = sub < 0.0 ? -1.0 : 1.0;
+            d[k + 1] = d[k] * s;
+        }
+
+        for (int i = 0; i < n; i++)
+        {
+            double di = d[i];
+            int rowOff = i * n;
+            for (int j = 0; j < n; j++)
+            {
+                double dj = d[j];
+                if (di * dj < 0.0)
+                {
+                    hSpan[rowOff + j] = -hSpan[rowOff + j];
+                }
+                if (dj < 0.0)
+                {
+                    qSpan[rowOff + j] = -qSpan[rowOff + j];
+                }
+            }
+        }
+
+        return (hMatrix, qMatrix);
     }
 
     /// <summary>
@@ -468,6 +736,53 @@ public abstract class MatrixDecompositionBase<T> : IMatrixDecomposition<T>
     /// <param name="a">The square matrix to check.</param>
     /// <param name="algorithmName">The algorithm named in the error message.</param>
     /// <param name="parameterName">The parameter name reported by the exception.</param>
+    private protected void ValidateSymmetricMatrix(Matrix<T> matrix, string algorithmName, string parameterName)
+    {
+        int n = matrix.Rows;
+        if (n == 0)
+        {
+            return;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var span = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+            double maxAbs = 0.0;
+            for (int idx = 0; idx < span.Length; idx++)
+            {
+                double a = Math.Abs(span[idx]);
+                if (a > maxAbs)
+                {
+                    maxAbs = a;
+                }
+            }
+
+            double relScale = maxAbs > 1.0 ? maxAbs : 1.0;
+            double symmetryTol = 1e-10 * relScale;
+
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * n;
+                for (int j = i + 1; j < n; j++)
+                {
+                    double diff = Math.Abs(span[rowOff + j] - span[j * n + i]);
+                    if (diff > symmetryTol)
+                    {
+                        throw new ArgumentException(
+                            $"{algorithmName} requires a symmetric matrix; " +
+                            $"|A[{i},{j}] - A[{j},{i}]| = {diff} exceeds tolerance {symmetryTol} " +
+                            $"(scaled by ‖A‖_∞ = {maxAbs}).",
+                            parameterName);
+                    }
+                }
+            }
+
+            return;
+        }
+
+        ValidateSymmetric(Tensor<T>.FromMatrix(matrix), algorithmName, parameterName);
+    }
+
     private protected void ValidateSymmetric(Tensor<T> a, string algorithmName, string parameterName)
     {
         int n = a.Shape[0];

@@ -311,9 +311,51 @@ public partial class AgglomerativeClustering<T> : ClusteringBase<T>
     {
         int n = x.Rows;
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
+        bool isWard = _options.Linkage == LinkageMethod.Ward;
+
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && metric.GetType() == typeof(EuclideanDistance<T>))
+        {
+            int d = x.Columns;
+            var fastDist = new double[n * n];
+            int vecWidth = System.Numerics.Vector<double>.Count;
+            for (int i = 0; i < n; i++)
+            {
+                int rowI = i * n;
+                fastDist[rowI + i] = double.PositiveInfinity;
+                var spanI = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(i));
+                for (int j = i + 1; j < n; j++)
+                {
+                    var spanJ = ClusteringTensorOps.AsDoubles(x.GetRowReadOnlySpan(j));
+                    double sq = 0.0;
+                    int k = 0;
+                    if (d >= vecWidth)
+                    {
+                        var acc = System.Numerics.Vector<double>.Zero;
+                        for (; k <= d - vecWidth; k += vecWidth)
+                        {
+                            var diff = new System.Numerics.Vector<double>(spanI.Slice(k, vecWidth))
+                                     - new System.Numerics.Vector<double>(spanJ.Slice(k, vecWidth));
+                            acc += diff * diff;
+                        }
+                        sq = System.Numerics.Vector.Sum(acc);
+                    }
+                    for (; k < d; k++)
+                    {
+                        double diff = spanI[k] - spanJ[k];
+                        sq += diff * diff;
+                    }
+                    double val = isWard ? sq : Math.Sqrt(sq);
+                    fastDist[rowI + j] = val;
+                    fastDist[j * n + i] = val;
+                }
+            }
+            return fastDist;
+        }
+#endif
+
         var pairwise = metric.ComputePairwise(x);
         var dist = Tensor<T>.FromMatrix(pairwise).Contiguous().Cast<double>().ToArray();
-        bool isWard = _options.Linkage == LinkageMethod.Ward;
 
         for (int i = 0; i < n; i++)
         {

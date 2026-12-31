@@ -100,6 +100,103 @@ public partial class ShortTimeFourierTransform<T>
     [AiDotNet.Attributes.Buffer]
     private Tensor<T>? _dftImag;
 
+    private int[]? _fftBitRev;
+    private double[]? _fftTwiddleCos;
+    private double[]? _fftTwiddleSin;
+    private double[]? _windowDouble;
+
+    private (int[] BitRev, double[] TwCos, double[] TwSin, double[] WinD) GetRadix2Tables()
+    {
+        if (_fftBitRev is { } cachedBitRev &&
+            _fftTwiddleCos is { } cachedCos &&
+            _fftTwiddleSin is { } cachedSin &&
+            _windowDouble is { } cachedWin)
+        {
+            return (cachedBitRev, cachedCos, cachedSin, cachedWin);
+        }
+
+        int n = _nFft;
+        int logN = 0;
+        for (int t = n; t > 1; t >>= 1) logN++;
+
+        var bitRev = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int rev = 0;
+            int x = i;
+            for (int b = 0; b < logN; b++)
+            {
+                rev = (rev << 1) | (x & 1);
+                x >>= 1;
+            }
+            bitRev[i] = rev;
+        }
+
+        int half = n >> 1;
+        var cos = new double[half];
+        var sin = new double[half];
+        double angleStep = -2.0 * Math.PI / n;
+        for (int k = 0; k < half; k++)
+        {
+            double angle = angleStep * k;
+            cos[k] = Math.Cos(angle);
+            sin[k] = Math.Sin(angle);
+        }
+
+        var winD = ConversionsHelper.ToDoubles<T>(_window);
+
+        _windowDouble = winD;
+        _fftTwiddleCos = cos;
+        _fftTwiddleSin = sin;
+        _fftBitRev = bitRev;
+        return (bitRev, cos, sin, winD);
+    }
+
+    private void Radix2FftInPlace(double[] re, double[] im, int[] bitRev, double[] twCos, double[] twSin)
+    {
+        int n = _nFft;
+
+        for (int i = 0; i < n; i++)
+        {
+            int j = bitRev[i];
+            if (i < j)
+            {
+                double tr = re[i]; re[i] = re[j]; re[j] = tr;
+                double ti = im[i]; im[i] = im[j]; im[j] = ti;
+            }
+        }
+
+        for (int size = 2; size <= n; size <<= 1)
+        {
+            int halfSize = size >> 1;
+            int step = n / size;
+            for (int start = 0; start < n; start += size)
+            {
+                int twIdx = 0;
+                for (int k = 0; k < halfSize; k++)
+                {
+                    int even = start + k;
+                    int odd = even + halfSize;
+                    double wr = twCos[twIdx];
+                    double wi = twSin[twIdx];
+                    twIdx += step;
+
+                    double or = re[odd];
+                    double oi = im[odd];
+                    double tr = wr * or - wi * oi;
+                    double ti = wr * oi + wi * or;
+
+                    double er = re[even];
+                    double ei = im[even];
+                    re[even] = er + tr;
+                    im[even] = ei + ti;
+                    re[odd] = er - tr;
+                    im[odd] = ei - ti;
+                }
+            }
+        }
+    }
+
     private (Tensor<T> Real, Tensor<T> Imag) GetDftBasis()
     {
         if (_dftReal is not null && _dftImag is not null)
@@ -289,6 +386,62 @@ public partial class ShortTimeFourierTransform<T>
             var extended = new T[framedLength];
             Array.Copy(paddedSignal, extended, paddedSignal.Length);
             paddedSignal = extended;
+        }
+
+        // Fast path for power-of-2 FFT sizes: avoids allocating [numFrames, nFft] gather/broadcast/window tensors
+        // and per-frame Engine.FFT allocations.
+        if (_nFft >= 2 && (_nFft & (_nFft - 1)) == 0 && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var (bitRev, twCos, twSin, winD) = GetRadix2Tables();
+            var re = new double[_nFft];
+            var im = new double[_nFft];
+
+            if (typeof(T) == typeof(float))
+            {
+                var paddedFloat = (float[])(object)paddedSignal;
+                var outComplex = ((Tensor<Complex<float>>)(object)output).Data.Span;
+                for (int frame = 0; frame < numFrames; frame++)
+                {
+                    int frameStart = frame * _hopLength;
+                    for (int i = 0; i < _nFft; i++)
+                    {
+                        re[i] = paddedFloat[frameStart + i] * winD[i];
+                        im[i] = 0.0;
+                    }
+
+                    Radix2FftInPlace(re, im, bitRev, twCos, twSin);
+
+                    int outOffset = frame * numFreqs;
+                    for (int k = 0; k < numFreqs; k++)
+                    {
+                        outComplex[outOffset + k] = new Complex<float>((float)re[k], (float)im[k]);
+                    }
+                }
+            }
+            else
+            {
+                var paddedDouble = (double[])(object)paddedSignal;
+                var outComplex = ((Tensor<Complex<double>>)(object)output).Data.Span;
+                for (int frame = 0; frame < numFrames; frame++)
+                {
+                    int frameStart = frame * _hopLength;
+                    for (int i = 0; i < _nFft; i++)
+                    {
+                        re[i] = paddedDouble[frameStart + i] * winD[i];
+                        im[i] = 0.0;
+                    }
+
+                    Radix2FftInPlace(re, im, bitRev, twCos, twSin);
+
+                    int outOffset = frame * numFreqs;
+                    for (int k = 0; k < numFreqs; k++)
+                    {
+                        outComplex[outOffset + k] = new Complex<double>(re[k], im[k]);
+                    }
+                }
+            }
+
+            return output;
         }
 
         var positions = new int[numFrames * _nFft];

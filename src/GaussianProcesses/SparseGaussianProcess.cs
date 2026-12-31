@@ -185,29 +185,69 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         // Solve Kuu * V = Kuf in a single triangular solve instead of N per-column solves
         var V = GaussianProcessEngineOps.SolveCholesky(L, Kuf);
 
-        // Calculate Qff_diag = diag(Kfu * Kuu^{-1} * Kuf).
-        // V = Kuu^{-1} * Kuf, so element i is kuf_i^T * (Kuu^{-1} kuf_i) = sum over rows of (Kuf ⊙ V)
-        // in column i.
+        // Calculate Qff_diag = diag(Kfu * Kuu^{-1} * Kuf), Lambda = max(Kff_diag - Qff_diag, 0),
+        // D = 1 / (Lambda + noise), and DKuf = Kuf * diag(D).
         var engine = Engine;
-        var Qff_diag = engine.ReduceSum(
-            engine.TensorMultiply(Tensor<T>.FromMatrix(Kuf), Tensor<T>.FromMatrix(V)),
-            new[] { 0 },
-            keepDims: false).ToVector();
+        Vector<T> D;
+        Matrix<T> DKuf;
+        if (typeof(T) == typeof(double) && Kuf is Matrix<double> kufD && V is Matrix<double> vD && Kff_diag is Vector<double> kffD)
+        {
+            int m = kufD.Rows;
+            int n = kufD.Columns;
+            var dVec = new Vector<double>(n);
+            var dKufMat = new Matrix<double>(m, n);
+            var kufSpan = kufD.AsSpan();
+            var vSpan = vD.AsSpan();
+            var kffSpan = kffD.AsSpan();
+            var dSpan = dVec.AsWritableSpan();
+            var dKufSpan = dKufMat.AsWritableSpan();
 
-        // Clamp Lambda to be non-negative (numerical errors can make it slightly negative)
-        var noise = _numOps.FromDouble(1e-4);
-        var Lambda = engine.TensorMax(Tensor<T>.FromVector(Kff_diag.Subtract(Qff_diag)), _numOps.Zero);
-        var D = engine.TensorReciprocal(engine.TensorAddScalar(Lambda, noise)).ToVector();
+            // Accumulate Qff_diag in row-major order for cache locality
+            for (int r = 0; r < m; r++)
+            {
+                int rowOff = r * n;
+                for (int c = 0; c < n; c++)
+                    dSpan[c] += kufSpan[rowOff + c] * vSpan[rowOff + c];
+            }
 
-        var DKuf = GaussianProcessEngineOps.ScaleColumns(Kuf, D);
+            const double noiseD = 1e-4;
+            for (int c = 0; c < n; c++)
+            {
+                double lambda = kffSpan[c] - dSpan[c];
+                if (lambda < 0.0) lambda = 0.0;
+                dSpan[c] = 1.0 / (lambda + noiseD);
+            }
+
+            for (int r = 0; r < m; r++)
+            {
+                int rowOff = r * n;
+                for (int c = 0; c < n; c++)
+                    dKufSpan[rowOff + c] = kufSpan[rowOff + c] * dSpan[c];
+            }
+
+            D = (Vector<T>)(object)dVec;
+            DKuf = (Matrix<T>)(object)dKufMat;
+        }
+        else
+        {
+            var Qff_diag = engine.ReduceSum(
+                engine.TensorMultiply(Tensor<T>.FromMatrix(Kuf), Tensor<T>.FromMatrix(V)),
+                new[] { 0 },
+                keepDims: false).ToVector();
+
+            // Clamp Lambda to be non-negative (numerical errors can make it slightly negative)
+            var noise = _numOps.FromDouble(1e-4);
+            var Lambda = engine.TensorMax(Tensor<T>.FromVector(Kff_diag.Subtract(Qff_diag)), _numOps.Zero);
+            D = engine.TensorReciprocal(engine.TensorAddScalar(Lambda, noise)).ToVector();
+
+            DKuf = GaussianProcessEngineOps.ScaleColumns(Kuf, D);
+        }
+
         var Ky = Kuu.Add(DKuf.Multiply(Kuf.Transpose()));
 
-        // Force symmetry - floating point matrix multiplication can produce
+        // Force symmetry in-place - floating point matrix multiplication can produce
         // slight asymmetry that causes Cholesky to reject the matrix
-        var KyTensor = Tensor<T>.FromMatrix(Ky);
-        Ky = engine.TensorDivideScalar(
-            engine.TensorAdd(KyTensor, engine.TensorTranspose(KyTensor)),
-            _numOps.FromDouble(2.0)).ToMatrix();
+        GaussianProcessEngineOps.SymmetrizeInPlace(Ky);
 
         // Solve Ky·α = DKuf·y. Ky = Kuu + D·Kuf·Kuf^T is only
         // positive-semidefinite in exact arithmetic (rank(D·Kuf·Kuf^T) < m
@@ -356,12 +396,19 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
 
         var f_mean = Kus.DotProduct(_alpha);
 
-        // Solve Kuu * v = Kus to get v = Kuu^{-1} * Kus using cached Cholesky factor _L when available
-        // Then variance = Kss - Kus^T * Kuu^{-1} * Kus = Kss - Kus^T * v
-        var v = _decompositionType == MatrixDecompositionType.Cholesky && _L.Rows == _Kuu.Rows && _L.Rows > 0
-            ? GaussianProcessEngineOps.SolveCholesky(_L, Kus)
-            : MatrixSolutionHelper.SolveLinearSystem(_Kuu, Kus, _decompositionType);
-        var f_var = _numOps.Subtract(Kss, Kus.DotProduct(v));
+        // Compute Kus^T * Kuu^{-1} * Kus = ||L^{-1} Kus||_2^2 using cached Cholesky factor _L (forward sub only)
+        T quadForm;
+        if (_decompositionType == MatrixDecompositionType.Cholesky && _L.Rows == _Kuu.Rows && _L.Rows > 0
+            && GaussianProcessEngineOps.TrySolveCholeskyQuadForm(_L, Kus, out var qf))
+        {
+            quadForm = qf;
+        }
+        else
+        {
+            var v = MatrixSolutionHelper.SolveLinearSystem(_Kuu, Kus, _decompositionType);
+            quadForm = Kus.DotProduct(v);
+        }
+        var f_var = _numOps.Subtract(Kss, quadForm);
 
         // Add observation noise variance
         if (_noiseVariance > 0)
@@ -431,19 +478,21 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     private Matrix<T> SelectInducingPoints(Matrix<T> X)
     {
         int m = Math.Min(X.Rows, 100); // Number of inducing points, capped at 100 or the number of data points
-        var indices = new List<int>();
+        var indices = new int[m];
+        var seen = new HashSet<int>();
         var random = RandomHelper.CreateSecureRandom();
 
-        while (indices.Count < m)
+        int count = 0;
+        while (count < m)
         {
             int index = random.Next(0, X.Rows);
-            if (!indices.Contains(index))
+            if (seen.Add(index))
             {
-                indices.Add(index);
+                indices[count++] = index;
             }
         }
 
-        return X.GetRows(indices);
+        return GaussianProcessEngineOps.SelectRows(X, indices);
     }
 
     /// <summary>

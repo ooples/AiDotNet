@@ -50,6 +50,7 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
     private readonly ShortTimeFourierTransform<T> _stft;
     private readonly double[,] _chromaFilterbank;
     private Tensor<T>? _chromaFilterbankTensor;
+    private Tensor<T>? _chromaFilterbankTransposed;
     private readonly bool _normalize;
     private readonly double _tuningFrequency;
 
@@ -96,39 +97,123 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
 
     private Tensor<T> Extract2D(Tensor<Complex<T>> stftResult)
     {
-        // STFT result is Tensor<Complex<T>> with shape [numFrames, numFreqs]
         int numFrames = stftResult.Shape[0];
         int numFreqs = stftResult.Shape[1];
-
-        // Compute power spectrum |X|^2
-        var real = Engine.TensorReal(stftResult);
-        var imag = Engine.TensorImag(stftResult);
-        var powerSpectrum = Engine.TensorAdd(Engine.TensorSquare(real), Engine.TensorSquare(imag));
-
-        // Apply chroma filterbank: chroma[frame, p] = sum_f fb[p, f] * power[frame, f]
         int usedFreqs = Math.Min(numFreqs, _chromaFilterbank.GetLength(1));
-        Tensor<T> chroma;
+
         if (numFrames == 0 || usedFreqs == 0)
         {
-            chroma = new Tensor<T>([numFrames, 12]);
+            return new Tensor<T>([numFrames, 12]);
+        }
+
+        // Compute power spectrum |X|^2 directly into [numFrames, usedFreqs] without 5 intermediate tensors
+        Tensor<T> powerSpectrum;
+        if (typeof(T) == typeof(float))
+        {
+            powerSpectrum = new Tensor<T>([numFrames, usedFreqs]);
+            var cSpan = ((Tensor<Complex<float>>)(object)stftResult).Data.Span;
+            var pSpan = ((Tensor<float>)(object)powerSpectrum).Data.Span;
+            for (int f = 0; f < numFrames; f++)
+            {
+                int srcRow = f * numFreqs;
+                int dstRow = f * usedFreqs;
+                for (int k = 0; k < usedFreqs; k++)
+                {
+                    var c = cSpan[srcRow + k];
+                    pSpan[dstRow + k] = c.Real * c.Real + c.Imaginary * c.Imaginary;
+                }
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            powerSpectrum = new Tensor<T>([numFrames, usedFreqs]);
+            var cSpan = ((Tensor<Complex<double>>)(object)stftResult).Data.Span;
+            var pSpan = ((Tensor<double>)(object)powerSpectrum).Data.Span;
+            for (int f = 0; f < numFrames; f++)
+            {
+                int srcRow = f * numFreqs;
+                int dstRow = f * usedFreqs;
+                for (int k = 0; k < usedFreqs; k++)
+                {
+                    var c = cSpan[srcRow + k];
+                    pSpan[dstRow + k] = c.Real * c.Real + c.Imaginary * c.Imaginary;
+                }
+            }
         }
         else
         {
-            var filterbank = Engine.TensorSlice(ChromaFilterbankTensor(), [0, 0], [12, usedFreqs]);
-            chroma = Engine.TensorMatMul(
-                Engine.TensorSlice(powerSpectrum, [0, 0], [numFrames, usedFreqs]),
-                Engine.TensorTranspose(filterbank));
+            var real = Engine.TensorReal(stftResult);
+            var imag = Engine.TensorImag(stftResult);
+            var fullPower = Engine.TensorAdd(Engine.TensorSquare(real), Engine.TensorSquare(imag));
+            powerSpectrum = usedFreqs == numFreqs
+                ? fullPower
+                : Engine.TensorSlice(fullPower, [0, 0], [numFrames, usedFreqs]);
         }
 
-        // Normalize if requested (frames whose L2 norm is not above 1e-10 are left as is)
-        if (_normalize && numFrames > 0)
+        // Apply cached transposed chroma filterbank: chroma[frame, p] = sum_f power[frame, f] * fbT[f, p]
+        var filterbankT = usedFreqs == _chromaFilterbank.GetLength(1)
+            ? ChromaFilterbankTransposedTensor()
+            : Engine.TensorSlice(ChromaFilterbankTransposedTensor(), [0, 0], [usedFreqs, 12]);
+        var chroma = Engine.TensorMatMul(powerSpectrum, filterbankT);
+
+        // Normalize in-place if requested (frames whose L2 norm is not above 1e-10 are left as is)
+        if (_normalize)
         {
-            var norm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(chroma), [1], keepDims: true));
-            var divisor = Engine.TensorWhere(
-                Engine.TensorGreaterThan(norm, NumOps.FromDouble(1e-10)),
-                norm,
-                Tensor<T>.CreateDefault([numFrames, 1], NumOps.One));
-            chroma = Engine.TensorDivide(chroma, Engine.TensorBroadcastTo(divisor, [numFrames, 12]));
+            if (typeof(T) == typeof(float))
+            {
+                var cSpan = ((Tensor<float>)(object)chroma).Data.Span;
+                for (int f = 0; f < numFrames; f++)
+                {
+                    int row = f * 12;
+                    float sumSq = 0f;
+                    for (int p = 0; p < 12; p++)
+                    {
+                        float v = cSpan[row + p];
+                        sumSq += v * v;
+                    }
+                    float norm = (float)Math.Sqrt(sumSq);
+                    if (norm > 1e-10f)
+                    {
+                        float inv = 1f / norm;
+                        for (int p = 0; p < 12; p++)
+                        {
+                            cSpan[row + p] *= inv;
+                        }
+                    }
+                }
+            }
+            else if (typeof(T) == typeof(double))
+            {
+                var cSpan = ((Tensor<double>)(object)chroma).Data.Span;
+                for (int f = 0; f < numFrames; f++)
+                {
+                    int row = f * 12;
+                    double sumSq = 0.0;
+                    for (int p = 0; p < 12; p++)
+                    {
+                        double v = cSpan[row + p];
+                        sumSq += v * v;
+                    }
+                    double norm = Math.Sqrt(sumSq);
+                    if (norm > 1e-10)
+                    {
+                        double inv = 1.0 / norm;
+                        for (int p = 0; p < 12; p++)
+                        {
+                            cSpan[row + p] *= inv;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                var norm = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(chroma), [1], keepDims: true));
+                var divisor = Engine.TensorWhere(
+                    Engine.TensorGreaterThan(norm, NumOps.FromDouble(1e-10)),
+                    norm,
+                    Tensor<T>.CreateDefault([numFrames, 1], NumOps.One));
+                chroma = Engine.TensorDivide(chroma, Engine.TensorBroadcastTo(divisor, [numFrames, 12]));
+            }
         }
 
         return chroma;
@@ -138,6 +223,24 @@ public class ChromaExtractor<T> : AudioFeatureExtractorBase<T>
     /// The fixed chroma filterbank (built once in the constructor) converted to <typeparamref name="T"/>
     /// once, in bulk.
     /// </summary>
+    private Tensor<T> ChromaFilterbankTransposedTensor()
+    {
+        if (_chromaFilterbankTransposed is null)
+        {
+            int rows = _chromaFilterbank.GetLength(0), cols = _chromaFilterbank.GetLength(1);
+            var transposed = new double[cols * rows];
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    transposed[c * rows + r] = _chromaFilterbank[r, c];
+                }
+            }
+            _chromaFilterbankTransposed = new Tensor<double>(transposed, [cols, rows]).Cast<T>();
+        }
+        return _chromaFilterbankTransposed;
+    }
+
     private Tensor<T> ChromaFilterbankTensor()
     {
         if (_chromaFilterbankTensor is null)

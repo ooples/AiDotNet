@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -111,6 +112,11 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
 
         if (m <= n)
         {
+            if (typeof(T) == typeof(double))
+            {
+                return SolveDoubleUnderdetermined(b);
+            }
+
             // A = L[:, :m] Q[:m, :]: solve the leading m x m lower-triangular block, then
             // x = Q[:m, :]^T y is the minimum-norm solution of the (under)determined system.
             var y = ForwardSubstitution(L, b);
@@ -124,6 +130,42 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
         var projected = Engine.TensorMatMul(Engine.TensorTranspose(qL), Tensor<T>.FromVector(b, new[] { m, 1 }));
         var z = SolveTriangularSystem(rL.ToMatrix(), projected.Reshape(new[] { n }).ToVector(), upper: true);
         return Q.Transpose().Multiply(z);
+    }
+
+    private Vector<T> SolveDoubleUnderdetermined(Vector<T> b)
+    {
+        int m = L.Rows;
+        int n = Q.Rows;
+        var lMat = L;
+        var qMat = Q;
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lMat).AsSpan();
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+
+        double[]? yArr = m > 256 ? new double[m] : null;
+        Span<double> y = yArr is not null ? yArr : stackalloc double[m];
+
+        // Forward substitution: L[0..m, 0..m] * y = b
+        for (int i = 0; i < m; i++)
+        {
+            int rowOff = i * n;
+            double sum = i > 0 ? DotDouble(lSpan.Slice(rowOff, i), y.Slice(0, i)) : 0.0;
+            y[i] = (bSpan[i] - sum) / lSpan[rowOff + i];
+        }
+
+        // x = Q[0..m, 0..n]^T * y
+        var result = new Vector<T>(n);
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+        for (int i = 0; i < m; i++)
+        {
+            double yi = y[i];
+            if (yi != 0.0)
+            {
+                AxpyDouble(xSpan, qSpan.Slice(i * n, n), yi);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -181,6 +223,11 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
             return (new Matrix<T>(m, n), Matrix<T>.CreateIdentity(n));
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeLqHouseholderDouble(matrix, positiveDiagonal);
+        }
+
         var (q, r) = LinalgDispatch<T>.QR(Engine.TensorTranspose(Tensor<T>.FromMatrix(matrix)), "complete");
 
         if (positiveDiagonal)
@@ -201,6 +248,122 @@ public class LqDecomposition<T> : MatrixDecompositionBase<T>
         }
 
         return (Engine.TensorTranspose(r).ToMatrix(), Engine.TensorTranspose(q).ToMatrix());
+    }
+
+    private static (Matrix<T> L, Matrix<T> Q) ComputeLqHouseholderDouble(Matrix<T> matrix, bool positiveDiagonal)
+    {
+        int m = matrix.Rows;
+        int n = matrix.Columns;
+        var lMat = new Matrix<T>(m, n);
+        var qMat = new Matrix<T>(n, n);
+
+        var srcSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsSpan();
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lMat).AsWritableSpan();
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsWritableSpan();
+        srcSpan.CopyTo(lSpan);
+
+        for (int i = 0; i < n; i++)
+        {
+            qSpan[i * n + i] = 1.0;
+        }
+
+        int kMax = Math.Min(m, n);
+        var v = new double[n];
+        var w = new double[n];
+
+        for (int k = 0; k < kMax; k++)
+        {
+            int len = n - k;
+            if (len <= 1)
+            {
+                break;
+            }
+
+            var rowK = lSpan.Slice(k * n + k, len);
+            double xNormSq = DotDouble(rowK, rowK);
+            double xNorm = Math.Sqrt(xNormSq);
+            if (xNorm == 0.0)
+            {
+                continue;
+            }
+
+            double x0 = rowK[0];
+            double sign = x0 < 0.0 ? -1.0 : 1.0;
+            double u0 = x0 + sign * xNorm;
+            double uNormSq = u0 * u0 + (xNormSq - x0 * x0);
+            double uNorm = Math.Sqrt(uNormSq);
+            if (uNorm == 0.0)
+            {
+                continue;
+            }
+
+            double invUNorm = 1.0 / uNorm;
+            v[0] = u0 * invUNorm;
+            for (int j = 1; j < len; j++)
+            {
+                v[j] = rowK[j] * invUNorm;
+            }
+
+            // Row k becomes [-sign * xNorm, 0, ..., 0]
+            rowK[0] = -sign * xNorm;
+            rowK.Slice(1).Clear();
+
+            var vSlice = new ReadOnlySpan<double>(v, 0, len);
+
+            // Apply H = I - 2 v v^T from the right to L[k+1..m, k..n]
+            for (int i = k + 1; i < m; i++)
+            {
+                var rowI = lSpan.Slice(i * n + k, len);
+                double dot = 2.0 * DotDouble(rowI, vSlice);
+                if (dot != 0.0)
+                {
+                    AxpyDouble(rowI, vSlice, -dot);
+                }
+            }
+
+            // Apply H = I - 2 v v^T from the left to Q[k..n, 0..n]
+            var wSpan = new Span<double>(w, 0, n);
+            wSpan.Clear();
+            for (int i = 0; i < len; i++)
+            {
+                double vi2 = 2.0 * v[i];
+                if (vi2 != 0.0)
+                {
+                    AxpyDouble(wSpan, qSpan.Slice((k + i) * n, n), vi2);
+                }
+            }
+
+            for (int i = 0; i < len; i++)
+            {
+                double negVi = -v[i];
+                if (negVi != 0.0)
+                {
+                    AxpyDouble(qSpan.Slice((k + i) * n, n), wSpan, negVi);
+                }
+            }
+        }
+
+        if (positiveDiagonal)
+        {
+            for (int k = 0; k < kMax; k++)
+            {
+                if (lSpan[k * n + k] < 0.0)
+                {
+                    for (int i = k; i < m; i++)
+                    {
+                        lSpan[i * n + k] = -lSpan[i * n + k];
+                    }
+
+                    var qRow = qSpan.Slice(k * n, n);
+                    for (int j = 0; j < n; j++)
+                    {
+                        qRow[j] = -qRow[j];
+                    }
+                }
+            }
+        }
+
+        return (lMat, qMat);
     }
 
     /// <summary>

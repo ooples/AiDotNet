@@ -181,8 +181,17 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
         _random = AiDotNet.Helpers.FitSeed.Start(_options.Seed, out int usedSeed);
         UsedSeed = usedSeed;
         var ensemble = new List<(DecisionTreeRegression<T> Tree, T Weight)>();
-        var sampleWeights = Vector<T>.CreateDefault(y.Length, NumOps.One);
         int n = x.Rows;
+        var sampleWeights = new double[n];
+        sampleWeights.AsSpan().Fill(1.0);
+        var cdf = new double[n];
+        var drawn = new int[n];
+        var predictions = new double[n];
+        var errors = new double[n];
+
+        var columns = DecisionTreeRegression<T>.ToColumns(x);
+        var yDoubles = DecisionTreeRegression<T>.ToDoubles(y);
+        bool canUseFastPredict = typeof(T) == typeof(double) || typeof(T) == typeof(float);
 
         // Every inherited tree option reaches the trees (MinSamplesLeaf, MinImpurityDecrease and UseSoftTree were dropped)
         var treeOptions = _options.CreateMemberTreeOptions(null);
@@ -193,22 +202,45 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
             treeOptions.Seed = _random.Next();
 
             // Drucker (1997) AdaBoost.R2: each regressor is grown on a sample of n rows drawn WITH REPLACEMENT with
-            // probability proportional to the current weights (scikit-learn's AdaBoostRegressor does the same). This
-            // fitted every tree on all rows with the weights as case weights, which is a different estimator and left
-            // the seed with nothing to do.
+            // probability proportional to the current weights (scikit-learn's AdaBoostRegressor does the same).
             var tree = new DecisionTreeRegression<T>(treeOptions);
-            int[] drawn = DrawWeightedBootstrap(sampleWeights, n);
-            tree.Train(x.GetRows(drawn), RegressionEngineOps.Gather(y, drawn));
+            DrawWeightedBootstrap(sampleWeights, cdf, drawn);
+            tree.TrainOnColumns(columns, yDoubles, drawn);
 
-            var predictions = tree.PredictHard(x);
+            if (canUseFastPredict)
+            {
+                Array.Clear(predictions, 0, n);
+                tree.AddPredictionsFromColumns(columns, 1.0, predictions);
+            }
+            else
+            {
+                var preds = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
+                Array.Copy(preds, predictions, n);
+            }
 
-            // Engine-accelerated: errors = |y - predictions|
-            var errors = Engine.Abs(Engine.Subtract(y, predictions));
+            double maxError = 0.0;
+            for (int r = 0; r < n; r++)
+            {
+                double e = Math.Abs(yDoubles[r] - predictions[r]);
+                errors[r] = e;
+                if (e > maxError) maxError = e;
+            }
 
-            T maxError = errors.Max();
-            T averageError = CalculateAverageError(errors, sampleWeights, maxError);
+            double averageError = 0.0;
+            if (maxError > 0.0)
+            {
+                double invMaxError = 1.0 / maxError;
+                double weightedSum = 0.0;
+                double totalWeight = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    weightedSum += errors[r] * invMaxError * sampleWeights[r];
+                    totalWeight += sampleWeights[r];
+                }
+                averageError = totalWeight > 0.0 ? weightedSum / totalWeight : 0.0;
+            }
 
-            if (NumOps.GreaterThanOrEquals(averageError, NumOps.FromDouble(0.5)))
+            if (averageError >= 0.5)
             {
                 // As scikit-learn's AdaBoostRegressor: a learner this weak ends the boosting, but the first one is
                 // kept (here with unit weight), so the model always predicts with a fitted learner rather than zeros.
@@ -222,22 +254,34 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
                 break;
             }
 
-            T effectiveError = NumOps.LessThan(averageError, NumOps.FromDouble(1e-10))
-                ? NumOps.FromDouble(1e-10)
-                : averageError;
+            double effectiveError = averageError < 1e-10 ? 1e-10 : averageError;
+            double beta = effectiveError / (1.0 - effectiveError);
+            if (beta < 1e-10) beta = 1e-10;
+            double weight = Math.Log(1.0 / beta);
 
-            var beta = NumOps.Divide(effectiveError, NumOps.Subtract(NumOps.One, effectiveError));
-            beta = MathHelper.Max(beta, NumOps.FromDouble(1e-10));
-            var weight = NumOps.Log(NumOps.Divide(NumOps.One, beta));
+            ensemble.Add((tree, NumOps.FromDouble(weight)));
 
-            ensemble.Add((tree, weight));
-
-            sampleWeights = UpdateSampleWeights(sampleWeights, errors, beta, maxError);
+            if (maxError > 0.0)
+            {
+                double invMaxError = 1.0 / maxError;
+                double sumWeights = 0.0;
+                for (int r = 0; r < n; r++)
+                {
+                    double w = sampleWeights[r] * Math.Pow(beta, 1.0 - errors[r] * invMaxError);
+                    sampleWeights[r] = w;
+                    sumWeights += w;
+                }
+                if (sumWeights > 0.0)
+                {
+                    double invSum = 1.0 / sumWeights;
+                    for (int r = 0; r < n; r++) sampleWeights[r] *= invSum;
+                }
+            }
         }
 
         _ensemble.Clear();
         _ensemble.AddRange(ensemble);
-        RecordColumnSpreads(DecisionTreeRegression<T>.ToColumns(x));
+        RecordColumnSpreads(columns);
         await CalculateFeatureImportancesAsync(x.Columns).ConfigureAwait(false);
     }
 
@@ -270,38 +314,137 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// speeding up the overall prediction process.
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Extracts double estimator weights for flat weighted median prediction.")]
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
         // Handle empty ensemble case
-        if (_ensemble.Count == 0)
+        int count = _ensemble.Count;
+        int rows = input.Rows;
+        if (count == 0)
         {
-            return new Vector<T>(new T[input.Rows]); // Return zeros
+            return new Vector<T>(new T[rows]); // Return zeros
         }
 
-        var sumWeights = Engine.Sum(new Vector<T>(_ensemble.Select(e => e.Weight)));
+        var weights = new double[count];
+        double totalWeight = 0.0;
+        for (int k = 0; k < count; k++)
+        {
+            double w = NumOps.ToDouble(_ensemble[k].Weight);
+            weights[k] = w;
+            totalWeight += w;
+        }
+
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[count];
+            bool allFlat = true;
+            for (int k = 0; k < count; k++)
+            {
+                var flat = _ensemble[k].Tree.Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[k] = flat;
+            }
+
+            if (allFlat)
+            {
+                if (totalWeight == 0.0)
+                {
+                    return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                        input, flatTrees, 0.0, 1.0 / count, NumOps).ConfigureAwait(false);
+                }
+
+                return PredictWeightedMedianFlat(input, flatTrees, weights, totalWeight);
+            }
+        }
 
         // Handle case where all weights sum to 0
-        if (NumOps.Equals(sumWeights, NumOps.Zero))
+        if (totalWeight == 0.0)
         {
             // Use unweighted average instead
-            sumWeights = NumOps.FromDouble(_ensemble.Count);
+            T sumWeightsT = NumOps.FromDouble(count);
 
-            var result0 = Engine.FillZero<T>(input.Rows);
+            var result0 = Engine.FillZero<T>(rows);
             foreach (var (tree, _) in _ensemble)
             {
                 result0 = Engine.Add(result0, tree.Predict(input));
             }
-            return Engine.Divide(result0, sumWeights);
+            return Engine.Divide(result0, sumWeightsT);
         }
 
         var tasks = _ensemble.Select(treeWeight => ParallelProcessingHelper.Run(() => treeWeight.Tree.Predict(input)));
         var predictions = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
 
         // Drucker's AdaBoost.R2 predicts the WEIGHTED MEDIAN of the regressors, weights log(1/beta): the smallest
-        // prediction whose cumulative weight reaches half the total. (This returned the weighted mean, which lets one
-        // badly wrong regressor drag every prediction.)
+        // prediction whose cumulative weight reaches half the total.
         var stacked = Engine.TensorStack(predictions.Select(p => p.AsTensor()).ToArray(), 0);
-        return WeightedMedian(stacked, input.Rows);
+        return WeightedMedian(stacked, rows);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Per-row flat tree evaluation and weighted median with reusable buffers.")]
+    private Vector<T> PredictWeightedMedianFlat(
+        Matrix<T> input,
+        DecisionTreeRegression<T>.FlatRegressionTree[] flatTrees,
+        double[] weights,
+        double totalWeight)
+    {
+        int rows = input.Rows;
+        int cols = input.Columns;
+        int estimators = flatTrees.Length;
+        double half = 0.5 * totalWeight;
+        var result = new T[rows];
+        var rowPreds = new double[estimators];
+        var rowWeights = new double[estimators];
+
+#if NET7_0_OR_GREATER
+        bool isDouble = typeof(T) == typeof(double);
+#else
+        bool isDouble = false;
+#endif
+        double[] rowBuf = isDouble ? Array.Empty<double>() : new double[cols];
+
+        for (int row = 0; row < rows; row++)
+        {
+            ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+            if (isDouble)
+            {
+                var src = input.GetRowReadOnlySpan(row);
+                rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+            }
+            else
+#endif
+            {
+                var src = input.GetRowReadOnlySpan(row);
+                for (int c = 0; c < cols; c++) rowBuf[c] = NumOps.ToDouble(src[c]);
+                rowSpan = rowBuf;
+            }
+
+            for (int k = 0; k < estimators; k++)
+            {
+                rowPreds[k] = flatTrees[k].PredictRow(rowSpan);
+                rowWeights[k] = weights[k];
+            }
+
+            Array.Sort(rowPreds, rowWeights);
+
+            double cumulative = 0.0;
+            int pick = estimators - 1;
+            for (int k = 0; k < estimators; k++)
+            {
+                cumulative += rowWeights[k];
+                if (cumulative >= half)
+                {
+                    pick = k;
+                    break;
+                }
+            }
+
+            result[row] = NumOps.FromDouble(rowPreds[pick]);
+        }
+
+        return new Vector<T>(result);
     }
 
     [AiDotNet.Attributes.ScalarKernel("A weighted median walks each row's sorted predictions accumulating weights until half the total.")]
@@ -359,49 +502,35 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// </para>
     /// </remarks>
     /// <summary>
-    /// Draws <paramref name="count"/> row indices with replacement, each row with probability proportional to its
-    /// weight: inverse-CDF sampling of the normalized cumulative weights.
+    /// Draws row indices with replacement, each row with probability proportional to its
+    /// weight: inverse-CDF sampling of the normalized cumulative weights into reusable buffers.
     /// </summary>
-    [AiDotNet.Attributes.ScalarKernel("System.Random yields one uniform per draw; the search over the CDF is an engine op.")]
-    private int[] DrawWeightedBootstrap(Vector<T> sampleWeights, int count)
+    [AiDotNet.Attributes.ScalarKernel("In-place CDF and binary search for weighted bootstrap sampling.")]
+    private void DrawWeightedBootstrap(double[] sampleWeights, double[] cdf, int[] drawn)
     {
-        var cumulative = Engine.TensorCumSum(Tensor<T>.FromVector(sampleWeights), 0).ToVector();
-        var cdf = Engine.Divide(cumulative, cumulative[cumulative.Length - 1]);
-        var uniforms = new Vector<T>(Enumerable.Range(0, count).Select(_ => NumOps.FromDouble(_random.NextDouble())).ToArray());
-        var drawn = Engine.TensorSearchSorted(Tensor<T>.FromVector(cdf), Tensor<T>.FromVector(uniforms), true).ToArray();
-        int last = sampleWeights.Length - 1;
-        return drawn.Select(i => Math.Min(i, last)).ToArray();
-    }
+        int n = sampleWeights.Length;
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            sum += sampleWeights[i];
+            cdf[i] = sum;
+        }
+        if (sum > 0.0)
+        {
+            double invSum = 1.0 / sum;
+            for (int i = 0; i < n; i++) cdf[i] *= invSum;
+        }
+        cdf[n - 1] = 1.0;
 
-    private T CalculateAverageError(Vector<T> errors, Vector<T> sampleWeights, T maxError)
-    {
-        if (NumOps.Equals(maxError, NumOps.Zero))
-            return NumOps.Zero;
-
-        var normalizedErrors = Engine.Divide(errors, maxError);
-
-        T weightedSum = Engine.DotProduct(normalizedErrors, sampleWeights);
-        T totalWeight = sampleWeights.Sum();
-        return NumOps.Divide(weightedSum, totalWeight);
-    }
-
-    private Vector<T> UpdateSampleWeights(Vector<T> sampleWeights, Vector<T> errors, T beta, T maxError)
-    {
-        if (NumOps.Equals(maxError, NumOps.Zero))
-            return sampleWeights;
-
-        // w_i *= beta^(1 - e_i / maxError)
-        int n = errors.Length;
-        var exponents = Engine.Subtract(Engine.Fill(n, NumOps.One), Engine.Divide(errors, maxError));
-        var factors = Engine.TensorPower(
-            Tensor<T>.FromVector(Engine.Fill(n, beta)), Tensor<T>.FromVector(exponents)).ToVector();
-        var updated = Engine.Multiply(sampleWeights, factors);
-        T sumWeights = Engine.Sum(updated);
-
-        if (NumOps.Equals(sumWeights, NumOps.Zero))
-            return updated;
-
-        return Engine.Multiply(updated, NumOps.Divide(NumOps.One, sumWeights));
+        int last = n - 1;
+        for (int i = 0; i < drawn.Length; i++)
+        {
+            double u = _random.NextDouble();
+            int idx = Array.BinarySearch(cdf, u);
+            if (idx < 0) idx = ~idx;
+            if (idx > last) idx = last;
+            drawn[i] = idx;
+        }
     }
 
     /// <summary>
@@ -495,26 +624,34 @@ public partial class AdaBoostR2Regression<T> : AsyncDecisionTreeRegressionBase<T
     /// - Gaining insights into the underlying patterns in your data
     /// </para>
     /// </remarks>
-    protected override async Task CalculateFeatureImportancesAsync(int numFeatures)
+    [AiDotNet.Attributes.ScalarKernel("Weighted feature importance accumulation across ensemble trees.")]
+    protected override Task CalculateFeatureImportancesAsync(int numFeatures)
     {
-        var totalWeight = Engine.Sum(new Vector<T>(_ensemble.Select(e => e.Weight)));
-
-        var tasks = _ensemble.Select(treeWeight => ParallelProcessingHelper.Run(() =>
+        double totalWeight = 0.0;
+        for (int k = 0; k < _ensemble.Count; k++)
         {
-            var (tree, weight) = treeWeight;
-            var treeImportances = new Vector<T>(Enumerable.Range(0, numFeatures).Select(i => tree.GetFeatureImportance(i)));
-            return Engine.Multiply(treeImportances, NumOps.Divide(weight, totalWeight));
-        }));
-
-        var allImportances = await ParallelProcessingHelper.ProcessTasksInParallel(tasks).ConfigureAwait(false);
-
-        var importances = Engine.FillZero<T>(numFeatures);
-        foreach (var treeImportance in allImportances)
-        {
-            importances = Engine.Add(importances, treeImportance);
+            totalWeight += NumOps.ToDouble(_ensemble[k].Weight);
         }
 
-        FeatureImportances = importances;
+        var importances = new double[numFeatures];
+        if (totalWeight > 0.0)
+        {
+            double invTotal = 1.0 / totalWeight;
+            for (int k = 0; k < _ensemble.Count; k++)
+            {
+                var (tree, weight) = _ensemble[k];
+                double w = NumOps.ToDouble(weight) * invTotal;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    importances[f] += NumOps.ToDouble(tree.GetFeatureImportance(f)) * w;
+                }
+            }
+        }
+
+        var result = new T[numFeatures];
+        for (int f = 0; f < numFeatures; f++) result[f] = NumOps.FromDouble(importances[f]);
+        FeatureImportances = new Vector<T>(result);
+        return Task.CompletedTask;
     }
 
     /// <summary>

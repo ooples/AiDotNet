@@ -5,6 +5,7 @@ using AiDotNet.Enums;
 using AiDotNet.Classification.Trees;
 using AiDotNet.Models.Options;
 using AiDotNet.Tensors.Helpers;
+using AiDotNet.TreeBoosting;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
@@ -128,28 +129,22 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
         // Calculate max features to consider at each split
         int maxFeatures = CalculateMaxFeatures();
 
-        // Train each tree
+        // Pre-generate seeds and sample row indices in deterministic tree order.
+        int n = x.Rows;
+        var trees = new DecisionTreeClassifier<T>[Options.NEstimators];
+        var samples = new int[Options.NEstimators][];
+        int[]? allRows = null;
+        if (!Options.Bootstrap)
+        {
+            allRows = new int[n];
+            for (int r = 0; r < n; r++) allRows[r] = r;
+        }
+
         for (int i = 0; i < Options.NEstimators; i++)
         {
             BuildCancellation.ThrowIfRequested();
-            Matrix<T> xSample;
-            Vector<T> ySample;
+            samples[i] = Options.Bootstrap ? CreateBootstrapIndices(n) : (allRows ?? Array.Empty<int>());
 
-            if (Options.Bootstrap)
-            {
-                // Bootstrap sample
-                (xSample, ySample) = CreateBootstrapSample(x, y);
-            }
-            else
-            {
-                // Use full dataset (default for Extra Trees)
-                xSample = x;
-                ySample = y;
-            }
-
-            // Create tree with extra randomization
-            // Note: We use DecisionTreeClassifier but with random split selection
-            // indicated by setting MaxFeatures
             var treeOptions = new DecisionTreeClassifierOptions<T>
             {
                 MaxDepth = Options.MaxDepth,
@@ -164,30 +159,42 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
                 RandomThresholds = true,
             };
 
-            var tree = new DecisionTreeClassifier<T>(treeOptions);
-            tree.Train(xSample, ySample);
-
-            Estimators.Add(tree);
+            trees[i] = new DecisionTreeClassifier<T>(treeOptions);
         }
+
+        // Rank the data once; each tree grows on its rows of it without copying or re-ranking per tree.
+        var data = DecisionTreeClassifier<T>.CreateDenseData(x);
+        WorkSharing.For(
+            trees.Length,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = Math.Max(1, CpuParallelSettings.MaxDegreeOfParallelism),
+                CancellationToken = BuildCancellation.Token
+            },
+            i =>
+            {
+                BuildCancellation.ThrowIfRequested();
+                trees[i].TrainOnRows(data, y, samples[i]);
+            });
+        Estimators.AddRange(trees);
 
         // Aggregate feature importances
         AggregateFeatureImportances();
     }
 
     /// <summary>
-    /// Creates a bootstrap sample.
+    /// Creates bootstrap sample row indices.
     /// </summary>
-    private (Matrix<T> x, Vector<T> y) CreateBootstrapSample(Matrix<T> x, Vector<T> y)
+    private int[] CreateBootstrapIndices(int n)
     {
         if (_random is null)
         {
             throw new InvalidOperationException("Random number generator not initialized.");
         }
 
-        int n = x.Rows;
         if (n == 0)
         {
-            return (new Matrix<T>(0, x.Columns), new Vector<T>(0));
+            return Array.Empty<int>();
         }
 
         var indices = new int[n];
@@ -196,9 +203,7 @@ public class ExtraTreesClassifier<T> : EnsembleClassifierBase<T>, ITreeBasedClas
             indices[i] = _random.Next(n);
         }
 
-        var xSample = x.GetRows(indices);
-        var ySample = Engine.TensorGather(y.AsTensor(), new Tensor<int>(indices, new[] { n }), 0).ToVector();
-        return (xSample, ySample);
+        return indices;
     }
 
     /// <summary>

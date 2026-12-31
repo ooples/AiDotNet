@@ -93,6 +93,12 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
         return false;
     }
 
+    internal virtual bool TryDerivativeTensorDirectCpu(Tensor<T> input, out Tensor<T>? result)
+    {
+        result = null;
+        return false;
+    }
+
     /// <summary>
     /// Applies the activation function to each element in a vector.
     /// </summary>
@@ -186,6 +192,11 @@ public abstract class ActivationFunctionBase<T> : IActivationFunction<T>, IVecto
     [AiDotNet.Attributes.ScalarKernel("base fallback invokes virtual scalar Derivative(T) over contiguous spans with pooled uninitialized output")]
     public virtual Tensor<T> Derivative(Tensor<T> input)
     {
+        if (TryDerivativeTensorDirectCpu(input, out var fastResult) && fastResult is not null)
+        {
+            return fastResult;
+        }
+
         // Use TensorAllocator.RentUninitialized — all elements are immediately overwritten below
         Tensor<T> output = TensorAllocator.RentUninitialized<T>(input._shape);
         try

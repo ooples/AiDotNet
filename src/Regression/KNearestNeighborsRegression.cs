@@ -210,7 +210,7 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         RegressionTrainingRows.ValidateQuery(input, fitted: true, _xTrain.Columns);
 
 #if NET7_0_OR_GREATER
-        if (typeof(T) == typeof(double) && Math.Min(_options.K, _xTrain.Rows) <= 64)
+        if (typeof(T) == typeof(double))
         {
             return PredictDoubleBatch(input);
         }
@@ -242,8 +242,9 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         var yTrainSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
             ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(ySpan)),
             ySpan.Length);
-        var topDists = new double[k];
-        var topIndices = new int[k];
+        Span<double> topDistSq = k <= 64 ? stackalloc double[k] : new double[k];
+        Span<int> topIndices = k <= 64 ? stackalloc int[k] : new int[k];
+        int vecWidth = System.Numerics.Vector<double>.Count;
 
         for (int r = 0; r < nQuery; r++)
         {
@@ -260,37 +261,50 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
                     ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(tSpan)),
                     cols);
                 double sq = 0.0;
-                for (int j = 0; j < cols; j++)
+                int j = 0;
+                if (cols >= vecWidth)
+                {
+                    var qVecs = System.Runtime.InteropServices.MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(qRow);
+                    var tVecs = System.Runtime.InteropServices.MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(tRow);
+                    var acc = System.Numerics.Vector<double>.Zero;
+                    for (int v = 0; v < qVecs.Length; v++)
+                    {
+                        var diff = qVecs[v] - tVecs[v];
+                        acc += diff * diff;
+                    }
+                    sq = System.Numerics.Vector.Sum(acc);
+                    j = qVecs.Length * vecWidth;
+                }
+                for (; j < cols; j++)
                 {
                     double d = qRow[j] - tRow[j];
                     sq += d * d;
                 }
-                double dist = Math.Sqrt(sq);
 
-                // Stable insertion into sorted top-k buffer: ties keep the lower training index first
+                // Stable insertion into sorted top-k buffer using squared distance: ties keep lower training index first
                 if (count < k)
                 {
                     int pos = count;
-                    while (pos > 0 && dist < topDists[pos - 1])
+                    while (pos > 0 && sq < topDistSq[pos - 1])
                     {
-                        topDists[pos] = topDists[pos - 1];
+                        topDistSq[pos] = topDistSq[pos - 1];
                         topIndices[pos] = topIndices[pos - 1];
                         pos--;
                     }
-                    topDists[pos] = dist;
+                    topDistSq[pos] = sq;
                     topIndices[pos] = t;
                     count++;
                 }
-                else if (dist < topDists[k - 1])
+                else if (sq < topDistSq[k - 1])
                 {
                     int pos = k - 1;
-                    while (pos > 0 && dist < topDists[pos - 1])
+                    while (pos > 0 && sq < topDistSq[pos - 1])
                     {
-                        topDists[pos] = topDists[pos - 1];
+                        topDistSq[pos] = topDistSq[pos - 1];
                         topIndices[pos] = topIndices[pos - 1];
                         pos--;
                     }
-                    topDists[pos] = dist;
+                    topDistSq[pos] = sq;
                     topIndices[pos] = t;
                 }
             }
@@ -301,11 +315,11 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
                 for (int i = 0; i < k; i++) sum += yTrainSpan[topIndices[i]];
                 resultD[r] = sum / k;
             }
-            else if (topDists[0] == 0.0)
+            else if (topDistSq[0] == 0.0)
             {
                 double sum = 0.0;
                 int exactCount = 0;
-                for (int i = 0; i < k && topDists[i] == 0.0; i++)
+                for (int i = 0; i < k && topDistSq[i] == 0.0; i++)
                 {
                     sum += yTrainSpan[topIndices[i]];
                     exactCount++;
@@ -314,12 +328,12 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
             }
             else
             {
-                double nearestDist = topDists[0];
+                double nearestDist = Math.Sqrt(topDistSq[0]);
                 double weightedSum = 0.0;
                 double totalWeight = 0.0;
                 for (int i = 0; i < k; i++)
                 {
-                    double w = nearestDist / topDists[i];
+                    double w = nearestDist / Math.Sqrt(topDistSq[i]);
                     weightedSum += w * yTrainSpan[topIndices[i]];
                     totalWeight += w;
                 }

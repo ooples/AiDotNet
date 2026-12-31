@@ -485,6 +485,40 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
                 "use Train(TtsTrainingSample), or give AiModelBuilder.BuildAsync a list of such samples.");
     }
 
+    [AiDotNet.Attributes.Scratch]
+    private TacotronSpectrogram? _cachedTargetSpectrogram;
+
+    [AiDotNet.Attributes.Scratch]
+    private AiDotNet.Audio.Pitch.WorldPitchDetector<T>? _cachedPitchDetector;
+
+    [AiDotNet.Attributes.Scratch]
+    private int _cachedPitchSampleRate;
+
+    [AiDotNet.Attributes.Scratch]
+    private (int SampleRate, int FftSize, int HopSize, int WindowSize, int MelChannels, double MinFreq, double MaxFreq, AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T> Mel)? _cachedHiFiGanMel;
+
+    private TacotronSpectrogram GetOrCreateTargetSpectrogram()
+    {
+        int sr = SampleRate, fft = TargetFftSize, hop = HopSize, win = TargetWindowSize, mels = MelChannels;
+        var cached = _cachedTargetSpectrogram;
+        if (cached is not null && cached.SampleRate == sr && cached.FftSize == fft && cached.HopLength == hop
+            && cached.WindowLength == win && cached.MelChannels == mels)
+            return cached;
+        // Tacotron 2's 8 kHz mel ceiling assumes 22.05 kHz audio; at lower rates the bands stop at Nyquist.
+        cached = new TacotronSpectrogram(sr, fft, hop, win, mels, maxFrequency: Math.Min(8000.0, sr / 2.0));
+        _cachedTargetSpectrogram = cached;
+        return cached;
+    }
+
+    private AiDotNet.Audio.Pitch.WorldPitchDetector<T> GetOrCreatePitchDetector()
+    {
+        int sr = SampleRate;
+        if (_cachedPitchDetector is not null && _cachedPitchSampleRate == sr)
+            return _cachedPitchDetector;
+        _cachedPitchSampleRate = sr;
+        return _cachedPitchDetector = new AiDotNet.Audio.Pitch.WorldPitchDetector<T>(sr);
+    }
+
     /// <summary>
     /// Completes an utterance's acoustic targets from its recording, as the papers derive them: the Tacotron 2 mel
     /// spectrogram, WORLD F0 at the mel frame period, and the STFT frame energy. Supplied values are kept. Pitch and
@@ -493,9 +527,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     protected AcousticTargets<T> DeriveAcousticTargets(TtsTrainingSample<T> sample)
     {
         Guard.NotNull(sample);
-        // Tacotron 2's 8 kHz mel ceiling assumes 22.05 kHz audio; at lower rates the bands stop at Nyquist.
-        var spectrogram = new TacotronSpectrogram(SampleRate, TargetFftSize, HopSize, TargetWindowSize, MelChannels,
-            maxFrequency: Math.Min(8000.0, SampleRate / 2.0));
+        var spectrogram = GetOrCreateTargetSpectrogram();
         Tensor<T>? audio = sample.Audio is null ? null : Engine.Reshape(sample.Audio, new[] { sample.Audio.Length });
         Tensor<T>? magnitude = audio is null ? null : spectrogram.Magnitude(PreEmphasize(audio));
 
@@ -514,7 +546,7 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
 
         Tensor<T>? pitch = sample.Pitch;
         if (pitch is null && audio is not null)
-            pitch = new AiDotNet.Audio.Pitch.WorldPitchDetector<T>(SampleRate).EstimateF0(audio, spectrogram.FramePeriodMs).F0;
+            pitch = GetOrCreatePitchDetector().EstimateF0(audio, spectrogram.FramePeriodMs).F0;
         Tensor<T>? energy = sample.Energy;
         if (energy is null && magnitude is not null)
             energy = spectrogram.Energy(magnitude);
@@ -544,8 +576,20 @@ public abstract partial class TtsModelBase<T> : NeuralNetworkBase<T>, IShapeCont
     private protected Tensor<T> HiFiGanMel(Tensor<T> audio, double minFrequency, double maxFrequency)
     {
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
-        return new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T>(Engine, SampleRate, TargetFftSize, HopSize, TargetWindowSize,
-            MelChannels, minFrequency, Math.Min(maxFrequency, SampleRate / 2.0)).Forward(audio);
+        int sr = SampleRate, fft = TargetFftSize, hop = HopSize, win = TargetWindowSize, mels = MelChannels;
+        double clampedMax = Math.Min(maxFrequency, sr / 2.0);
+        AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T> mel;
+        if (_cachedHiFiGanMel is { } c && c.SampleRate == sr && c.FftSize == fft && c.HopSize == hop
+            && c.WindowSize == win && c.MelChannels == mels && c.MinFreq == minFrequency && c.MaxFreq == clampedMax)
+        {
+            mel = c.Mel;
+        }
+        else
+        {
+            mel = new AiDotNet.TextToSpeech.Vocoders.DifferentiableMel<T>(Engine, sr, fft, hop, win, mels, minFrequency, clampedMax);
+            _cachedHiFiGanMel = (sr, fft, hop, win, mels, minFrequency, clampedMax, mel);
+        }
+        return mel.Forward(audio);
     }
 
     /// <summary>The frames <see cref="TargetMel"/> gives a recording of <paramref name="samples"/> samples; a centered
