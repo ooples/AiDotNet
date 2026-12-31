@@ -287,10 +287,11 @@ internal sealed class ChronosT5<T>
             var (ids, mask, scale) = Tokenizer.Context(history);
             var memory = Network.Encode(Ids(ids), training: false, random, mask);
             int length = Math.Min(steps - produced, c.PredictionLength);
+            var sampled = Network.SampleMany(memory, mask, paths.Length, Array.Empty<int>(), c.Temperature, c.TopK, c.TopP, length, random,
+                (token, _) => token != ChronosTokenizer.EosTokenId);
             for (int s = 0; s < paths.Length; s++)
             {
-                var tokens = Network.Sample(memory, mask, Array.Empty<int>(), c.Temperature, c.TopK, c.TopP, length, random,
-                    (token, _) => token != ChronosTokenizer.EosTokenId);
+                var tokens = sampled[s];
                 for (int h = 0; h < length; h++) paths[s][produced + h] = Tokenizer.Value(tokens[h], scale);
             }
             for (int h = 0; h < length; h++)
@@ -362,6 +363,62 @@ internal sealed class ChronosT5<T>
     }
 
     /// <summary>
+    /// Takes one optimizer step on <paramref name="windows"/> using micro-batched gradient accumulation (one window per
+    /// tape, weighted by each window's counted label tokens) so peak activation memory stays O(1) in batch size while
+    /// producing the exact same mini-batch gradient as <see cref="BatchLoss"/>.
+    /// </summary>
+    public T TrainStep(
+        IReadOnlyList<(double[] Context, double[] Future)> windows,
+        IReadOnlyList<Tensor<T>> parameters,
+        IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> optimizer,
+        Random random,
+        Action<IReadOnlyDictionary<Tensor<T>, Tensor<T>>>? onGradients = null)
+    {
+        if (windows.Count == 0) throw new ArgumentException("The batch is empty.", nameof(windows));
+        if (windows.Count == 1)
+        {
+            return Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
+                () => Loss(windows[0].Context, windows[0].Future, training: true, random, out _),
+                optimizer,
+                onGradients: onGradients);
+        }
+
+        // Pre-tokenize once so we know each window's counted label tokens for exact weighting.
+        int n = windows.Count;
+        var tokenized = new (Tensor<T> InputIds, bool[] Mask, int[] Labels, int Counted)[n];
+        int totalCounted = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var (ids, mask, scale) = Tokenizer.Context(windows[i].Context);
+            var (labelIds, labelMask) = Tokenizer.Label(windows[i].Future, scale);
+            int counted = 0;
+            for (int j = 0; j < labelIds.Length; j++)
+            {
+                if (labelMask[j]) counted++;
+                else labelIds[j] = -100;
+            }
+            totalCounted += counted;
+            tokenized[i] = (Ids(ids), mask, labelIds, counted);
+        }
+        if (totalCounted == 0) throw new ArgumentException("Every label is ignored.", nameof(windows));
+
+        return Training.TapeTrainingStepper<T>.EagerAccumulatedObjectiveStep(
+            parameters,
+            n,
+            i =>
+            {
+                var (inputIds, mask, labels, counted) = tokenized[i];
+                var loss = Network.Loss(inputIds, labels, training: true, random, inputMask: mask);
+                double weight = (double)counted * n / totalCounted;
+                return Math.Abs(weight - 1.0) < 1e-12
+                    ? loss
+                    : _engine.TensorMultiplyScalar(loss, NumOps.FromDouble(weight));
+            },
+            optimizer,
+            onGradients: onGradients);
+    }
+
+    /// <summary>
     /// Trains on <paramref name="series"/> with the official recipe: each step slices BatchSize random windows (a
     /// split point at least MinPast values in and PredictionLength from the end; the context is up to ContextLength
     /// values before it and the label the PredictionLength after), drops each value to missing with a probability
@@ -389,10 +446,9 @@ internal sealed class ChronosT5<T>
             var windows = new List<(double[] Context, double[] Future)>(c.BatchSize);
             while (windows.Count < c.BatchSize) windows.Add(Window(series, random));
 
-            // One update on the shared eager step (which also advances the per-step schedule). The objective is built
-            // once per step; the windows are drawn before it so a re-evaluation would replay them.
-            T lossValue = Training.TapeTrainingStepper<T>.EagerObjectiveStep(parameters,
-                () => BatchLoss(windows, training: true, random), optimizer);
+            // One update on the shared eager step (which also advances the per-step schedule), micro-batched over
+            // windows so peak activation memory stays bounded regardless of BatchSize.
+            T lossValue = TrainStep(windows, parameters, optimizer, random);
             if (report is not null && !report(step, NumOps.ToDouble(lossValue))) break;
         }
     }

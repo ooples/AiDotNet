@@ -401,6 +401,23 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
         Engine.TensorCopy(refreshedMask, targetMask);
     }
 
+    private const ulong SplitMixGamma = 0x9E3779B97F4A7C15UL;
+    private const ulong SplitMixMul1 = 0xBF58476D1CE4E5B9UL;
+    private const ulong SplitMixMul2 = 0x94D049BB133111EBUL;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static ulong NextSplitMix64(ref ulong state)
+    {
+        state += SplitMixGamma;
+        ulong z = state;
+        z = (z ^ (z >> 30)) * SplitMixMul1;
+        z = (z ^ (z >> 27)) * SplitMixMul2;
+        return z ^ (z >> 31);
+    }
+
+    private static ulong KeepThreshold(double dropoutRate)
+        => dropoutRate <= 0.0 ? 0UL : (ulong)(dropoutRate * (double)ulong.MaxValue);
+
     private static ulong InitDropoutState(int? seed)
     {
         ulong s;
@@ -414,16 +431,13 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             s = unchecked(((ulong)(uint)rng.Next() << 32) | (uint)rng.Next());
         }
         // Finalize via SplitMix64 mixer so seeds differing in low bits produce independent streams.
-        s += 0x9E3779B97F4A7C15UL;
-        s = (s ^ (s >> 30)) * 0xBF58476D1CE4E5B9UL;
-        s = (s ^ (s >> 27)) * 0x94D049BB133111EBUL;
-        return s ^ (s >> 31);
+        return NextSplitMix64(ref s);
     }
 
     private static void FillDropoutMaskCpu(Tensor<T> mask, double dropoutRate, double scale, int? seed)
     {
         ulong state = InitDropoutState(seed);
-        ulong threshold = dropoutRate <= 0.0 ? 0UL : (ulong)(dropoutRate * (double)ulong.MaxValue);
+        ulong threshold = KeepThreshold(dropoutRate);
         int len = mask.Length;
 
         if (typeof(T) == typeof(float))
@@ -432,11 +446,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             float scaleF = (float)scale;
             for (int i = 0; i < len; i++)
             {
-                state += 0x9E3779B97F4A7C15UL;
-                ulong z = state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                z ^= z >> 31;
+                ulong z = NextSplitMix64(ref state);
                 mSpan[i] = z >= threshold ? scaleF : 0f;
             }
         }
@@ -445,11 +455,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             var mSpan = ((Tensor<double>)(object)mask).AsWritableSpan();
             for (int i = 0; i < len; i++)
             {
-                state += 0x9E3779B97F4A7C15UL;
-                ulong z = state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                z ^= z >> 31;
+                ulong z = NextSplitMix64(ref state);
                 mSpan[i] = z >= threshold ? scale : 0.0;
             }
         }
@@ -458,7 +464,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     private static void ApplyDropoutCpuFused(Tensor<T> input, Tensor<T> mask, Tensor<T> output, double dropoutRate, double scale, int? seed)
     {
         ulong state = InitDropoutState(seed);
-        ulong threshold = dropoutRate <= 0.0 ? 0UL : (ulong)(dropoutRate * (double)ulong.MaxValue);
+        ulong threshold = KeepThreshold(dropoutRate);
         int len = input.Length;
 
         if (typeof(T) == typeof(float))
@@ -469,11 +475,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             float scaleF = (float)scale;
             for (int i = 0; i < len; i++)
             {
-                state += 0x9E3779B97F4A7C15UL;
-                ulong z = state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                z ^= z >> 31;
+                ulong z = NextSplitMix64(ref state);
                 if (z >= threshold)
                 {
                     mSpan[i] = scaleF;
@@ -493,11 +495,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             var outSpan = ((Tensor<double>)(object)output).AsWritableSpan();
             for (int i = 0; i < len; i++)
             {
-                state += 0x9E3779B97F4A7C15UL;
-                ulong z = state;
-                z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
-                z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
-                z ^= z >> 31;
+                ulong z = NextSplitMix64(ref state);
                 if (z >= threshold)
                 {
                     mSpan[i] = scale;

@@ -166,6 +166,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
     {
         int n = inSpan.Length;
         double invAlpha = 1.0 / alpha;
+        bool useDirectDiv = double.IsInfinity(invAlpha);
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
@@ -190,7 +191,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
                         for (int j = 0; j < vecCount; j++)
                         {
                             double x = Unsafe.Add(ref inRef, i + j);
-                            Unsafe.Add(ref outRef, i + j) = x >= 0.0 ? x : alpha * (Math.Exp(x * invAlpha) - 1.0);
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0 ? x : alpha * (Math.Exp(useDirectDiv ? x / alpha : x * invAlpha) - 1.0);
                         }
                     }
                 }
@@ -198,7 +199,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
             for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x >= 0.0 ? x : alpha * (Math.Exp(x * invAlpha) - 1.0);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? x : alpha * (Math.Exp(useDirectDiv ? x / alpha : x * invAlpha) - 1.0);
             }
         }
         else
@@ -225,7 +226,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
                         for (int j = 0; j < vecCount; j++)
                         {
                             float x = Unsafe.Add(ref inRef, i + j);
-                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? x : (float)(alpha * (Math.Exp(x * invAlpha) - 1.0));
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? x : (float)(alpha * (Math.Exp(useDirectDiv ? x / alpha : x * invAlpha) - 1.0));
                         }
                     }
                 }
@@ -233,7 +234,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
             for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x >= 0.0f ? x : (float)(alpha * (Math.Exp(x * invAlpha) - 1.0));
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? x : (float)(alpha * (Math.Exp(useDirectDiv ? x / alpha : x * invAlpha) - 1.0));
             }
         }
     }
@@ -265,6 +266,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
     {
         int n = input.Length;
         double invAlpha = 1.0 / alpha;
+        bool useDirectDiv = double.IsInfinity(invAlpha);
         var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
@@ -293,7 +295,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
                         for (int j = 0; j < vecCount; j++)
                         {
                             double x = Unsafe.Add(ref inRef, i + j);
-                            Unsafe.Add(ref outRef, i + j) = x >= 0.0 ? 1.0 : Math.Exp(x * invAlpha);
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0 ? 1.0 : Math.Exp(useDirectDiv ? x / alpha : x * invAlpha);
                         }
                     }
                 }
@@ -301,7 +303,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
             for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x >= 0.0 ? 1.0 : Math.Exp(x * invAlpha);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? 1.0 : Math.Exp(useDirectDiv ? x / alpha : x * invAlpha);
             }
         }
         else
@@ -329,7 +331,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
                         for (int j = 0; j < vecCount; j++)
                         {
                             float x = Unsafe.Add(ref inRef, i + j);
-                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? 1.0f : (float)Math.Exp(x * invAlpha);
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? 1.0f : (float)Math.Exp(useDirectDiv ? x / alpha : x * invAlpha);
                         }
                     }
                 }
@@ -337,7 +339,7 @@ public class CELUActivation<T> : ActivationFunctionBase<T>
             for (; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x >= 0.0f ? 1.0f : (float)Math.Exp(x * invAlpha);
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? 1.0f : (float)Math.Exp(useDirectDiv ? x / alpha : x * invAlpha);
             }
         }
 

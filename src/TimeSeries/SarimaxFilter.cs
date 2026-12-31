@@ -383,11 +383,10 @@ internal sealed class SarimaxFilter
         {
             if (gain[i] != 0.0) _uncertainScratch[count++] = i;
         }
-        double invVar = 1.0 / variance;
         for (int a = 0; a < count; a++)
         {
             int i = _uncertainScratch[a];
-            double weight = gain[i] * invVar;
+            double weight = gain[i] / variance;
             for (int b = 0; b < count; b++)
             {
                 int j = _uncertainScratch[b];

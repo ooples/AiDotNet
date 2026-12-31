@@ -391,7 +391,11 @@ public class MahalanobisDistance<T> : DistanceMetricBase<T>
             }
         }
 
-        double tolerance = typeof(T) == typeof(float) ? 1e-6 : 1e-10;
+        const double FloatPivotTolerance = 1e-6;
+        const double DoublePivotTolerance = 1e-10;
+        double tolerance = typeof(T) == typeof(float)
+            ? FloatPivotTolerance
+            : DoublePivotTolerance;
 
         for (int col = 0; col < n; col++)
         {

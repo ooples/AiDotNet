@@ -19,8 +19,6 @@ namespace AiDotNet.Tokenization.Algorithms
         private readonly int _maxInputCharsPerWord;
         private readonly bool _lowercase;
         private readonly bool _stripAccents;
-        private readonly List<string> _orderedSpecials;
-        private readonly char[] _specialFirstChars;
 
         private static string[] CreateAsciiStrings()
         {
@@ -164,12 +162,6 @@ namespace AiDotNet.Tokenization.Algorithms
             _maxInputCharsPerWord = maxInputCharsPerWord;
             _lowercase = lowercase;
             _stripAccents = stripAccents ?? lowercase;
-            _orderedSpecials = SpecialTokens.GetAllSpecialTokens()
-                .Where(s => !string.IsNullOrEmpty(s))
-                .Distinct(StringComparer.Ordinal)
-                .OrderByDescending(s => s.Length)
-                .ToList();
-            _specialFirstChars = _orderedSpecials.Select(s => s[0]).Distinct().ToArray();
         }
 
         /// <summary>
@@ -216,7 +208,15 @@ namespace AiDotNet.Tokenization.Algorithms
                     continue;
                 }
 
-                // Non-ASCII path
+                // Non-ASCII path: lowercase the whole string once so supplementary characters (surrogate pairs)
+                // are cased properly. All characters at indices < i were ASCII (< 128), so indices are preserved.
+                if (lowercase)
+                {
+                    text = text.ToLowerInvariant();
+                    lowercase = false;
+                    c = text[i];
+                }
+
                 if (c == 0xFFFD || IsControl(c))
                     continue;
                 if (IsWhitespace(c))
@@ -239,12 +239,17 @@ namespace AiDotNet.Tokenization.Algorithms
                     continue;
                 }
 
-                if (lowercase)
-                    c = char.ToLowerInvariant(c);
-
                 if (doStripAccents)
                 {
-                    string decomposed = c.ToString().Normalize(NormalizationForm.FormD);
+                    string scalar = c.ToString();
+                    if (char.IsHighSurrogate(c)
+                        && i + 1 < text.Length
+                        && char.IsLowSurrogate(text[i + 1]))
+                    {
+                        scalar = text.Substring(i, 2);
+                        i++;
+                    }
+                    string decomposed = scalar.Normalize(NormalizationForm.FormD);
                     for (int j = 0; j < decomposed.Length; j++)
                     {
                         char ch = decomposed[j];
@@ -427,13 +432,23 @@ namespace AiDotNet.Tokenization.Algorithms
                 return new List<string>();
 
             var outputTokens = new List<string>(Math.Max(4, text.Length / 4));
-            if (_specialFirstChars.Length == 0)
+            var orderedSpecials = SpecialTokens.GetAllSpecialTokens()
+                .Where(s => !string.IsNullOrEmpty(s))
+                .Distinct(StringComparer.Ordinal)
+                .OrderByDescending(s => s.Length)
+                .ToList();
+            var specialFirstChars = orderedSpecials
+                .Select(s => s[0])
+                .Distinct()
+                .ToArray();
+
+            if (specialFirstChars.Length == 0)
             {
                 TokenizeSpan(text, outputTokens);
                 return outputTokens;
             }
 
-            int firstCandidate = text.IndexOfAny(_specialFirstChars);
+            int firstCandidate = text.IndexOfAny(specialFirstChars);
             if (firstCandidate < 0)
             {
                 TokenizeSpan(text, outputTokens);
@@ -447,9 +462,9 @@ namespace AiDotNet.Tokenization.Algorithms
             while (pos < text.Length)
             {
                 string? special = null;
-                for (int i = 0; i < _orderedSpecials.Count; i++)
+                for (int i = 0; i < orderedSpecials.Count; i++)
                 {
-                    var candidate = _orderedSpecials[i];
+                    var candidate = orderedSpecials[i];
                     if (string.CompareOrdinal(text, pos, candidate, 0, candidate.Length) == 0)
                     {
                         special = candidate;
@@ -459,7 +474,7 @@ namespace AiDotNet.Tokenization.Algorithms
 
                 if (special is null)
                 {
-                    int next = text.IndexOfAny(_specialFirstChars, pos + 1);
+                    int next = text.IndexOfAny(specialFirstChars, pos + 1);
                     if (next < 0)
                         break;
                     pos = next;
@@ -473,7 +488,7 @@ namespace AiDotNet.Tokenization.Algorithms
                 spanStart = pos;
                 if (pos < text.Length)
                 {
-                    int next = text.IndexOfAny(_specialFirstChars, pos);
+                    int next = text.IndexOfAny(specialFirstChars, pos);
                     if (next < 0)
                         break;
                     pos = next;
@@ -651,7 +666,7 @@ namespace AiDotNet.Tokenization.Algorithms
             {
                 var token = tokens[i];
                 string piece;
-                if (prefixLen > 0 && token.StartsWith(_continuingSubwordPrefix, StringComparison.Ordinal))
+                if (token.StartsWith(_continuingSubwordPrefix, StringComparison.Ordinal))
                     piece = token.Substring(prefixLen);
                 else
                     piece = i > 0 ? " " + token : token;

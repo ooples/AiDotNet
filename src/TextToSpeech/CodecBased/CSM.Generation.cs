@@ -219,13 +219,12 @@ public partial class CSM<T>
         var o = _options;
         var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
         SampledLogits?.Invoke((double[])scores.Clone());
-        double invTemp = 1.0 / o.Temperature;
         double max = double.NegativeInfinity;
         for (int i = 0; i < scores.Length; i++)
         {
             double s = (o.ConstrainToCodebook && i >= o.MimiCodebookSize)
                 ? double.NegativeInfinity
-                : scores[i] * invTemp;
+                : scores[i] / o.Temperature;
             scores[i] = s;
             if (s > max) max = s;
         }

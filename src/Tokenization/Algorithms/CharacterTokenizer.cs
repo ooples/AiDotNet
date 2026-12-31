@@ -13,37 +13,18 @@ namespace AiDotNet.Tokenization.Algorithms
     /// </summary>
     public class CharacterTokenizer : TokenizerBase
     {
+        private const int AsciiCharacterCount = 128;
+        private const int AsciiCaseOffset = 'a' - 'A';
         private static readonly string[] AsciiStrings = CreateAsciiStrings();
         private readonly bool _lowercase;
         private readonly bool _includeWhitespace;
-        private string[]? _asciiTokens;
-        private int _cachedVocabSize = -1;
 
         private static string[] CreateAsciiStrings()
         {
-            var arr = new string[128];
-            for (int i = 0; i < 128; i++)
+            var arr = new string[AsciiCharacterCount];
+            for (int i = 0; i < AsciiCharacterCount; i++)
                 arr[i] = ((char)i).ToString();
             return arr;
-        }
-
-        private string[] GetAsciiTokens()
-        {
-            int vocabSize = Vocabulary.Size;
-            var cached = _asciiTokens;
-            if (cached != null && _cachedVocabSize == vocabSize)
-                return cached;
-
-            var table = new string[128];
-            var unk = SpecialTokens.UnkToken;
-            for (int i = 0; i < 128; i++)
-            {
-                var s = AsciiStrings[i];
-                table[i] = Vocabulary.ContainsToken(s) ? s : unk;
-            }
-            _asciiTokens = table;
-            _cachedVocabSize = vocabSize;
-            return table;
         }
 
         // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
@@ -73,7 +54,7 @@ namespace AiDotNet.Tokenization.Algorithms
                 return new List<string>();
 
             var characters = new List<string>(text.Length);
-            var asciiTokens = GetAsciiTokens();
+            var asciiTokens = AsciiStrings;
             var unk = SpecialTokens.UnkToken;
             bool lowercase = _lowercase;
             bool includeWhitespace = _includeWhitespace;
@@ -83,14 +64,16 @@ namespace AiDotNet.Tokenization.Algorithms
                 char c = text[i];
                 if (lowercase)
                 {
-                    if (c < 128)
+                    if (c < AsciiCharacterCount)
                     {
                         if (c >= 'A' && c <= 'Z')
-                            c = (char)(c + 32);
+                            c = (char)(c + AsciiCaseOffset);
                     }
                     else
                     {
-                        c = char.ToLowerInvariant(c);
+                        text = text.ToLowerInvariant();
+                        lowercase = false;
+                        c = text[i];
                     }
                 }
 
@@ -99,9 +82,10 @@ namespace AiDotNet.Tokenization.Algorithms
                     if (characters.Count == 0 || characters[characters.Count - 1] != " ")
                         characters.Add(" ");
                 }
-                else if (c < 128)
+                else if (c < AsciiCharacterCount)
                 {
-                    characters.Add(asciiTokens[c]);
+                    var token = asciiTokens[c];
+                    characters.Add(Vocabulary.ContainsToken(token) ? token : unk);
                 }
                 else
                 {

@@ -74,9 +74,7 @@ namespace AiDotNet.Tokenization.Algorithms
             : base(vocabulary, specialTokens)
         {
             Guard.NotNull(tokenScores);
-            _tokenScores = ReferenceEquals(tokenScores.Comparer, StringComparer.Ordinal)
-                ? tokenScores
-                : new Dictionary<string, double>(tokenScores, StringComparer.Ordinal);
+            _tokenScores = tokenScores;
             _maxTokenLength = maxTokenLength;
             _unkScore = (_tokenScores.Count > 0 ? _tokenScores.Values.Min() : 0.0) - UnkPenalty;
         }
@@ -176,20 +174,7 @@ namespace AiDotNet.Tokenization.Algorithms
             if (offsets is null && _raw.Pattern is null && _normalized.Pattern is null
                 && _normalizers.Count == 0 && _metaspace is null && _metaspacePrefix is null)
             {
-                if (_metaspaceReplacement is null || !_metaspaceSplit)
-                {
-                    ViterbiSegment(_metaspaceReplacement is null ? text.Replace(" ", "\u2581") : text, 0, null, tokens, null);
-                    return tokens;
-                }
-
-                int wordStart = 0;
-                while (wordStart < text.Length)
-                {
-                    int next = text.IndexOf(_metaspaceReplacement, wordStart + 1, StringComparison.Ordinal);
-                    int wordEnd = next < 0 ? text.Length : next;
-                    ViterbiSegment(text.Substring(wordStart, wordEnd - wordStart), wordStart, null, tokens, null);
-                    wordStart = wordEnd;
-                }
+                ViterbiSegment(text.Replace(" ", "\u2581"), 0, null, tokens, null);
                 return tokens;
             }
 
@@ -313,7 +298,8 @@ namespace AiDotNet.Tokenization.Algorithms
                 }
 
 #if NET9_0_OR_GREATER
-                var lookup = _tokenScores.GetAlternateLookup<ReadOnlySpan<char>>();
+                bool hasLookup = _tokenScores.TryGetAlternateLookup<ReadOnlySpan<char>>(out var lookup);
+                bool isOrdinal = ReferenceEquals(_tokenScores.Comparer, StringComparer.Ordinal);
                 ReadOnlySpan<char> textSpan = text.AsSpan();
 #endif
 
@@ -329,8 +315,16 @@ namespace AiDotNet.Tokenization.Algorithms
                     for (int len = 1; len <= maxLen; len++)
                     {
 #if NET9_0_OR_GREATER
-                        if (!lookup.TryGetValue(textSpan.Slice(start, len), out double score))
+                        double score;
+                        if (hasLookup)
+                        {
+                            if (!lookup.TryGetValue(textSpan.Slice(start, len), out score))
+                                continue;
+                        }
+                        else if (!_tokenScores.TryGetValue(text.Substring(start, len), out score))
+                        {
                             continue;
+                        }
 #else
                         if (!_tokenScores.TryGetValue(text.Substring(start, len), out double score))
                             continue;
@@ -369,7 +363,7 @@ namespace AiDotNet.Tokenization.Algorithms
                     int prevPos = bestPrev[pos];
                     string token;
 #if NET9_0_OR_GREATER
-                    if (!bestIsUnk[pos] && lookup.TryGetValue(textSpan.Slice(prevPos, pos - prevPos), out string? existingKey, out _))
+                    if (isOrdinal && hasLookup && !bestIsUnk[pos] && lookup.TryGetValue(textSpan.Slice(prevPos, pos - prevPos), out string? existingKey, out _))
                         token = existingKey;
                     else
                         token = text.Substring(prevPos, pos - prevPos);

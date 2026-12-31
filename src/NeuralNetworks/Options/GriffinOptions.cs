@@ -8,8 +8,8 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class GriffinOptions : SequenceModelOptions
 {
     /// <summary>
-    /// Gets or sets the RG-LRU width. The default 2560 is the published 1.3B
-    /// Griffin/Hawk configuration for a model width of 2048.
+    /// Gets or sets the RG-LRU width. The default 320 is 1.25x the default
+    /// model width of 256 (matching the published Griffin/Hawk ratio).
     /// </summary>
     public int RecurrenceDimension { get; set; } = 320;
 

@@ -194,7 +194,6 @@ public class ISRUActivation<T> : ActivationFunctionBase<T>
         }
         else
         {
-            float alphaF = (float)alpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             int i = 0;
@@ -202,13 +201,16 @@ public class ISRUActivation<T> : ActivationFunctionBase<T>
             {
                 int vecCount = System.Numerics.Vector<float>.Count;
                 int lastVec = n - vecCount;
-                var vOne = System.Numerics.Vector<float>.One;
-                var vAlpha = new System.Numerics.Vector<float>(alphaF);
+                var vOne = System.Numerics.Vector<double>.One;
+                var vAlpha = new System.Numerics.Vector<double>(alpha);
                 for (; i <= lastVec; i += vecCount)
                 {
                     var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
                         ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
-                    var vr = vx / System.Numerics.Vector.SquareRoot(vOne + vAlpha * vx * vx);
+                    System.Numerics.Vector.Widen(vx, out var vxLo, out var vxHi);
+                    var vrLo = vxLo / System.Numerics.Vector.SquareRoot(vOne + vAlpha * vxLo * vxLo);
+                    var vrHi = vxHi / System.Numerics.Vector.SquareRoot(vOne + vAlpha * vxHi * vxHi);
+                    var vr = System.Numerics.Vector.Narrow(vrLo, vrHi);
                     Unsafe.WriteUnaligned(
                         ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vr);
                 }

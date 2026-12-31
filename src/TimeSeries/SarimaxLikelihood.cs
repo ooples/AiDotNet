@@ -71,7 +71,8 @@ internal sealed class SarimaxLikelihood
         _colScratch = new double[r];
         _maIdxScratch = new int[r];
         _lagIdxScratch = new int[r];
-        _stagesFlatScratch = new double[r * (r + 1) / 2];
+        int maxArOrder = form.P + form.SeasonalP * form.Period;
+        _stagesFlatScratch = maxArOrder > 0 ? new double[maxArOrder * (maxArOrder + 1) / 2] : Array.Empty<double>();
 
         if (Array.Exists(series, double.IsNaN))
         {
@@ -157,7 +158,9 @@ internal sealed class SarimaxLikelihood
         var col = new double[r];
         var maIdx = new int[r];
         var lagIdx = new int[r];
-        var stagesFlat = new double[r * (r + 1) / 2];
+        int p = r;
+        while (p > 0 && ar[p - 1] == 0.0) p--;
+        var stagesFlat = p > 0 ? new double[p * (p + 1) / 2] : Array.Empty<double>();
         return StationaryColumnCore(ar, impulse, pure, cov, psi, col, maIdx, lagIdx, stagesFlat) ? col : null;
     }
 

@@ -1550,8 +1550,8 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         {
             // Inference: use fused activation for maximum performance (no tape needed). This whole
             // fast block is gated above on !DeterministicForward, so when DeterministicForward is set
-            // the eval forward falls through to the unfused training path below and stays bit-identical
-            // to it (fusion reorders the matmul+activation rounding by ~1e-8/element otherwise).
+            // the eval forward falls through below (ReLU still uses FusedLinear because ReLU rounds
+            // nothing; other activations take the unfused training path to stay bit-identical to it).
             //
             // #1672 destination-buffer fast path: when the scratch gate is ON and we are
             // NOT recording a gradient tape (inference), compute the fused linear straight
@@ -1561,8 +1561,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
             // to this same layer, so reuse is safe across the denoise loop.
             // Skip the reused scratch when a gradient tape is recording (e.g. classifier-guided
             // diffusion runs a tape in eval mode): the tape holds this output for backward, so reusing
-            // the per-instance buffer on the next call to this layer would corrupt it. cacheBwd is false
-            // under eval mode regardless of the tape, so it can't gate this — check the tape directly.
+            // the per-instance buffer on the next call to this layer would corrupt it. Check the tape directly.
             if (ForwardScratchGate.FusedLinear && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
                 && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsTrainingTrace)
             {
@@ -1586,9 +1585,9 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
         }
         else if (fusedActivation == FusedActivationType.ReLU)
         {
-            // Tape training keeps no pre-activation (cacheBwd is false), and a compiled-plan trace records lazy nodes no
-            // eager Backward reads (no GradientTape is active there, so cacheBwd alone reads true). Either way the ReLU
-            // goes into the one FusedLinear: the tape records a single op whose backward masks the gradient by the output, instead of a
+            // Every ReLU forward that does not take the fused-inference branch above (tape training, compiled-plan
+            // trace, eager training without a tape, DeterministicForward eval) fuses the ReLU into the one FusedLinear:
+            // the tape records a single op whose backward masks the gradient by the output, instead of a
             // separate ReLU op and its backward (~45 us per step for the parity MLP's two hidden layers). ReLU rounds
             // nothing, so the values equal FusedLinear followed by ApplyActivation. Other activations keep the separate
             // op: their fused epilogues are not guaranteed to round like the layer's activation function.
