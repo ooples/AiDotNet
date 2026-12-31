@@ -698,13 +698,8 @@ public abstract partial class DocumentNeuralNetworkBase<T> : NeuralNetworkBase<T
 
         if (tensor.Rank == 3)
         {
-            // [C, H, W] -> [1, C, H, W]
-            int c = tensor.Shape[0];
-            int h = tensor.Shape[1];
-            int w = tensor.Shape[2];
-            var result = new Tensor<T>([1, c, h, w]);
-            tensor.Data.Span.CopyTo(result.Data.Span);
-            return result;
+            // [C, H, W] -> [1, C, H, W] via Engine.Reshape so autodiff and compiled graphs stay connected to input.
+            return Engine.Reshape(tensor, [1, tensor.Shape[0], tensor.Shape[1], tensor.Shape[2]]);
         }
 
         throw new ArgumentException($"Expected 3D or 4D tensor, got {tensor.Rank}D");
