@@ -224,7 +224,15 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
 
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            bool allSelected = selectedCols.Length == cols;
+            bool allSelected = true;
+            for (int c = 0; c < cols; c++)
+            {
+                if (!selected[c])
+                {
+                    allSelected = false;
+                    break;
+                }
+            }
             if (allSelected)
             {
                 for (int r = 0; r < rows; r++)

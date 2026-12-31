@@ -98,19 +98,17 @@ public partial class MoMaskModel<T> : LatentDiffusionModelBase<T>
     [MemberNotNull(nameof(_predictor), nameof(_vae))]
     private void InitializeLayers(SiTPredictor<T>? predictor, StandardVAE<T>? vae, int? seed)
     {
-        // MoMask (Guo et al. 2024) operates on motion VQ-VAE latents — paper §3.1
-        // sets the residual VQ codebook embedding dim to 512, but the test
-        // contract here just requires the predictor's input-channel slot to
-        // match the VAE's output. Use VAE_LATENT_CHANNELS for both.
+        // MoMask (Guo et al. 2024) §4.1: masked transformer uses 6 layers, 6 heads,
+        // hidden dim 384 over motion VQ-VAE latents.
         _predictor = predictor ?? new SiTPredictor<T>(
             inputChannels: VAE_LATENT_CHANNELS,
             seed: seed,
-            hiddenSize: PredictorSize.HiddenSize ?? 1152,
-            numLayers: PredictorSize.NumLayers ?? 28,
-            numHeads: PredictorSize.NumHeads ?? 16);
+            hiddenSize: PredictorSize.HiddenSize ?? 384,
+            numLayers: PredictorSize.NumLayers ?? 6,
+            numHeads: PredictorSize.NumHeads ?? 6);
         _vae = vae ?? new StandardVAE<T>(inputChannels: 3, latentChannels: VAE_LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? 128,
-            channelMultipliers: new[] { 1, 2, 4, 4 },
+            baseChannels: VaeSize.BaseChannels ?? 64,
+            channelMultipliers: new[] { 1, 2, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
     }

@@ -192,24 +192,39 @@ internal sealed class CamPlusPlusEncoder<T>
     private Tensor<T> Context(Tensor<T> x)
     {
         int b = x.Shape[0], c = x.Shape[1], t = x.Shape[2], seg = CamPlusPlusConfiguration.SegmentLength;
-        int segments = (t + seg - 1) / seg;
-        // avg_pool1d(kernel = stride = 100, ceil_mode) then each segment's mean repeated over its frames; the global mean
-        // is added in the same matrix: averaging [T, S] then spreading [S, T].
-        int columns = segments + 1;
-        var averageValues = new double[t * columns];
-        var spreadValues = new double[columns * t];
-        for (int i = 0; i < t; i++)
+        var globalMean = _engine.ReduceMean(x, new[] { 2 }, keepDims: true);
+        if (t <= seg)
         {
-            int s = i / seg, length = Math.Min(seg, t - s * seg);
-            averageValues[i * columns + s] = 1.0 / length;
-            averageValues[i * columns + segments] = 1.0 / t;
-            spreadValues[s * t + i] = 1.0;
-            spreadValues[segments * t + i] = 1.0;
+            // Single segment: segment_mean(x) == mean_T(x), so mean_T(x) + segment_mean(x) == 2 * mean_T(x).
+            var doubled = _engine.TensorMultiplyScalar(globalMean, NumOps.FromDouble(2.0));
+            return _engine.TensorBroadcastTo(doubled, new[] { b, c, t });
         }
-        var average = new Tensor<T>(ConversionsHelper.FromDoubles<T>(averageValues), new[] { t, columns });
-        var spread = new Tensor<T>(ConversionsHelper.FromDoubles<T>(spreadValues), new[] { columns, t });
-        var pooled = _engine.TensorMatMul(_engine.TensorMatMul(_engine.Reshape(x, new[] { b * c, t }), average), spread);
-        return _engine.Reshape(pooled, new[] { b, c, t });
+
+        int fullSegments = t / seg;
+        int fullLen = fullSegments * seg;
+        Tensor<T> segBroadcast;
+        if (fullLen == t)
+        {
+            var reshaped = _engine.Reshape(x, new[] { b, c, fullSegments, seg });
+            var segMeans = _engine.ReduceMean(reshaped, new[] { 3 }, keepDims: true);
+            segBroadcast = _engine.Reshape(_engine.TensorBroadcastTo(segMeans, new[] { b, c, fullSegments, seg }), new[] { b, c, t });
+        }
+        else
+        {
+            int rem = t - fullLen;
+            var mainPart = _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { b, c, fullLen });
+            var mainReshaped = _engine.Reshape(mainPart, new[] { b, c, fullSegments, seg });
+            var mainMeans = _engine.ReduceMean(mainReshaped, new[] { 3 }, keepDims: true);
+            var mainBroadcast = _engine.Reshape(_engine.TensorBroadcastTo(mainMeans, new[] { b, c, fullSegments, seg }), new[] { b, c, fullLen });
+
+            var tailPart = _engine.TensorSlice(x, new[] { 0, 0, fullLen }, new[] { b, c, rem });
+            var tailMean = _engine.ReduceMean(tailPart, new[] { 2 }, keepDims: true);
+            var tailBroadcast = _engine.TensorBroadcastTo(tailMean, new[] { b, c, rem });
+
+            segBroadcast = _engine.TensorConcatenate(new[] { mainBroadcast, tailBroadcast }, 2);
+        }
+
+        return _engine.TensorAdd(segBroadcast, _engine.TensorBroadcastTo(globalMean, new[] { b, c, t }));
     }
 
     /// <summary>The x-vector trunk from the head's output to the pooled statistics <c>[B, 2C]</c>.</summary>

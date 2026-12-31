@@ -305,10 +305,9 @@ public class QrDecomposition<T> : MatrixDecompositionBase<T>
             double scaledAlpha = alpha / maxVal;
             double beta = alpha >= 0.0 ? -Math.Sqrt(sumSq) : Math.Sqrt(sumSq);
             double head = scaledAlpha - beta;
-            double invHead = 1.0 / (maxVal * head);
             for (int i = 1; i < len; i++)
             {
-                work[colOff + i] *= invHead;
+                work[colOff + i] = (work[colOff + i] / maxVal) / head;
             }
 
             work[colOff] = 1.0;

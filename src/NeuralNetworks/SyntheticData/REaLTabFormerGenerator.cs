@@ -474,7 +474,9 @@ public partial class REaLTabFormerGenerator<T> : NeuralSyntheticTabularGenerator
     /// </remarks>
     public Matrix<T> Generate(int numSamples, Vector<T>? conditionColumn = null, Vector<T>? conditionValue = null)
     {
-        if (!IsFitted || _outputHeads.Count == 0 || _tokenEmbedding is null)
+        if (!IsFitted || _outputHeads.Count < _seqLength || _vocabSizes.Count < _seqLength
+            || _vocabOffsets.Count < _seqLength || _attentionQueryLayers.Count < _options.NumLayers
+            || _tokenEmbedding is null || _positionEmbedding is null)
         {
             throw new InvalidOperationException("Generator is not fitted. Call Fit() first.");
         }

@@ -364,9 +364,10 @@ public class LuDecomposition<T> : MatrixDecompositionBase<T>
                 break;
             }
 
+            const int ParallelMinTrailingRows = 128;
             double invPivot = 1.0 / work[k * n + k];
             int pivotRowOff = k * n;
-            if (rest >= 128)
+            if (rest >= ParallelMinTrailingRows)
             {
                 Parallel.For(k + 1, n, i =>
                 {

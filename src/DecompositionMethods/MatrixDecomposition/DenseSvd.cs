@@ -125,7 +125,7 @@ internal static class DenseSvd
             if (tk == 0.0) continue;
             int vOff = k * m + k;
             int len = m - k;
-            if (uColumns >= 64 && len >= 64)
+            if (uColumns >= ParallelReflectorThreshold && len >= ParallelReflectorThreshold)
             {
                 Parallel.For(0, uColumns, j =>
                 {
@@ -153,7 +153,7 @@ internal static class DenseSvd
                 row[j] = a[(k + 1 + j) * m + k];
             }
 
-            if (n >= 64 && length >= 64)
+            if (n >= ParallelReflectorThreshold && length >= ParallelReflectorThreshold)
             {
                 int kCapture = k;
                 Parallel.For(0, n, j =>
@@ -218,7 +218,7 @@ internal static class DenseSvd
             {
                 int remCols = n - (k + 1);
                 int len = m - k;
-                if (remCols >= 64 && len >= 64)
+                if (remCols >= ParallelReflectorThreshold && len >= ParallelReflectorThreshold)
                 {
                     int kCapture = k;
                     int vOff = k * m + k;
@@ -275,6 +275,8 @@ internal static class DenseSvd
             }
         }
     }
+
+    private const int ParallelReflectorThreshold = 64;
 
     /// <summary>
     /// Replaces x by the vector v of H = I - tau v v^T, v[0] = 1, with H x = (beta, 0, ..., 0).

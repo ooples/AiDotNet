@@ -504,7 +504,17 @@ internal static class ClusteringTensorOps
 
         if (!CanPairMatricesDirectly<T>())
         {
-            return PairwiseRowReduce(x, y, squared ? RowSquaredEuclidean<T> : RowEuclidean<T>);
+            var fallback = PairwiseRowReduce(x, y, squared ? RowSquaredEuclidean<T> : RowEuclidean<T>);
+            if (symmetric)
+            {
+                var numOps = MathHelper.GetNumericOperations<T>();
+                var span = fallback.AsWritableSpan();
+                for (int i = 0; i < n; i++)
+                {
+                    span[i * n + i] = numOps.Zero;
+                }
+            }
+            return fallback;
         }
 
         var result = new Matrix<T>(n, m);

@@ -289,8 +289,15 @@ public class CholeskyDecomposition<T> : MatrixDecompositionBase<T>
                         $"Matrix must be symmetric for Cholesky decomposition. " +
                         $"Asymmetry at [{i},{j}]: {diff:E3} exceeds tolerance {threshold:E3}.");
                 }
+            }
+        }
 
-                double avg = 0.5 * (aij + aji);
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * n;
+            for (int j = i + 1; j < n; j++)
+            {
+                double avg = 0.5 * (span[rowOff + j] + span[j * n + i]);
                 span[rowOff + j] = avg;
                 span[j * n + i] = avg;
             }

@@ -480,7 +480,15 @@ public class PCA<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             Unsafe.Add(ref mRef, j) *= invN;
         }
 
-        var gram = new double[p * p];
+        long gramSize = (long)p * p;
+        if (gramSize > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(data),
+                $"Feature count {p} requires {gramSize} Gram-matrix elements, exceeding maximum array length.");
+        }
+
+        var gram = new double[(int)gramSize];
         double[] rowBuf = ArrayPool<double>.Shared.Rent(p);
         try
         {
