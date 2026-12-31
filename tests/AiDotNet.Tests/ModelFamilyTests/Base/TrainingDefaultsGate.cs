@@ -6,6 +6,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using AiDotNet.Attributes;
+using AiDotNet.Enums;
 using AiDotNet.Interfaces;
 using AiDotNet.Models.Options;
 using AiDotNet.NeuralNetworks;
@@ -79,6 +80,44 @@ internal static class TrainingDefaultsGate
         AddOptions(network.GetOptions(), shipped: null, NetworkTrainingSetting.IsMatch, settings, declared);
         Check(fixture, testMethod, network.GetType(), settings, declared);
     }
+
+    /// <summary>
+    /// Checks that a network trains the way its own class says its paper does, and on a loss that fits its task.
+    /// </summary>
+    /// <remarks>
+    /// The optimizer factory writes a broken recipe into a report that nobody has to read: GraphAttentionNetwork declared
+    /// an L2 of 0.0005 its optimizer never applied. GraphIsomorphismNetwork classified with squared error on raw scores.
+    /// Both still lowered their training loss, so no other family check saw it.
+    /// </remarks>
+    internal static void CheckRecipeAndLoss<T>(Type fixture, string testMethod, NeuralNetworkBase<T> network)
+    {
+        string model = PaperFidelityResultLog.ModelKey(network.GetType());
+        var recipe = PaperOptimizerFactory.ReportsFor(network)
+            .SelectMany(report => report.Unhonoured.Select(problem => (Entry: Printable(problem), report.Source)))
+            .GroupBy(gap => gap.Entry, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Source, StringComparer.Ordinal);
+
+        var loss = new Dictionary<string, string>(StringComparer.Ordinal);
+        string lossName = SimpleName(network.DefaultLossFunction.GetType());
+        if (IsClassification(network.Architecture.TaskType) && IsRegressionLoss(lossName)
+            && !ModelGateRecords.Sourced.Any(r => r.Model == model && r.Setting == "Loss" && r.Value == lossName))
+        {
+            loss[$"{network.Architecture.TaskType}={lossName}"] =
+                "a classifier trains on a regression loss; use a classification loss, or record the paper's in ModelDone/TrainingDefaults.tsv";
+        }
+
+        foreach (var gap in recipe.Concat(loss))
+            PaperFidelityResultLog.Record(PaperFidelityCheck.RecipeAndLoss, fixture, model, gap.Key, "Contradicted", gap.Value, testMethod);
+        if (recipe.Count + loss.Count == 0)
+            PaperFidelityResultLog.Record(PaperFidelityCheck.RecipeAndLoss, fixture, model, "", "Matches", null, testMethod);
+        ModelGateRecords.Enforce(model, (ModelGateRecords.RecipeGate, recipe, _ => true), (ModelGateRecords.LossGate, loss, _ => true));
+    }
+
+    internal static bool IsClassification(NeuralNetworkTaskType task) => task is NeuralNetworkTaskType.BinaryClassification
+        or NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.MultiLabelClassification
+        or NeuralNetworkTaskType.SequenceClassification or NeuralNetworkTaskType.ImageClassification;
+
+    internal static bool IsRegressionLoss(string loss) => loss is "MeanSquaredErrorLoss" or "MeanAbsoluteErrorLoss"
+        or "RootMeanSquaredErrorLoss" or "HuberLoss" or "LogCoshLoss" or "QuantileLoss";
 
     /// <summary>Checks a model whose options hold nothing but its training settings: every one of them.</summary>
     internal static void CheckModel(Type fixture, string testMethod, object model)
@@ -270,6 +309,7 @@ internal static class TrainingDefaultsGate
             }.Where(value => !double.IsNaN(value.Declared)).ToList();
             if (!values.All(value => States(options, value.Declared, value.Names)) || !StatesTheClip(options, recipe.MaxGradientNorm)) continue;
             var stated = new HashSet<string>(values.SelectMany(value => value.Names), StringComparer.Ordinal);
+            if (stated.Contains("WeightDecay") && CoupledWeightDecay(options) != 0) stated.Add("Regularization");
             if (!double.IsNaN(recipe.MaxGradientNorm)) stated.UnionWith(new[] { "EnableGradientClipping", "MaxGradientNorm" });
             return stated;
         }
@@ -295,8 +335,18 @@ internal static class TrainingDefaultsGate
             if (value is not null) return PaperDefaultsHarness.Matches(declared, value);
         }
 
-        // Plain Adam has no weight decay setting, which is a weight decay of 0.
-        return declared == 0 && names.Contains("WeightDecay");
+        if (!names.Contains("WeightDecay")) return false;
+
+        // Plain Adam and SGD have no weight decay setting: a paper's decay reaches them as L2 regularization, and none is 0.
+        return CoupledWeightDecay(options) == declared;
+    }
+
+    private static double CoupledWeightDecay(object options)
+    {
+        bool applied = options.GetType().GetProperty("RegularizationExplicitlySet", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(options) is true;
+        object? regularization = applied ? options.GetType().GetProperty("Regularization")?.GetValue(options) : null;
+        return regularization?.GetType().GetMethod("GetOptions", Type.EmptyTypes)?.Invoke(regularization, null)
+            is AiDotNet.Models.Options.RegularizationOptions { Type: AiDotNet.Enums.RegularizationType.L2 } l2 ? l2.Strength : 0.0;
     }
 
     /// <summary>A setting as text: a number, a name, a short list, or the type of a component such as an inner model.</summary>

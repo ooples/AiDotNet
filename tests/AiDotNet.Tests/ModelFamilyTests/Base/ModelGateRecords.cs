@@ -22,16 +22,22 @@ namespace AiDotNet.Tests.ModelFamilyTests.Base;
 /// default is listed with its value, so changing the value makes a new entry, which is refused: a changed default needs a
 /// source.
 /// </para>
+/// <para>
+/// <c>ModelDone/ModelRecipeBaseline.txt</c> is the same list for the recipe and loss gates, kept apart because it records
+/// contradictions (a model that does not train the way its own class says its paper trains) and not missing sources.
+/// </para>
 /// </remarks>
 internal static class ModelGateRecords
 {
     internal const string DefaultsGate = "Defaults";
+    internal const string RecipeGate = "Recipe";
+    internal const string LossGate = "Loss";
     internal const string LifecycleGate = "Lifecycle";
     internal const string UncompiledGate = "Uncompiled";
     internal const string ChangedSettingsGate = "ChangedSettings";
 
     private static readonly Lazy<HashSet<string>> s_known = new(() => new HashSet<string>(
-        ReadLines("ModelGateBaseline.txt").Select(ParseKnown), StringComparer.Ordinal));
+        ReadLines("ModelGateBaseline.txt").Concat(ReadLines("ModelRecipeBaseline.txt")).Select(ParseKnown), StringComparer.Ordinal));
 
     private static readonly Lazy<IReadOnlyList<SourcedDefault>> s_sourced = new(() =>
         ReadLines("TrainingDefaults.tsv").Select(ParseSourced).ToList());

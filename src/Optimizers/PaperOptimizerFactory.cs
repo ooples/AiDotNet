@@ -997,8 +997,7 @@ internal static class PaperOptimizerFactory
     {
         if (double.IsNaN(declared) || declared <= 0 || NativeWeightDecay(options) is not null) return;
         double applied = options is GradientBasedOptimizerOptions<T, TInput, TOutput> { RegularizationExplicitlySet: true } gradientBased
-            && gradientBased.Regularization is AiDotNet.Regularization.L2Regularization<T, TInput, TOutput> l2
-            ? l2.GetOptions().Strength : 0.0;
+            && gradientBased.Regularization.GetOptions() is { Type: RegularizationType.L2 } l2 ? l2.Strength : 0.0;
         if (Math.Abs(applied - declared) <= declared * 1e-9) return;
         mismatches.Add($"the paper states WeightDecay {declared:G6} but this model applies {applied:G6}");
     }

@@ -1,0 +1,2 @@
+# Models that contradict the recipe their class declares, or classify on a regression loss: 1 TAB gate|model|entry
+# (TrainingDefaultsGate.CheckRecipeAndLoss). Shrink-only: repair the model or cite its paper, then remove the line.

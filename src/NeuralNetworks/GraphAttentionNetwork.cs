@@ -74,13 +74,11 @@ namespace AiDotNet.NeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
 [ResearchPaper("Graph Attention Networks", "https://arxiv.org/abs/1710.10903", Year = 2018, Authors = "Petar Velickovic, Guillem Cucurull, Arantxa Casanova, Adriana Romero, Pietro Lio, Yoshua Bengio")]
-[PaperOptimizer(OptimizerKind.Adam, WeightDecay = 0.0005,
+[PaperOptimizer(OptimizerKind.Adam, LearningRate = 0.005, WeightDecay = 0.0005,
                 Provenance = RecipeProvenance.PerDataset,
                 Source = "Velickovic et al. 2018, Sec. 3.3: the Adam optimizer with L2 regularization "
-                        + "of 0.0005 on Cora and Citeseer and 0.001 on Pubmed. No single learning rate "
-                        + "is declared because the paper sets it per dataset -- 0.01 for Pubmed and a "
-                        + "different value for the others -- which is what the per-dataset provenance "
-                        + "records.")]
+                        + "of 0.0005 and an initial learning rate of 0.005 on Cora and Citeseer. Pubmed uses "
+                        + "0.01 and 0.001 instead, which is why the provenance is per dataset.")]
 public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
 {
     private readonly GraphAttentionNetworkOptions _options;
@@ -212,21 +210,23 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
         // Fuse the paper's final softmax with cross-entropy so normalization remains
         // per node and numerically stable.
         _lossFunction = lossFunction ?? new CrossEntropyWithLogitsLoss<T>();
-        var adamOpts = new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-        {
-            // Veličković et al. train the Cora/Citeseer GAT with Adam at 0.005.
-            // Their early stopping is validation-driven; an unconditional per-batch
-            // exponential decay is not part of the paper and nearly freezes the
-            // optimizer by the end of a 200-step fit.
-            InitialLearningRate = 0.005,
-            LearningRateScheduler = learningRateScheduler,
-            SchedulerStepMode = SchedulerStepMode.StepPerBatch,
-        };
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, adamOpts));
+            new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, PaperAdam(0.005, learningRateScheduler)));
 
         InitializeLayers();
     }
+
+    // Velickovic et al. 2018, Sec. 3.3, the citation-network setting: Adam with L2 regularization of 0.0005. The paper
+    // stops early on a validation set and states no learning-rate decay, so none is applied unless the caller gives one.
+    private static AdamOptimizerOptions<T, Tensor<T>, Tensor<T>> PaperAdam(double learningRate, ILearningRateScheduler? scheduler)
+        => PaperOptimizerFactory.ApplyCoupledWeightDecay<T, Tensor<T>, Tensor<T>, AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>>(
+            new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
+            {
+                InitialLearningRate = learningRate,
+                LearningRateScheduler = scheduler,
+                SchedulerStepMode = SchedulerStepMode.StepPerBatch,
+                UseAMSGrad = false,
+            }, 0.0005);
 
     /// <summary>
     /// Initializes the layers of the neural network based on the provided architecture.
@@ -306,58 +306,12 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
 
         SetAdjacencyMatrix(adjacencyMatrix);
 
-        // The mask is applied to the LOSS, not to the labels.
-        //
-        // Zeroing a held-out node's one-hot row does not hold it out. Under this network's default
-        // CrossEntropyWithLogitsLoss the gradient of an all-zero target row is
-        // softmax(logits) - 0 = softmax(logits), which is non-zero: it drives every logit of every
-        // held-out node downward on every step. That is worse than no signal, because it is a
-        // consistent wrong one. MaskedRowLoss instead selects the training rows, so an excluded node
-        // is not on the tape at all and its gradient is exactly zero -- matching what the older
-        // hand-written ComputeLossGradient achieved with its `continue`.
-        //
-        // The forward pass still runs over the whole graph, which is the point of transductive
-        // training: attention over a held-out node's neighbourhood is how the training nodes see it.
-        Tensor<T> trainingLabels = labels;
-        LossFunctionBase<T>? maskedLoss = null;
-        if (trainMask is not null)
-        {
-            if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
-                throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
-
-            if (_lossFunction is not LossFunctionBase<T> maskableLoss)
-            {
-                throw new InvalidOperationException(
-                    "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out " +
-                    $"rows can be excluded from the tape; '{_lossFunction.GetType().Name}' does not derive " +
-                    "from it. Train without a mask, or supply a loss that does.");
-            }
-
-            maskedLoss = new MaskedRowLoss<T>(maskableLoss, trainMask);
-        }
-
         IGradientBasedOptimizer<T, Tensor<T>, Tensor<T>> trainingOptimizer =
             Math.Abs(learningRate - 0.005) < 1e-15
                 ? _optimizer
-                : new AdamOptimizer<T, Tensor<T>, Tensor<T>>(
-                    this,
-                    new AdamOptimizerOptions<T, Tensor<T>, Tensor<T>>
-                    {
-                        InitialLearningRate = learningRate,
-                        UseAMSGrad = false,
-                    });
+                : new AdamOptimizer<T, Tensor<T>, Tensor<T>>(this, PaperAdam(learningRate, scheduler: null));
 
-        // Swapped for the duration of the run and restored unconditionally: TrainWithTape reads the
-        // base LossFunction field, and leaving a mask-bound loss installed afterwards would silently
-        // apply this call's node split to every later Predict-time loss evaluation and to any
-        // subsequent training on a different mask.
-        var originalLoss = LossFunction;
-        if (maskedLoss is not null)
-        {
-            LossFunction = maskedLoss;
-        }
-
-        try
+        TrainOnMaskedNodes(labels, trainMask, () =>
         {
             for (int epoch = 0; epoch < epochs; epoch++)
             {
@@ -365,18 +319,14 @@ public partial class GraphAttentionNetwork<T> : GraphModelLayoutBase<T>
                 SetTrainingMode(true);
                 try
                 {
-                    TrainWithTape(nodeFeatures, trainingLabels, trainingOptimizer);
+                    TrainWithTape(nodeFeatures, labels, trainingOptimizer);
                 }
                 finally
                 {
                     SetTrainingMode(false);
                 }
             }
-        }
-        finally
-        {
-            LossFunction = originalLoss;
-        }
+        });
     }
 
     /// <summary>

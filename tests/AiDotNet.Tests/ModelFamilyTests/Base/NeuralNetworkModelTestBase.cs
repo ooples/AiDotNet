@@ -3068,6 +3068,16 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
         TrainingDefaultsGate.CheckNetwork(GetType(), nameof(TrainingDefaults_HaveASource), network);
     }
 
+    [ScaledFact(60000)]
+    [Trait("Category", "PaperFidelity")]
+    public async Task DeclaredRecipeAndLoss_AreTheOnesThatTrain()
+    {
+        await Task.Yield();
+        using var created = CreateNetwork();
+        if (created is not NeuralNetworkBase<T> network || TrainingInvariantsNotApplicable(created)) return;
+        TrainingDefaultsGate.CheckRecipeAndLoss(GetType(), nameof(DeclaredRecipeAndLoss_AreTheOnesThatTrain), network);
+    }
+
     [ScaledFact(180000)]
     [Trait("Category", "PaperFidelity")]
     public async Task SavedModel_AnswersLikeTheOriginal()

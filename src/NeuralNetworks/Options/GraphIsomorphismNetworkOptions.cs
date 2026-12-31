@@ -1,3 +1,4 @@
+using AiDotNet.Attributes;
 using AiDotNet.Models.Options;
 
 namespace AiDotNet.NeuralNetworks.Options;
@@ -12,6 +13,7 @@ namespace AiDotNet.NeuralNetworks.Options;
 /// model without configuring anything.
 /// </para>
 /// </remarks>
+[PaperDefault(nameof(NumLayers), 5, Source = "Xu et al. 2019, Sec. 7: 5 GNN layers, including the input layer")]
 public class GraphIsomorphismNetworkOptions : GraphEncoderOptions
 {
     /// <summary>Initializes a new instance carrying the model's published defaults.</summary>
@@ -51,6 +53,7 @@ public class GraphIsomorphismNetworkOptions : GraphEncoderOptions
     /// and because it describes the internal MLP rather than the layer output width.
     /// </para>
     /// </remarks>
+    [PaperDefault(64, Source = "Xu et al. 2019, Sec. 7: hidden units of size 64, the setting fixed across datasets")]
     public int MlpHiddenDim { get; set; }
 
     /// <summary>

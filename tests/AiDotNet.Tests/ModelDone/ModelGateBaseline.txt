@@ -1328,8 +1328,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.GatedDeltaNetLanguageModel`1|Options.LearningRate=0.0003
 1	Defaults|AiDotNet.NeuralNetworks.GloVe`1|Optimizer=AdagradOptimizer(InitialLearningRate=0.05)
 1	Defaults|AiDotNet.NeuralNetworks.Gpt4VisionNeuralNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=0.005)
-1	Defaults|AiDotNet.NeuralNetworks.GraphAttentionNetwork`1|Options.DropoutRate=0.6
 1	Defaults|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001, UseAMSGrad=True, LearningRateScheduler=ExponentialLRScheduler)
 1	Defaults|AiDotNet.NeuralNetworks.GraphGenerationModel`1|Options.LearningRate=0.01
 1	Defaults|AiDotNet.NeuralNetworks.GraphIsomorphismNetwork`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(LearningRateScheduler=StepLRScheduler)
@@ -1447,8 +1445,6 @@
 1	Defaults|AiDotNet.NeuralNetworks.Tasks.Graph.GraphClassificationModel`1|Options.DropoutRate=0.5
 1	Defaults|AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.Tasks.Graph.LinkPredictionModel`1|Options.DropoutRate=0.5
-1	Defaults|AiDotNet.NeuralNetworks.Tasks.Graph.NodeClassificationModel`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
-1	Defaults|AiDotNet.NeuralNetworks.Tasks.Graph.NodeClassificationModel`1|Options.DropoutRate=0.5
 1	Defaults|AiDotNet.NeuralNetworks.TransformerEmbeddingNetwork`1|Optimizer=AdamOptimizer(InitialLearningRate=5E-05)
 1	Defaults|AiDotNet.NeuralNetworks.UNet3D`1|Optimizer=AdamOptimizer(InitialLearningRate=0.001)
 1	Defaults|AiDotNet.NeuralNetworks.UNet3D`1|Options.LearningRate=0.001

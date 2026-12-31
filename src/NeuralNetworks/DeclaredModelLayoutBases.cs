@@ -212,6 +212,89 @@ public abstract class GraphModelLayoutBase<T> : DeclaredModelLayoutBase<T>
     protected GraphModelLayoutBase(ILossFunction<T> lossFunction, double maxGradNorm = 1.0)
         : base(lossFunction, maxGradNorm) { }
 
+    /// <summary>
+    /// L2 on the first graph convolution's weights only, as Kipf and Welling 2017 (Sec. 5.2) state it. The weights are
+    /// resolved on first use, because an optimizer is built before the layers exist.
+    /// </summary>
+    private protected Interfaces.IRegularization<T, Tensor<T>, Tensor<T>> FirstGraphConvolutionL2(double strength)
+        => new FirstLayerWeightsL2Regularization<T>(
+            strength, ResolveFirstGraphConvWeightRange, ResolveFirstGraphConvWeights, () => ParameterCount);
+
+    /// <summary>
+    /// Locates the first graph-convolution weight matrix inside the flat parameter vector, as the
+    /// half-open range <c>[start, start + count)</c>.
+    /// </summary>
+    /// <remarks>
+    /// <c>GraphConvolutionalLayer</c> lays its parameters out as weights then bias, and
+    /// <c>InputFeatures * OutputFeatures</c> is the weight block, so the bias is excluded by taking
+    /// only that prefix of the layer's own slice. An empty range means no graph convolution is
+    /// present -- possible with a fully custom layer list -- and regularizing nothing is the correct
+    /// reading of a rule that names a layer this network does not have.
+    /// </remarks>
+    private (int Start, int Count) ResolveFirstGraphConvWeightRange()
+    {
+        int start = 0;
+        foreach (var layer in Layers)
+        {
+            if (layer is GraphConvolutionalLayer<T> graphConv)
+            {
+                return (start, checked(graphConv.InputFeatures * graphConv.OutputFeatures));
+            }
+
+            start = checked(start + (int)layer.ParameterCount);
+        }
+
+        return (0, 0);
+    }
+
+    /// <summary>The first graph convolution's weight tensor, or null when the network has none.</summary>
+    private Tensor<T>? ResolveFirstGraphConvWeights()
+    {
+        foreach (var layer in Layers)
+        {
+            if (layer is GraphConvolutionalLayer<T> graphConv)
+            {
+                var parameters = graphConv.GetTrainableParameters();
+                return parameters.Count > 0 ? parameters[0] : null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Runs <paramref name="train"/> with the loss restricted to the nodes in <paramref name="trainMask"/>.
+    /// </summary>
+    /// <remarks>
+    /// The mask is applied to the loss, not to the labels, so a held-out node is not on the tape and contributes no
+    /// gradient, whatever the loss does with an all-zero target row. The forward pass still covers the whole graph,
+    /// which is what lets the training nodes see their unlabelled neighbours.
+    /// </remarks>
+    private protected void TrainOnMaskedNodes(Tensor<T> labels, bool[]? trainMask, Action train)
+    {
+        if (trainMask is null)
+        {
+            train();
+            return;
+        }
+
+        if (labels.Rank < 2 || trainMask.Length != labels.Shape[0])
+            throw new ArgumentException("The training mask must contain one entry per labeled node.", nameof(trainMask));
+        if (LossFunction is not LossFunctions.LossFunctionBase<T> maskable)
+        {
+            throw new InvalidOperationException(
+                "Masked graph training needs a loss derived from LossFunctionBase<T> so the held-out " +
+                $"rows can be excluded from the tape; '{LossFunction.GetType().Name}' does not derive " +
+                "from it. Train without a mask, or supply a loss that does.");
+        }
+
+        // Restored whatever happens: a mask-bound loss left installed would apply this call's split to later training.
+        var original = LossFunction;
+        LossFunction = new LossFunctions.MaskedRowLoss<T>(maskable, trainMask);
+        try { train(); }
+        finally { LossFunction = original; }
+    }
+
     /// <summary>Points every graph layer at <paramref name="adjacency"/>.</summary>
     protected void SetGraphLayerAdjacency(Tensor<T> adjacency)
     {
