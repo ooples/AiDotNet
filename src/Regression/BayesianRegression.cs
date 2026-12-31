@@ -250,6 +250,31 @@ public partial class BayesianRegression<T> : RegressionBase<T>
     public override Vector<T> Predict(Matrix<T> input)
     {
         Matrix<T> design = CreatePredictionDesign(input);
+        return PredictFromDesign(design);
+    }
+
+    private Vector<T> PredictFromDesign(Matrix<T> design)
+    {
+        if (design is Matrix<double> designD && Coefficients is Vector<double> coeffD)
+        {
+            int n = designD.Rows;
+            int d = designD.Columns;
+            double intercept = NumOps.ToDouble(Intercept);
+            var result = new Vector<double>(n);
+            var dSpan = designD.AsSpan();
+            var cSpan = coeffD.AsSpan();
+            var rSpan = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * d;
+                double sum = intercept;
+                for (int j = 0; j < d; j++)
+                    sum += dSpan[rowOff + j] * cSpan[j];
+                rSpan[i] = sum;
+            }
+            return (Vector<T>)(object)result;
+        }
+
         var predictions = design.Multiply(Coefficients);
         return Engine.Add(predictions, Engine.Fill(predictions.Length, Intercept));
     }
@@ -295,11 +320,75 @@ public partial class BayesianRegression<T> : RegressionBase<T>
                 : throw new InvalidOperationException("The model has no fitted uncertainty. Train it first.");
         }
 
-        var mean = Predict(input);
+        Matrix<T> designMatrix = CreatePredictionDesign(input);
+
+        // Fast path for double: computes mean and variance in a single pass over the design matrix,
+        // avoiding double kernel evaluation and intermediate [N, D] tensor allocations.
+        if (designMatrix is Matrix<double> designD
+            && Coefficients is Vector<double> coeffD
+            && _designMeans is Vector<double> meansD
+            && _posteriorCovariance is Matrix<double> covD)
+        {
+            int n = designD.Rows;
+            int d = designD.Columns;
+            double intercept = NumOps.ToDouble(Intercept);
+            double invNoise = 1.0 / NumOps.ToDouble(_precisions[1]);
+
+            var meanVec = new Vector<double>(n);
+            var varVec = new Vector<double>(n);
+            if (n > 0)
+            {
+                var dSpan = designD.AsSpan();
+                var cSpan = coeffD.AsSpan();
+                var mSpan = meansD.AsSpan();
+                var covSpan = covD.AsSpan();
+                var meanOut = meanVec.AsWritableSpan();
+                var varOut = varVec.AsWritableSpan();
+
+                double[]? rented = d > 256 ? System.Buffers.ArrayPool<double>.Shared.Rent(d) : null;
+                Span<double> centered = rented is not null ? rented.AsSpan(0, d) : stackalloc double[d];
+                try
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        int rowOff = i * d;
+                        double pred = intercept;
+                        for (int j = 0; j < d; j++)
+                        {
+                            double xij = dSpan[rowOff + j];
+                            pred += xij * cSpan[j];
+                            centered[j] = xij - mSpan[j];
+                        }
+                        meanOut[i] = pred;
+
+                        double quad = 0.0;
+                        for (int r = 0; r < d; r++)
+                        {
+                            double cr = centered[r];
+                            int covRow = r * d;
+                            double rowDot = 0.0;
+                            for (int c = 0; c < d; c++)
+                                rowDot += covSpan[covRow + c] * centered[c];
+                            quad += cr * rowDot;
+                        }
+                        varOut[i] = quad + invNoise;
+                    }
+                }
+                finally
+                {
+                    if (rented is not null)
+                        System.Buffers.ArrayPool<double>.Shared.Return(rented);
+                }
+            }
+
+            return ((Vector<T>)(object)meanVec, (Vector<T>)(object)varVec);
+        }
+
+        var mean = PredictFromDesign(designMatrix);
 
         // variance_i = (x_i - m)' Sigma (x_i - m) + 1/noise, for every row at once: rowSum((X * Sigma) .* X)
         var engine = Engine;
-        var design = Tensor<T>.FromMatrix(CreatePredictionDesign(input));
+        var design = Tensor<T>.FromMatrix(designMatrix);
         var centred = engine.TensorSubtract(design, engine.TensorBroadcastTo(
             engine.Reshape(Tensor<T>.FromVector(_designMeans), new[] { 1, _designMeans.Length }), new[] { design.Shape[0], design.Shape[1] }));
         var spread = engine.MatrixMultiply(centred.ToMatrix(), _posteriorCovariance);

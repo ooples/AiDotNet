@@ -247,6 +247,7 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
     /// row pulling in the whole forest. Each row's probabilities are still summed in tree order and divided by the
     /// tree count exactly as the general path does, so both give the same result.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row block walks flat tree arrays; double uses zero-copy spans, other T converts per block.")]
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (typeof(T) != typeof(double) && typeof(T) != typeof(float))
@@ -279,23 +280,48 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
         {
             int start = block * PredictBlockRows;
             int rows = Math.Min(input.Rows, start + PredictBlockRows) - start;
+#if NET7_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                var dSums = new double[rows * classes];
+                foreach (var tree in trees)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var source = input.GetRowReadOnlySpan(start + r);
+                        var rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)),
+                            columns);
+                        var leaf = tree.Leaf(rowSpan);
+                        var leafSpan = leaf.AsSpan();
+                        int rowOffset = r * classes;
+                        for (int c = 0; c < classes; c++)
+                            dSums[rowOffset + c] += System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.CompilerServices.Unsafe.AsRef(in leafSpan[c]));
+                    }
+                }
+
+                double treeCountDouble = trees.Length;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * classes;
+                    for (int c = 0; c < classes; c++)
+                    {
+                        double avg = dSums[rowOffset + c] / treeCountDouble;
+                        probabilities[start + r, c] = System.Runtime.CompilerServices.Unsafe.As<double, T>(ref avg);
+                    }
+                }
+
+                return;
+            }
+#endif
             var data = new double[rows * columns];
             var sums = new T[rows * classes];
             for (int r = 0; r < rows; r++)
             {
                 var source = input.GetRowReadOnlySpan(start + r);
-#if NET7_0_OR_GREATER
-                if (typeof(T) == typeof(double))
-                {
-                    System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
-                        ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)),
-                        columns).CopyTo(data.AsSpan(r * columns, columns));
-                }
-                else
-#endif
-                {
-                    for (int j = 0; j < columns; j++) data[r * columns + j] = NumOps.ToDouble(source[j]);
-                }
+                for (int j = 0; j < columns; j++) data[r * columns + j] = NumOps.ToDouble(source[j]);
                 for (int c = 0; c < classes; c++) sums[r * classes + c] = NumOps.Zero;
             }
 

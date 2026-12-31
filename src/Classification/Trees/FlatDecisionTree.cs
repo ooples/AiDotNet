@@ -105,19 +105,52 @@ internal sealed class FlatDecisionTree<T>
     /// leaf's probabilities, the same leaf (and so the same values) the recursive traversal reaches. Only exact for
     /// <c>double</c> and <c>float</c> features (see the remarks on the type).
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks the flat tree; double uses zero-copy span, other T converts one row at a time.")]
     public Matrix<T> PredictLeaves(Matrix<T> input, int width)
     {
         int rows = input.Rows;
         int columns = input.Columns;
-        double[] data = Tensor<T>.FromMatrix(input).Cast<double>().ToArray();
         var result = new Matrix<T>(rows, width);
         var target = result.AsWritableSpan();
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            for (int r = 0; r < rows; r++)
+            {
+                var src = input.GetRowReadOnlySpan(r);
+                var rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)),
+                    columns);
+                Leaf(rowSpan).AsSpan().Slice(0, width).CopyTo(target.Slice(r * width, width));
+            }
+
+            return result;
+        }
+#endif
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var rowBuffer = new double[columns];
         for (int r = 0; r < rows; r++)
         {
-            Leaf(data, r * columns).AsSpan().Slice(0, width).CopyTo(target.Slice(r * width, width));
+            var src = input.GetRowReadOnlySpan(r);
+            for (int c = 0; c < columns; c++) rowBuffer[c] = numOps.ToDouble(src[c]);
+            Leaf(rowBuffer, 0).AsSpan().Slice(0, width).CopyTo(target.Slice(r * width, width));
         }
 
         return result;
+    }
+
+    /// <summary>The class probabilities of the leaf reached by <paramref name="row"/>.</summary>
+    public Vector<T> Leaf(ReadOnlySpan<double> row)
+    {
+        int index = 0;
+        while (true)
+        {
+            ref Node node = ref _nodes[index];
+            if (node.Feature < 0)
+                return _leaves[node.Next];
+            index = row[node.Feature] > node.Threshold ? node.Next : index + 1;
+        }
     }
 
     /// <summary>The class probabilities of the leaf reached by the row starting at <paramref name="offset"/>.</summary>

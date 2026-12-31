@@ -291,6 +291,9 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                 _tapeStepSize[param] = stepSize;
             }
 
+            if (TryStepHostSimd(param, grad, prevGrad, stepSize, _options.EtaPlus, _options.EtaMinus, _options.MinStepSize, _options.MaxStepSize))
+                continue;
+
             var signOfProduct = Engine.TensorSign(Engine.TensorMultiply(prevGrad, grad));
 
             // The sign is exactly -1, 0, or +1. Scalar clamps create the one-hot masks without
@@ -321,6 +324,179 @@ public partial class RpropOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
 
             Engine.TensorCopy(effectiveGradient, prevGrad);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> prevGrad, Tensor<T> stepSize,
+        double etaPlus, double etaMinus, double minStep, double maxStep)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || prevGrad.Length != length || stepSize.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !prevGrad.IsContiguous || !stepSize.IsContiguous)
+        {
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? pgA = ((Tensor<float>)(object)prevGrad).GetCpuBackingForContiguousWrite(out int pgO);
+            float[]? sA = ((Tensor<float>)(object)stepSize).GetCpuBackingForContiguousWrite(out int sO);
+            if (pA is null || gA is null || pgA is null || sA is null
+                || pO < 0 || gO < 0 || pgO < 0 || sO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || pgO + length > pgA.Length || sO + length > sA.Length)
+            {
+                return false;
+            }
+
+            float epF = (float)etaPlus;
+            float emF = (float)etaMinus;
+            float minF = (float)minStep;
+            float maxF = (float)maxStep;
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vEp = new System.Numerics.Vector<float>(epF);
+                var vEm = new System.Numerics.Vector<float>(emF);
+                var vMin = new System.Numerics.Vector<float>(minF);
+                var vMax = new System.Numerics.Vector<float>(maxF);
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                var vNegOne = new System.Numerics.Vector<float>(-1f);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var pg = new System.Numerics.Vector<float>(pgA, pgO + i);
+                    var prod = pg * g;
+
+                    var posMask = System.Numerics.Vector.GreaterThan(prod, vZero);
+                    var negMask = System.Numerics.Vector.LessThan(prod, vZero);
+                    var factor = System.Numerics.Vector.ConditionalSelect(
+                        posMask, vEp,
+                        System.Numerics.Vector.ConditionalSelect(negMask, vEm, vOne));
+
+                    var sNew = System.Numerics.Vector.Min(
+                        System.Numerics.Vector.Max(new System.Numerics.Vector<float>(sA, sO + i) * factor, vMin),
+                        vMax);
+                    sNew.CopyTo(sA, sO + i);
+
+                    var effG = System.Numerics.Vector.ConditionalSelect(negMask, vZero, g);
+                    effG.CopyTo(pgA, pgO + i);
+
+                    var signEff = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(effG, vZero), vOne,
+                        System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(effG, vZero), vNegOne, vZero));
+
+                    var pNew = new System.Numerics.Vector<float>(pA, pO + i) - signEff * sNew;
+                    pNew.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float prod = pgA[pgO + i] * g;
+                float factor = prod > 0f ? epF : (prod < 0f ? emF : 1f);
+                float sNew = sA[sO + i] * factor;
+                if (sNew < minF) sNew = minF;
+                else if (sNew > maxF) sNew = maxF;
+                sA[sO + i] = sNew;
+
+                float effG = prod < 0f ? 0f : g;
+                pgA[pgO + i] = effG;
+
+                float signEff = effG > 0f ? 1f : (effG < 0f ? -1f : 0f);
+                pA[pO + i] -= signEff * sNew;
+            }
+
+            stepSize.IncrementVersion();
+            prevGrad.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? pgA = ((Tensor<double>)(object)prevGrad).GetCpuBackingForContiguousWrite(out int pgO);
+            double[]? sA = ((Tensor<double>)(object)stepSize).GetCpuBackingForContiguousWrite(out int sO);
+            if (pA is null || gA is null || pgA is null || sA is null
+                || pO < 0 || gO < 0 || pgO < 0 || sO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || pgO + length > pgA.Length || sO + length > sA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vEp = new System.Numerics.Vector<double>(etaPlus);
+                var vEm = new System.Numerics.Vector<double>(etaMinus);
+                var vMin = new System.Numerics.Vector<double>(minStep);
+                var vMax = new System.Numerics.Vector<double>(maxStep);
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                var vNegOne = new System.Numerics.Vector<double>(-1.0);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var pg = new System.Numerics.Vector<double>(pgA, pgO + i);
+                    var prod = pg * g;
+
+                    var posMask = System.Numerics.Vector.GreaterThan(prod, vZero);
+                    var negMask = System.Numerics.Vector.LessThan(prod, vZero);
+                    var factor = System.Numerics.Vector.ConditionalSelect(
+                        posMask, vEp,
+                        System.Numerics.Vector.ConditionalSelect(negMask, vEm, vOne));
+
+                    var sNew = System.Numerics.Vector.Min(
+                        System.Numerics.Vector.Max(new System.Numerics.Vector<double>(sA, sO + i) * factor, vMin),
+                        vMax);
+                    sNew.CopyTo(sA, sO + i);
+
+                    var effG = System.Numerics.Vector.ConditionalSelect(negMask, vZero, g);
+                    effG.CopyTo(pgA, pgO + i);
+
+                    var signEff = System.Numerics.Vector.ConditionalSelect(
+                        System.Numerics.Vector.GreaterThan(effG, vZero), vOne,
+                        System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(effG, vZero), vNegOne, vZero));
+
+                    var pNew = new System.Numerics.Vector<double>(pA, pO + i) - signEff * sNew;
+                    pNew.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double prod = pgA[pgO + i] * g;
+                double factor = prod > 0.0 ? etaPlus : (prod < 0.0 ? etaMinus : 1.0);
+                double sNew = sA[sO + i] * factor;
+                if (sNew < minStep) sNew = minStep;
+                else if (sNew > maxStep) sNew = maxStep;
+                sA[sO + i] = sNew;
+
+                double effG = prod < 0.0 ? 0.0 : g;
+                pgA[pgO + i] = effG;
+
+                double signEff = effG > 0.0 ? 1.0 : (effG < 0.0 ? -1.0 : 0.0);
+                pA[pO + i] -= signEff * sNew;
+            }
+
+            stepSize.IncrementVersion();
+            prevGrad.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>

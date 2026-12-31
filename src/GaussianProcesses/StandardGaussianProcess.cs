@@ -151,10 +151,21 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
             GaussianProcessEngineOps.AddToDiagonalInPlace(_K, noiseT);
         }
 
-        // Add jitter term for numerical stability (much smaller than noise).
-        AddJitter(_K);
+        // Add jitter term for numerical stability (much smaller than noise) and reuse the resulting Cholesky factor.
+        var jitterL = GaussianProcessEngineOps.AddAdaptiveJitterAndGetCholesky(_K);
 
         // Precompute Cholesky factor and alpha = K^{-1} y once so PredictCore runs in O(N^2) instead of O(N^3).
+        if (_decompositionType == MatrixDecompositionType.Cholesky && jitterL is not null)
+        {
+            var alphaCandidate = GaussianProcessEngineOps.SolveCholesky(jitterL, _y);
+            if (GaussianProcessEngineOps.AllFinite(alphaCandidate))
+            {
+                _cachedCholeskyL = jitterL;
+                _cachedAlpha = alphaCandidate;
+                return;
+            }
+        }
+
         EnsureCachedFactorAndAlpha();
     }
 
@@ -212,22 +223,20 @@ public partial class StandardGaussianProcess<T> : GaussianProcessBase<T>
 
         var mean = k.DotProduct(_cachedAlpha!);
 
-        // Solve _K * v = k using cached Cholesky factor when available (O(N^2) vs O(N^3))
-        Vector<T> v;
-        if (_cachedCholeskyL is not null)
+        // Compute k^T K^{-1} k = ||L^{-1} k||_2^2 using forward substitution only (half the FLOPs, zero allocations)
+        T quadForm;
+        if (_cachedCholeskyL is not null
+            && GaussianProcessEngineOps.TrySolveCholeskyQuadForm(_cachedCholeskyL, k, out var qf))
         {
-            v = GaussianProcessEngineOps.SolveCholesky(_cachedCholeskyL, k);
-            if (!GaussianProcessEngineOps.AllFinite(v))
-            {
-                v = SolveWithFallback(_K, k);
-            }
+            quadForm = qf;
         }
         else
         {
-            v = SolveWithFallback(_K, k);
+            var v = SolveWithFallback(_K, k);
+            quadForm = k.DotProduct(v);
         }
 
-        var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), k.DotProduct(v));
+        var variance = _numOps.Subtract(OnSelection(_kernel).Calculate(x, x), quadForm);
 
         // Add observation noise variance to predictive variance
         // The full predictive variance is: σ²(x) = k(x,x) - k'K⁻¹k + σ²_n

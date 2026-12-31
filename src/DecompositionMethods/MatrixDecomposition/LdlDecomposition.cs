@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -73,9 +74,8 @@ public class LdlDecomposition<T> : MatrixDecompositionBase<T>
             throw new ArgumentException("Matrix must be square for LDL decomposition.");
 
         _algorithm = algorithm;
-        int n = A.Rows;
-        L = new Matrix<T>(n, n);
-        D = new Vector<T>(n);
+        L = new Matrix<T>(0, 0);
+        D = new Vector<T>(0);
         Decompose();
     }
 
@@ -167,8 +167,50 @@ public class LdlDecomposition<T> : MatrixDecompositionBase<T>
             return new Vector<T>(0);
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b);
+        }
+
         // Forward substitution (L y = b), diagonal scaling (y / D), backward substitution (L^T x = y).
         return SolveLdlSystem(L, D, Tensor<T>.FromVector(b, new[] { b.Length, 1 }).ToMatrix()).GetColumn(0);
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = L.Rows;
+        var result = new Vector<T>(n);
+        var lMat = L;
+        var dVec = D;
+        var lSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref lMat).AsSpan();
+        var dSpan = Unsafe.As<Vector<T>, Vector<double>>(ref dVec).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+
+        // Forward substitution: L y = b (unit lower triangular)
+        for (int i = 0; i < n; i++)
+        {
+            double sum = i > 0 ? DotDouble(lSpan.Slice(i * n, i), xSpan.Slice(0, i)) : 0.0;
+            xSpan[i] = bSpan[i] - sum;
+        }
+
+        // Diagonal scaling: z = D^-1 y
+        for (int i = 0; i < n; i++)
+        {
+            xSpan[i] /= dSpan[i];
+        }
+
+        // Backward substitution: L^T x = z (unit upper triangular, row-scatter form)
+        for (int i = n - 1; i > 0; i--)
+        {
+            double xi = xSpan[i];
+            if (xi != 0.0)
+            {
+                AxpyDouble(xSpan.Slice(0, i), lSpan.Slice(i * n, i), -xi);
+            }
+        }
+
+        return result;
     }
 
     /// <summary>

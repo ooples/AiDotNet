@@ -182,7 +182,7 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         }
 
         int k = Math.Min(Options.NNeighbors, n);
-        double[] train = NeighborSearch.RowMajor(xTrain);
+        double[] train = GetTrainRowMajor(xTrain);
         double[] queries = NeighborSearch.RowMajor(input);
         bool single = typeof(T) == typeof(float);
 
@@ -192,6 +192,12 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
             var treeIndices = new int[input.Rows * k];
             var treeDistances = new double[input.Rows * k];
             tree.Nearest(queries, 0, input.Rows, k, single, treeIndices, treeDistances);
+#if NET7_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                return VoteDoubleDirect(input.Rows, k, treeIndices, treeDistances);
+            }
+#endif
             return Vote(
                 input.Rows, k, new Tensor<int>(treeIndices, new[] { input.Rows, k }),
                 new Tensor<double>(treeDistances, new[] { input.Rows, k }).Cast<T>()).ToMatrix();
@@ -200,6 +206,23 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         // Blocks of queries whose [rows, train] distances stay within 2^21 doubles (16 MB).
         int batch = Math.Max(1, Math.Min(input.Rows, (1 << 21) / Math.Max(1, n)));
         var buffer = new double[batch * n];
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double))
+        {
+            var result = new Matrix<T>(input.Rows, NumClasses);
+            var indices = new int[batch * k];
+            var distances = new double[batch * k];
+            var yClassIndices = GetTrainClassIndices();
+            for (int start = 0; start < input.Rows; start += batch)
+            {
+                int rows = Math.Min(batch, input.Rows - start);
+                NeighborSearch.Nearest(
+                    queries, start, rows, train, n, features, k, Options.Metric, Options.P, single, buffer, indices, distances);
+                VoteDoubleDirectInto(result, start, rows, k, indices, distances, yClassIndices);
+            }
+            return result;
+        }
+#endif
         var blocks = new List<Tensor<T>>();
         for (int start = 0; start < input.Rows; start += batch)
         {
@@ -216,6 +239,135 @@ public partial class KNeighborsClassifier<T> : ProbabilisticClassifierBase<T>
         var probabilities = blocks.Count == 1 ? blocks[0] : Engine.TensorConcatenate(blocks.ToArray(), 0);
         return probabilities.ToMatrix();
     }
+
+    [Scratch]
+    private double[]? _trainRowMajor;
+    [Scratch]
+    private Matrix<T>? _trainRowMajorSource;
+    [Scratch]
+    private int[]? _yTrainClassIndices;
+    [Scratch]
+    private Vector<T>? _yTrainClassIndicesSource;
+
+    private double[] GetTrainRowMajor(Matrix<T> xTrain)
+    {
+        if (_trainRowMajor is not null && ReferenceEquals(_trainRowMajorSource, xTrain))
+        {
+            return _trainRowMajor;
+        }
+
+        var rowMajor = NeighborSearch.RowMajor(xTrain);
+        _trainRowMajor = rowMajor;
+        _trainRowMajorSource = xTrain;
+        return rowMajor;
+    }
+
+    private int[] GetTrainClassIndices()
+    {
+        var yTrain = _yTrain ?? throw new InvalidOperationException("_yTrain has not been initialized.");
+        if (_yTrainClassIndices is not null && ReferenceEquals(_yTrainClassIndicesSource, yTrain))
+        {
+            return _yTrainClassIndices;
+        }
+
+        var indices = GetClassIndexTensor(yTrain).ToArray();
+        _yTrainClassIndices = indices;
+        _yTrainClassIndicesSource = yTrain;
+        return indices;
+    }
+
+#if NET7_0_OR_GREATER
+    private Matrix<T> VoteDoubleDirect(int rows, int k, int[] indices, double[] distances)
+    {
+        var result = new Matrix<T>(rows, NumClasses);
+        VoteDoubleDirectInto(result, 0, rows, k, indices, distances, GetTrainClassIndices());
+        return result;
+    }
+
+    private void VoteDoubleDirectInto(
+        Matrix<T> result, int rowOffset, int rows, int k, int[] indices, double[] distances, int[] yClassIndices)
+    {
+        int numClasses = NumClasses;
+        bool distanceWeighted = Options.Weights == WeightingScheme.Distance;
+        double uniformProb = 1.0 / numClasses;
+        const double closeTol = 1e-10;
+
+        for (int r = 0; r < rows; r++)
+        {
+            var dstSpan = result.GetRowSpan(rowOffset + r);
+            var dst = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(dstSpan)),
+                numClasses);
+            dst.Clear();
+
+            int baseIdx = r * k;
+            double totalWeight = 0.0;
+
+            if (!distanceWeighted)
+            {
+                for (int j = 0; j < k; j++)
+                {
+                    int cls = yClassIndices[indices[baseIdx + j]];
+                    if ((uint)cls < (uint)numClasses)
+                    {
+                        dst[cls] += 1.0;
+                        totalWeight += 1.0;
+                    }
+                }
+            }
+            else
+            {
+                double minDist = double.PositiveInfinity;
+                bool hasClose = false;
+                for (int j = 0; j < k; j++)
+                {
+                    double d = distances[baseIdx + j];
+                    if (d < closeTol) hasClose = true;
+                    if (d < minDist) minDist = d;
+                }
+
+                if (hasClose)
+                {
+                    for (int j = 0; j < k; j++)
+                    {
+                        if (distances[baseIdx + j] < closeTol)
+                        {
+                            int cls = yClassIndices[indices[baseIdx + j]];
+                            if ((uint)cls < (uint)numClasses)
+                            {
+                                dst[cls] += 1.0;
+                                totalWeight += 1.0;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int j = 0; j < k; j++)
+                    {
+                        double w = minDist / distances[baseIdx + j];
+                        int cls = yClassIndices[indices[baseIdx + j]];
+                        if ((uint)cls < (uint)numClasses)
+                        {
+                            dst[cls] += w;
+                            totalWeight += w;
+                        }
+                    }
+                }
+            }
+
+            if (totalWeight > 0.0)
+            {
+                double invTotal = 1.0 / totalWeight;
+                for (int c = 0; c < numClasses; c++) dst[c] *= invTotal;
+            }
+            else
+            {
+                for (int c = 0; c < numClasses; c++) dst[c] = uniformProb;
+            }
+        }
+    }
+#endif
 
     /// <summary>
     /// The k-d or ball tree over the training rows (<see cref="KNeighborsOptions{T}.Algorithm"/>,

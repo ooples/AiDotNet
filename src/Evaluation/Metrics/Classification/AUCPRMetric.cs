@@ -54,9 +54,7 @@ public class AUCPRMetric<T> : IClassificationMetric<T>
 
         // Average precision: precision at each distinct threshold weighted by the recall gained there, so tied
         // scores share one threshold (scikit-learn's average_precision_score).
-        var scores = EvaluationTensorOps<T>.ToTensor(predictions);
-        var positiveMask = EvaluationTensorOps<T>.EqualMask(EvaluationTensorOps<T>.ToTensor(actuals), NumOps.One);
-        return EvaluationTensorOps<T>.AveragePrecision(scores, positiveMask);
+        return EvaluationTensorOps<T>.AveragePrecisionSpan(predictions, actuals, NumOps.One);
     }
 
     /// <inheritdoc />

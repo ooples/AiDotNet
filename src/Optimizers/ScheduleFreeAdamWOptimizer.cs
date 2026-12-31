@@ -185,6 +185,9 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
 
         var v = _tapeV.GetOrAdd(parameter, _ => CreateOptimizerStateTensor(parameter._shape, gpuResident));
 
+        if (TryStepHostSimd(parameter, gradient, z, x, v, _tapeStep, beta, beta2, epsilon, decay, applyWeightDecay, gamma, averagingWeight))
+            return;
+
         using var scope = TensorScope.Begin();
         var g = gradient._shape.SequenceEqual(parameter._shape) ? gradient : engine.Reshape(gradient, parameter._shape);
         var y = ScheduleFreeStep(g, z, x, v, _tapeStep, beta, beta2, epsilon, decay, applyWeightDecay, gamma, averagingWeight);
@@ -230,6 +233,206 @@ public class ScheduleFreeAdamWOptimizer<T, TInput, TOutput> : GradientBasedOptim
         engine.TensorCopy(newX, x);
 
         return engine.TensorAddScaled(newZ, newX, NumOps.FromDouble(1 - beta), NumOps.FromDouble(beta));
+    }
+
+    private bool TryStepHostSimd(
+        Tensor<T> param,
+        Tensor<T> grad,
+        Tensor<T> z,
+        Tensor<T> x,
+        Tensor<T> v,
+        int step,
+        double beta,
+        double beta2,
+        double epsilon,
+        double decay,
+        bool applyWeightDecay,
+        double gamma,
+        double averagingWeight)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || z.Length != length || x.Length != length || v.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !z.IsContiguous || !x.IsContiguous || !v.IsContiguous)
+        {
+            return false;
+        }
+
+        double invBc2 = 1.0 / (1.0 - Math.Pow(beta2, step));
+        double oneMinusBeta2 = 1.0 - beta2;
+        double oneMinusAvg = 1.0 - averagingWeight;
+        double oneMinusBeta = 1.0 - beta;
+        double decayFactor = applyWeightDecay ? (1.0 - gamma * decay) : 1.0;
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? zA = ((Tensor<float>)(object)z).GetCpuBackingForContiguousWrite(out int zO);
+            float[]? xA = ((Tensor<float>)(object)x).GetCpuBackingForContiguousWrite(out int xO);
+            float[]? vA = ((Tensor<float>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || zA is null || xA is null || vA is null
+                || pO < 0 || gO < 0 || zO < 0 || xO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || zO + length > zA.Length || xO + length > xA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            float b2F = (float)beta2;
+            float oneMinusB2F = (float)oneMinusBeta2;
+            float invBc2F = (float)invBc2;
+            float gammaF = (float)gamma;
+            float epsF = (float)epsilon;
+            float decayFactorF = (float)decayFactor;
+            float oneMinusAvgF = (float)oneMinusAvg;
+            float avgF = (float)averagingWeight;
+            float oneMinusBetaF = (float)oneMinusBeta;
+            float betaF = (float)beta;
+
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vB2 = new System.Numerics.Vector<float>(b2F);
+                var vOneMinusB2 = new System.Numerics.Vector<float>(oneMinusB2F);
+                var vInvBc2 = new System.Numerics.Vector<float>(invBc2F);
+                var vGamma = new System.Numerics.Vector<float>(gammaF);
+                var vEps = new System.Numerics.Vector<float>(epsF);
+                var vDecayFactor = new System.Numerics.Vector<float>(decayFactorF);
+                var vOneMinusAvg = new System.Numerics.Vector<float>(oneMinusAvgF);
+                var vAvg = new System.Numerics.Vector<float>(avgF);
+                var vOneMinusBeta = new System.Numerics.Vector<float>(oneMinusBetaF);
+                var vBeta = new System.Numerics.Vector<float>(betaF);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vNew = vB2 * new System.Numerics.Vector<float>(vA, vO + i) + vOneMinusB2 * (g * g);
+                    vNew.CopyTo(vA, vO + i);
+
+                    var denom = System.Numerics.Vector.SquareRoot(vNew * vInvBc2) + vEps;
+                    var zNew = new System.Numerics.Vector<float>(zA, zO + i) - (g * vGamma) / denom;
+                    if (applyWeightDecay)
+                    {
+                        zNew *= vDecayFactor;
+                    }
+                    zNew.CopyTo(zA, zO + i);
+
+                    var xNew = vOneMinusAvg * new System.Numerics.Vector<float>(xA, xO + i) + vAvg * zNew;
+                    xNew.CopyTo(xA, xO + i);
+
+                    var y = vOneMinusBeta * zNew + vBeta * xNew;
+                    y.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float vNew = b2F * vA[vO + i] + oneMinusB2F * (g * g);
+                vA[vO + i] = vNew;
+
+                float denom = (float)Math.Sqrt(vNew * invBc2F) + epsF;
+                float zNew = zA[zO + i] - (g * gammaF) / denom;
+                if (applyWeightDecay)
+                {
+                    zNew *= decayFactorF;
+                }
+                zA[zO + i] = zNew;
+
+                float xNew = oneMinusAvgF * xA[xO + i] + avgF * zNew;
+                xA[xO + i] = xNew;
+
+                pA[pO + i] = oneMinusBetaF * zNew + betaF * xNew;
+            }
+
+            v.IncrementVersion();
+            z.IncrementVersion();
+            x.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? zA = ((Tensor<double>)(object)z).GetCpuBackingForContiguousWrite(out int zO);
+            double[]? xA = ((Tensor<double>)(object)x).GetCpuBackingForContiguousWrite(out int xO);
+            double[]? vA = ((Tensor<double>)(object)v).GetCpuBackingForContiguousWrite(out int vO);
+            if (pA is null || gA is null || zA is null || xA is null || vA is null
+                || pO < 0 || gO < 0 || zO < 0 || xO < 0 || vO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || zO + length > zA.Length || xO + length > xA.Length || vO + length > vA.Length)
+            {
+                return false;
+            }
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vOneMinusB2 = new System.Numerics.Vector<double>(oneMinusBeta2);
+                var vInvBc2 = new System.Numerics.Vector<double>(invBc2);
+                var vGamma = new System.Numerics.Vector<double>(gamma);
+                var vEps = new System.Numerics.Vector<double>(epsilon);
+                var vDecayFactor = new System.Numerics.Vector<double>(decayFactor);
+                var vOneMinusAvg = new System.Numerics.Vector<double>(oneMinusAvg);
+                var vAvg = new System.Numerics.Vector<double>(averagingWeight);
+                var vOneMinusBeta = new System.Numerics.Vector<double>(oneMinusBeta);
+                var vBeta = new System.Numerics.Vector<double>(beta);
+
+                for (; i <= simdEnd; i += vLen)
+                {
+                    var g = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vNew = vB2 * new System.Numerics.Vector<double>(vA, vO + i) + vOneMinusB2 * (g * g);
+                    vNew.CopyTo(vA, vO + i);
+
+                    var denom = System.Numerics.Vector.SquareRoot(vNew * vInvBc2) + vEps;
+                    var zNew = new System.Numerics.Vector<double>(zA, zO + i) - (g * vGamma) / denom;
+                    if (applyWeightDecay)
+                    {
+                        zNew *= vDecayFactor;
+                    }
+                    zNew.CopyTo(zA, zO + i);
+
+                    var xNew = vOneMinusAvg * new System.Numerics.Vector<double>(xA, xO + i) + vAvg * zNew;
+                    xNew.CopyTo(xA, xO + i);
+
+                    var y = vOneMinusBeta * zNew + vBeta * xNew;
+                    y.CopyTo(pA, pO + i);
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double vNew = beta2 * vA[vO + i] + oneMinusBeta2 * (g * g);
+                vA[vO + i] = vNew;
+
+                double denom = Math.Sqrt(vNew * invBc2) + epsilon;
+                double zNew = zA[zO + i] - (g * gamma) / denom;
+                if (applyWeightDecay)
+                {
+                    zNew *= decayFactor;
+                }
+                zA[zO + i] = zNew;
+
+                double xNew = oneMinusAvg * xA[xO + i] + averagingWeight * zNew;
+                xA[xO + i] = xNew;
+
+                pA[pO + i] = oneMinusBeta * zNew + beta * xNew;
+            }
+
+            v.IncrementVersion();
+            z.IncrementVersion();
+            x.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>The running average, which is the point the method converges on.</summary>

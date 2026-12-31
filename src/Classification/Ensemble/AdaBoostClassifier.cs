@@ -111,6 +111,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     public override void Train(Matrix<T> x, Vector<T> y) => Train(x, y, treeDepth: 1);
 
     /// <summary>Boosts trees of the given depth, scikit-learn's estimator=DecisionTreeClassifier(max_depth).</summary>
+    [AiDotNet.Attributes.ScalarKernel("Boosting loop evaluates flat stumps and updates per-sample weights in double precision.")]
     internal void Train(Matrix<T> x, Vector<T> y, int treeDepth)
     {
         if (x.Rows != y.Length)
@@ -137,7 +138,14 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
 
         // Boosting by reweighting (Zhu, Zou, Rosset and Hastie 2009, as scikit-learn): every stump sees every row,
         // each counted with its weight, starting uniform.
-        var sampleWeights = Enumerable.Repeat(1.0 / n, n).ToArray();
+        var sampleWeights = new double[n];
+        sampleWeights.AsSpan().Fill(1.0 / n);
+        var incorrect = new bool[n];
+        int cols = x.Columns;
+        double[]? flatRows = (typeof(T) == typeof(double) || typeof(T) == typeof(float)) ? FlattenMatrix(x) : null;
+        double invClassesMinus1 = classes > 1 ? -1.0 / (classes - 1) : 0.0;
+        double sammeRScale = classes > 0 ? -Options.LearningRate * (classes - 1.0) / classes : 0.0;
+
         for (int m = 0; m < Options.NEstimators; m++)
         {
             BuildCancellation.ThrowIfRequested();
@@ -152,14 +160,41 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             });
             stump.TrainWeightedStump(x, ClassLabels, classIndex, sampleWeights, treeDepth);
 
-            var probabilities = ToDoubles(stump.PredictProbabilities(x));
-            double weightSum = 0.0, wrongWeight = 0.0;
-            var incorrect = new bool[n];
-            for (int i = 0; i < n; i++)
+            var flat = flatRows is not null ? stump.Flatten() : null;
+            double[,]? probabilities = null;
+            bool useFlat = flatRows is not null && flat is not null && flat.LeafWidth == classes;
+            if (!useFlat)
             {
-                incorrect[i] = ArgMax(probabilities, i, classes) != classIndex[i];
-                weightSum += sampleWeights[i];
-                if (incorrect[i]) wrongWeight += sampleWeights[i];
+                probabilities = ToDoubles(stump.PredictProbabilities(x));
+            }
+
+            double weightSum = 0.0, wrongWeight = 0.0;
+            if (useFlat && flat is not null && flatRows is not null)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    var leaf = flat.Leaf(flatRows, i * cols);
+                    int best = 0;
+                    double bestVal = NumOps.ToDouble(leaf[0]);
+                    for (int c = 1; c < classes; c++)
+                    {
+                        double v = NumOps.ToDouble(leaf[c]);
+                        if (v > bestVal) { bestVal = v; best = c; }
+                    }
+                    bool wrong = best != classIndex[i];
+                    incorrect[i] = wrong;
+                    weightSum += sampleWeights[i];
+                    if (wrong) wrongWeight += sampleWeights[i];
+                }
+            }
+            else if (probabilities is not null)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    incorrect[i] = ArgMax(probabilities, i, classes) != classIndex[i];
+                    weightSum += sampleWeights[i];
+                    if (incorrect[i]) wrongWeight += sampleWeights[i];
+                }
             }
 
             double error = wrongWeight / weightSum;
@@ -179,17 +214,40 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
                 estimatorWeight = 1.0;
                 if (!last)
                 {
-                    for (int i = 0; i < n; i++)
+                    if (useFlat && flat is not null && flatRows is not null)
                     {
-                        double dot = 0.0;
-                        for (int c = 0; c < classes; c++)
+                        for (int i = 0; i < n; i++)
                         {
-                            double coding = c == classIndex[i] ? 1.0 : -1.0 / (classes - 1);
-                            dot += coding * Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon));
-                        }
+                            var leaf = flat.Leaf(flatRows, i * cols);
+                            int ci = classIndex[i];
+                            double dot = 0.0;
+                            for (int c = 0; c < classes; c++)
+                            {
+                                double coding = c == ci ? 1.0 : invClassesMinus1;
+                                double p = NumOps.ToDouble(leaf[c]);
+                                dot += coding * Math.Log(p > DoubleEpsilon ? p : DoubleEpsilon);
+                            }
 
-                        double exponent = -Options.LearningRate * (classes - 1.0) / classes * dot;
-                        if (sampleWeights[i] > 0 || exponent < 0) sampleWeights[i] *= Math.Exp(exponent);
+                            double exponent = sammeRScale * dot;
+                            if (sampleWeights[i] > 0 || exponent < 0) sampleWeights[i] *= Math.Exp(exponent);
+                        }
+                    }
+                    else if (probabilities is not null)
+                    {
+                        for (int i = 0; i < n; i++)
+                        {
+                            int ci = classIndex[i];
+                            double dot = 0.0;
+                            for (int c = 0; c < classes; c++)
+                            {
+                                double coding = c == ci ? 1.0 : invClassesMinus1;
+                                double p = probabilities[i, c];
+                                dot += coding * Math.Log(p > DoubleEpsilon ? p : DoubleEpsilon);
+                            }
+
+                            double exponent = sammeRScale * dot;
+                            if (sampleWeights[i] > 0 || exponent < 0) sampleWeights[i] *= Math.Exp(exponent);
+                        }
                     }
                 }
             }
@@ -220,10 +278,14 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             Estimators.Add(stump);
             estimatorWeights.Add(estimatorWeight);
 
-            double total = sampleWeights.Sum();
+            double total = 0.0;
+            for (int i = 0; i < n; i++) total += sampleWeights[i];
             if (double.IsNaN(total) || double.IsInfinity(total) || total <= 0) break;
             if (!last)
-                for (int i = 0; i < n; i++) sampleWeights[i] /= total;
+            {
+                double invTotal = 1.0 / total;
+                for (int i = 0; i < n; i++) sampleWeights[i] *= invTotal;
+            }
         }
 
         _estimatorWeights = new Tensor<double>(estimatorWeights.ToArray(), [estimatorWeights.Count]).Cast<T>().ToVector();
@@ -272,16 +334,43 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             throw new InvalidOperationException("Model has not been trained.");
         }
 
-        if (input.Rows == 0)
+        int n = input.Rows;
+        if (n == 0)
         {
             return new Vector<T>(0);
         }
 
-        // Class with the maximum weighted vote
-        return ClassIndicesToLabels(ArgMaxRows(ComputeDecision(input).ToMatrix()));
+        if (_countsVotes)
+        {
+            return ClassIndicesToLabels(ArgMaxRows(VoteShares(input).ToMatrix()));
+        }
+
+        int classes = NumClasses;
+        double[] decision = ComputeDecisionFlat(input);
+        var labels = ClassLabels.ToArray();
+        var result = new T[n];
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * classes;
+            int best = 0;
+            double bestVal = decision[rowOffset];
+            for (int c = 1; c < classes; c++)
+            {
+                double v = decision[rowOffset + c];
+                if (v > bestVal)
+                {
+                    bestVal = v;
+                    best = c;
+                }
+            }
+            result[i] = labels[best];
+        }
+
+        return new Vector<T>(result);
     }
 
     /// <inheritdoc/>
+    [AiDotNet.Attributes.ScalarKernel("Direct softmax into output matrix without intermediate tensor allocations.")]
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (Estimators.Count == 0 || _estimatorWeights is null || ClassLabels is null)
@@ -294,9 +383,7 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             return new Matrix<T>(0, NumClasses);
         }
 
-        // softmax(decision / (K - 1)), scikit-learn's AdaBoost probabilities (with K = 2 the same as its binary form).
-        var decision = ComputeDecision(input);
-        if (_countsVotes) return decision.ToMatrix();
+        if (_countsVotes) return VoteShares(input).ToMatrix();
         if (NumClasses == 1)
         {
             var ones = new Tensor<T>(new[] { input.Rows, 1 });
@@ -304,7 +391,54 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
             return ones.ToMatrix();
         }
 
-        return Engine.Softmax(Engine.TensorDivideScalar(decision, NumOps.FromDouble(NumClasses - 1.0)), 1).ToMatrix();
+        // softmax(decision / (K - 1)), scikit-learn's AdaBoost probabilities (with K = 2 the same as its binary form).
+        int n = input.Rows, classes = NumClasses;
+        double[] decision = ComputeDecisionFlat(input);
+        double invScale = 1.0 / (classes - 1.0);
+        var probs = new Matrix<T>(n, classes);
+        var rowExps = new double[classes];
+        for (int i = 0; i < n; i++)
+        {
+            int rowOffset = i * classes;
+            double maxVal = double.NegativeInfinity;
+            for (int c = 0; c < classes; c++)
+            {
+                double scaled = decision[rowOffset + c] * invScale;
+                if (scaled > maxVal) maxVal = scaled;
+            }
+            double sum = 0.0;
+            for (int c = 0; c < classes; c++)
+            {
+                double e = Math.Exp(decision[rowOffset + c] * invScale - maxVal);
+                rowExps[c] = e;
+                sum += e;
+            }
+            double invSum = 1.0 / sum;
+            for (int c = 0; c < classes; c++)
+            {
+                probs[i, c] = NumOps.FromDouble(rowExps[c] * invSum);
+            }
+        }
+
+        return probs;
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Single-pass matrix flattening to double array for flat tree evaluation.")]
+    private double[] FlattenMatrix(Matrix<T> matrix)
+    {
+        int rows = matrix.Rows;
+        int cols = matrix.Columns;
+        var flat = new double[rows * cols];
+        for (int i = 0; i < rows; i++)
+        {
+            var src = matrix.GetRowReadOnlySpan(i);
+            int offset = i * cols;
+            for (int c = 0; c < cols; c++)
+            {
+                flat[offset + c] = NumOps.ToDouble(src[c]);
+            }
+        }
+        return flat;
     }
 
     /// <summary>
@@ -313,44 +447,111 @@ public partial class AdaBoostClassifier<T> : EnsembleClassifierBase<T>
     /// (K - 1) (log p_c - mean_k log p_k), probabilities clipped at machine epsilon.
     /// </summary>
     [AiDotNet.Attributes.ScalarKernel("Per-stump vote accumulation in double over a handful of classes.")]
-    private Tensor<T> ComputeDecision(Matrix<T> input)
+    private double[] ComputeDecisionFlat(Matrix<T> input)
     {
-        if (_countsVotes) return VoteShares(input);
         var weights = _estimatorWeights ?? throw new InvalidOperationException("Model has not been trained.");
-        int n = input.Rows, classes = NumClasses, count = Estimators.Count;
+        int n = input.Rows, cols = input.Columns, classes = NumClasses, count = Estimators.Count;
         bool real = Options.Algorithm == AdaBoostAlgorithm.SAMME_R;
-        var decision = new double[n, classes];
+        var decision = new double[n * classes];
         double totalWeight = 0.0;
+        double[]? flatRows = (typeof(T) == typeof(double) || typeof(T) == typeof(float)) ? FlattenMatrix(input) : null;
+        var logProbs = real ? new double[classes] : Array.Empty<double>();
+        double invClasses = classes > 0 ? 1.0 / classes : 0.0;
+        double classesMinus1 = classes - 1;
+        double invMaxClassesMinus1 = 1.0 / Math.Max(1, classes - 1);
+
         for (int m = 0; m < count; m++)
         {
             double w = NumOps.ToDouble(weights[m]);
             totalWeight += w;
-            var probabilities = ToDoubles(((DecisionTreeClassifier<T>)Estimators[m]).PredictProbabilities(input));
-            for (int i = 0; i < n; i++)
+            var tree = (DecisionTreeClassifier<T>)Estimators[m];
+            var flat = flatRows is not null && cols >= tree.NumFeatures ? tree.Flatten() : null;
+            if (flatRows is not null && flat is not null && flat.LeafWidth == classes)
             {
-                if (real)
+                double negW = -w * invMaxClassesMinus1;
+                for (int i = 0; i < n; i++)
                 {
-                    double meanLog = 0.0;
-                    for (int c = 0; c < classes; c++) meanLog += Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon));
-                    meanLog /= classes;
-                    for (int c = 0; c < classes; c++)
-                        decision[i, c] += (classes - 1) * (Math.Log(Math.Max(probabilities[i, c], DoubleEpsilon)) - meanLog);
+                    var leaf = flat.Leaf(flatRows, i * cols);
+                    int rowOffset = i * classes;
+                    if (real)
+                    {
+                        double meanLog = 0.0;
+                        for (int c = 0; c < classes; c++)
+                        {
+                            double p = NumOps.ToDouble(leaf[c]);
+                            double lp = Math.Log(p > DoubleEpsilon ? p : DoubleEpsilon);
+                            logProbs[c] = lp;
+                            meanLog += lp;
+                        }
+                        meanLog *= invClasses;
+                        for (int c = 0; c < classes; c++)
+                        {
+                            decision[rowOffset + c] += classesMinus1 * (logProbs[c] - meanLog);
+                        }
+                    }
+                    else
+                    {
+                        int vote = 0;
+                        double bestVal = NumOps.ToDouble(leaf[0]);
+                        for (int c = 1; c < classes; c++)
+                        {
+                            double v = NumOps.ToDouble(leaf[c]);
+                            if (v > bestVal) { bestVal = v; vote = c; }
+                        }
+                        for (int c = 0; c < classes; c++)
+                        {
+                            decision[rowOffset + c] += c == vote ? w : negW;
+                        }
+                    }
                 }
-                else
+            }
+            else
+            {
+                var probabilities = ToDoubles(tree.PredictProbabilities(input));
+                double negW = -w * invMaxClassesMinus1;
+                for (int i = 0; i < n; i++)
                 {
-                    int vote = ArgMax(probabilities, i, classes);
-                    for (int c = 0; c < classes; c++)
-                        decision[i, c] += c == vote ? w : -w / Math.Max(1, classes - 1);
+                    int rowOffset = i * classes;
+                    if (real)
+                    {
+                        double meanLog = 0.0;
+                        for (int c = 0; c < classes; c++)
+                        {
+                            double p = probabilities[i, c];
+                            double lp = Math.Log(p > DoubleEpsilon ? p : DoubleEpsilon);
+                            logProbs[c] = lp;
+                            meanLog += lp;
+                        }
+                        meanLog *= invClasses;
+                        for (int c = 0; c < classes; c++)
+                        {
+                            decision[rowOffset + c] += classesMinus1 * (logProbs[c] - meanLog);
+                        }
+                    }
+                    else
+                    {
+                        int vote = ArgMax(probabilities, i, classes);
+                        for (int c = 0; c < classes; c++)
+                        {
+                            decision[rowOffset + c] += c == vote ? w : negW;
+                        }
+                    }
                 }
             }
         }
 
         double scale = real ? count : totalWeight;
-        var result = new T[n * classes];
-        for (int i = 0; i < n; i++)
-            for (int c = 0; c < classes; c++)
-                result[i * classes + c] = NumOps.FromDouble(scale > 0 ? decision[i, c] / scale : 0.0);
-        return new Tensor<T>(result, new[] { n, classes });
+        if (scale > 0)
+        {
+            double invScale = 1.0 / scale;
+            for (int i = 0; i < decision.Length; i++) decision[i] *= invScale;
+        }
+        else
+        {
+            Array.Clear(decision, 0, decision.Length);
+        }
+
+        return decision;
     }
 
     // Each class's share of the stumps' weighted votes; equal shares when no stump carries weight.

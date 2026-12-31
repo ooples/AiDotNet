@@ -271,9 +271,25 @@ public partial class DBSCAN<T> : ClusteringBase<T>
 
         // Convert to Vector<T>
         Labels = ClusteringTensorOps.FromIntArray<T>(labels);
-        var coreIndices = Enumerable.Range(0, n).Where(i => _corePointMask[i]).ToArray();
+        int coreCount = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (_corePointMask[i]) coreCount++;
+        }
+        var coreIndices = new int[coreCount];
+        var coreLabels = new int[coreCount];
+        int corePos = 0;
+        for (int i = 0; i < n; i++)
+        {
+            if (_corePointMask[i])
+            {
+                coreIndices[corePos] = i;
+                coreLabels[corePos] = labels[i];
+                corePos++;
+            }
+        }
         _corePoints = ClusteringTensorOps.SelectRows(x, coreIndices);
-        _coreLabels = coreIndices.Select(i => labels[i]).ToArray();
+        _coreLabels = coreLabels;
 
         NumClusters = currentCluster;
 
@@ -486,8 +502,10 @@ public partial class DBSCAN<T> : ClusteringBase<T>
         if (typeof(T) == typeof(double) && distanceMetric.GetType() == typeof(EuclideanDistance<T>) && NumOps.ToDouble(_fittedEpsilon) < Math.Sqrt(double.MaxValue))
         {
             double eps = NumOps.ToDouble(_fittedEpsilon);
+            double epsSq = eps * eps;
             int numCore = _corePoints.Rows;
             int cols = rows.Columns;
+            int vecWidth = System.Numerics.Vector<double>.Count;
             for (int i = 0; i < rows.Rows; i++)
             {
                 var qSpan = rows.GetRowReadOnlySpan(i);
@@ -503,7 +521,19 @@ public partial class DBSCAN<T> : ClusteringBase<T>
                         ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(cSpan)),
                         cSpan.Length);
                     double sq = 0.0;
-                    for (int j = 0; j < cols; j++)
+                    int j = 0;
+                    if (cols >= vecWidth)
+                    {
+                        var acc = System.Numerics.Vector<double>.Zero;
+                        for (; j <= cols - vecWidth; j += vecWidth)
+                        {
+                            var diff = new System.Numerics.Vector<double>(qRow.Slice(j, vecWidth))
+                                     - new System.Numerics.Vector<double>(cRow.Slice(j, vecWidth));
+                            acc += diff * diff;
+                        }
+                        sq = System.Numerics.Vector.Sum(acc);
+                    }
+                    for (; j < cols; j++)
                     {
                         double d = qRow[j] - cRow[j];
                         sq += d * d;

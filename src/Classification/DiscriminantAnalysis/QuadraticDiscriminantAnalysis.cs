@@ -163,6 +163,169 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         NumClasses = ClassLabels.Length;
         TaskType = InferTaskType(y);
 
+        // Fast path for double: avoids per-class N*C one-hot tensors, LINQ allocations, and redundant copies.
+        if (x is Matrix<double> xD && y is Vector<double> yD && ClassLabels is Vector<double> labelsD && x.Rows > 0)
+        {
+            int n = xD.Rows;
+            int d = NumFeatures;
+            int numClasses = NumClasses;
+            var xSpan = xD.AsSpan();
+            var ySpan = yD.AsSpan();
+            var lSpan = labelsD.AsSpan();
+
+            var classIdx = new int[n];
+            var counts = new int[numClasses];
+            for (int i = 0; i < n; i++)
+            {
+                double yi = ySpan[i];
+                int ci = -1;
+                for (int c = 0; c < numClasses; c++)
+                {
+                    if (lSpan[c] == yi)
+                    {
+                        ci = c;
+                        break;
+                    }
+                }
+                classIdx[i] = ci;
+                if (ci >= 0) counts[ci]++;
+            }
+
+            // Compute class means and priors in a single pass, weighting before summation to avoid overflow
+            var invCounts = new double[numClasses];
+            var priorsArr = new double[numClasses];
+            for (int c = 0; c < numClasses; c++)
+            {
+                priorsArr[c] = (double)counts[c] / n;
+                if (counts[c] > 0) invCounts[c] = 1.0 / counts[c];
+            }
+
+            var meansMat = new Matrix<double>(numClasses, d);
+            var meansSpan = meansMat.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int ci = classIdx[i];
+                if (ci < 0) continue;
+                double w = invCounts[ci];
+                int xRow = i * d;
+                int mRow = ci * d;
+                for (int f = 0; f < d; f++)
+                    meansSpan[mRow + f] += xSpan[xRow + f] * w;
+            }
+
+            _classMeans = (Matrix<T>)(object)meansMat;
+            _classPriors = (Vector<T>)(object)Vector<double>.Wrap(priorsArr);
+
+            // Group row indices per class in O(N)
+            var classRows = new int[numClasses][];
+            var writePos = new int[numClasses];
+            for (int c = 0; c < numClasses; c++) classRows[c] = new int[counts[c]];
+            for (int i = 0; i < n; i++)
+            {
+                int ci = classIdx[i];
+                if (ci >= 0) classRows[ci][writePos[ci]++] = i;
+            }
+
+            _classCovariances = new Matrix<T>[numClasses];
+            _classCovarianceInverses = new Matrix<T>[numClasses];
+            var logDetsFast = new T[numClasses];
+            double regParam = Options.RegularizationParam;
+            bool useDirectInv = _keepsEarlierCovariance || regParam > 0;
+
+            for (int c = 0; c < numClasses; c++)
+            {
+                int rows = counts[c];
+                int[] members = classRows[c];
+                int mRow = c * d;
+
+                var centeredValues = new double[checked(rows * d)];
+                for (int i = 0; i < rows; i++)
+                {
+                    int srcOff = members[i] * d;
+                    int dstOff = i * d;
+                    for (int f = 0; f < d; f++)
+                        centeredValues[dstOff + f] = xSpan[srcOff + f] - meansSpan[mRow + f];
+                }
+
+                // Covariance = (centered^T * centered) / divisor; scale deviations only when needed to prevent overflow
+                int divisor = Math.Max(1, _keepsEarlierCovariance ? rows - 1 : rows);
+                double maxAbs = 0.0;
+                for (int i = 0; i < centeredValues.Length; i++)
+                {
+                    double a = Math.Abs(centeredValues[i]);
+                    if (a > maxAbs) maxAbs = a;
+                }
+
+                bool preScaled = maxAbs > 1e150;
+                if (preScaled)
+                {
+                    double invSqrtDiv = 1.0 / Math.Sqrt(divisor);
+                    for (int i = 0; i < centeredValues.Length; i++)
+                        centeredValues[i] *= invSqrtDiv;
+                }
+
+                var covMat = new Matrix<double>(d, d);
+                var covSpan = covMat.AsWritableSpan();
+                for (int i = 0; i < rows; i++)
+                {
+                    int rOff = i * d;
+                    for (int f1 = 0; f1 < d; f1++)
+                    {
+                        double v1 = centeredValues[rOff + f1];
+                        int covRow = f1 * d;
+                        for (int f2 = f1; f2 < d; f2++)
+                            covSpan[covRow + f2] += v1 * centeredValues[rOff + f2];
+                    }
+                }
+
+                if (preScaled)
+                {
+                    for (int f1 = 0; f1 < d; f1++)
+                    {
+                        int covRow = f1 * d;
+                        covSpan[covRow + f1] += regParam;
+                        for (int f2 = f1 + 1; f2 < d; f2++)
+                        {
+                            double val = covSpan[covRow + f2];
+                            covSpan[f2 * d + f1] = val;
+                        }
+                    }
+                }
+                else
+                {
+                    double invDiv = 1.0 / divisor;
+                    for (int f1 = 0; f1 < d; f1++)
+                    {
+                        int covRow = f1 * d;
+                        covSpan[covRow + f1] = covSpan[covRow + f1] * invDiv + regParam;
+                        for (int f2 = f1 + 1; f2 < d; f2++)
+                        {
+                            double val = covSpan[covRow + f2] * invDiv;
+                            covSpan[covRow + f2] = val;
+                            covSpan[f2 * d + f1] = val;
+                        }
+                    }
+                }
+
+                _classCovariances[c] = (Matrix<T>)(object)covMat;
+                if (useDirectInv)
+                {
+                    _classCovarianceInverses[c] = ComputeInverse(_classCovariances[c]);
+                    logDetsFast[c] = ComputeLogDeterminant(_classCovariances[c]);
+                }
+                else
+                {
+                    var spread = new WithinClassCovariance(centeredValues, d);
+                    var (inv, ld) = InvertClass(spread, c, rows);
+                    _classCovarianceInverses[c] = inv;
+                    logDetsFast[c] = ld;
+                }
+            }
+
+            _classLogDets = Vector<T>.Wrap(logDetsFast);
+            return;
+        }
+
         // Compute class means
         _classMeans = ComputeClassMeans(x, y);
 
@@ -357,6 +520,87 @@ public partial class QuadraticDiscriminantAnalysis<T> : ProbabilisticClassifierB
         if (input.Rows == 0)
         {
             return new Matrix<T>(0, NumClasses);
+        }
+
+        // Fast path for double: avoids O(C) full [N, D] tensor allocations per prediction.
+        if (input is Matrix<double> inputD
+            && _classMeans is Matrix<double> meansD
+            && _classPriors is Vector<double> priorsD
+            && _classLogDets is Vector<double> logDetsD)
+        {
+            int n = inputD.Rows;
+            int d = NumFeatures;
+            int numClasses = NumClasses;
+            int inStride = inputD.Columns;
+
+            var offsetsD = new double[numClasses];
+            var priorsSpan = priorsD.AsSpan();
+            var logDetsSpan = logDetsD.AsSpan();
+            for (int c = 0; c < numClasses; c++)
+                offsetsD[c] = Math.Log(priorsSpan[c]) - 0.5 * logDetsSpan[c];
+
+            var invCovs = new Matrix<double>[numClasses];
+            for (int c = 0; c < numClasses; c++)
+                invCovs[c] = (Matrix<double>)(object)_classCovarianceInverses[c];
+
+            var result = new Matrix<double>(n, numClasses);
+            var inSpan = inputD.AsSpan();
+            var meansSpan = meansD.AsSpan();
+            var outSpan = result.AsWritableSpan();
+
+            double[]? rentedDiff = d > 256 ? System.Buffers.ArrayPool<double>.Shared.Rent(d) : null;
+            Span<double> diff = rentedDiff is not null ? rentedDiff.AsSpan(0, d) : stackalloc double[d];
+            try
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    int inRow = i * inStride;
+                    int outRow = i * numClasses;
+                    double maxLog = double.NegativeInfinity;
+
+                    for (int c = 0; c < numClasses; c++)
+                    {
+                        int mRow = c * d;
+                        for (int f = 0; f < d; f++)
+                            diff[f] = inSpan[inRow + f] - meansSpan[mRow + f];
+
+                        var invSpan = invCovs[c].AsSpan();
+                        double quad = 0.0;
+                        for (int r = 0; r < d; r++)
+                        {
+                            double dr = diff[r];
+                            int invRow = r * d;
+                            double rowDot = 0.0;
+                            for (int col = 0; col < d; col++)
+                                rowDot += invSpan[invRow + col] * diff[col];
+                            quad += dr * rowDot;
+                        }
+
+                        double lp = offsetsD[c] - 0.5 * quad;
+                        outSpan[outRow + c] = lp;
+                        if (lp > maxLog) maxLog = lp;
+                    }
+
+                    double sumExp = 0.0;
+                    for (int c = 0; c < numClasses; c++)
+                    {
+                        double e = Math.Exp(outSpan[outRow + c] - maxLog);
+                        outSpan[outRow + c] = e;
+                        sumExp += e;
+                    }
+
+                    double invSum = 1.0 / sumExp;
+                    for (int c = 0; c < numClasses; c++)
+                        outSpan[outRow + c] *= invSum;
+                }
+            }
+            finally
+            {
+                if (rentedDiff is not null)
+                    System.Buffers.ArrayPool<double>.Shared.Return(rentedDiff);
+            }
+
+            return (Matrix<T>)(object)result;
         }
 
         var engine = Engine;

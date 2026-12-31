@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -71,7 +72,7 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     protected override void Decompose()
     {
-        ValidateSymmetric(Tensor<T>.FromMatrix(A), "Tridiagonal decomposition", "matrix");
+        ValidateSymmetricMatrix(A, "Tridiagonal decomposition", "matrix");
         ComputeDecomposition(_algorithm);
     }
 
@@ -118,6 +119,27 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// <summary>Zeroes every entry with |i - j| &gt; 1 (rounding residue of the reduction).</summary>
     private Matrix<T> KeepTridiagonalBand(Matrix<T> matrix)
     {
+        if (typeof(T) == typeof(double))
+        {
+            int n = matrix.Rows;
+            var span = Unsafe.As<Matrix<T>, Matrix<double>>(ref matrix).AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int rowOff = i * n;
+                int leftEnd = i - 1;
+                if (leftEnd > 0)
+                {
+                    span.Slice(rowOff, leftEnd).Clear();
+                }
+                int rightStart = i + 2;
+                if (rightStart < n)
+                {
+                    span.Slice(rowOff + rightStart, n - rightStart).Clear();
+                }
+            }
+            return matrix;
+        }
+
         return Engine.TensorTriu(Engine.TensorTril(Tensor<T>.FromMatrix(matrix), 1), -1).ToMatrix();
     }
 
@@ -187,11 +209,64 @@ public class TridiagonalDecomposition<T> : MatrixDecompositionBase<T>
     /// </remarks>
     public override Vector<T> Solve(Vector<T> b)
     {
+        if (typeof(T) == typeof(double))
+        {
+            return SolveDouble(b);
+        }
+
         // Solve Tx = Q^T b
         Vector<T> y = QMatrix.Transpose().Multiply(b);
         Vector<T> x = SolveTridiagonal(y);
 
         return x;
+    }
+
+    private Vector<T> SolveDouble(Vector<T> b)
+    {
+        int n = TMatrix.Rows;
+        var result = new Vector<T>(n);
+        if (n == 0)
+        {
+            return result;
+        }
+
+        var qMat = QMatrix;
+        var tMat = TMatrix;
+        var qSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref qMat).AsSpan();
+        var tSpan = Unsafe.As<Matrix<T>, Matrix<double>>(ref tMat).AsSpan();
+        var bSpan = Unsafe.As<Vector<T>, Vector<double>>(ref b).AsSpan();
+        var xSpan = Unsafe.As<Vector<T>, Vector<double>>(ref result).AsWritableSpan();
+
+        // Compute y = Q^T * b directly into xSpan without transposing Q
+        for (int i = 0; i < n; i++)
+        {
+            double bi = bSpan[i];
+            if (bi != 0.0)
+            {
+                AxpyDouble(xSpan, qSpan.Slice(i * n, n), bi);
+            }
+        }
+
+        // Solve tridiagonal system T * x = y in-place using Thomas algorithm
+        const int maxStackAllocSize = 256;
+        double[]? dArr = n > maxStackAllocSize ? new double[n] : null;
+        Span<double> d = dArr is not null ? dArr : stackalloc double[n];
+
+        d[0] = tSpan[0];
+        for (int i = 1; i < n; i++)
+        {
+            double m = tSpan[i * n + (i - 1)] / d[i - 1];
+            d[i] = tSpan[i * n + i] - m * tSpan[(i - 1) * n + i];
+            xSpan[i] -= m * xSpan[i - 1];
+        }
+
+        xSpan[n - 1] /= d[n - 1];
+        for (int i = n - 2; i >= 0; i--)
+        {
+            xSpan[i] = (xSpan[i] - tSpan[i * n + (i + 1)] * xSpan[i + 1]) / d[i];
+        }
+
+        return result;
     }
 
     /// <summary>

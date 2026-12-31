@@ -377,16 +377,13 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
-                    Array.Sort(buf, 0, count);
                     if (_strategy == ImputationStrategy.Median)
                     {
-                        double pos = 0.5 * (count - 1);
-                        int lo = (int)pos;
-                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form: (1 - w) * x[floor] + w * x[ceil]
-                        Unsafe.Add(ref dst, col) = (1 - (pos - lo)) * buf[lo] + (pos - lo) * buf[hi];
+                        Unsafe.Add(ref dst, col) = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, 0.5, 0, count - 1, out _);
                     }
                     else
                     {
+                        Array.Sort(buf, 0, count);
                         double bestVal = buf[0];
                         int bestCount = 1;
                         int curCount = 1;
@@ -578,16 +575,13 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
-                    Array.Sort(buf, 0, count);
                     if (_strategy == ImputationStrategy.Median)
                     {
-                        double pos = 0.5 * (count - 1);
-                        int lo = (int)pos;
-                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form, evaluated in double
-                        Unsafe.Add(ref dst, col) = (float)((1 - (pos - lo)) * (double)buf[lo] + (pos - lo) * (double)buf[hi]);
+                        Unsafe.Add(ref dst, col) = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, 0.5, 0, count - 1, out _);
                     }
                     else
                     {
+                        Array.Sort(buf, 0, count);
                         float bestVal = buf[0];
                         int bestCount = 1;
                         int curCount = 1;

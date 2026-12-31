@@ -160,14 +160,28 @@ public sealed class SequentialMinimalOptimizationSolver<T>
 
         // Q_ij = y_i · y_j · K(point(i), point(j)).
         var labelArray = labels.ToArray();
-        T Q(int i, int j) => NumOps.Multiply(
-            NumOps.Multiply(labelArray[i], labelArray[j]), kernel(kernelIndex(i), kernelIndex(j)));
+        Func<int, int, T> qFunc;
+        if (typeof(T) == typeof(double))
+        {
+            double[] labelD = Unsafe.As<T[], double[]>(ref labelArray);
+            qFunc = (i, j) =>
+            {
+                T kv = kernel(kernelIndex(i), kernelIndex(j));
+                double val = labelD[i] * labelD[j] * Unsafe.As<T, double>(ref kv);
+                return Unsafe.As<double, T>(ref val);
+            };
+        }
+        else
+        {
+            qFunc = (i, j) => NumOps.Multiply(
+                NumOps.Multiply(labelArray[i], labelArray[j]), kernel(kernelIndex(i), kernelIndex(j)));
+        }
 
         // Rows of Q are computed once and kept, up to the configured memory (LIBSVM's kernel cache): an iteration
         // reads the rows of its two multipliers, and the same multipliers come back again and again, so without the
         // cache every entry of Q was evaluated more than once (1.5 to 2.4 * n^2 kernel calls, #2952). Q is symmetric
         // (K is, and the labels are +-1), so row i also serves column i.
-        var rows = new KernelRowCache(n, _options.KernelCacheMegabytes, Q);
+        var rows = new KernelRowCache(n, _options.KernelCacheMegabytes, qFunc);
 
         // Gradient of the dual: G_i = Σ_j Q_ij·α_j + p_i. This is the quantity every decision
         // below is made from, and it is what generalizes the classification "error" to the other
@@ -197,7 +211,7 @@ public sealed class SequentialMinimalOptimizationSolver<T>
         double[] labelDoubles = ToDoubles(labels.ToArray());
         double[] upperValues = ToDoubles(upperBounds.ToArray());
         var diagonalEntries = new T[n];
-        for (int t = 0; t < n; t++) diagonalEntries[t] = Q(t, t);
+        for (int t = 0; t < n; t++) diagonalEntries[t] = qFunc(t, t);
         double[] diagonal = ToDoubles(diagonalEntries);
 
         // LIBSVM's shrinking: every min(n, 1000) iterations the multipliers that sit at a bound and cannot be chosen
@@ -616,7 +630,21 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             double[] colJ = Unsafe.As<T[], double[]>(ref columnJ);
             double dI = Unsafe.As<T, double>(ref changeI);
             double dJ = Unsafe.As<T, double>(ref changeJ);
-            for (int t = 0; t < n; t++)
+            int t = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int width = System.Numerics.Vector<double>.Count;
+                var vDI = new System.Numerics.Vector<double>(dI);
+                var vDJ = new System.Numerics.Vector<double>(dJ);
+                for (; t <= n - width; t += width)
+                {
+                    var vg = new System.Numerics.Vector<double>(g, t);
+                    var vi = new System.Numerics.Vector<double>(colI, t);
+                    var vj = new System.Numerics.Vector<double>(colJ, t);
+                    (vg + (vDI * vi + vDJ * vj)).CopyTo(g, t);
+                }
+            }
+            for (; t < n; t++)
             {
                 g[t] += dI * colI[t] + dJ * colJ[t];
             }
@@ -628,7 +656,21 @@ public sealed class SequentialMinimalOptimizationSolver<T>
             float[] colJ = Unsafe.As<T[], float[]>(ref columnJ);
             float dI = Unsafe.As<T, float>(ref changeI);
             float dJ = Unsafe.As<T, float>(ref changeJ);
-            for (int t = 0; t < n; t++)
+            int t = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int width = System.Numerics.Vector<float>.Count;
+                var vDI = new System.Numerics.Vector<float>(dI);
+                var vDJ = new System.Numerics.Vector<float>(dJ);
+                for (; t <= n - width; t += width)
+                {
+                    var vg = new System.Numerics.Vector<float>(g, t);
+                    var vi = new System.Numerics.Vector<float>(colI, t);
+                    var vj = new System.Numerics.Vector<float>(colJ, t);
+                    (vg + (vDI * vi + vDJ * vj)).CopyTo(g, t);
+                }
+            }
+            for (; t < n; t++)
             {
                 g[t] += dI * colI[t] + dJ * colJ[t];
             }

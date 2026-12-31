@@ -100,13 +100,14 @@ public class F1ScoreMetric<T> : IClassificationMetric<T>
             return NumOps.Zero;
         }
 
-        var predictionTensor = EvaluationTensorOps<T>.ToTensor(predictions);
-        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
-
         if (_averaging == AveragingMethod.Binary || _averaging == AveragingMethod.None)
         {
-            return ComputeBinaryF1(predictionTensor, actualTensor, _positiveLabel);
+            var counts = EvaluationTensorOps<T>.LabelCountsSpan(predictions, actuals, _positiveLabel);
+            return NumOps.FromDouble(BinaryF1FromCounts(counts.TruePositives, counts.PredictedPositives, counts.ActualPositives));
         }
+
+        var predictionTensor = EvaluationTensorOps<T>.ToTensor(predictions);
+        var actualTensor = EvaluationTensorOps<T>.ToTensor(actuals);
 
         // Get unique classes from both predictions and actuals
         var classes = EvaluationTensorOps<T>.UniqueLabels(predictionTensor, actualTensor);
@@ -139,12 +140,6 @@ public class F1ScoreMetric<T> : IClassificationMetric<T>
         }
 
         return sumWeights > 0 ? NumOps.FromDouble(sumF1 / sumWeights) : NumOps.Zero;
-    }
-
-    private static T ComputeBinaryF1(Tensor<T> predictions, Tensor<T> actuals, T positiveLabel)
-    {
-        var counts = EvaluationTensorOps<T>.LabelCounts(predictions, actuals, positiveLabel);
-        return NumOps.FromDouble(BinaryF1FromCounts(counts.TruePositives, counts.PredictedPositives, counts.ActualPositives));
     }
 
     private static double BinaryF1FromCounts(int truePositives, int predictedPositives, int actualPositives)
