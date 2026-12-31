@@ -45,6 +45,10 @@ public partial class NaturalSpeech2<T>
         => RequiredSupervision != TtsSupervision.None;
 
     /// <inheritdoc />
+    // Paper-layer sample training prepares host utterance state and draws per-step RNG seeds outside the objective closure.
+    private protected override bool HostPreprocessesTrainingInput => HasPaperLayers;
+
+    /// <inheritdoc />
     protected override T TrainOnSample(TtsTrainingSample<T> sample)
     {
         ThrowIfDisposed();

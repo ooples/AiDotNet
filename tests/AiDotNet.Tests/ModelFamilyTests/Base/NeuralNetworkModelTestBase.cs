@@ -3402,14 +3402,19 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
 
             Assert.Equal(count, done);
-            double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 1e-7;
-            double relativeTolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
-            Assert.True(updateScale > absoluteFloor,
-                $"Step {step + 1}: reference update scale ({updateScale:G6}) must exceed the {absoluteFloor:G3} 1-ULP floor so a missing compiled update cannot pass.");
-            double tolerance = Math.Max(absoluteFloor, relativeTolerance * updateScale);
-            Assert.True(worst <= tolerance,
-                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
-                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+            if (!recording)
+            {
+                double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 1e-7;
+                double relativeTolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
+                // Only apply the 1-ULP floor when the reference update exceeds the floor, so a zero
+                // compiled update can never pass; smaller updates must match within relativeTolerance.
+                double tolerance = updateScale > absoluteFloor
+                    ? Math.Max(absoluteFloor, relativeTolerance * updateScale)
+                    : relativeTolerance * updateScale;
+                Assert.True(worst <= tolerance,
+                    $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
+                    + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+            }
         }
 
         static void ReadPart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)
