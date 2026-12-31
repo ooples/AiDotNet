@@ -119,7 +119,34 @@ public partial class BigGAN<T> : GenerativeAdversarialNetwork<T>
         _lossFunction = lossFunction;
         UseTruncation = options.UseTruncation;
         TruncationThreshold = options.TruncationThreshold;
-        if (options.AverageDecay > 0.0) AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(options), Generator);
+        if (options.AverageDecay > 0.0)
+        {
+            // GeneratorAverage.Create immediately copies every weight from Generator, so avoid
+            // running expensive O(N*C) orthogonal initialization a second time just to discard it.
+            var avgOptions = options.Initialization == ImageTranslationInitialization.Orthogonal
+                ? new BigGANOptions
+                {
+                    LatentSize = options.LatentSize,
+                    NumClasses = options.NumClasses,
+                    ClassEmbeddingDim = options.ClassEmbeddingDim,
+                    ImageChannels = options.ImageChannels,
+                    ImageHeight = options.ImageHeight,
+                    ImageWidth = options.ImageWidth,
+                    GeneratorChannels = options.GeneratorChannels,
+                    DiscriminatorChannels = options.DiscriminatorChannels,
+                    UseSelfAttention = options.UseSelfAttention,
+                    AttentionResolutions = options.AttentionResolutions,
+                    UseHierarchicalLatent = options.UseHierarchicalLatent,
+                    UseSpectralNormalization = options.UseSpectralNormalization,
+                    PowerIterations = options.PowerIterations,
+                    SpectralEpsilon = options.SpectralEpsilon,
+                    NormalizationEpsilon = options.NormalizationEpsilon,
+                    Initialization = ImageTranslationInitialization.Normal,
+                    Seed = options.Seed,
+                }
+                : options;
+            AveragedGenerator = GeneratorAverage<T>.Create(GeneratorArchitecture(avgOptions), Generator);
+        }
 
         // The same bodies accept plain noise and noise with a one-hot class appended.
         int[] conditionalShape = [LatentSize + NumClasses];

@@ -272,9 +272,23 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             }
 
             // Scores move only after every tree of the stage is fitted, for all rows, sampled or not.
-            for (int k = 0; k < outputs; k++)
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
             {
-                AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(x)), learningRate, score[k]);
+                for (int k = 0; k < outputs; k++)
+                {
+                    stage[k].AddPredictionsFromColumns(columns, learningRate, score[k]);
+                }
+            }
+            else
+            {
+                for (int k = 0; k < outputs; k++)
+                {
+                    var preds = DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(x));
+                    for (int i = 0; i < n; i++)
+                    {
+                        score[k][i] += learningRate * preds[i];
+                    }
+                }
             }
 
             _stages.Add(stage);
@@ -414,6 +428,7 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
     }
 
     /// <summary>The raw score of every output for every row of <paramref name="input"/>.</summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
     private double[][] RawScores(Matrix<T> input)
     {
         int n = input.Rows;
@@ -425,11 +440,68 @@ public partial class GradientBoostingClassifier<T> : EnsembleClassifierBase<T>, 
             score[k].AsSpan().Fill(_initialScores[k]);
         }
 
-        foreach (var stage in _stages)
+        int cols = input.Columns;
+        if (NumFeatures > 0 && cols != NumFeatures)
         {
+            throw new ArgumentException(
+                $"Input feature count ({cols}) does not match expected NumFeatures ({NumFeatures}).",
+                nameof(input));
+        }
+
+        bool canUseFlat = typeof(T) == typeof(double) || typeof(T) == typeof(float);
+#if NET7_0_OR_GREATER
+        bool isDouble = typeof(T) == typeof(double);
+#else
+        bool isDouble = false;
+#endif
+        double[]? convertedRows = null;
+        if (canUseFlat && !isDouble && _stages.Count > 0)
+        {
+            convertedRows = new double[n * cols];
+            for (int i = 0; i < n; i++)
+            {
+                var src = input.GetRowReadOnlySpan(i);
+                int offset = i * cols;
+                for (int c = 0; c < cols; c++)
+                {
+                    convertedRows[offset + c] = NumOps.ToDouble(src[c]);
+                }
+            }
+        }
+
+        for (int s = 0; s < _stages.Count; s++)
+        {
+            var stage = _stages[s];
             for (int k = 0; k < stage.Length; k++)
             {
-                AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(input)), learningRate, score[k]);
+                var flat = canUseFlat ? stage[k].Flatten() : null;
+                if (flat is not null)
+                {
+                    var dest = score[k];
+                    for (int i = 0; i < n; i++)
+                    {
+                        ReadOnlySpan<double> rowSpan;
+#if NET7_0_OR_GREATER
+                        if (isDouble)
+                        {
+                            var src = input.GetRowReadOnlySpan(i);
+                            rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(src)), src.Length);
+                        }
+                        else
+#endif
+                        {
+                            rowSpan = convertedRows.AsSpan(i * cols, cols);
+                        }
+
+                        dest[i] += learningRate * flat.PredictRow(rowSpan);
+                    }
+                }
+                else
+                {
+                    AddScaled(DecisionTreeRegression<T>.ToDoubles(stage[k].Predict(input)), learningRate, score[k]);
+                }
             }
         }
 

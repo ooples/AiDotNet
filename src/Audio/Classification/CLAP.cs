@@ -333,6 +333,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         if (prompts.Length > 0 && !_useNativeMode && _textEncoder is null)
             throw new InvalidOperationException(
                 "Zero-shot prompts in ONNX mode need a text encoder; set CLAPOptions.TextEncoderModelPath.");
+        if (prompts.Length > 0 && _useNativeMode) EnsureTextEncoderLayers();
         var tokens = new int[prompts.Length][];
         for (int i = 0; i < prompts.Length; i++)
         {
@@ -385,7 +386,14 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
             Layers.Add(new DenseLayer<T>(outputSize: _headLabels.Length,
                 activationFunction: new AiDotNet.ActivationFunctions.IdentityActivation<T>()));
         }
-        TextEncoderLayers.AddRange(CLAPModel<T>.TextTower(_options.Network));
+        // TextEncoderLayers is populated lazily via EnsureTextEncoderLayers() when zero-shot
+        // text prompts are configured, avoiding 125M RoBERTa parameters during audio-only use.
+    }
+
+    private void EnsureTextEncoderLayers()
+    {
+        if (TextEncoderLayers.Count == 0 && _useNativeMode)
+            TextEncoderLayers.AddRange(CLAPModel<T>.TextTower(_options.Network));
     }
 
     /// <inheritdoc />
@@ -508,6 +516,7 @@ public partial class CLAP<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         ConversionsHelper.FromDoubles<T>(Array.ConvertAll(ids, id => (double)id), tokens.AsWritableSpan());
         if (_textEncoder is not null)
             return CLAPModel<T>.L2Normalize(Engine, _textEncoder.Run(tokens));
+        EnsureTextEncoderLayers();
         using var _ = new NoGradScope<T>();
         var c = tokens;
         foreach (var l in TextEncoderLayers) c = l.Forward(c);

@@ -218,14 +218,14 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         int? seed)
     {
         // The CLIP image embedding is the U-Net's cross-attention context, so one width serves the image encoder, the
-        // camera projection's output and the U-Net's context; unset, it is the paper's 768.
-        int embedDim = ImageEncoderSize.HiddenSize ?? 768;
+        // camera projection's output and the U-Net's context.
+        int embedDim = ImageEncoderSize.HiddenSize ?? 384;
 
         // U-Net with doubled input channels for concatenated input latent
         _unet = unet ?? new UNetNoisePredictor<T>(
             inputChannels: Z123_LATENT_CHANNELS + Z123_LATENT_CHANNELS,
             outputChannels: Z123_LATENT_CHANNELS,
-            baseChannels: PredictorSize.BaseChannels ?? 320,
+            baseChannels: PredictorSize.BaseChannels ?? 128,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocks: PredictorSize.NumResBlocks ?? 2,
             attentionResolutions: new[] { 4, 2, 1 },
@@ -238,7 +238,7 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
         _vae = vae ?? new StandardVAE<T>(
             inputChannels: 3,
             latentChannels: Z123_LATENT_CHANNELS,
-            baseChannels: VaeSize.BaseChannels ?? 128,
+            baseChannels: VaeSize.BaseChannels ?? 64,
             channelMultipliers: new[] { 1, 2, 4, 4 },
             numResBlocksPerLevel: VaeSize.NumResBlocksPerLevel ?? 2,
             seed: seed);
@@ -248,8 +248,8 @@ public partial class Zero123Model<T> : LatentDiffusionModelBase<T>
             imageSize: 224,
             patchSize: 16,
             embedDim: embedDim,
-            numLayers: ImageEncoderSize.NumLayers ?? 12,
-            numHeads: ImageEncoderSize.NumHeads ?? 12,
+            numLayers: ImageEncoderSize.NumLayers ?? 6,
+            numHeads: ImageEncoderSize.NumHeads ?? 6,
             seed: seed);
 
         // Camera conditioning: the image embedding concatenated with the relative pose, projected back to its width.

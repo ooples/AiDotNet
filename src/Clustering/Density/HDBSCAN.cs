@@ -137,29 +137,25 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         RetainLabelledTrainingRows(x);
 
         // Step 1: Compute distance matrix
-        var distMatrix = ComputeDistanceMatrix(x, n, metric);
+        var distMatrix = metric.ComputePairwise(x);
         if (_options.Alpha <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(x), "HDBSCAN Alpha must be positive.");
         }
 
-        if (_options.Alpha != 1.0)
-        {
-            // Robust single linkage scaling (Chaudhuri and Dasgupta 2010): distances divided by alpha
-            distMatrix = Engine.TensorDivideScalar(distMatrix, NumOps.FromDouble(_options.Alpha));
-        }
+        double[] distDoubles = MatrixToDoubleArray(distMatrix, n, n, _options.Alpha);
 
         // Step 2: Compute core distances
         BuildCancellation.ThrowIfRequested();
-        var coreDistances = ComputeCoreDistances(distMatrix, n, minSamples);
+        var coreDistances = ComputeCoreDistancesDirect(distDoubles, n, minSamples);
 
         // Step 3: Compute mutual reachability distances
         BuildCancellation.ThrowIfRequested();
-        var mrdMatrix = ComputeMutualReachabilityDistances(distMatrix, coreDistances, n);
+        var mrdDoubles = ComputeMutualReachabilityDistancesDirect(distDoubles, coreDistances, n);
 
         // Step 4: Build minimum spanning tree
         BuildCancellation.ThrowIfRequested();
-        var mst = BuildMinimumSpanningTree(mrdMatrix, n);
+        var mst = BuildMinimumSpanningTreeDirect(mrdDoubles, n);
 
         // Step 5: Build the single-linkage dendrogram of the MST and condense it top-down
         var tree = BuildCondensedTree(SingleLinkageTree(mst, n), n, Math.Max(2, _options.MinClusterSize));
@@ -184,131 +180,180 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         IsTrained = true;
     }
 
-    private Tensor<T> ComputeDistanceMatrix(Matrix<T> x, int n, IDistanceMetric<T> metric)
+    private static double[] MatrixToDoubleArray(Matrix<T> matrix, int rows, int cols, double alpha)
     {
-        // Symmetric pairwise distances with a zero diagonal
-        return Tensor<T>.FromMatrix(metric.ComputePairwise(x));
+        int total = rows * cols;
+        if (total == 0)
+        {
+            return Array.Empty<double>();
+        }
+
+        double invAlpha = alpha == 1.0 ? 1.0 : 1.0 / alpha;
+        if (typeof(T) == typeof(double))
+        {
+            var result = new double[total];
+            ref double srcRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(matrix.AsSpan()));
+            if (alpha == 1.0)
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    result[i] = System.Runtime.CompilerServices.Unsafe.Add(ref srcRef, i);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    result[i] = System.Runtime.CompilerServices.Unsafe.Add(ref srcRef, i) * invAlpha;
+                }
+            }
+            return result;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            var result = new double[total];
+            ref float srcRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(matrix.AsSpan()));
+            if (alpha == 1.0)
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    result[i] = System.Runtime.CompilerServices.Unsafe.Add(ref srcRef, i);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < total; i++)
+                {
+                    result[i] = System.Runtime.CompilerServices.Unsafe.Add(ref srcRef, i) * invAlpha;
+                }
+            }
+            return result;
+        }
+
+        var converted = Tensor<T>.FromMatrix(matrix).Cast<double>().ToArray();
+        if (alpha != 1.0)
+        {
+            for (int i = 0; i < converted.Length; i++)
+            {
+                converted[i] *= invAlpha;
+            }
+        }
+
+        return converted;
     }
 
-    private Vector<T> ComputeCoreDistances(Tensor<T> distMatrix, int n, int minSamples)
+    private static double[] ComputeCoreDistancesDirect(double[] distMatrix, int n, int minSamples)
     {
-        // Core distance is the distance to the minSamples-th nearest point counting the point itself (Campello et al.
-        // 2013, scikit-learn), so the (minSamples - 1)-th nearest other point; zero when that is not positive
+        var coreDistances = new double[n];
         int k = Math.Min(minSamples - 1, n - 1);
         if (k <= 0)
         {
-            return new Vector<T>(n);
+            return coreDistances;
         }
 
-        // Push the self-distance past every other one; the matrix is symmetric so column-wise sorting suffices
-        var eye = Engine.TensorEye<T>(n);
-        var others = Engine.TensorWhere(eye, Engine.TensorFullLike(distMatrix, NumOps.MaxValue), distMatrix);
-        return Engine.TensorMsort(others).ToMatrix().GetRow(k - 1);
+        var rowBuf = new double[n - 1];
+        for (int i = 0; i < n; i++)
+        {
+            int rowOff = i * n;
+            int idx = 0;
+            for (int j = 0; j < i; j++) rowBuf[idx++] = distMatrix[rowOff + j];
+            for (int j = i + 1; j < n; j++) rowBuf[idx++] = distMatrix[rowOff + j];
+            Array.Sort(rowBuf);
+            coreDistances[i] = rowBuf[k - 1];
+        }
+
+        return coreDistances;
     }
 
-    private Matrix<T> ComputeMutualReachabilityDistances(Tensor<T> distMatrix, Vector<T> coreDistances, int n)
+    private static double[] ComputeMutualReachabilityDistancesDirect(double[] distMatrix, double[] coreDistances, int n)
     {
-        // Mutual reachability distance = max(core_dist[i], core_dist[j], dist[i,j]); zero on the diagonal
-        var shape = new[] { n, n };
-        var rowCore = Engine.TensorBroadcastTo(Tensor<T>.FromVector(coreDistances, new[] { n, 1 }), shape);
-        var columnCore = Engine.TensorBroadcastTo(Tensor<T>.FromVector(coreDistances, new[] { 1, n }), shape);
-        var mrd = Engine.TensorMax(Engine.TensorMax(rowCore, columnCore), distMatrix);
-        var eye = Engine.TensorEye<T>(n);
-        return Engine.TensorWhere(eye, Engine.TensorZerosLike(mrd), mrd).ToMatrix();
+        var mrd = new double[n * n];
+        for (int i = 0; i < n; i++)
+        {
+            double ci = coreDistances[i];
+            int rowOff = i * n;
+            mrd[rowOff + i] = 0.0;
+            for (int j = i + 1; j < n; j++)
+            {
+                double maxCore = ci >= coreDistances[j] ? ci : coreDistances[j];
+                double d = distMatrix[rowOff + j];
+                double val = d >= maxCore ? d : maxCore;
+                mrd[rowOff + j] = val;
+                mrd[j * n + i] = val;
+            }
+        }
+
+        return mrd;
     }
 
-    private List<MSTEdge> BuildMinimumSpanningTree(Matrix<T> mrdMatrix, int n)
+    private List<MSTEdge> BuildMinimumSpanningTreeDirect(double[] mrdMatrix, int n)
     {
-        // Prim's algorithm for MST
-        var mst = new List<MSTEdge>();
+        var mst = new List<MSTEdge>(Math.Max(0, n - 1));
         if (n == 0)
         {
             return mst;
         }
 
-        var state = new PrimState(Engine.Fill(n, NumOps.MaxValue));
+        var minDist = new double[n];
+        var inTree = new bool[n];
+        var minFrom = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            minDist[i] = double.MaxValue;
+            minFrom[i] = -1;
+        }
 
-        // Start from node 0
-        state.MinDist[0] = NumOps.Zero;
+        minDist[0] = 0.0;
 
         for (int count = 0; count < n; count++)
         {
             BuildCancellation.ThrowIfRequested();
-            // Find minimum distance node not in tree
-            if (!TryAddNearestNode(state, mrdMatrix, mst))
+            int u = -1;
+            double best = double.MaxValue;
+            for (int i = 0; i < n; i++)
+            {
+                if (!inTree[i] && minDist[i] < best)
+                {
+                    best = minDist[i];
+                    u = i;
+                }
+            }
+
+            if (u < 0)
             {
                 break;
             }
+
+            inTree[u] = true;
+            if (minFrom[u] >= 0)
+            {
+                mst.Add(new MSTEdge(minFrom[u], u, NumOps.FromDouble(best)));
+            }
+
+            int rowOff = u * n;
+            for (int v = 0; v < n; v++)
+            {
+                if (!inTree[v])
+                {
+                    double w = mrdMatrix[rowOff + v];
+                    if (w < minDist[v])
+                    {
+                        minDist[v] = w;
+                        minFrom[v] = u;
+                    }
+                }
+            }
         }
 
-        // Sort edges by weight
-        // Stable, so equal weights keep Prim's order
+        // Stable sort by weight, preserving Prim's order on ties
         return mst.Select((edge, index) => (edge, index))
             .OrderBy(e => e.edge.Weight, Comparer<T>.Create((a, b) => NumOps.Compare(a, b)))
             .ThenBy(e => e.index)
             .Select(e => e.edge)
             .ToList();
-    }
-
-    /// <summary>Prim's working state: tentative distances, their source nodes and tree membership (1 = in tree).</summary>
-    private sealed class PrimState
-    {
-        public PrimState(Vector<T> initialDistances)
-        {
-            int n = initialDistances.Length;
-            MinDist = initialDistances;
-            InTree = new Vector<T>(n);
-            MinFrom = new int[n];
-            for (int i = 0; i < n; i++)
-            {
-                MinFrom[i] = -1;
-            }
-        }
-
-        public Vector<T> MinDist { get; set; }
-
-        public Vector<T> InTree { get; }
-
-        public int[] MinFrom { get; }
-    }
-
-    /// <summary>
-    /// One Prim step: adds the closest node outside the tree (first on ties) and relaxes the remaining distances;
-    /// false when no node outside the tree is reachable.
-    /// </summary>
-    private bool TryAddNearestNode(PrimState state, Matrix<T> mrdMatrix, List<MSTEdge> mst)
-    {
-        var inTree = state.InTree.AsTensor();
-        var candidates = Engine.TensorWhere(inTree, Engine.TensorFullLike(inTree, NumOps.MaxValue), state.MinDist.AsTensor()).ToVector();
-        int u = ClusteringTensorOps.ArgMin(candidates);
-        T best = candidates[u];
-        if (!NumOps.LessThan(best, NumOps.MaxValue))
-        {
-            return false;
-        }
-
-        state.InTree[u] = NumOps.One;
-        if (state.MinFrom[u] >= 0)
-        {
-            mst.Add(new MSTEdge(state.MinFrom[u], u, best));
-        }
-
-        // Update distances of the nodes outside the tree
-        var row = mrdMatrix.GetRow(u).AsTensor();
-        var outside = Engine.ScalarMinusTensor(NumOps.One, state.InTree.AsTensor());
-        var improved = Engine.TensorMultiply(outside, Engine.TensorLessThan(row, state.MinDist.AsTensor()));
-        state.MinDist = Engine.TensorWhere(improved, row, state.MinDist.AsTensor()).ToVector();
-
-        var improvedFlags = ClusteringTensorOps.ToBoolArray(improved.ToVector());
-        for (int v = 0; v < improvedFlags.Length; v++)
-        {
-            if (improvedFlags[v])
-            {
-                state.MinFrom[v] = u;
-            }
-        }
-
-        return true;
     }
 
     /// <summary>
@@ -624,10 +669,10 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
     /// the condensed tree, where each cluster was born, and which cluster nodes lie inside a selected cluster (a node
     /// all of whose points carry one label; hdbscan's PredictionData.cluster_map).
     /// </summary>
-    private void RetainPredictionData(Matrix<T> x, Vector<T> coreDistances, List<TreeEntry> tree, int[] labels, int n)
+    private void RetainPredictionData(Matrix<T> x, double[] coreDistances, List<TreeEntry> tree, int[] labels, int n)
     {
         _trainingRows = x.Clone();
-        _trainingCoreDistances = new Tensor<T>(coreDistances.ToArray(), new[] { n }).Cast<double>().ToArray();
+        _trainingCoreDistances = coreDistances;
         _pointExits = new Dictionary<int, (int, double)>();
         _clusterBirths = new Dictionary<int, (int, double)>();
         _clusterNodeLabels = new Dictionary<int, int>();
@@ -692,25 +737,53 @@ public partial class HDBSCAN<T> : ClusteringBase<T>
         int minSamples = _options.MinSamples ?? _options.MinClusterSize;
         int k = Math.Min(2 * minSamples, n);
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
-        var distances = Tensor<T>.FromMatrix(metric.ComputePairwise(x, _trainingRows));
-        if (_options.Alpha != 1.0)
-        {
-            distances = Engine.TensorDivideScalar(distances, NumOps.FromDouble(_options.Alpha));
-        }
+        var distMatrix = metric.ComputePairwise(x, _trainingRows);
+        var all = MatrixToDoubleArray(distMatrix, x.Rows, n, _options.Alpha);
 
-        var all = distances.Cast<double>().ToArray();
+        var nearestIdx = new int[k];
+        var nearestDist = new double[k];
+        int corePos = Math.Min(minSamples, k - 1);
+
         for (int i = 0; i < x.Rows; i++)
         {
-            var row = new double[n];
-            Array.Copy(all, i * n, row, 0, n);
-            var nearest = Enumerable.Range(0, n).OrderBy(j => row[j]).ThenBy(j => j).Take(k).ToArray();
+            int rowOff = i * n;
+            int count = 0;
+            for (int j = 0; j < n; j++)
+            {
+                double d = all[rowOff + j];
+                if (count < k)
+                {
+                    int pos = count++;
+                    while (pos > 0 && d < nearestDist[pos - 1])
+                    {
+                        nearestDist[pos] = nearestDist[pos - 1];
+                        nearestIdx[pos] = nearestIdx[pos - 1];
+                        pos--;
+                    }
+                    nearestDist[pos] = d;
+                    nearestIdx[pos] = j;
+                }
+                else if (d < nearestDist[k - 1])
+                {
+                    int pos = k - 1;
+                    while (pos > 0 && d < nearestDist[pos - 1])
+                    {
+                        nearestDist[pos] = nearestDist[pos - 1];
+                        nearestIdx[pos] = nearestIdx[pos - 1];
+                        pos--;
+                    }
+                    nearestDist[pos] = d;
+                    nearestIdx[pos] = j;
+                }
+            }
 
-            double pointCore = row[nearest[Math.Min(minSamples, k - 1)]];
+            double pointCore = nearestDist[corePos];
             int neighbor = -1;
             double best = double.PositiveInfinity;
-            foreach (int j in nearest)
+            for (int m = 0; m < count; m++)
             {
-                double reach = Math.Max(Math.Max(_trainingCoreDistances[j], pointCore), row[j]);
+                int j = nearestIdx[m];
+                double reach = Math.Max(Math.Max(_trainingCoreDistances[j], pointCore), nearestDist[m]);
                 if (reach < best)
                 {
                     best = reach;

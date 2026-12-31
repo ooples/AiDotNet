@@ -351,7 +351,10 @@ public partial class HTSAT<T> : AudioClassifierBase<T>, IAudioEventDetector<T>
         int bins = _options.NumMels;
         repeats = 1;
         if (input.Length == 0 || input.Length % bins != 0 || (input.Rank == 4 && (input.Shape[1] != 1 || input.Shape[3] != bins))) return input;
-        int batch = input.Rank >= 3 ? input.Shape[0] : 1, frames = input.Length / batch / bins;
+        int batch = input.Rank >= 3
+            ? input.Shape[0]
+            : (input.Rank == 2 && input.Shape[1] != bins && input.Shape[1] % bins == 0 ? input.Shape[0] : 1);
+        int frames = input.Length / batch / bins;
         var x = Engine.Reshape(input, new[] { batch, 1, frames, bins });
         repeats = Math.Max(1, bins * _options.NumSemanticGroups * _options.NumSemanticGroups / frames);
         return repeats == 1 ? x : Engine.TensorConcatenate(Enumerable.Repeat(x, repeats).ToArray(), 2);

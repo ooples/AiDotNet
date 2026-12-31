@@ -1,6 +1,9 @@
 using AiDotNet.Attributes;
 using AiDotNet.Interfaces;
 using AiDotNet.NeuralNetworks.Layers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Finance.Forecasting.Transformers;
 
@@ -125,23 +128,32 @@ internal sealed partial class PatchTransformerNetwork<T> : ForecastNetworkLayer<
         int channels = _channelIndependent ? 1 : _features;
         int rows = _channelIndependent ? batch * _features : batch;
 
-        // [B, L, F] -> [rows, channels, L], then ReplicationPad1d((0, stride)).
-        var series = Engine.Reshape(Engine.TensorPermute(input, new[] { 0, 2, 1 }), new[] { rows, channels, _sequenceLength });
-        var last = Engine.TensorSlice(series, new[] { 0, 0, _sequenceLength - 1 }, new[] { rows, channels, 1 });
-        var padded = new Tensor<T>[_stride + 1];
-        padded[0] = series;
-        for (int i = 1; i <= _stride; i++) padded[i] = last;
-        series = Engine.TensorConcatenate(padded, 2);
-
         int patches = Patches, token = channels * _patchSize;
-        var cut = new Tensor<T>[patches];
-        for (int p = 0; p < patches; p++)
-            cut[p] = Engine.Reshape(
-                Engine.TensorSlice(series, new[] { 0, 0, p * _stride }, new[] { rows, channels, _patchSize }), new[] { rows, 1, token });
+        Tensor<T> patchTokens;
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null && input.IsContiguous)
+        {
+            patchTokens = ExtractPatchesCpu(input, batch, rows, channels, patches, token);
+        }
+        else
+        {
+            // [B, L, F] -> [rows, channels, L], then ReplicationPad1d((0, stride)).
+            var series = Engine.Reshape(Engine.TensorPermute(input, new[] { 0, 2, 1 }), new[] { rows, channels, _sequenceLength });
+            var last = Engine.TensorSlice(series, new[] { 0, 0, _sequenceLength - 1 }, new[] { rows, channels, 1 });
+            var padded = new Tensor<T>[_stride + 1];
+            padded[0] = series;
+            for (int i = 1; i <= _stride; i++) padded[i] = last;
+            series = Engine.TensorConcatenate(padded, 2);
 
-        var x = Linear(Engine.TensorConcatenate(cut, 1), "backbone.W_P");
-        x = Drop(Engine.TensorAdd(x, Engine.TensorBroadcastTo(
-            Engine.Reshape(Weight("backbone.W_pos"), new[] { 1, patches, _modelDimension }), new[] { rows, patches, _modelDimension })), _dropout);
+            var cut = new Tensor<T>[patches];
+            for (int p = 0; p < patches; p++)
+                cut[p] = Engine.Reshape(
+                    Engine.TensorSlice(series, new[] { 0, 0, p * _stride }, new[] { rows, channels, _patchSize }), new[] { rows, 1, token });
+
+            patchTokens = Engine.TensorConcatenate(cut, 1);
+        }
+
+        var x = Linear(patchTokens, "backbone.W_P");
+        x = Drop(Engine.TensorAdd(x, Engine.Reshape(Weight("backbone.W_pos"), new[] { 1, patches, _modelDimension })), _dropout);
 
         Tensor<T>? scores = null;
         for (int i = 0; i < _encoderLayers; i++) (x, scores) = EncoderLayer(x, scores, i);
@@ -152,6 +164,66 @@ internal sealed partial class PatchTransformerNetwork<T> : ForecastNetworkLayer<
         return _channelIndependent
             ? Engine.TensorPermute(Engine.Reshape(forecast, new[] { batch, _features, _predictionHorizon }), new[] { 0, 2, 1 })
             : Engine.Reshape(forecast, new[] { batch, _predictionHorizon, _features });
+    }
+
+    private Tensor<T> ExtractPatchesCpu(Tensor<T> input, int batch, int rows, int channels, int patches, int token)
+    {
+        var src = input.AsSpan();
+        var dstTensor = new Tensor<T>(new[] { rows, patches, token });
+        var dst = dstTensor.AsWritableSpan();
+        int seqLen = _sequenceLength;
+        int features = _features;
+        int lastIdx = seqLen - 1;
+        int patchSize = _patchSize;
+        int stride = _stride;
+
+        if (_channelIndependent)
+        {
+            for (int b = 0; b < batch; b++)
+            {
+                int bBase = b * seqLen * features;
+                for (int f = 0; f < features; f++)
+                {
+                    int rowBase = (b * features + f) * patches * patchSize;
+                    for (int p = 0; p < patches; p++)
+                    {
+                        int pBase = rowBase + p * patchSize;
+                        int tStart = p * stride;
+                        for (int k = 0; k < patchSize; k++)
+                        {
+                            int t = tStart + k;
+                            if (t > lastIdx) t = lastIdx;
+                            dst[pBase + k] = src[bBase + t * features + f];
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (int b = 0; b < batch; b++)
+            {
+                int bBase = b * seqLen * features;
+                int rowBase = b * patches * token;
+                for (int p = 0; p < patches; p++)
+                {
+                    int pBase = rowBase + p * token;
+                    int tStart = p * stride;
+                    for (int f = 0; f < features; f++)
+                    {
+                        int cBase = pBase + f * patchSize;
+                        for (int k = 0; k < patchSize; k++)
+                        {
+                            int t = tStart + k;
+                            if (t > lastIdx) t = lastIdx;
+                            dst[cBase + k] = src[bBase + t * features + f];
+                        }
+                    }
+                }
+            }
+        }
+
+        return dstTensor;
     }
 
     // TSTEncoderLayer.forward. With pre_norm the reference normalizes the sublayer's input and its residual alike.

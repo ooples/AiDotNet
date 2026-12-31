@@ -225,8 +225,18 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
             trees.Add(tree);
 
             // Every row moves, sampled or not.
-            var step = DecisionTreeRegression<T>.ToDoubles(tree.PredictHard(x));
-            for (int i = 0; i < residuals.Length; i++) residuals[i] -= _options.LearningRate * step[i];
+            if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            {
+                tree.AddPredictionsFromColumns(columns, -_options.LearningRate, residuals);
+            }
+            else
+            {
+                var preds = DecisionTreeRegression<T>.ToDoubles(tree.Predict(x));
+                for (int i = 0; i < residuals.Length; i++)
+                {
+                    residuals[i] -= _options.LearningRate * preds[i];
+                }
+            }
         }
 
         _initialPrediction = initialPrediction;
@@ -269,8 +279,28 @@ public partial class GradientBoostingRegression<T> : AsyncDecisionTreeRegression
     /// ```
     /// </para>
     /// </remarks>
+    [AiDotNet.Attributes.ScalarKernel("Each row walks flat tree arrays; double uses zero-copy span, other T falls back to scalar conversion.")]
     public override async Task<Vector<T>> PredictAsync(Matrix<T> input)
     {
+        EnsureCanPredict(input);
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[_trees.Count];
+            bool allFlat = true;
+            for (int t = 0; t < _trees.Count; t++)
+            {
+                var flat = _trees[t].Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                    input, flatTrees, NumOps.ToDouble(_initialPrediction), _options.LearningRate, NumOps)
+                    .ConfigureAwait(false);
+            }
+        }
 
         var predictions = Vector<T>.CreateDefault(input.Rows, _initialPrediction);
 

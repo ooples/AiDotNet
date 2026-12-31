@@ -104,15 +104,6 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
     private readonly List<FullyConnectedLayer<T>> _stepFCLayers;
     private readonly List<GhostBatchNormalization<T>> _stepBNLayers;
 
-    // Cached constant 0/1 selection matrices for the GLU column split (see ApplyGLU). They depend
-    // only on the input width, so they're built once and reused across forward passes instead of
-    // being reallocated + refilled (O(dim^2)) every call.
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>? _gluValueSelector;
-    [AiDotNet.Attributes.Scratch]
-    private Tensor<T>? _gluGateSelector;
-    private int _gluCachedFullDim = -1;
-
     /// <inheritdoc/>
     public override bool SupportsTraining => true;
 
@@ -268,26 +259,10 @@ public partial class FeatureTransformerLayer<T> : LayerBase<T>, IShapeContract
         int fullDim = input.Shape[1];
         int halfDim = fullDim / 2;
 
-        // Tape-safe column split via a constant 0/1 selection-matrix matmul:
-        // values = input[:, :halfDim], gates = input[:, halfDim:]. The previous
-        // manual element-copy split created fresh tensors disconnected from the
-        // autodiff tape, so gradients could not flow back to the upstream FC layers.
-        // The selectors are constant for a given fullDim, so build them once and cache —
-        // GLU runs many times per training step and reallocating/refilling these every call
-        // is avoidable O(dim^2) work (and extra GPU transfers).
-        if (_gluCachedFullDim != fullDim || _gluValueSelector is null || _gluGateSelector is null)
-        {
-            var vSel = new Tensor<T>(new[] { fullDim, halfDim });
-            for (int i = 0; i < halfDim; i++) vSel[i, i] = NumOps.One;
-            var gSel = new Tensor<T>(new[] { fullDim, halfDim });
-            for (int j = 0; j < halfDim; j++) gSel[halfDim + j, j] = NumOps.One;
-            _gluValueSelector = vSel;
-            _gluGateSelector = gSel;
-            _gluCachedFullDim = fullDim;
-        }
-
-        var values = Engine.TensorMatMul(input, _gluValueSelector);
-        var gates = Engine.TensorMatMul(input, _gluGateSelector);
+        // Tape-safe column split via TensorNarrow: values = input[:, :halfDim], gates = input[:, halfDim:].
+        // Replaces the previous O(batch * fullDim * halfDim) selection-matrix matmul with an O(batch * halfDim) slice.
+        var values = Engine.TensorNarrow(input, dim: 1, start: 0, length: halfDim);
+        var gates = Engine.TensorNarrow(input, dim: 1, start: halfDim, length: halfDim);
 
         // Apply sigmoid to gates and multiply with values (GLU).
         var sigmoidGates = Engine.Sigmoid(gates);

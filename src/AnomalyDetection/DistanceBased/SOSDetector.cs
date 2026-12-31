@@ -156,24 +156,40 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
         var nearest = new double[n];
         var sums = rows.Score(rows.Fitted, (i, distances) =>
         {
-            for (int j = 0; j < n; j++)
-            {
-                distances[j] = Dissimilarity(distances[j]);
-            }
-
             double least = double.PositiveInfinity;
             for (int j = 0; j < n; j++)
             {
-                if (j != i) least = Math.Min(least, distances[j]);
+                double d = Dissimilarity(distances[j]);
+                distances[j] = d;
+                if (j != i && d < least) least = d;
+            }
+
+            for (int j = 0; j < n; j++)
+            {
+                distances[j] -= least;
             }
 
             nearest[i] = least;
-            precisions[i] = FindPrecision(distances, n, i, least, out double sum);
+            precisions[i] = FindPrecision(distances, n, i, out double sum);
             return sum;
         });
 
         // The score of row j: the probability that no other row binds to it (Janssens et al. 2012)
-        var scores = rows.Score(rows.Fitted, (j, distances) => Unbound(distances, precisions, nearest, sums, j));
+        // Compute with a row-sized buffer to keep memory O(n) and avoid n*n index overflow.
+        var scores = rows.Score(rows.Fitted, (j, distances) =>
+        {
+            double unbound = 1.0;
+            for (int i = 0; i < n; i++)
+            {
+                if (i != j)
+                {
+                    double affinity = Math.Exp(-precisions[i] * (Dissimilarity(distances[i]) - nearest[i]));
+                    unbound *= 1.0 - affinity / sums[i];
+                }
+            }
+
+            return Math.Max(0.0, unbound);
+        });
 
         // A copy: changing the caller's matrix afterwards must not change the fitted model
         _trainingData = X.Clone();
@@ -202,7 +218,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
 
     // The authors' search: double or halve the precision until the target is bracketed, then bisect. When more rows
     // tie for nearest than the perplexity asks for, no precision reaches it, and the rows that tie share the binding.
-    private double FindPrecision(double[] dissimilarities, int n, int self, double nearest, out double sum)
+    private double FindPrecision(double[] excessDissimilarities, int n, int self, out double sum)
     {
         double target = Math.Log(_perplexity);
         double low = double.NegativeInfinity;
@@ -216,7 +232,7 @@ public partial class SOSDetector<T> : AnomalyDetectorBase<T>
             for (int j = 0; j < n; j++)
             {
                 if (j == self) continue;
-                double excess = dissimilarities[j] - nearest;
+                double excess = excessDissimilarities[j];
                 double affinity = Math.Exp(-precision * excess);
                 sum += affinity;
                 weighted += excess * affinity;

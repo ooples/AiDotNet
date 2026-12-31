@@ -470,12 +470,24 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
 
     private Vector<T> ExtractSelectedFeatures(Vector<T> allFeatures, int[] selectedIndices)
     {
-        return SelectElements(allFeatures, selectedIndices);
-    }
+        if (selectedIndices.Length == allFeatures.Length)
+        {
+            bool isIdentity = true;
+            for (int i = 0; i < selectedIndices.Length; i++)
+            {
+                if (selectedIndices[i] != i)
+                {
+                    isIdentity = false;
+                    break;
+                }
+            }
+            if (isIdentity)
+            {
+                return allFeatures;
+            }
+        }
 
-    private static Matrix<T> ConvertToMatrix(Vector<T> vector)
-    {
-        return vector.AsTensor().Reshape(1, vector.Length).ToMatrix();
+        return SelectElements(allFeatures, selectedIndices);
     }
 
     /// <summary>
@@ -483,8 +495,7 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
     /// </summary>
     private T PredictOne(HoeffdingTreeClassifier<T> tree, Vector<T> features, int[] selectedFeatures)
     {
-        var prediction = tree.Predict(ConvertToMatrix(ExtractSelectedFeatures(features, selectedFeatures)));
-        return prediction.ToArray()[0];
+        return tree.PredictSingle(ExtractSelectedFeatures(features, selectedFeatures));
     }
 
     /// <summary>
@@ -535,20 +546,16 @@ public partial class AdaptiveRandomForestClassifier<T> : ClassifierBase<T>, IOnl
 
     private int GetClassIndex(T label)
     {
-        if (_knownClasses.Count == 0)
+        var comparer = EqualityComparer<T>.Default;
+        for (int i = 0; i < _knownClasses.Count; i++)
         {
-            return -1;
+            if (comparer.Equals(_knownClasses[i], label))
+            {
+                return i;
+            }
         }
 
-        // Known classes are stored in first-seen order; equality test against all of them at once
-        var known = Vector<T>.Wrap(_knownClasses.ToArray());
-        var matches = Engine.TensorEquals(known.AsTensor(), label);
-        if (NumOps.Compare(Engine.TensorSum(matches), NumOps.Zero) == 0)
-        {
-            return -1;
-        }
-
-        return Engine.TensorArgMax(matches.Reshape(1, known.Length), 1).ToArray()[0];
+        return -1;
     }
 
     /// <summary>

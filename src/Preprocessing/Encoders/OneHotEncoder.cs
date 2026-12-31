@@ -110,7 +110,18 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         _nInputFeatures = data.Columns;
-        var columnsToProcess = new HashSet<int>(GetColumnsToProcess(_nInputFeatures));
+        int[] selectedCols = GetColumnsToProcess(_nInputFeatures);
+
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null)
+        {
+            FitCoreDouble(data, selectedCols);
+            return;
+        }
+
+        var columnsToProcess = new HashSet<int>(selectedCols);
 
         _categories = new List<Vector<T>>();
         _featureIndicesStart = new List<int>();
@@ -139,6 +150,85 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         _nOutputFeatures = currentOutputIndex;
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] selectedCols)
+    {
+        int rows = data.Rows;
+        int cols = _nInputFeatures;
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
+
+            var sets = new HashSet<double>?[cols];
+            for (int col = 0; col < cols; col++)
+            {
+                if (selected[col]) sets[col] = new HashSet<double>();
+            }
+
+            if (rows > 0 && cols > 0)
+            {
+                ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    for (int col = 0; col < cols; col++)
+                    {
+                        var set = sets[col];
+                        if (set is not null)
+                        {
+                            set.Add(Unsafe.Add(ref src, rowOff + col));
+                        }
+                    }
+                }
+            }
+
+            _categories = new List<Vector<T>>(cols);
+            _featureIndicesStart = new List<int>(cols);
+            int currentOutputIndex = 0;
+
+            for (int col = 0; col < cols; col++)
+            {
+                _featureIndicesStart.Add(currentOutputIndex);
+                var set = sets[col];
+                if (set is null)
+                {
+                    _categories.Add(new Vector<T>(0));
+                    currentOutputIndex += 1;
+                    continue;
+                }
+
+                int count = set.Count;
+                var vec = new Vector<T>(count);
+                if (count > 0)
+                {
+                    var arr = new double[count];
+                    set.CopyTo(arr);
+                    Array.Sort(arr);
+                    ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(vec.AsWritableSpan()));
+                    for (int i = 0; i < count; i++)
+                    {
+                        Unsafe.Add(ref dst, i) = arr[i];
+                    }
+                }
+                _categories.Add(vec);
+
+                int nOutputCols = _dropFirst ? count - 1 : count;
+                nOutputCols = Math.Max(1, nOutputCols);
+                currentOutputIndex += nOutputCols;
+            }
+
+            _nOutputFeatures = currentOutputIndex;
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(selected);
+        }
     }
 
     /// <summary>
@@ -308,23 +398,32 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             return false;
 
         var selected = GetColumnsToProcess(_nInputFeatures);
-        var isSelected = new bool[_nInputFeatures];
-        foreach (int c in selected)
+        bool[] isSelected = ArrayPool<bool>.Shared.Rent(_nInputFeatures);
+        try
         {
-            if (c >= 0 && c < _nInputFeatures) isSelected[c] = true;
-        }
+            Array.Clear(isSelected, 0, _nInputFeatures);
+            for (int i = 0; i < selected.Length; i++)
+            {
+                int c = selected[i];
+                if (c >= 0 && c < _nInputFeatures) isSelected[c] = true;
+            }
 
-        int offset = 0;
-        for (int col = 0; col < _nInputFeatures; col++)
+            int offset = 0;
+            for (int col = 0; col < _nInputFeatures; col++)
+            {
+                if (starts[col] != offset) return false;
+                var vec = categories[col];
+                if (vec is null) return false;
+                int n = vec.Length;
+                offset += isSelected[col] && n > 0 ? Math.Max(1, _dropFirst ? n - 1 : n) : 1;
+            }
+
+            return offset == _nOutputFeatures;
+        }
+        finally
         {
-            if (starts[col] != offset) return false;
-            var vec = categories[col];
-            if (vec is null) return false;
-            int n = vec.Length;
-            offset += isSelected[col] && n > 0 ? Math.Max(1, _dropFirst ? n - 1 : n) : 1;
+            ArrayPool<bool>.Shared.Return(isSelected);
         }
-
-        return offset == _nOutputFeatures;
     }
 
     private static Matrix<T> TransformCoreDouble(
@@ -353,25 +452,23 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
             ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
 
-            for (int col = 0; col < nIn; col++)
+            for (int r = 0; r < rows; r++)
             {
-                int outStart = featureStarts[col];
-                if (!encoded[col])
+                int srcRowOff = r * inCols;
+                int dstRowOff = r * nOut;
+                for (int col = 0; col < nIn; col++)
                 {
-                    for (int r = 0; r < rows; r++)
+                    int outStart = featureStarts[col];
+                    double v = Unsafe.Add(ref src, srcRowOff + col);
+                    if (!encoded[col])
                     {
-                        Unsafe.Add(ref dst, r * nOut + outStart) = Unsafe.Add(ref src, r * inCols + col);
+                        Unsafe.Add(ref dst, dstRowOff + outStart) = v;
+                        continue;
                     }
-                    continue;
-                }
 
-                var catVec = categories[col];
-                int nCat = catVec.Length;
-                ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsSpan()));
-
-                for (int r = 0; r < rows; r++)
-                {
-                    double v = Unsafe.Add(ref src, r * inCols + col);
+                    var catVec = categories[col];
+                    int nCat = catVec.Length;
+                    ref double cats = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsSpan()));
                     int idx = BinarySearchDouble(ref cats, nCat, v);
                     if (idx < 0)
                     {
@@ -384,11 +481,11 @@ public class OneHotEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
                     if (!dropFirst)
                     {
-                        Unsafe.Add(ref dst, r * nOut + outStart + idx) = 1.0;
+                        Unsafe.Add(ref dst, dstRowOff + outStart + idx) = 1.0;
                     }
                     else if (nCat > 1 && idx > 0)
                     {
-                        Unsafe.Add(ref dst, r * nOut + outStart + idx - 1) = 1.0;
+                        Unsafe.Add(ref dst, dstRowOff + outStart + idx - 1) = 1.0;
                     }
                 }
             }

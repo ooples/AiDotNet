@@ -182,14 +182,8 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var choleskyKuu = new CholeskyDecomposition<T>(Kuu);
         var L = choleskyKuu.L;
 
-        // Solve for each column of Kuf separately
-        var V = new Matrix<T>(Kuu.Rows, Kuf.Columns);
-        for (int i = 0; i < Kuf.Columns; i++)
-        {
-            var column = Kuf.GetColumn(i);
-            var solvedColumn = choleskyKuu.Solve(column);
-            V.SetColumn(i, solvedColumn);
-        }
+        // Solve Kuu * V = Kuf in a single triangular solve instead of N per-column solves
+        var V = GaussianProcessEngineOps.SolveCholesky(L, Kuf);
 
         // Calculate Qff_diag = diag(Kfu * Kuu^{-1} * Kuf).
         // V = Kuu^{-1} * Kuf, so element i is kuf_i^T * (Kuu^{-1} kuf_i) = sum over rows of (Kuf ⊙ V)
@@ -205,7 +199,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
         var Lambda = engine.TensorMax(Tensor<T>.FromVector(Kff_diag.Subtract(Qff_diag)), _numOps.Zero);
         var D = engine.TensorReciprocal(engine.TensorAddScalar(Lambda, noise)).ToVector();
 
-        var DKuf = Kuf.Multiply(D.CreateDiagonal());
+        var DKuf = GaussianProcessEngineOps.ScaleColumns(Kuf, D);
         var Ky = Kuu.Add(DKuf.Multiply(Kuf.Transpose()));
 
         // Force symmetry - floating point matrix multiplication can produce
@@ -362,9 +356,11 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
 
         var f_mean = Kus.DotProduct(_alpha);
 
-        // Solve Kuu * v = Kus to get v = Kuu^{-1} * Kus
+        // Solve Kuu * v = Kus to get v = Kuu^{-1} * Kus using cached Cholesky factor _L when available
         // Then variance = Kss - Kus^T * Kuu^{-1} * Kus = Kss - Kus^T * v
-        var v = MatrixSolutionHelper.SolveLinearSystem(_Kuu, Kus, _decompositionType);
+        var v = _decompositionType == MatrixDecompositionType.Cholesky && _L.Rows == _Kuu.Rows && _L.Rows > 0
+            ? GaussianProcessEngineOps.SolveCholesky(_L, Kus)
+            : MatrixSolutionHelper.SolveLinearSystem(_Kuu, Kus, _decompositionType);
         var f_var = _numOps.Subtract(Kss, Kus.DotProduct(v));
 
         // Add observation noise variance
@@ -474,20 +470,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     private Matrix<T> CalculateKernelMatrix(Matrix<T> X1, Matrix<T> X2)
-    {
-        var K = new Matrix<T>(X1.Rows, X2.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X1.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            for (int j = 0; j < X2.Rows; j++)
-            {
-                K[i, j] = selectedKernel.Calculate(X1.GetRow(i), X2.GetRow(j));
-            }
-        }
-
-        return K;
-    }
+        => GaussianProcessEngineOps.CalculateKernelMatrix(OnSelection(_kernel), X1, X2, symmetric: ReferenceEquals(X1, X2));
 
     /// <summary>
     /// Calculates the kernel values between a set of data points and a single point.
@@ -510,17 +493,7 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     private Vector<T> CalculateKernelVector(Matrix<T> X, Vector<T> x)
-    {
-        var k = new Vector<T>(X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            k[i] = selectedKernel.Calculate(X.GetRow(i), x);
-        }
-
-        return k;
-    }
+        => GaussianProcessEngineOps.CalculateKernelVector(OnSelection(_kernel), X, x);
 
     /// <summary>
     /// Calculates the kernel values of each data point with itself.
@@ -545,15 +518,5 @@ public partial class SparseGaussianProcess<T> : GaussianProcessBase<T>
     /// </para>
     /// </remarks>
     private Vector<T> CalculateKernelDiagonal(Matrix<T> X)
-    {
-        var diag = new Vector<T>(X.Rows);
-        var selectedKernel = OnSelection(_kernel);
-        for (int i = 0; i < X.Rows; i++)
-        {
-            BuildCancellation.ThrowIfRequested();
-            diag[i] = selectedKernel.Calculate(X.GetRow(i), X.GetRow(i));
-        }
-
-        return diag;
-    }
+        => GaussianProcessEngineOps.CalculateKernelDiagonal(OnSelection(_kernel), X);
 }

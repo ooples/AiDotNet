@@ -1,7 +1,10 @@
-﻿using AiDotNet.Attributes;
+﻿using System.Buffers;
+using System.Runtime.CompilerServices;
+using AiDotNet.Attributes;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
 using AiDotNet.Memory;
+using SimdVec = System.Numerics.Vector<float>;
 
 namespace AiDotNet.NeuralNetworks.Layers.SSM;
 
@@ -548,6 +551,15 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
         Tensor<T> x, Tensor<T> delta, Tensor<T> b, Tensor<T> c,
         int batchSize, int seqLen)
     {
+        if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && typeof(T) == typeof(float))
+        {
+            return SSDForwardFloatFast(x, delta, b, c, batchSize, seqLen);
+        }
+
         // Dispatch to the configured chunked SSD path when a chunk size is set and the sequence is long
         // enough to have more than one timestep. The chunked path computes each chunk's contribution with
         // the semiseparable (block-parallel) matrix form and carries the recurrent state between chunks,
@@ -558,6 +570,110 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
             return SSDForwardChunked(x, delta, b, c, batchSize, seqLen, _chunkSize);
 
         return SSDForwardSequential(x, delta, b, c, batchSize, seqLen, null, out _);
+    }
+
+    private Tensor<T> SSDForwardFloatFast(
+        Tensor<T> x, Tensor<T> delta, Tensor<T> b, Tensor<T> c,
+        int batchSize, int seqLen)
+    {
+        int innerDim = _innerDimension;
+        int sd = _stateDimension;
+        int numHeads = _numHeads;
+        int headDim = _headDimension;
+
+        var output = new Tensor<T>(new[] { batchSize, seqLen, innerDim });
+        ReadOnlySpan<float> xSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref x).Contiguous().Data.Span;
+        ReadOnlySpan<float> dtSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref delta).Contiguous().Data.Span;
+        ReadOnlySpan<float> bSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref b).Contiguous().Data.Span;
+        ReadOnlySpan<float> cSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref c).Contiguous().Data.Span;
+        ReadOnlySpan<float> aLogSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _aLog).Data.Span;
+        ReadOnlySpan<float> dSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _dParam).Data.Span;
+        Span<float> ySpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref output).Data.Span;
+
+        float[] negA = ArrayPool<float>.Shared.Rent(numHeads);
+        float[] hBuf = ArrayPool<float>.Shared.Rent(innerDim * sd);
+        try
+        {
+            for (int h = 0; h < numHeads; h++)
+                negA[h] = -(float)Math.Exp(aLogSpan[h]);
+
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+            int vecLen = SimdVec.Count;
+#endif
+            int xBatchStride = seqLen * innerDim;
+            int dtBatchStride = seqLen * numHeads;
+            int bcBatchStride = seqLen * sd;
+
+            for (int bi = 0; bi < batchSize; bi++)
+            {
+                Array.Clear(hBuf, 0, innerDim * sd);
+                int xB = bi * xBatchStride;
+                int dtB = bi * dtBatchStride;
+                int bcB = bi * bcBatchStride;
+
+                for (int t = 0; t < seqLen; t++)
+                {
+                    int xT = xB + t * innerDim;
+                    int dtT = dtB + t * numHeads;
+                    int bcT = bcB + t * sd;
+                    ReadOnlySpan<float> bSlice = bSpan.Slice(bcT, sd);
+                    ReadOnlySpan<float> cSlice = cSpan.Slice(bcT, sd);
+
+                    for (int hi = 0; hi < numHeads; hi++)
+                    {
+                        float dtVal = dtSpan[dtT + hi];
+                        float aBar = (float)Math.Exp(dtVal * negA[hi]);
+                        float dHead = dSpan[hi];
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                        var vABar = new SimdVec(aBar);
+#endif
+                        int chStart = hi * headDim;
+                        int chEnd = chStart + headDim;
+
+                        for (int ch = chStart; ch < chEnd; ch++)
+                        {
+                            float xVal = xSpan[xT + ch];
+                            float dtx = dtVal * xVal;
+                            int hRow = ch * sd;
+                            Span<float> hSlice = hBuf.AsSpan(hRow, sd);
+
+                            float acc = 0f;
+                            int n = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                            var vDtx = new SimdVec(dtx);
+                            var vAcc = SimdVec.Zero;
+                            for (; n <= sd - vecLen; n += vecLen)
+                            {
+                                var vh = new SimdVec(hSlice.Slice(n, vecLen));
+                                var vb = new SimdVec(bSlice.Slice(n, vecLen));
+                                var vc = new SimdVec(cSlice.Slice(n, vecLen));
+                                var vNewH = vABar * vh + vDtx * vb;
+                                vNewH.CopyTo(hSlice.Slice(n, vecLen));
+                                vAcc += vc * vNewH;
+                            }
+                            for (int lane = 0; lane < vecLen; lane++)
+                                acc += vAcc[lane];
+#endif
+                            for (; n < sd; n++)
+                            {
+                                float newH = aBar * hSlice[n] + dtx * bSlice[n];
+                                hSlice[n] = newH;
+                                acc += cSlice[n] * newH;
+                            }
+
+                            ySpan[xT + ch] = acc + dHead * xVal;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(negA);
+            ArrayPool<float>.Shared.Return(hBuf);
+        }
+
+        return output;
     }
 
     private Tensor<T> SSDForwardSequential(
@@ -799,6 +915,68 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
     // gamma/beta received no gradient and the whole pre-norm path was frozen.
     private Tensor<T> ApplyRMSNorm(Tensor<T> input, int batchSize, int seqLen)
     {
+        if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && typeof(T) == typeof(float))
+        {
+            int dim = _innerDimension;
+            int rows = batchSize * seqLen;
+            var output = new Tensor<T>(input._shape);
+            ReadOnlySpan<float> inSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref input).Contiguous().Data.Span;
+            Span<float> outSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref output).Data.Span;
+            ReadOnlySpan<float> gammaSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _normGamma).Data.Span;
+            ReadOnlySpan<float> betaSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _normBeta).Data.Span;
+
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+            int vecLen = SimdVec.Count;
+#endif
+            float invDim = 1f / dim;
+            const float eps = 1e-6f;
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowBase = r * dim;
+                float sumSq = 0f;
+                int d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                var vSumSq = SimdVec.Zero;
+                for (; d <= dim - vecLen; d += vecLen)
+                {
+                    var vx = new SimdVec(inSpan.Slice(rowBase + d, vecLen));
+                    vSumSq += vx * vx;
+                }
+                for (int lane = 0; lane < vecLen; lane++)
+                    sumSq += vSumSq[lane];
+#endif
+                for (; d < dim; d++)
+                {
+                    float v = inSpan[rowBase + d];
+                    sumSq += v * v;
+                }
+
+                float invRms = 1f / (float)Math.Sqrt(sumSq * invDim + eps);
+                d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                var vInvRms = new SimdVec(invRms);
+                for (; d <= dim - vecLen; d += vecLen)
+                {
+                    var vx = new SimdVec(inSpan.Slice(rowBase + d, vecLen));
+                    var vg = new SimdVec(gammaSpan.Slice(d, vecLen));
+                    var vb = new SimdVec(betaSpan.Slice(d, vecLen));
+                    (vx * vInvRms * vg + vb).CopyTo(outSpan.Slice(rowBase + d, vecLen));
+                }
+#endif
+                for (; d < dim; d++)
+                {
+                    outSpan[rowBase + d] = inSpan[rowBase + d] * invRms * gammaSpan[d] + betaSpan[d];
+                }
+            }
+
+            return output;
+        }
+
         var sq = Engine.TensorMultiply(input, input);                          // [b, s, d]
         var meanSq = Engine.ReduceMean(sq, new[] { 2 }, keepDims: true);       // [b, s, 1]
         var rms = Engine.TensorSqrt(Engine.TensorAddScalar(meanSq, NumOps.FromDouble(1e-6)));
@@ -822,36 +1000,81 @@ public partial class Mamba2Block<T> : LayerBase<T>, IShapeContract, IStreamingSt
     // a scalar indexer loop that produced a fresh detached tensor and severed the tape.
     private Tensor<T> DepthwiseConv1DForward(Tensor<T> input, int batchSize, int seqLen)
     {
-        Tensor<T>? acc = null;
-        for (int k = 0; k < _convKernelSize; k++)
+        if (!IsTrainingMode
+            && Engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null
+            && typeof(T) == typeof(float))
         {
-            // shifted[b, t, d] = input[b, t - k, d] for t - k >= 0, else 0 (causal left pad).
-            Tensor<T> shifted;
-            if (k == 0)
+            int dim = _innerDimension;
+            int kSize = _convKernelSize;
+            var output = new Tensor<T>(new[] { batchSize, seqLen, dim });
+            ReadOnlySpan<float> inSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref input).Contiguous().Data.Span;
+            ReadOnlySpan<float> wSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _convWeights).Data.Span;
+            ReadOnlySpan<float> bSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref _convBias).Data.Span;
+            Span<float> outSpan = Unsafe.As<Tensor<T>, Tensor<float>>(ref output).Data.Span;
+
+            // Transpose weights [dim, kSize] -> [kSize, dim] in rented buffer for contiguous SIMD over dim.
+            float[] wT = ArrayPool<float>.Shared.Rent(kSize * dim);
+            try
             {
-                shifted = input;
+                for (int d = 0; d < dim; d++)
+                    for (int k = 0; k < kSize; k++)
+                        wT[k * dim + d] = wSpan[d * kSize + k];
+
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                int vecLen = SimdVec.Count;
+#endif
+                int batchStride = seqLen * dim;
+
+                for (int bi = 0; bi < batchSize; bi++)
+                {
+                    int bBase = bi * batchStride;
+                    for (int t = 0; t < seqLen; t++)
+                    {
+                        int outOff = bBase + t * dim;
+                        bSpan.Slice(0, dim).CopyTo(outSpan.Slice(outOff, dim));
+
+                        int maxK = Math.Min(kSize, t + 1);
+                        for (int k = 0; k < maxK; k++)
+                        {
+                            int inOff = bBase + (t - k) * dim;
+                            int wOff = k * dim;
+                            int d = 0;
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+                            for (; d <= dim - vecLen; d += vecLen)
+                            {
+                                var vo = new SimdVec(outSpan.Slice(outOff + d, vecLen));
+                                var vi = new SimdVec(inSpan.Slice(inOff + d, vecLen));
+                                var vw = new SimdVec(wT.AsSpan(wOff + d, vecLen));
+                                (vo + vi * vw).CopyTo(outSpan.Slice(outOff + d, vecLen));
+                            }
+#endif
+                            for (; d < dim; d++)
+                            {
+                                outSpan[outOff + d] += inSpan[inOff + d] * wT[wOff + d];
+                            }
+                        }
+                    }
+                }
             }
-            else if (k >= seqLen)
+            finally
             {
-                continue; // fully shifted out of range: contributes nothing.
-            }
-            else
-            {
-                var narrowed = Engine.TensorNarrow(input, 1, 0, seqLen - k);          // [b, seqLen-k, d]
-                var pad = new Tensor<T>(new[] { batchSize, k, _innerDimension });     // constant zero left-pad
-                shifted = Engine.TensorConcatenate(new[] { pad, narrowed }, axis: 1); // [b, seqLen, d]
+                ArrayPool<float>.Shared.Return(wT);
             }
 
-            // weights[:, k] -> [1, 1, innerDim] to broadcast over batch and time.
-            var wK = Engine.Reshape(
-                Engine.TensorNarrow(_convWeights, 1, k, 1),
-                new[] { 1, 1, _innerDimension });
-            var term = Engine.TensorMultiply(shifted, wK);
-            acc = acc is null ? term : Engine.TensorAdd(acc, term);
+            return output;
         }
 
-        var biasReshaped = Engine.Reshape(_convBias, new[] { 1, 1, _innerDimension });
-        return Engine.TensorAdd((acc ?? throw new InvalidOperationException("acc is null where it is required.")), biasReshaped);
+        var inputNcl = Engine.TensorPermute(input, new[] { 0, 2, 1 }).Contiguous();
+        var reversedWeights = Engine.TensorFlip(_convWeights, new[] { 1 });
+        var kernel = Engine.Reshape(reversedWeights, new[] { _innerDimension, 1, _convKernelSize });
+        var padded = Engine.DepthwiseConv1D(
+            inputNcl, kernel, stride: 1, padding: _convKernelSize - 1);
+        var causalNcl = Engine.TensorNarrow(padded, dim: 2, start: 0, length: seqLen);
+        var causal = Engine.TensorPermute(causalNcl, new[] { 0, 2, 1 }).Contiguous();
+        var bias = Engine.Reshape(_convBias, new[] { 1, 1, _innerDimension });
+        return Engine.TensorAdd(causal, bias);
     }
 
     #endregion

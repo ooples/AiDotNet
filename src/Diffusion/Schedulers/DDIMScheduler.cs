@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
@@ -115,9 +117,6 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 
         T oneMinusAlphaCumprod = NumOps.Subtract(NumOps.One, alphaCumprod);
 
-        // Step 1: Convert the model output to (x_0, epsilon) according to the prediction type.
-        var (predictedOriginal, predictedEpsilon) = PredictOriginalAndEpsilon(modelOutput, t, sample);
-
         // Step 2: Compute DDIM variance (sigma)
         // sigma = eta * sqrt((1 - alpha_prev) / (1 - alpha) * (1 - alpha / alpha_prev))
         T sigma = NumOps.Zero;
@@ -156,7 +155,45 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
             sigma = NumOps.Zero;
         }
 
-        // Step 4: Compute the previous sample (VECTORIZED)
+        // Step 4: Compute the previous sample in a single fused pass (1 allocation instead of 6-7)
+        // when using standard Epsilon prediction without sample clipping.
+        if (Config.PredictionType == DiffusionPredictionType.Epsilon && !Config.ClipSample)
+        {
+            T sqrtAlphaCumprod = NumOps.Sqrt(alphaCumprod);
+            T sqrtOneMinusAlphaCumprod = NumOps.Sqrt(oneMinusAlphaCumprod);
+            T cSample = NumOps.Divide(sqrtAlphaCumprodPrev, sqrtAlphaCumprod);
+            T cEps = NumOps.Subtract(coeffEps, NumOps.Multiply(cSample, sqrtOneMinusAlphaCumprod));
+            bool hasNoise = NumOps.GreaterThan(sigma, NumOps.Zero) && noise != null;
+            int len = sample.Length;
+            if (hasNoise && noise!.Length != len)
+            {
+                throw new ArgumentException(
+                    $"Noise vector length ({noise.Length}) must match sample length ({len}).",
+                    nameof(noise));
+            }
+#if NET7_0_OR_GREATER
+            if (typeof(T) == typeof(float))
+            {
+                return FusedStep(
+                    sample, modelOutput, noise, hasNoise,
+                    Unsafe.As<T, float>(ref cSample),
+                    Unsafe.As<T, float>(ref cEps),
+                    Unsafe.As<T, float>(ref sigma));
+            }
+            if (typeof(T) == typeof(double))
+            {
+                return FusedStep(
+                    sample, modelOutput, noise, hasNoise,
+                    Unsafe.As<T, double>(ref cSample),
+                    Unsafe.As<T, double>(ref cEps),
+                    Unsafe.As<T, double>(ref sigma));
+            }
+#endif
+        }
+
+        // Fallback for non-Epsilon prediction types, ClipSample, or non-float/double T.
+        var (predictedOriginal, predictedEpsilon) = PredictOriginalAndEpsilon(modelOutput, t, sample);
+
         // x_{t-1} = sqrt(alpha_prev) * x_0 + coeffEps * epsilon + sigma * noise
         var originalTerm = Engine.Multiply(predictedOriginal, sqrtAlphaCumprodPrev);
         var epsTerm = Engine.Multiply(predictedEpsilon, coeffEps);
@@ -171,5 +208,58 @@ public sealed class DDIMScheduler<T> : NoiseSchedulerBase<T>
 
         return prevSample;
     }
+
+#if NET7_0_OR_GREATER
+    private static Vector<T> FusedStep<TElem>(
+        Vector<T> sample,
+        Vector<T> modelOutput,
+        Vector<T>? noise,
+        bool hasNoise,
+        TElem cs,
+        TElem ce,
+        TElem sg)
+        where TElem : struct, System.Numerics.IFloatingPoint<TElem>
+    {
+        int len = sample.Length;
+        var result = new Vector<T>(len);
+        if (len == 0)
+        {
+            return result;
+        }
+
+        ReadOnlySpan<TElem> sSpan = MemoryMarshal.CreateReadOnlySpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(sample.AsSpan())), len);
+        ReadOnlySpan<TElem> eSpan = MemoryMarshal.CreateReadOnlySpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(modelOutput.AsSpan())), len);
+        Span<TElem> rSpan = MemoryMarshal.CreateSpan(
+            ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(result.AsSpan())), len);
+
+        if (hasNoise && noise is not null)
+        {
+            if (noise.Length != len)
+            {
+                throw new ArgumentException(
+                    $"Noise vector length ({noise.Length}) must match sample length ({len}).",
+                    nameof(noise));
+            }
+
+            ReadOnlySpan<TElem> nSpan = MemoryMarshal.CreateReadOnlySpan(
+                ref Unsafe.As<T, TElem>(ref MemoryMarshal.GetReference(noise.AsSpan())), len);
+            for (int i = 0; i < rSpan.Length; i++)
+            {
+                rSpan[i] = cs * sSpan[i] + ce * eSpan[i] + sg * nSpan[i];
+            }
+        }
+        else
+        {
+            for (int i = 0; i < rSpan.Length; i++)
+            {
+                rSpan[i] = cs * sSpan[i] + ce * eSpan[i];
+            }
+        }
+
+        return result;
+    }
+#endif
 }
 

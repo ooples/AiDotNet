@@ -234,6 +234,27 @@ public partial class RandomForestRegression<T> : AsyncDecisionTreeRegressionBase
         var divisor = NumOps.FromDouble(_trees.Count);
         const int RowsPerBlock = 64;
         int blocks = (input.Rows + RowsPerBlock - 1) / RowsPerBlock;
+
+        // Fast path for hard-split double/float prediction using flat cache-friendly tree arrays.
+        if (!UseSoftTree && (typeof(T) == typeof(double) || typeof(T) == typeof(float)) && _trees.Count > 0)
+        {
+            var flatTrees = new DecisionTreeRegression<T>.FlatRegressionTree[_trees.Count];
+            bool allFlat = true;
+            for (int t = 0; t < _trees.Count; t++)
+            {
+                var flat = _trees[t].Flatten();
+                if (flat is null) { allFlat = false; break; }
+                flatTrees[t] = flat;
+            }
+
+            if (allFlat)
+            {
+                return await DecisionTreeRegression<T>.FlatRegressionTree.PredictEnsembleAsync(
+                    input, flatTrees, 0.0, 1.0 / flatTrees.Length, NumOps)
+                    .ConfigureAwait(false);
+            }
+        }
+
         if (blocks > 1 && !ParallelProcessingHelper.RunsOnCallingThread && (long)input.Rows * _trees.Count >= ParallelPredictionWork)
         {
             await Task.Run(() => System.Threading.Tasks.Parallel.For(0, blocks, b =>

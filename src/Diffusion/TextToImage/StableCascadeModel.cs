@@ -429,13 +429,24 @@ public partial class StableCascadeModel<T> : LatentDiffusionModelBase<T>
     public override Tensor<T> DecodeFromLatent(Tensor<T> latent)
     {
         if (latent is null) throw new ArgumentNullException(nameof(latent));
-        if (latent.Rank == 4 && latent.Shape[1] == LEGACY_CASCADE_LATENT_CHANNELS)
+        bool unbatchedStageC = latent.Rank == 3 && latent.Shape[0] == CASCADE_LATENT_CHANNELS;
+        bool unbatchedLegacy = latent.Rank == 3 && latent.Shape[0] == LEGACY_CASCADE_LATENT_CHANNELS;
+        if ((latent.Rank == 4 && latent.Shape[1] == LEGACY_CASCADE_LATENT_CHANNELS) || unbatchedLegacy)
         {
             throw new ArgumentException(
                 $"A {LEGACY_CASCADE_LATENT_CHANNELS}-channel latent is the Stage C layout of earlier versions; Stage C is "
                 + $"{CASCADE_LATENT_CHANNELS} channels, as stabilityai/stable-cascade-prior. Regenerate the latent with "
                 + "this version, or pass a 4-channel Stage B latent.",
                 nameof(latent));
+        }
+
+        if (unbatchedStageC)
+        {
+            var batched = Engine.Reshape(latent, new[] { 1, latent.Shape[0], latent.Shape[1], latent.Shape[2] });
+            var (h, w) = _requestedImageSize ?? (
+                ImageSizeForStageCGrid(batched.Shape[2]), ImageSizeForStageCGrid(batched.Shape[3]));
+            var decodedBatched = DecodeCascade(batched, h, w);
+            return Engine.Reshape(decodedBatched, new[] { decodedBatched.Shape[1], decodedBatched.Shape[2], decodedBatched.Shape[3] });
         }
 
         if (latent.Rank != 4 || latent.Shape[1] != CASCADE_LATENT_CHANNELS)
