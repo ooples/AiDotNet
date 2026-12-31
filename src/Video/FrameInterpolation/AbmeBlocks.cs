@@ -118,7 +118,7 @@ internal static class AbmeOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = flow.Shape[0], h = flow.Shape[2], w = flow.Shape[3];
-        var flowSpan = flow.Data.Span;               // [n, 2, h, w]
+        var flowSpan = flow.Contiguous().Data.Span;               // [n, 2, h, w]
         var mask = new T[n * h * w];
         T one = ops.One, zero = ops.Zero;
         if (typeof(T) == typeof(float))

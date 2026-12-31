@@ -190,43 +190,57 @@ internal sealed class CamPlusPlusEncoder<T>
         return _engine.Reshape(x, new[] { b, x.Shape[1] * x.Shape[2], x.Shape[3] });
     }
 
-    /// <summary>The context <c>mean_T(x) + segment_mean(x)</c> of <c>[B, C, T]</c>, as <c>[B, C, T]</c>.</summary>
-    private Tensor<T> Context(Tensor<T> x)
+    /// <summary>
+    /// Computes the context-aware gate <c>σ(W₂ ReLU(W₁ (mean_T(x) + segment_mean(x))))</c> of <c>[B, C, T]</c>
+    /// by running the pointwise 1×1 convolutions on the distinct segment summaries (<c>[B, C, numSegments]</c>)
+    /// instead of broadcasting to <c>[B, C, T]</c> first, then expanding the resulting <c>[B, G, numSegments]</c>
+    /// gate back to <c>[B, G, T]</c>. Mathematically identical because Context1, ReLU, Context2, and Sigmoid are
+    /// purely pointwise along time.
+    /// </summary>
+    private Tensor<T> ContextGate(DenseLayer layer, Tensor<T> x)
     {
         int b = x.Shape[0], c = x.Shape[1], t = x.Shape[2], seg = CamPlusPlusConfiguration.SegmentLength;
-        var globalMean = _engine.ReduceMean(x, new[] { 2 }, keepDims: true);
+        var globalMean = _engine.ReduceMean(x, new[] { 2 }, keepDims: true); // [B, C, 1]
         if (t <= seg)
         {
-            // Single segment: segment_mean(x) == mean_T(x), so mean_T(x) + segment_mean(x) == 2 * mean_T(x).
-            var doubled = _engine.TensorMultiplyScalar(globalMean, NumOps.FromDouble(2.0));
-            return _engine.TensorBroadcastTo(doubled, new[] { b, c, t });
+            // Single segment: segment_mean(x) == mean_T(x), so context == 2 * mean_T(x) at every frame.
+            var ctx1 = _engine.TensorMultiplyScalar(globalMean, NumOps.FromDouble(2.0)); // [B, C, 1]
+            var gate1 = _engine.Sigmoid(layer.Context2.Forward(_engine.ReLU(layer.Context1.Forward(ctx1)))); // [B, G, 1]
+            return _engine.TensorBroadcastTo(gate1, new[] { b, gate1.Shape[1], t });
         }
 
         int fullSegments = t / seg;
         int fullLen = fullSegments * seg;
-        Tensor<T> segBroadcast;
         if (fullLen == t)
         {
             var reshaped = _engine.Reshape(x, new[] { b, c, fullSegments, seg });
-            var segMeans = _engine.ReduceMean(reshaped, new[] { 3 }, keepDims: true);
-            segBroadcast = _engine.Reshape(_engine.TensorBroadcastTo(segMeans, new[] { b, c, fullSegments, seg }), new[] { b, c, t });
+            var segMeans = _engine.ReduceMean(reshaped, new[] { 3 }, keepDims: false); // [B, C, fullSegments]
+            var ctx = _engine.TensorAdd(segMeans, _engine.TensorBroadcastTo(globalMean, new[] { b, c, fullSegments }));
+            var gateSeg = _engine.Sigmoid(layer.Context2.Forward(_engine.ReLU(layer.Context1.Forward(ctx)))); // [B, G, fullSegments]
+            int g = gateSeg.Shape[1];
+            return _engine.Reshape(
+                _engine.TensorBroadcastTo(_engine.Reshape(gateSeg, new[] { b, g, fullSegments, 1 }), new[] { b, g, fullSegments, seg }),
+                new[] { b, g, t });
         }
         else
         {
             int rem = t - fullLen;
             var mainPart = _engine.TensorSlice(x, new[] { 0, 0, 0 }, new[] { b, c, fullLen });
-            var mainReshaped = _engine.Reshape(mainPart, new[] { b, c, fullSegments, seg });
-            var mainMeans = _engine.ReduceMean(mainReshaped, new[] { 3 }, keepDims: true);
-            var mainBroadcast = _engine.Reshape(_engine.TensorBroadcastTo(mainMeans, new[] { b, c, fullSegments, seg }), new[] { b, c, fullLen });
-
+            var mainMeans = _engine.ReduceMean(_engine.Reshape(mainPart, new[] { b, c, fullSegments, seg }), new[] { 3 }, keepDims: false);
             var tailPart = _engine.TensorSlice(x, new[] { 0, 0, fullLen }, new[] { b, c, rem });
             var tailMean = _engine.ReduceMean(tailPart, new[] { 2 }, keepDims: true);
-            var tailBroadcast = _engine.TensorBroadcastTo(tailMean, new[] { b, c, rem });
-
-            segBroadcast = _engine.TensorConcatenate(new[] { mainBroadcast, tailBroadcast }, 2);
+            var allMeans = _engine.TensorConcatenate(new[] { mainMeans, tailMean }, 2); // [B, C, fullSegments + 1]
+            var ctx = _engine.TensorAdd(allMeans, _engine.TensorBroadcastTo(globalMean, new[] { b, c, fullSegments + 1 }));
+            var gateAll = _engine.Sigmoid(layer.Context2.Forward(_engine.ReLU(layer.Context1.Forward(ctx)))); // [B, G, fullSegments + 1]
+            int g = gateAll.Shape[1];
+            var gateMain = _engine.TensorSlice(gateAll, new[] { 0, 0, 0 }, new[] { b, g, fullSegments });
+            var gateMainExpanded = _engine.Reshape(
+                _engine.TensorBroadcastTo(_engine.Reshape(gateMain, new[] { b, g, fullSegments, 1 }), new[] { b, g, fullSegments, seg }),
+                new[] { b, g, fullLen });
+            var gateTail = _engine.TensorSlice(gateAll, new[] { 0, 0, fullSegments }, new[] { b, g, 1 });
+            var gateTailExpanded = _engine.TensorBroadcastTo(gateTail, new[] { b, g, rem });
+            return _engine.TensorConcatenate(new[] { gateMainExpanded, gateTailExpanded }, 2);
         }
-
-        return _engine.TensorAdd(segBroadcast, _engine.TensorBroadcastTo(globalMean, new[] { b, c, t }));
     }
 
     /// <summary>The x-vector trunk from the head's output to the pooled statistics <c>[B, 2C]</c>.</summary>
@@ -239,7 +253,7 @@ internal sealed class CamPlusPlusEncoder<T>
             {
                 var bottleneck = _engine.ReLU(layer.Norm2.Forward(layer.Bottleneck.Forward(_engine.ReLU(layer.Norm1.Forward(x)))));
                 var local = layer.Local.Forward(bottleneck);
-                var gate = _engine.Sigmoid(layer.Context2.Forward(_engine.ReLU(layer.Context1.Forward(Context(bottleneck)))));
+                var gate = ContextGate(layer, bottleneck);
                 x = _engine.TensorConcatenate(new[] { x, _engine.TensorMultiply(local, gate) }, 1);
             }
             x = Transits[i].Conv.Forward(_engine.ReLU(Transits[i].Norm.Forward(x)));

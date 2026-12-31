@@ -121,8 +121,8 @@ public class SequenceModelOptionsContractTests
     [InlineData(typeof(GatedDeltaNetOptions), 32000, 256, 4, 8, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(GLAOptions), 50277, 256, 4, 8, 0, 512, 0, 0, 0.0)]
     // Griffin, Jamba, Samba and Zamba have attention heads since #3017 (Griffin: De et al. 2024, two RG-LRU blocks per local-attention block).
-    [InlineData(typeof(GriffinOptions), 256000, 2048, 24, 16, 0, 2048, 3, 0, 0.0)]
-    [InlineData(typeof(HawkOptions), 256000, 2048, 24, 0, 0, 2048, 0, 0, 0.0)]
+    [InlineData(typeof(GriffinOptions), 16384, 256, 4, 8, 0, 512, 3, 0, 0.0)]
+    [InlineData(typeof(HawkOptions), 16384, 256, 4, 0, 0, 512, 0, 0, 0.0)]
     [InlineData(typeof(JambaOptions), 65536, 256, 8, 8, 16, 512, 8, 0, 0.0)]
     [InlineData(typeof(Mamba2Options), 50277, 768, 24, 24, 128, 512, 0, 0, 0.0)]
     [InlineData(typeof(MambaOptions), 50277, 256, 4, 0, 16, 512, 0, 2, 0.0)]
@@ -151,8 +151,8 @@ public class SequenceModelOptionsContractTests
         var hawk = new HawkOptions();
         var gemma = new RecurrentGemmaOptions();
         var finch = new FinchOptions();
-        Assert.Equal(2560, griffin.RecurrenceDimension);
-        Assert.Equal(2560, hawk.RecurrenceDimension);
+        Assert.Equal(320, griffin.RecurrenceDimension);
+        Assert.Equal(320, hawk.RecurrenceDimension);
         Assert.True(gemma.ScaleEmbeddingsBySqrtWidth);
         Assert.Equal(new[] { 1e-4, 0.01, 0.9, 0.999, 1e-8, 1.0 },
             new[] { griffin.LearningRate, griffin.WeightDecay, griffin.Beta1, griffin.Beta2, griffin.Epsilon, griffin.MaxGradientNorm });

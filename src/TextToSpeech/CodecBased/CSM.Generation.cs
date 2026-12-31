@@ -217,27 +217,42 @@ public partial class CSM<T>
     internal int Sample(Tensor<T> logits, Random random)
     {
         var o = _options;
-        var values = ConversionsHelper.ToDoubles<T>(logits.ToArray());
-        SampledLogits?.Invoke((double[])values.Clone());
-        var scores = new double[values.Length];
-        for (int i = 0; i < scores.Length; i++) scores[i] = values[i] / o.Temperature;
-        if (o.ConstrainToCodebook)
-            for (int i = o.MimiCodebookSize; i < scores.Length; i++) scores[i] = double.NegativeInfinity;
-        double kth = scores.OrderByDescending(v => v).ElementAt(Math.Min(o.TopK, scores.Length) - 1);
-        double max = scores.Max(), sum = 0;
-        var probabilities = new double[scores.Length];
+        var scores = ConversionsHelper.ToDoubles<T>(logits.ToArray());
+        SampledLogits?.Invoke((double[])scores.Clone());
+        double max = double.NegativeInfinity;
         for (int i = 0; i < scores.Length; i++)
         {
-            probabilities[i] = scores[i] < kth || double.IsNegativeInfinity(scores[i]) ? 0 : Math.Exp(scores[i] - max);
-            sum += probabilities[i];
+            double s = (o.ConstrainToCodebook && i >= o.MimiCodebookSize)
+                ? double.NegativeInfinity
+                : scores[i] / o.Temperature;
+            scores[i] = s;
+            if (s > max) max = s;
         }
-        SamplingProbabilities?.Invoke(probabilities.Select(value => value / sum).ToArray());
+        int kIndex = Math.Min(o.TopK, scores.Length) - 1;
+        var sorted = new double[scores.Length];
+        Array.Copy(scores, sorted, scores.Length);
+        Array.Sort(sorted);
+        double kth = sorted[sorted.Length - 1 - kIndex];
+        double sum = 0;
+        for (int i = 0; i < scores.Length; i++)
+        {
+            double p = scores[i] < kth || double.IsNegativeInfinity(scores[i]) ? 0 : Math.Exp(scores[i] - max);
+            scores[i] = p;
+            sum += p;
+        }
+        if (SamplingProbabilities is not null)
+        {
+            var normalized = new double[scores.Length];
+            for (int i = 0; i < scores.Length; i++) normalized[i] = scores[i] / sum;
+            SamplingProbabilities.Invoke(normalized);
+        }
         int best = 0;
         double bestValue = double.NegativeInfinity;
-        for (int i = 0; i < probabilities.Length; i++)
+        double invSum = 1.0 / sum;
+        for (int i = 0; i < scores.Length; i++)
         {
             double q = -Math.Log(1.0 - random.NextDouble());
-            double value = probabilities[i] / sum / q;
+            double value = scores[i] * invSum / q;
             if (value > bestValue)
             {
                 bestValue = value;
