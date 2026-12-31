@@ -39,6 +39,7 @@ namespace AiDotNet.LossFunctions;
 [LossProperty(IsNonNegative = true, ZeroForIdentical = true, RequiresProbabilityInputs = true, ExpectedOutput = OutputType.Probabilities)]
 public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
 {
+    private const double TapeLossEpsilon = 1e-7;
     /// <summary>
     /// Initializes a new instance of the BinaryCrossEntropyLoss class.
     /// </summary>
@@ -136,15 +137,15 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
             && !target.HasPendingGpuData
             && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
         {
-            T val = CalculateLossDirectCpu(predicted.AsSpan(), target.AsSpan(), 1e-7);
+            T val = CalculateLossDirectCpu(predicted.AsSpan(), target.AsSpan(), TapeLossEpsilon);
             var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
             MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
             return scalar;
         }
 
         // BCE = -mean(target * log(p) + (1 - target) * log(1 - p))
-        var eps = NumOps.FromDouble(1e-7);
-        var oneMinusEps = NumOps.FromDouble(1.0 - 1e-7);
+        var eps = NumOps.FromDouble(TapeLossEpsilon);
+        var oneMinusEps = NumOps.FromDouble(1.0 - TapeLossEpsilon);
         var clamped = Engine.TensorClamp(predicted, eps, oneMinusEps);
         var logP = Engine.TensorLog(clamped);
         var oneMinusP = Engine.ScalarMinusTensor(NumOps.One, clamped);

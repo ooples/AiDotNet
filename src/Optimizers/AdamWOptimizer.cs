@@ -603,7 +603,7 @@ public partial class AdamWOptimizer<T, TInput, TOutput> : GradientBasedOptimizer
                         vMaxFast = new Tensor<T>(param._shape);
                         _tapeVMax[param] = vMaxFast;
                     }
-                    if (TryFusedHostAdamWAMSGradStep(param, grad, m, v, vMaxFast, effectiveLr, effectiveWeightDecay, hostCorrection1, hostCorrection2))
+                    if (TryFusedHostAdamWAMSGradStep(param, grad, m, v, vMaxFast, effectiveLr, effectiveWeightDecay, correction1, correction2))
                     {
                         return;
                     }

@@ -112,6 +112,21 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         // quantiles_ = nanpercentile(X, references_ * 100) (linear) made non-decreasing (maximum.accumulate).
         // All samples are used (subsample=None).
         int nQuantiles = Math.Max(1, Math.Min(_nQuantiles, data.Rows));
+
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data, columnsToProcess, nQuantiles);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data, columnsToProcess, nQuantiles);
+                return;
+            }
+        }
+
         var references = ReferencePositions(nQuantiles);
         var x = data.Rows == 0 ? null : Tensor<T>.FromMatrix(data);
         T nan = NumOps.FromDouble(double.NaN);
@@ -130,6 +145,192 @@ public class QuantileTransformer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 : ColumnQuantiles(PreprocessingTensorOps.ColumnVector(x, col), references);
             _quantiles.Add(quantiles.AsSpan().ToArray());
         }
+    }
+
+    private void FitCoreDouble(Matrix<T> data, int[] columnsToProcess, int nQuantiles)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        bool[]? processMask = null;
+        if (ColumnIndices is not null)
+        {
+            processMask = new bool[cols];
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                processMask[columnsToProcess[i]] = true;
+            }
+        }
+
+        var quantilesList = new List<T[]>(cols);
+        double[] refs = ArrayPool<double>.Shared.Rent(nQuantiles);
+        double[] buf = rows > 0 ? ArrayPool<double>.Shared.Rent(rows) : Array.Empty<double>();
+        try
+        {
+            if (nQuantiles == 1)
+            {
+                refs[0] = 0.0;
+            }
+            else
+            {
+                double step = 1.0 / (nQuantiles - 1);
+                for (int k = 0; k < nQuantiles - 1; k++) refs[k] = k * step;
+                refs[nQuantiles - 1] = 1.0;
+            }
+
+            ref double src = ref rows > 0
+                ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<double>();
+
+            for (int col = 0; col < cols; col++)
+            {
+                if (processMask is not null && !processMask[col])
+                {
+                    quantilesList.Add(Array.Empty<T>());
+                    continue;
+                }
+
+                var qArr = new T[nQuantiles];
+                ref double qDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(qArr.AsSpan()));
+
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    double v = Unsafe.Add(ref src, r * cols + col);
+                    if (!double.IsNaN(v))
+                    {
+                        buf[count++] = v;
+                    }
+                }
+
+                if (count == 0)
+                {
+                    for (int k = 0; k < nQuantiles; k++) Unsafe.Add(ref qDst, k) = double.NaN;
+                    quantilesList.Add(qArr);
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                double scale = count - 1;
+                double runningMax = double.NegativeInfinity;
+                for (int k = 0; k < nQuantiles; k++)
+                {
+                    double pos = refs[k] * scale;
+                    int lo = (int)Math.Floor(pos);
+                    int hi = lo + 1 < count ? lo + 1 : count - 1;
+                    double frac = pos - lo;
+                    double lower = buf[lo];
+                    double upper = buf[hi];
+                    double diff = upper - lower;
+                    double val = frac >= 0.5
+                        ? upper - diff * (1.0 - frac)
+                        : lower + diff * frac;
+                    if (k == 0 || val > runningMax) runningMax = val;
+                    Unsafe.Add(ref qDst, k) = runningMax;
+                }
+
+                quantilesList.Add(qArr);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(refs);
+            if (rows > 0) ArrayPool<double>.Shared.Return(buf);
+        }
+
+        _quantiles = quantilesList;
+    }
+
+    private void FitCoreFloat(Matrix<T> data, int[] columnsToProcess, int nQuantiles)
+    {
+        int rows = data.Rows;
+        int cols = data.Columns;
+        bool[]? processMask = null;
+        if (ColumnIndices is not null)
+        {
+            processMask = new bool[cols];
+            for (int i = 0; i < columnsToProcess.Length; i++)
+            {
+                processMask[columnsToProcess[i]] = true;
+            }
+        }
+
+        var quantilesList = new List<T[]>(cols);
+        double[] refs = ArrayPool<double>.Shared.Rent(nQuantiles);
+        float[] buf = rows > 0 ? ArrayPool<float>.Shared.Rent(rows) : Array.Empty<float>();
+        try
+        {
+            if (nQuantiles == 1)
+            {
+                refs[0] = 0.0;
+            }
+            else
+            {
+                double step = 1.0 / (nQuantiles - 1);
+                for (int k = 0; k < nQuantiles - 1; k++) refs[k] = k * step;
+                refs[nQuantiles - 1] = 1.0;
+            }
+
+            ref float src = ref rows > 0
+                ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<float>();
+
+            for (int col = 0; col < cols; col++)
+            {
+                if (processMask is not null && !processMask[col])
+                {
+                    quantilesList.Add(Array.Empty<T>());
+                    continue;
+                }
+
+                var qArr = new T[nQuantiles];
+                ref float qDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(qArr.AsSpan()));
+
+                int count = 0;
+                for (int r = 0; r < rows; r++)
+                {
+                    float v = Unsafe.Add(ref src, r * cols + col);
+                    if (!float.IsNaN(v))
+                    {
+                        buf[count++] = v;
+                    }
+                }
+
+                if (count == 0)
+                {
+                    for (int k = 0; k < nQuantiles; k++) Unsafe.Add(ref qDst, k) = float.NaN;
+                    quantilesList.Add(qArr);
+                    continue;
+                }
+
+                Array.Sort(buf, 0, count);
+                double scale = count - 1;
+                float runningMax = float.NegativeInfinity;
+                for (int k = 0; k < nQuantiles; k++)
+                {
+                    double pos = refs[k] * scale;
+                    int lo = (int)Math.Floor(pos);
+                    int hi = lo + 1 < count ? lo + 1 : count - 1;
+                    float frac = (float)(pos - lo);
+                    float lower = buf[lo];
+                    float upper = buf[hi];
+                    float diff = upper - lower;
+                    float val = frac >= 0.5f
+                        ? upper - diff * (1.0f - frac)
+                        : lower + diff * frac;
+                    if (k == 0 || val > runningMax) runningMax = val;
+                    Unsafe.Add(ref qDst, k) = runningMax;
+                }
+
+                quantilesList.Add(qArr);
+            }
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(refs);
+            if (rows > 0) ArrayPool<float>.Shared.Return(buf);
+        }
+
+        _quantiles = quantilesList;
     }
 
     /// <summary>numpy's <c>linspace(0, 1, count)</c> as a [count] tensor.</summary>

@@ -21,7 +21,7 @@ internal static class LayerParameterUpdateHelper
         T learningRate,
         IEngine engine)
     {
-        if (typeof(T) == typeof(float))
+        if (param.IsContiguous && grad.IsContiguous && typeof(T) == typeof(float))
         {
             var pf = Unsafe.As<Tensor<T>, Tensor<float>>(ref param).AsWritableSpan();
             var gf = Unsafe.As<Tensor<T>, Tensor<float>>(ref grad).AsSpan();
@@ -55,7 +55,7 @@ internal static class LayerParameterUpdateHelper
             return;
         }
 
-        if (typeof(T) == typeof(double))
+        if (param.IsContiguous && grad.IsContiguous && typeof(T) == typeof(double))
         {
             var pd = Unsafe.As<Tensor<T>, Tensor<double>>(ref param).AsWritableSpan();
             var gd = Unsafe.As<Tensor<T>, Tensor<double>>(ref grad).AsSpan();

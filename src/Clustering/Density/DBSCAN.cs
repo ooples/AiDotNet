@@ -483,10 +483,9 @@ public partial class DBSCAN<T> : ClusteringBase<T>
             : x;
         var distanceMetric = _options.DistanceMetric ?? new EuclideanDistance<T>();
 #if NET7_0_OR_GREATER
-        if (typeof(T) == typeof(double) && distanceMetric.GetType() == typeof(EuclideanDistance<T>))
+        if (typeof(T) == typeof(double) && distanceMetric.GetType() == typeof(EuclideanDistance<T>) && NumOps.ToDouble(_fittedEpsilon) < Math.Sqrt(double.MaxValue))
         {
             double eps = NumOps.ToDouble(_fittedEpsilon);
-            double epsSq = eps * eps;
             int numCore = _corePoints.Rows;
             int cols = rows.Columns;
             for (int i = 0; i < rows.Rows; i++)
@@ -517,7 +516,7 @@ public partial class DBSCAN<T> : ClusteringBase<T>
                     }
                 }
 
-                if (bestCore >= 0 && bestDistSq <= epsSq)
+                if (bestCore >= 0 && Math.Sqrt(bestDistSq) <= eps)
                 {
                     assigned[i] = _coreLabels[bestCore];
                 }

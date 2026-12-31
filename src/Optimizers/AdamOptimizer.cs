@@ -1179,7 +1179,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                         {
                             var vg = new System.Numerics.Vector<double>(gradArr, i);
                             var vm = vB1 * new System.Numerics.Vector<double>(mArr, i) + v1mB1 * vg;
-                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + v1mB2 * (vg * vg);
+                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + (v1mB2 * vg) * vg;
                             vm.CopyTo(mArr, i);
                             vv.CopyTo(vArr, i);
                             var vp = new System.Numerics.Vector<double>(paramArr, i);
@@ -1202,7 +1202,7 @@ public partial class AdamOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                         {
                             var vg = new System.Numerics.Vector<double>(gradArr, i);
                             var vm = vB1 * new System.Numerics.Vector<double>(mArr, i) + v1mB1 * vg;
-                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + v1mB2 * (vg * vg);
+                            var vv = vB2 * new System.Numerics.Vector<double>(vArr, i) + (v1mB2 * vg) * vg;
                             vm.CopyTo(mArr, i);
                             vv.CopyTo(vArr, i);
                             var vvMax = System.Numerics.Vector.Max(new System.Numerics.Vector<double>(vMaxArr, i), vv);

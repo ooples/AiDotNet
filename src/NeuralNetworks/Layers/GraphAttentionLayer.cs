@@ -687,6 +687,8 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     {
         var sources = _edgeSourceIndices ?? throw new InvalidOperationException("Edge list is not set.");
         var targets = _edgeTargetIndices ?? throw new InvalidOperationException("Edge list is not set.");
+        sources = sources.Contiguous();
+        targets = targets.Contiguous();
         var srcSpan = sources.AsSpan();
         var dstSpan = targets.AsSpan();
         int edges = srcSpan.Length;
@@ -887,6 +889,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             }
 
             var mask = new Tensor<T>([numNodes, numNodes]);
+            graph = graph.Contiguous();
             var graphSpan = graph.AsSpan();
             var maskSpan = mask.AsWritableSpan();
             T zero = NumOps.Zero;

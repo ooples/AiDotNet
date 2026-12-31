@@ -113,7 +113,28 @@ public class MeanAbsoluteErrorLoss<T> : LossFunctionBase<T>
         {
             ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
             ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vY = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref yRef, i)));
+                    vSum += System.Numerics.Vector.Abs(vP - vY);
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    sum += vSum[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 sum += Math.Abs(Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
             }
@@ -125,7 +146,28 @@ public class MeanAbsoluteErrorLoss<T> : LossFunctionBase<T>
         {
             ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
+            {
+                var vSum = System.Numerics.Vector<float>.Zero;
+                int limit = n - width;
+                for (; i <= limit; i += width)
+                {
+                    var vP = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRef, i)));
+                    var vY = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref yRef, i)));
+                    vSum += System.Numerics.Vector.Abs(vP - vY);
+                }
+
+                for (int k = 0; k < width; k++)
+                {
+                    sum += vSum[k];
+                }
+            }
+
+            for (; i < n; i++)
             {
                 sum += Math.Abs((double)Unsafe.Add(ref pRef, i) - Unsafe.Add(ref yRef, i));
             }

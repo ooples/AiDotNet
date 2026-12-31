@@ -1,4 +1,4 @@
-﻿using AiDotNet.Attributes;
+using AiDotNet.Attributes;
 using AiDotNet.Enums;
 
 namespace AiDotNet.Regression;
@@ -210,7 +210,7 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         RegressionTrainingRows.ValidateQuery(input, fitted: true, _xTrain.Columns);
 
 #if NET7_0_OR_GREATER
-        if (typeof(T) == typeof(double))
+        if (typeof(T) == typeof(double) && Math.Min(_options.K, _xTrain.Rows) <= 64)
         {
             return PredictDoubleBatch(input);
         }
@@ -242,7 +242,7 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
         var yTrainSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
             ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(ySpan)),
             ySpan.Length);
-        var topSqDists = new double[k];
+        var topDists = new double[k];
         var topIndices = new int[k];
 
         for (int r = 0; r < nQuery; r++)
@@ -265,31 +265,32 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
                     double d = qRow[j] - tRow[j];
                     sq += d * d;
                 }
+                double dist = Math.Sqrt(sq);
 
                 // Stable insertion into sorted top-k buffer: ties keep the lower training index first
                 if (count < k)
                 {
                     int pos = count;
-                    while (pos > 0 && sq < topSqDists[pos - 1])
+                    while (pos > 0 && dist < topDists[pos - 1])
                     {
-                        topSqDists[pos] = topSqDists[pos - 1];
+                        topDists[pos] = topDists[pos - 1];
                         topIndices[pos] = topIndices[pos - 1];
                         pos--;
                     }
-                    topSqDists[pos] = sq;
+                    topDists[pos] = dist;
                     topIndices[pos] = t;
                     count++;
                 }
-                else if (sq < topSqDists[k - 1])
+                else if (dist < topDists[k - 1])
                 {
                     int pos = k - 1;
-                    while (pos > 0 && sq < topSqDists[pos - 1])
+                    while (pos > 0 && dist < topDists[pos - 1])
                     {
-                        topSqDists[pos] = topSqDists[pos - 1];
+                        topDists[pos] = topDists[pos - 1];
                         topIndices[pos] = topIndices[pos - 1];
                         pos--;
                     }
-                    topSqDists[pos] = sq;
+                    topDists[pos] = dist;
                     topIndices[pos] = t;
                 }
             }
@@ -300,11 +301,11 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
                 for (int i = 0; i < k; i++) sum += yTrainSpan[topIndices[i]];
                 resultD[r] = sum / k;
             }
-            else if (topSqDists[0] == 0.0)
+            else if (topDists[0] == 0.0)
             {
                 double sum = 0.0;
                 int exactCount = 0;
-                for (int i = 0; i < k && topSqDists[i] == 0.0; i++)
+                for (int i = 0; i < k && topDists[i] == 0.0; i++)
                 {
                     sum += yTrainSpan[topIndices[i]];
                     exactCount++;
@@ -313,12 +314,12 @@ public partial class KNearestNeighborsRegression<T> : NonLinearRegressionBase<T>
             }
             else
             {
-                double nearestDist = Math.Sqrt(topSqDists[0]);
+                double nearestDist = topDists[0];
                 double weightedSum = 0.0;
                 double totalWeight = 0.0;
                 for (int i = 0; i < k; i++)
                 {
-                    double w = nearestDist / Math.Sqrt(topSqDists[i]);
+                    double w = nearestDist / topDists[i];
                     weightedSum += w * yTrainSpan[topIndices[i]];
                     totalWeight += w;
                 }

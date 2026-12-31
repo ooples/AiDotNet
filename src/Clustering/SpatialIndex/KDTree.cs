@@ -465,7 +465,7 @@ public class KDTree<T>
         {
             foreach (int idx in (node.Indices ?? throw new InvalidOperationException("KDTree: Leaf node has null indices.")))
             {
-                if (ComputeSquaredDistanceDouble(data, query, idx) <= radiusSq)
+                if (Math.Sqrt(ComputeSquaredDistanceDouble(data, query, idx)) <= radius)
                 {
                     results.Add(idx);
                 }
@@ -475,7 +475,7 @@ public class KDTree<T>
 
         if (node.PointIndex >= 0)
         {
-            if (ComputeSquaredDistanceDouble(data, query, node.PointIndex) <= radiusSq)
+            if (Math.Sqrt(ComputeSquaredDistanceDouble(data, query, node.PointIndex)) <= radius)
             {
                 results.Add(node.PointIndex);
             }
@@ -548,17 +548,6 @@ public class KDTree<T>
     private T ComputeDistance(Vector<T> query, int dataIndex)
     {
         var data = _data ?? throw new InvalidOperationException("KDTree: Data not initialized.");
-#if NET7_0_OR_GREATER
-        if (_isPlainEuclidean && typeof(T) == typeof(double))
-        {
-            var qSpan = query.AsSpan();
-            var queryD = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
-                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(qSpan)),
-                qSpan.Length);
-            return _numOps.FromDouble(Math.Sqrt(ComputeSquaredDistanceDouble(data, queryD, dataIndex)));
-        }
-#endif
-
         var point = data.GetRow(dataIndex);
         return _distanceMetric.Compute(query, point);
     }

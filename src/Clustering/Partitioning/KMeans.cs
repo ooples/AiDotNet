@@ -209,6 +209,10 @@ public partial class KMeans<T> : ClusteringBase<T>
                     best = c;
                 }
             }
+            if (double.IsPositiveInfinity(bestDistSq))
+            {
+                return AssignLabels(new KMeansData(x, UsesEuclideanDistance, NumOps.Zero), centers);
+            }
             resultD[r] = best;
         }
 

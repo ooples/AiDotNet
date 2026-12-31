@@ -122,9 +122,9 @@ internal static class PenalizedLeastSquares
             throw new ArgumentException($"x has {rows} rows but there are {weights.Length} weights.", nameof(weights));
         }
 
-        double[] design = columns == 0 ? Array.Empty<double>() : Tensor<T>.FromMatrix(x).Cast<double>().ToArray();
-        double[] target = y.AsTensor().Cast<double>().ToArray();
-        double[]? rowWeights = weights is null ? null : weights.AsTensor().Cast<double>().ToArray();
+        double[] design = columns == 0 ? Array.Empty<double>() : DoubleArrays.From(x);
+        double[] target = DoubleArrays.From(y);
+        double[]? rowWeights = weights is null ? null : DoubleArrays.From(weights);
         RequireFinite(design, nameof(x));
         RequireFinite(target, nameof(y));
         if (rowWeights is not null)
@@ -232,7 +232,9 @@ internal static class PenalizedLeastSquares
         // With more features than rows the n x n dual system is the smaller one: b = X' (X X' + l2 I)^-1 y.
         bool dual = columns > rows && ridgeSolver is null;
         var gram = dual ? matrix.Multiply(transposed) : transposed.Multiply(matrix);
-        gram = RegressionEngineOps2.AddDiagonal(gram, l2);
+        var gramSpan = gram.AsWritableSpan();
+        int gramCols = gram.Columns;
+        for (int i = 0; i < gram.Rows; i++) gramSpan[i * gramCols + i] += l2;
         var right = dual ? targetVector : transposed.Multiply(targetVector);
 
         double[]? solution = ridgeSolver is null
@@ -284,12 +286,12 @@ internal static class PenalizedLeastSquares
 
         // A pivot that is rounding noise next to its diagonal entry makes the system numerically singular.
         int n = a.Rows;
-        double[] entries = system.ToArray();
-        double[] lower = factor.ToArray();
+        var aSpan = a.AsSpan();
+        var factorSpan = factor.AsSpan();
         for (int i = 0; i < n; i++)
         {
-            double root = lower[i * n + i];
-            if (!(root * root > n * MachineEpsilon * entries[i * n + i])) return null;
+            double root = factorSpan[i * n + i];
+            if (!(root * root > n * MachineEpsilon * aSpan[i * n + i])) return null;
         }
 
         return LinalgDispatch<double>.CholeskySolve(b.AsTensor().Reshape(new[] { n, 1 }), factor).ToArray();
