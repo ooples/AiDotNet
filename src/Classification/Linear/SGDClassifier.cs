@@ -108,6 +108,7 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
     }
 
     // Fits one machine on +1/-1 targets, leaving it in Weights and Intercept.
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place SGD loop for generic T; double dispatches to SIMD FitBinaryDouble.")]
     private void FitBinary(Matrix<T> x, T[] yBinary)
     {
         InitializeWeights();
@@ -130,37 +131,239 @@ public class SGDClassifier<T> : LinearClassifierBase<T>
         // derivative is negative there for every loss, so the first rate is typw.
         double firstSample = optimal ? 1.0 / (Math.Pow(Options.Alpha, -0.25) * Options.Alpha) : 0.0;
         long samples = 0;
+        int rows = x.Rows;
+        int xCols = x.Columns;
+        int features = NumFeatures;
+        var indices = new int[rows];
+
+        if (x is Matrix<double> xd && Weights is Vector<double> wd && yBinary is double[] yd)
+        {
+            FitBinaryDouble(xd, wd, yd, indices, optimal, firstSample, ref samples, xCols, features);
+            return;
+        }
+
         T alpha = NumOps.FromDouble(Options.Alpha);
         T prevLoss = NumOps.MaxValue;
         T tolerance = NumOps.FromDouble(Options.Tolerance);
+        ReadOnlySpan<T> xSpan = x.AsSpan();
+        Span<T> wSpan = Weights.AsWritableSpan();
 
         // Training loop
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
         {
-            int[] indices = Options.Shuffle
-                ? ShuffleIndices(x.Rows)
-                : Enumerable.Range(0, x.Rows).ToArray();
-            var sampleLosses = new T[indices.Length];
-            int sampleCount = 0;
+            ShuffleIndicesInPlace(indices);
+            T epochLoss = NumOps.Zero;
             double objective = 0.0;
 
-            foreach (int i in indices)
+            for (int idx = 0; idx < rows; idx++)
             {
+                int i = indices[idx];
+                ReadOnlySpan<T> row = xSpan.Slice(i * xCols, features);
+
                 // Penalty and data step per sample, in scikit-learn's order: the objective is
                 // alpha (l1_ratio ||w||_1 + (1 - l1_ratio) / 2 ||w||^2) + mean loss.
                 T learningRate = NextRate(optimal, firstSample, samples++);
-                if (!KeepsEarlierStopping) objective += PenaltyTerm();
-                T loss = SgdStep(GetSample(x, i), yBinary[i], learningRate, alpha, ref objective);
-                sampleLosses[sampleCount++] = loss;
+                if (!KeepsEarlierStopping) objective += PenaltyTermSpan(wSpan);
+                T pred = NumOps.Add(Intercept, DotSpan(wSpan, row));
+                ComputeLossAndGradient(pred, yBinary[i], out T loss, out T gradient);
+                objective += NumOps.ToDouble(loss);
+
+                ApplyL2PenaltyInPlace(wSpan, learningRate, alpha);
+                T scale = NumOps.Multiply(learningRate, gradient);
+                AddScaledInPlace(wSpan, row, NumOps.Negate(scale));
+                if (Options.FitIntercept)
+                {
+                    Intercept = NumOps.Subtract(Intercept, scale);
+                }
+
+                ApplyL1PenaltyInPlace(wSpan, learningRate, alpha);
+                if (KeepsEarlierStopping)
+                {
+                    epochLoss = NumOps.Add(epochLoss, loss);
+                }
             }
 
             if (KeepsEarlierStopping
-                ? HasConverged(sampleLosses, x.Rows, tolerance, ref prevLoss)
-                : StopsAfter(objective, x.Rows))
+                ? HasConvergedSum(epochLoss, rows, tolerance, ref prevLoss)
+                : StopsAfter(objective, rows))
             {
                 break;
             }
         }
+    }
+
+    private void FitBinaryDouble(
+        Matrix<double> xd, Vector<double> wd, double[] yd, int[] indices,
+        bool optimal, double firstSample, ref long samples, int xCols, int features)
+    {
+        int rows = xd.Rows;
+        double alpha = Options.Alpha;
+        double l1Share = Options.Penalty switch
+        {
+            LinearPenalty.L1 => 1.0,
+            LinearPenalty.ElasticNet => Options.L1Ratio,
+            _ => 0.0
+        };
+        bool hasL2 = (Options.Penalty == LinearPenalty.L2 || Options.Penalty == LinearPenalty.ElasticNet) && alpha > 0.0 && l1Share < 1.0;
+        bool hasL1 = l1Share > 0.0 && alpha > 0.0;
+        double l2Alpha = alpha * (1.0 - l1Share);
+        double l1Alpha = alpha * l1Share;
+        bool fitIntercept = Options.FitIntercept;
+        bool keepsEarlier = KeepsEarlierStopping;
+        bool computePenalty = !keepsEarlier && Options.Penalty != LinearPenalty.None && alpha != 0.0;
+        LinearLoss lossType = Options.Loss;
+        LearningRateSchedule schedule = Options.LearningRateSchedule;
+        double baseLr = Options.LearningRate;
+        double intercept = NumOps.ToDouble(Intercept);
+        double prevLoss = double.MaxValue;
+        double tolerance = Options.Tolerance;
+
+        double totalL1 = 0.0;
+        double[]? receivedL1 = hasL1 ? new double[features] : null;
+
+        ReadOnlySpan<double> xSpan = xd.AsSpan();
+        Span<double> wSpan = wd.AsWritableSpan();
+
+        for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
+        {
+            ShuffleIndicesInPlace(indices);
+            double epochLoss = 0.0;
+            double objective = 0.0;
+
+            for (int idx = 0; idx < rows; idx++)
+            {
+                int i = indices[idx];
+                ReadOnlySpan<double> row = xSpan.Slice(i * xCols, features);
+                double lr = optimal
+                    ? 1.0 / (alpha * (firstSample + samples))
+                    : OnlineLearningModelBase<T>.ScheduledRate(schedule, baseLr, samples);
+                samples++;
+
+                if (computePenalty)
+                {
+                    double l2Sum = l1Share < 1.0 ? DotDouble(wSpan, wSpan) : 0.0;
+                    double l1Sum = 0.0;
+                    if (l1Share > 0.0)
+                    {
+                        for (int j = 0; j < features; j++) l1Sum += Math.Abs(wSpan[j]);
+                    }
+                    objective += alpha * ((1.0 - l1Share) * 0.5 * l2Sum + l1Share * l1Sum);
+                }
+
+                double pred = intercept + DotDouble(wSpan, row);
+                double target = yd[i];
+                double margin = target * pred;
+                double loss, gradient;
+
+                switch (lossType)
+                {
+                    case LinearLoss.Hinge:
+                        double hm = 1.0 - margin;
+                        if (hm > 0.0) { loss = hm; gradient = -target; }
+                        else { loss = 0.0; gradient = 0.0; }
+                        break;
+                    case LinearLoss.SquaredHinge:
+                        double shm = 1.0 - margin;
+                        if (shm > 0.0) { loss = shm * shm; gradient = -2.0 * shm * target; }
+                        else { loss = 0.0; gradient = 0.0; }
+                        break;
+                    case LinearLoss.Log:
+                        double expNeg = Math.Exp(-margin);
+                        loss = double.IsInfinity(expNeg) ? -margin : Math.Log(1.0 + expNeg);
+                        double sig = 1.0 / (1.0 + expNeg);
+                        gradient = (sig - 1.0) * target;
+                        break;
+                    case LinearLoss.Perceptron:
+                        if (margin <= 0.0) { loss = -margin; gradient = -target; }
+                        else { loss = 0.0; gradient = 0.0; }
+                        break;
+                    case LinearLoss.ModifiedHuber:
+                        if (margin >= -1.0)
+                        {
+                            double cm = 1.0 - margin;
+                            if (cm > 0.0) { loss = cm * cm; gradient = -2.0 * cm * target; }
+                            else { loss = 0.0; gradient = 0.0; }
+                        }
+                        else
+                        {
+                            loss = -4.0 * margin;
+                            gradient = -4.0 * target;
+                        }
+                        break;
+                    default:
+                        loss = 0.0;
+                        gradient = 0.0;
+                        break;
+                }
+
+                objective += loss;
+
+                if (hasL2)
+                {
+                    double shrink = 1.0 - lr * l2Alpha;
+                    if (shrink < 0.0) shrink = 0.0;
+                    ScaleDouble(wSpan, shrink);
+                }
+
+                if (gradient != 0.0)
+                {
+                    double scale = lr * gradient;
+                    AddScaledDouble(wSpan, row, -scale);
+                    if (fitIntercept) intercept -= scale;
+                }
+
+                if (hasL1 && receivedL1 is not null)
+                {
+                    totalL1 += lr * l1Alpha;
+                    for (int j = 0; j < features; j++)
+                    {
+                        double w = wSpan[j];
+                        if (w > 0.0)
+                        {
+                            double updated = w - (receivedL1[j] + totalL1);
+                            if (updated < 0.0) updated = 0.0;
+                            receivedL1[j] += updated - w;
+                            wSpan[j] = updated;
+                        }
+                        else if (w < 0.0)
+                        {
+                            double updated = w + (totalL1 - receivedL1[j]);
+                            if (updated > 0.0) updated = 0.0;
+                            receivedL1[j] += updated - w;
+                            wSpan[j] = updated;
+                        }
+                    }
+                }
+
+                if (keepsEarlier) epochLoss += loss;
+            }
+
+            if (keepsEarlier)
+            {
+                double avgLoss = epochLoss / rows;
+                if (Math.Abs(prevLoss - avgLoss) < tolerance) break;
+                prevLoss = avgLoss;
+            }
+            else if (StopsAfter(objective, rows))
+            {
+                break;
+            }
+        }
+
+        Intercept = NumOps.FromDouble(intercept);
+    }
+
+    private bool HasConvergedSum(T epochLoss, int rows, T tolerance, ref T prevLoss)
+    {
+        T avgLoss = rows == 0 ? NumOps.Zero : NumOps.Divide(epochLoss, NumOps.FromDouble(rows));
+        T improvement = NumOps.Abs(NumOps.Subtract(prevLoss, avgLoss));
+        if (NumOps.Compare(improvement, tolerance) < 0)
+        {
+            return true;
+        }
+
+        prevLoss = avgLoss;
+        return false;
     }
 
     /// <summary>

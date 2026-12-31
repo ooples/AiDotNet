@@ -121,6 +121,30 @@ public static class ConversionsHelper
     /// </summary>
     internal static void FillFromSamples<T>(Span<T> destination, Func<double> sample)
     {
+        if (destination.IsEmpty) return;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = sample();
+            }
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float dstRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) = (float)sample();
+            }
+            return;
+        }
+
         var buffer = new double[Math.Min(destination.Length, ConversionChunkSize)];
         for (int offset = 0; offset < destination.Length; offset += buffer.Length)
         {

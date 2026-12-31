@@ -18,6 +18,85 @@ namespace AiDotNet.Video.Enhancement;
 /// </remarks>
 internal static class BasicVsrBlocks
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(Type, int, int, int), (object X, object Y)> s_flowGridCache = new();
+
+    private static (Tensor<T> BaseXNorm, Tensor<T> BaseYNorm) GetNormalizedFlowGrid<T>(int n, int h, int w)
+    {
+        int pixels = n * h * w;
+        var key = (typeof(T), n, h, w);
+        if (pixels <= (1 << 20) && s_flowGridCache.TryGetValue(key, out var cached))
+            return ((Tensor<T>)cached.X, (Tensor<T>)cached.Y);
+
+        var ops = MathHelper.GetNumericOperations<T>();
+        var bx = new T[pixels];
+        var by = new T[pixels];
+        double scaleX = w > 1 ? 2.0 / (w - 1) : 0.0;
+        double scaleY = h > 1 ? 2.0 / (h - 1) : 0.0;
+        double shiftX = w > 1 ? -1.0 : 0.0;
+        double shiftY = h > 1 ? -1.0 : 0.0;
+
+        if (typeof(T) == typeof(float))
+        {
+            ref float bxF = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(bx.AsSpan()));
+            ref float byF = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(by.AsSpan()));
+            float sx = (float)scaleX, sy = (float)scaleY, ox = (float)shiftX, oy = (float)shiftY;
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                {
+                    float ny = y * sy + oy;
+                    int row = (b * h + y) * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        System.Runtime.CompilerServices.Unsafe.Add(ref bxF, row + x) = x * sx + ox;
+                        System.Runtime.CompilerServices.Unsafe.Add(ref byF, row + x) = ny;
+                    }
+                }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double bxD = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(bx.AsSpan()));
+            ref double byD = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(by.AsSpan()));
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                {
+                    double ny = y * scaleY + shiftY;
+                    int row = (b * h + y) * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        System.Runtime.CompilerServices.Unsafe.Add(ref bxD, row + x) = x * scaleX + shiftX;
+                        System.Runtime.CompilerServices.Unsafe.Add(ref byD, row + x) = ny;
+                    }
+                }
+        }
+        else
+        {
+            var bxD = new double[pixels];
+            var byD = new double[pixels];
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                {
+                    double ny = y * scaleY + shiftY;
+                    int row = (b * h + y) * w;
+                    for (int x = 0; x < w; x++)
+                    {
+                        bxD[row + x] = x * scaleX + shiftX;
+                        byD[row + x] = ny;
+                    }
+                }
+            ConversionsHelper.FromDoubles<T>(bxD, bx);
+            ConversionsHelper.FromDoubles<T>(byD, by);
+        }
+
+        var baseX = new Tensor<T>(bx, new[] { n, 1, h, w });
+        var baseY = new Tensor<T>(by, new[] { n, 1, h, w });
+        if (pixels <= (1 << 20))
+        {
+            if (s_flowGridCache.Count >= 32) s_flowGridCache.Clear();
+            s_flowGridCache[key] = (baseX, baseY);
+        }
+        return (baseX, baseY);
+    }
+
     /// <summary>mmagic's <c>flow_warp</c>: bilinear <c>grid_sample</c> with <c>align_corners=True</c>.</summary>
     /// <param name="engine">The engine, so the warp is recorded on the caller's tape.</param>
     /// <param name="image">[N, C, H, W].</param>
@@ -30,24 +109,15 @@ internal static class BasicVsrBlocks
         var ops = MathHelper.GetNumericOperations<T>();
         int n = image.Shape[0], h = image.Shape[2], w = image.Shape[3];
         if (mode == GridSampleMode.Nearest) return NearestFlowWarp(engine, image, flow, padding);
-        var bx = new double[n * h * w];
-        var by = new double[n * h * w];
-        for (int b = 0; b < n; b++)
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    bx[(b * h + y) * w + x] = x;
-                    by[(b * h + y) * w + x] = y;
-                }
-        var baseX = new Tensor<T>(ConversionsHelper.FromDoubles<T>(bx), new[] { n, 1, h, w });
-        var baseY = new Tensor<T>(ConversionsHelper.FromDoubles<T>(by), new[] { n, 1, h, w });
+        var (baseXNorm, baseYNorm) = GetNormalizedFlowGrid<T>(n, h, w);
 
-        // align_corners=True: pixel p sits at 2p / (extent - 1) - 1.
-        Tensor<T> Normalize(Tensor<T> pixels, int extent) => extent > 1
-            ? engine.TensorAddScalar(engine.TensorMultiplyScalar(pixels, ops.FromDouble(2.0 / (extent - 1))), ops.FromDouble(-1.0))
-            : engine.TensorMultiplyScalar(pixels, ops.Zero);
-        var gx = Normalize(engine.TensorAdd(engine.TensorNarrow(flow, 1, 0, 1), baseX), w);
-        var gy = Normalize(engine.TensorAdd(engine.TensorNarrow(flow, 1, 1, 1), baseY), h);
+        // align_corners=True: pixel p sits at 2p / (extent - 1) - 1 = flow * (2 / (extent - 1)) + baseNorm.
+        var gx = w > 1
+            ? engine.TensorAdd(engine.TensorMultiplyScalar(engine.TensorNarrow(flow, 1, 0, 1), ops.FromDouble(2.0 / (w - 1))), baseXNorm)
+            : engine.TensorMultiplyScalar(engine.TensorNarrow(flow, 1, 0, 1), ops.Zero);
+        var gy = h > 1
+            ? engine.TensorAdd(engine.TensorMultiplyScalar(engine.TensorNarrow(flow, 1, 1, 1), ops.FromDouble(2.0 / (h - 1))), baseYNorm)
+            : engine.TensorMultiplyScalar(engine.TensorNarrow(flow, 1, 1, 1), ops.Zero);
         if (padding == GridSamplePadding.Border)
         {
             // With align_corners=True, border padding samples the clamped coordinate, and its grid gradient is zero
@@ -73,24 +143,56 @@ internal static class BasicVsrBlocks
             throw new NotSupportedException("Nearest flow warping supports zero and border padding.");
         int n = image.Shape[0], c = image.Shape[1], h = image.Shape[2], w = image.Shape[3];
         int pixels = n * h * w;
-        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());
+        var flowSpan = flow.Data.Span;
         var sources = new int[pixels];
-        for (int b = 0; b < n; b++)
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    int sx = (int)Math.Round(x + flowValues[((b * 2) * h + y) * w + x], MidpointRounding.ToEven);
-                    int sy = (int)Math.Round(y + flowValues[((b * 2 + 1) * h + y) * w + x], MidpointRounding.ToEven);
-                    bool inside = sx >= 0 && sx < w && sy >= 0 && sy < h;
-                    if (!inside && padding == GridSamplePadding.Zeros)
+        if (typeof(T) == typeof(float))
+        {
+            ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
                     {
-                        sources[(b * h + y) * w + x] = pixels;
-                        continue;
+                        int sx = (int)Math.Round(x + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2) * h + y) * w + x), MidpointRounding.ToEven);
+                        int sy = (int)Math.Round(y + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2 + 1) * h + y) * w + x), MidpointRounding.ToEven);
+                        bool inside = sx >= 0 && sx < w && sy >= 0 && sy < h;
+                        if (!inside && padding == GridSamplePadding.Zeros) { sources[(b * h + y) * w + x] = pixels; continue; }
+                        sx = Math.Min(Math.Max(sx, 0), w - 1);
+                        sy = Math.Min(Math.Max(sy, 0), h - 1);
+                        sources[(b * h + y) * w + x] = (b * h + sy) * w + sx;
                     }
-                    sx = Math.Min(Math.Max(sx, 0), w - 1);
-                    sy = Math.Min(Math.Max(sy, 0), h - 1);
-                    sources[(b * h + y) * w + x] = (b * h + sy) * w + sx;
-                }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sx = (int)Math.Round(x + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2) * h + y) * w + x), MidpointRounding.ToEven);
+                        int sy = (int)Math.Round(y + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2 + 1) * h + y) * w + x), MidpointRounding.ToEven);
+                        bool inside = sx >= 0 && sx < w && sy >= 0 && sy < h;
+                        if (!inside && padding == GridSamplePadding.Zeros) { sources[(b * h + y) * w + x] = pixels; continue; }
+                        sx = Math.Min(Math.Max(sx, 0), w - 1);
+                        sy = Math.Min(Math.Max(sy, 0), h - 1);
+                        sources[(b * h + y) * w + x] = (b * h + sy) * w + sx;
+                    }
+        }
+        else
+        {
+            var flowValues = ConversionsHelper.ToDoubles<T>(flowSpan);
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        int sx = (int)Math.Round(x + flowValues[((b * 2) * h + y) * w + x], MidpointRounding.ToEven);
+                        int sy = (int)Math.Round(y + flowValues[((b * 2 + 1) * h + y) * w + x], MidpointRounding.ToEven);
+                        bool inside = sx >= 0 && sx < w && sy >= 0 && sy < h;
+                        if (!inside && padding == GridSamplePadding.Zeros) { sources[(b * h + y) * w + x] = pixels; continue; }
+                        sx = Math.Min(Math.Max(sx, 0), w - 1);
+                        sy = Math.Min(Math.Max(sy, 0), h - 1);
+                        sources[(b * h + y) * w + x] = (b * h + sy) * w + sx;
+                    }
+        }
         var index = new Tensor<int>(sources, new[] { pixels });
 
         var rows = engine.Reshape(engine.TensorPermute(image, new[] { 0, 2, 3, 1 }), new[] { pixels, c });
@@ -188,12 +290,14 @@ internal sealed class SpyNetFlowBlock<T>
         }, 1);
     }
 
+    private static readonly T[] s_normalization = ConversionsHelper.FromDoubles<T>(new[]
+    {
+        1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
+    });
+
     private static Tensor<T> Normalize(IEngine engine, INumericOperations<T> ops, Tensor<T> image)
     {
-        var normalization = ConversionsHelper.FromDoubles<T>(new[]
-        {
-            1.0 / Std[0], 1.0 / Std[1], 1.0 / Std[2], -Mean[0] / Std[0], -Mean[1] / Std[1], -Mean[2] / Std[2],
-        });
+        var normalization = s_normalization;
         var channels = new Tensor<T>[3];
         for (int c = 0; c < 3; c++)
             channels[c] = engine.TensorAddScalar(

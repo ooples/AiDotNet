@@ -106,6 +106,7 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
     }
 
     // Fits one machine on +1/-1 targets, leaving it in Weights and Intercept.
+    [AiDotNet.Attributes.ScalarKernel("Zero-allocation in-place PA loop for generic T; double dispatches to SIMD FitBinaryDouble.")]
     private void FitBinary(Matrix<T> x, T[] yBinary)
     {
         InitializeWeights();
@@ -115,27 +116,67 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
             throw new InvalidOperationException("Failed to initialize weights.");
         }
 
-        T c = NumOps.FromDouble(Options.C);
-
         // scikit-learn's stopping rule (PassiveAggressiveClassifier, tol and n_iter_no_change = 5): an epoch whose
         // summed loss is not below the best epoch's by more than Tolerance * n counts as no improvement, and five in a
         // row end the fit. Stopping only after an epoch without a single update never happens on overlapping classes,
         // so every fit used to run to MaxIterations.
         BeginPenalizedFit();
+        int rows = x.Rows;
+        int xCols = x.Columns;
+        int features = NumFeatures;
+        var indices = new int[rows];
+
+        if (x is Matrix<double> xd && Weights is Vector<double> wd && yBinary is double[] yd)
+        {
+            FitBinaryDouble(xd, wd, yd, indices, xCols, features);
+            return;
+        }
+
+        T c = NumOps.FromDouble(Options.C);
+        ReadOnlySpan<T> xSpan = x.AsSpan();
+        Span<T> wSpan = Weights.AsWritableSpan();
+
         for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
         {
-            int[] indices = ShuffleIndices(x.Rows);
+            ShuffleIndicesInPlace(indices);
             bool anyUpdate = false;
             double epochLoss = 0.0;
 
-            foreach (int i in indices)
+            for (int idx = 0; idx < rows; idx++)
             {
-                // Hinge-loss violators update w = w + tau * y * x
-                double loss = PassiveAggressiveStep(GetSample(x, i), yBinary[i], c);
-                if (loss > 0.0)
+                int i = indices[idx];
+                ReadOnlySpan<T> row = xSpan.Slice(i * xCols, features);
+                T target = yBinary[i];
+
+                // Hinge loss: max(0, 1 - margin)
+                T pred = NumOps.Add(Intercept, DotSpan(wSpan, row));
+                T margin = NumOps.Multiply(target, pred);
+                T loss = NumOps.Subtract(NumOps.One, margin);
+                if (NumOps.Compare(loss, NumOps.Zero) <= 0)
+                {
+                    continue;
+                }
+
+                // Include bias in norm if fitting intercept
+                T squaredNorm = DotSpan(row, row);
+                if (Options.FitIntercept)
+                {
+                    squaredNorm = NumOps.Add(squaredNorm, NumOps.One);
+                }
+
+                T tau = ComputeTau(loss, squaredNorm, c);
+                T scale = NumOps.Multiply(tau, target);
+                AddScaledInPlace(wSpan, row, scale);
+                if (Options.FitIntercept)
+                {
+                    Intercept = NumOps.Add(Intercept, scale);
+                }
+
+                double lossVal = NumOps.ToDouble(loss);
+                if (lossVal > 0.0)
                 {
                     anyUpdate = true;
-                    epochLoss += loss;
+                    epochLoss += lossVal;
                 }
             }
 
@@ -145,11 +186,85 @@ public class PassiveAggressiveClassifier<T> : LinearClassifierBase<T>
                 break;
             }
 
-            if (StopsAfter(epochLoss, x.Rows))
+            if (StopsAfter(epochLoss, rows))
             {
                 break;
             }
         }
+    }
+
+    private void FitBinaryDouble(
+        Matrix<double> xd, Vector<double> wd, double[] yd, int[] indices, int xCols, int features)
+    {
+        int rows = xd.Rows;
+        double c = Options.C;
+        PassiveAggressiveType paType = Options.PAType;
+        bool fitIntercept = Options.FitIntercept;
+        double intercept = NumOps.ToDouble(Intercept);
+        double pa2Term = 1.0 / (2.0 * c);
+
+        ReadOnlySpan<double> xSpan = xd.AsSpan();
+        Span<double> wSpan = wd.AsWritableSpan();
+
+        // Precompute ||x_i||^2 (+ 1 if fitting intercept) once across all epochs
+        var rowNormSq = new double[rows];
+        double biasNorm = fitIntercept ? 1.0 : 0.0;
+        for (int i = 0; i < rows; i++)
+        {
+            ReadOnlySpan<double> row = xSpan.Slice(i * xCols, features);
+            double normSq = DotDouble(row, row) + biasNorm;
+            rowNormSq[i] = normSq < 1e-12 ? 1e-12 : normSq;
+        }
+
+        for (int epoch = 0; epoch < Options.MaxIterations; epoch++)
+        {
+            ShuffleIndicesInPlace(indices);
+            bool anyUpdate = false;
+            double epochLoss = 0.0;
+
+            for (int idx = 0; idx < rows; idx++)
+            {
+                int i = indices[idx];
+                ReadOnlySpan<double> row = xSpan.Slice(i * xCols, features);
+                double target = yd[i];
+                double pred = intercept + DotDouble(wSpan, row);
+                double loss = 1.0 - target * pred;
+                if (loss <= 0.0)
+                {
+                    continue;
+                }
+
+                double squaredNorm = rowNormSq[i];
+                double tau = paType switch
+                {
+                    PassiveAggressiveType.PA_I => Math.Min(c, loss / squaredNorm),
+                    PassiveAggressiveType.PA_II => loss / (squaredNorm + pa2Term),
+                    _ => loss / squaredNorm
+                };
+
+                double scale = tau * target;
+                AddScaledDouble(wSpan, row, scale);
+                if (fitIntercept)
+                {
+                    intercept += scale;
+                }
+
+                anyUpdate = true;
+                epochLoss += loss;
+            }
+
+            if (!anyUpdate)
+            {
+                break;
+            }
+
+            if (StopsAfter(epochLoss, rows))
+            {
+                break;
+            }
+        }
+
+        Intercept = NumOps.FromDouble(intercept);
     }
 
     /// <summary>

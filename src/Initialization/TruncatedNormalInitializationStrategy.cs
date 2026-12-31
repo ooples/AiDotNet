@@ -28,19 +28,8 @@ internal sealed class TruncatedNormalInitializationStrategy<T> : InitializationS
 
     /// <inheritdoc />
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
-        => ConversionsHelper.FillFromSamples(weights.AsWritableSpan(), Sample);
+        => FillTruncatedNormal(weights.AsWritableSpan(), StandardDeviation);
 
     /// <inheritdoc />
     public override void InitializeBiases(Tensor<T> biases) => biases.Fill(NumOps.FromDouble(Bias));
-
-    private double Sample()
-    {
-        double value;
-        do
-        {
-            value = SampleGaussian(0.0, 1.0);
-        }
-        while (Math.Abs(value) > 2.0);
-        return value * StandardDeviation;
-    }
 }

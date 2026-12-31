@@ -59,6 +59,8 @@ namespace AiDotNet.AutoML.NAS
     internal sealed class GatedSupernetSearch<T>
     {
         private static readonly INumericOperations<T> Ops = MathHelper.GetNumericOperations<T>();
+        private static readonly T GumbelMin = Ops.FromDouble(1e-10);
+        private static readonly T GumbelMax = Ops.FromDouble(1.0 - 1e-10);
 
         private readonly SearchSpaceBase<T> _searchSpace;
         private readonly int _numNodes;
@@ -267,7 +269,7 @@ namespace AiDotNet.AutoML.NAS
         internal static Tensor<T> GumbelNoise(int[] shape, Random random)
         {
             var engine = AiDotNetEngine.Current;
-            var u = engine.TensorRandomUniformRange(shape, Ops.FromDouble(1e-10), Ops.FromDouble(1.0 - 1e-10), random.Next());
+            var u = engine.TensorRandomUniformRange(shape, GumbelMin, GumbelMax, random.Next());
             return engine.TensorNegate(engine.TensorLog(engine.TensorNegate(engine.TensorLog(u))));
         }
 
@@ -367,7 +369,9 @@ namespace AiDotNet.AutoML.NAS
 
         private int[] Permutation(int count)
         {
-            var order = Enumerable.Range(0, count).ToArray();
+            var order = new int[count];
+            for (int i = 0; i < count; i++)
+                order[i] = i;
             for (int i = count - 1; i > 0; i--)
             {
                 int j = _random.Next(i + 1);

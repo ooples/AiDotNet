@@ -118,27 +118,75 @@ internal static class AbmeOps
     {
         var ops = MathHelper.GetNumericOperations<T>();
         int n = flow.Shape[0], h = flow.Shape[2], w = flow.Shape[3];
-        var flowValues = ConversionsHelper.ToDoubles<T>(flow.ToArray());               // [n, 2, h, w]
+        var flowSpan = flow.Data.Span;               // [n, 2, h, w]
         var mask = new T[n * h * w];
         T one = ops.One, zero = ops.Zero;
-        for (int b = 0; b < n; b++)
-            for (int y = 0; y < h; y++)
-                for (int x = 0; x < w; x++)
-                {
-                    double px = w > 1 ? x + flowValues[((b * 2) * h + y) * w + x] : 0.0;
-                    double py = h > 1 ? y + flowValues[((b * 2 + 1) * h + y) * w + x] : 0.0;
-                    int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
-                    double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
-                    double total = 0;
-                    for (int dy = 0; dy <= 1; dy++)
-                        for (int dx = 0; dx <= 1; dx++)
-                        {
-                            int xi = x0 + dx, yi = y0 + dy;
-                            if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
-                            total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
-                        }
-                    mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
-                }
+        if (typeof(T) == typeof(float))
+        {
+            ref float fRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        double px = w > 1 ? x + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2) * h + y) * w + x) : 0.0;
+                        double py = h > 1 ? y + System.Runtime.CompilerServices.Unsafe.Add(ref fRef, ((b * 2 + 1) * h + y) * w + x) : 0.0;
+                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
+                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
+                        double total = 0;
+                        for (int dy = 0; dy <= 1; dy++)
+                            for (int dx = 0; dx <= 1; dx++)
+                            {
+                                int xi = x0 + dx, yi = y0 + dy;
+                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
+                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
+                            }
+                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
+                    }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double dRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(flowSpan));
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        double px = w > 1 ? x + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2) * h + y) * w + x) : 0.0;
+                        double py = h > 1 ? y + System.Runtime.CompilerServices.Unsafe.Add(ref dRef, ((b * 2 + 1) * h + y) * w + x) : 0.0;
+                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
+                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
+                        double total = 0;
+                        for (int dy = 0; dy <= 1; dy++)
+                            for (int dx = 0; dx <= 1; dx++)
+                            {
+                                int xi = x0 + dx, yi = y0 + dy;
+                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
+                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
+                            }
+                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
+                    }
+        }
+        else
+        {
+            var flowValues = ConversionsHelper.ToDoubles<T>(flowSpan);
+            for (int b = 0; b < n; b++)
+                for (int y = 0; y < h; y++)
+                    for (int x = 0; x < w; x++)
+                    {
+                        double px = w > 1 ? x + flowValues[((b * 2) * h + y) * w + x] : 0.0;
+                        double py = h > 1 ? y + flowValues[((b * 2 + 1) * h + y) * w + x] : 0.0;
+                        int x0 = (int)Math.Floor(px), y0 = (int)Math.Floor(py);
+                        double wx0 = 1.0 - (px - x0), wy0 = 1.0 - (py - y0);
+                        double total = 0;
+                        for (int dy = 0; dy <= 1; dy++)
+                            for (int dx = 0; dx <= 1; dx++)
+                            {
+                                int xi = x0 + dx, yi = y0 + dy;
+                                if (xi < 0 || xi >= w || yi < 0 || yi >= h) continue;
+                                total += (dx == 0 ? wx0 : 1 - wx0) * (dy == 0 ? wy0 : 1 - wy0);
+                            }
+                        mask[(b * h + y) * w + x] = total < 0.999 ? zero : one;
+                    }
+        }
         return new Tensor<T>(mask, new[] { n, 1, h, w });
     }
 

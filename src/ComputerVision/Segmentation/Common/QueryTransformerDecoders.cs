@@ -667,7 +667,7 @@ internal static class Mask2FormerTransformerDecoder
         if (spec.Heads < 1 || d % spec.Heads != 0)
             throw new ArgumentException($"The number of heads ({spec.Heads}) must divide the hidden width ({d}).", nameof(spec));
 
-        var identity = engine.TensorOneHot<T>(engine.TensorArange<int>(0, numQueries, 1), numQueries);
+        var identity = GetIdentity<T>(engine, numQueries);
         var queryShape = new[] { b, numQueries, d };
         Tensor<T> query;
         if (spec.LearnedQueryFeatures)
@@ -697,7 +697,7 @@ internal static class Mask2FormerTransformerDecoder
         if (query.Rank != 3 || query.Shape[0] != b || query.Shape[2] != d || !query.Shape.ToArray().SequenceEqual(queryPosition.Shape.ToArray()))
             throw new ArgumentException($"The queries and their positions must both be [{b}, M, {d}].", nameof(query));
         Tensor<T>? levelEmbedding = spec.Levels > 1
-            ? layers[start + spec.LevelIndex].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, spec.Levels, 1), spec.Levels))
+            ? layers[start + spec.LevelIndex].Forward(GetIdentity<T>(engine, spec.Levels))
             : null;                                                                                        // [L, D]
         var memories = new Tensor<T>[levels.Count];
         var memoryKeys = new Tensor<T>[levels.Count];
@@ -771,7 +771,7 @@ internal static class Mask2FormerTransformerDecoder
         if (!spec.HasClassLayer) return Mask2FormerPrediction<T>.WithoutClassHead(maskLogits, normalized, height, width);
         var classOutputs = Rows(layers[start + spec.ClassIndex], normalized);                           // [B, N, K + 1 | E]
         if (!spec.TextSpace) return new Mask2FormerPrediction<T>(maskLogits, classOutputs, height, width);
-        var nullEmbedding = layers[start + spec.NullIndex].Forward(engine.TensorOneHot<T>(engine.TensorArange<int>(0, 1, 1), 1)); // [1, E]
+        var nullEmbedding = layers[start + spec.NullIndex].Forward(GetIdentity<T>(engine, 1)); // [1, E]
         var voidSimilarity = engine.TensorMatMul(
             MaskClassificationOps.NormalizeAxis(classOutputs, 2),
             engine.TensorTranspose(MaskClassificationOps.NormalizeAxis(nullEmbedding, 1)));              // [B, N, 1]
@@ -785,6 +785,73 @@ internal static class Mask2FormerTransformerDecoder
     internal static Tensor<T> AttentionMask<T>(Tensor<T> maskLogits)
     {
         var engine = AiDotNetEngine.Current;
+        if (engine.GetType() == typeof(AiDotNet.Tensors.Engines.CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && maskLogits.Rank == 3
+            && maskLogits is not SparseTensor<T> && maskLogits.IsContiguous && !maskLogits.HasPendingGpuData
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            int b = maskLogits.Shape[0], n = maskLogits.Shape[1], hw = maskLogits.Shape[2];
+            var result = new Tensor<T>(new[] { b, n, hw });
+            if (b == 0 || n == 0 || hw == 0) return result;
+
+            int rows = b * n;
+            if (typeof(T) == typeof(float))
+            {
+                ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(maskLogits.AsSpan()));
+                ref float dst = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * hw;
+                    bool anyFg = false;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        if (System.Runtime.CompilerServices.Unsafe.Add(ref src, off + p) >= 0f)
+                        {
+                            anyFg = true;
+                            break;
+                        }
+                    }
+                    if (!anyFg) continue;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        System.Runtime.CompilerServices.Unsafe.Add(ref dst, off + p) =
+                            System.Runtime.CompilerServices.Unsafe.Add(ref src, off + p) >= 0f ? 0f : 1f;
+                    }
+                }
+                return result;
+            }
+            else
+            {
+                ref double src = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(maskLogits.AsSpan()));
+                ref double dst = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                    ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsWritableSpan()));
+                for (int r = 0; r < rows; r++)
+                {
+                    int off = r * hw;
+                    bool anyFg = false;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        if (System.Runtime.CompilerServices.Unsafe.Add(ref src, off + p) >= 0.0)
+                        {
+                            anyFg = true;
+                            break;
+                        }
+                    }
+                    if (!anyFg) continue;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        System.Runtime.CompilerServices.Unsafe.Add(ref dst, off + p) =
+                            System.Runtime.CompilerServices.Unsafe.Add(ref src, off + p) >= 0.0 ? 0.0 : 1.0;
+                    }
+                }
+                return result;
+            }
+        }
+
         var ops = MathHelper.GetNumericOperations<T>();
         var detached = engine.StopGradient(maskLogits);
         var foreground = engine.TensorGreaterEqual(detached, Tensor<T>.CreateDefault(detached.Shape.ToArray(), ops.Zero));
@@ -828,29 +895,63 @@ internal static class Mask2FormerTransformerDecoder
     /// official Mask2Former, OneFormer and Mask DINO code (no half-pixel shift). An odd <paramref name="d"/> keeps the
     /// first <paramref name="d"/> of <c>2 ceil(d / 2)</c> channels.
     /// </summary>
+    private static class StaticTensorCache<T>
+    {
+        internal static readonly System.Collections.Concurrent.ConcurrentDictionary<(int D, int H, int W), Tensor<T>> SinePos = new();
+        internal static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>> Identity = new();
+    }
+
+    internal static Tensor<T> GetIdentity<T>(IEngine engine, int n)
+    {
+        var cache = StaticTensorCache<T>.Identity;
+        if (cache.TryGetValue(n, out var cached)) return cached;
+        var ops = MathHelper.GetNumericOperations<T>();
+        var data = new T[n * n];
+        for (int i = 0; i < n; i++) data[i * n + i] = ops.One;
+        var tensor = new Tensor<T>(new[] { n, n }, new Vector<T>(data));
+        if (cache.Count > 32) cache.Clear();
+        cache[n] = tensor;
+        return tensor;
+    }
+
     internal static Tensor<T> SinePositionEmbedding<T>(int d, int height, int width)
     {
+        var cache = StaticTensorCache<T>.SinePos;
+        var key = (d, height, width);
+        if (cache.TryGetValue(key, out var cached)) return cached;
+
         int features = (d + 1) / 2;
         const double eps = 1e-6, scale = 2 * Math.PI, temperature = 10000.0;
+        var invDimT = new double[features];
+        for (int c = 0; c < features; c++)
+            invDimT[c] = 1.0 / Math.Pow(temperature, 2.0 * (c / 2) / features);
+
         var table = new double[height * width * d];
         for (int y = 0; y < height; y++)
         {
+            double yEmbed = (y + 1) / (height + eps) * scale;
             for (int x = 0; x < width; x++)
             {
-                double yEmbed = (y + 1) / (height + eps) * scale;
                 double xEmbed = (x + 1) / (width + eps) * scale;
                 int row = (y * width + x) * d;
-                for (int c = 0; c < d; c++)
+                for (int c = 0; c < features; c++)
                 {
-                    int axisChannel = c < features ? c : c - features;
-                    double embed = c < features ? yEmbed : xEmbed;
-                    double phase = embed / Math.Pow(temperature, 2.0 * (axisChannel / 2) / features);
-                    table[row + c] = axisChannel % 2 == 0 ? Math.Sin(phase) : Math.Cos(phase);
+                    double phase = yEmbed * invDimT[c];
+                    table[row + c] = (c & 1) == 0 ? Math.Sin(phase) : Math.Cos(phase);
+                }
+                for (int c = features; c < d; c++)
+                {
+                    int axisChannel = c - features;
+                    double phase = xEmbed * invDimT[axisChannel];
+                    table[row + c] = (axisChannel & 1) == 0 ? Math.Sin(phase) : Math.Cos(phase);
                 }
             }
         }
 
-        return new Tensor<double>(new[] { height * width, d }, new Vector<double>(table)).Cast<T>();
+        var result = new Tensor<double>(new[] { height * width, d }, new Vector<double>(table)).Cast<T>();
+        if (cache.Count > 64) cache.Clear();
+        cache[key] = result;
+        return result;
     }
 
     private static Tensor<T> Rows<T>(ILayer<T> layer, Tensor<T> x) => KMaXTransformerDecoder.Rows(layer, x);

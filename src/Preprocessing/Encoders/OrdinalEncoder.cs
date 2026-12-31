@@ -97,6 +97,20 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     /// <param name="data">The training data matrix where each column is a feature.</param>
     protected override void FitCore(Matrix<T> data)
     {
+        if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                FitCoreDouble(data);
+                return;
+            }
+            if (typeof(T) == typeof(float))
+            {
+                FitCoreFloat(data);
+                return;
+            }
+        }
+
         int numColumns = data.Columns;
         var columnsToProcess = new HashSet<int>(GetColumnsToProcess(numColumns));
 
@@ -139,6 +153,331 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 _sortedOrdinals.Add(CategoryValueMap<T>.Owned(order.Cast<T>()));
             }
         }
+    }
+
+    private void FitCoreDouble(Matrix<T> data)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        double[] colBuf = Array.Empty<double>();
+        try
+        {
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            _ordinalCategories = new List<Tensor<T>>(numCols);
+            _sortedCategories = new List<Tensor<T>>(numCols);
+            _sortedOrdinals = new List<Tensor<T>>(numCols);
+
+            ref double src = ref (numRows > 0 && numCols > 0
+                ? ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<double>());
+
+            for (int col = 0; col < numCols; col++)
+            {
+                if (!processMask[col])
+                {
+                    var empty = new Tensor<T>(new[] { 0 });
+                    _ordinalCategories.Add(empty);
+                    _sortedCategories.Add(empty);
+                    _sortedOrdinals.Add(empty);
+                    continue;
+                }
+
+                if (_categories is not null && col < _categories.Count && _categories[col].Length > 0)
+                {
+                    var catVec = _categories[col];
+                    int k = catVec.Length;
+                    var ordCat = new Tensor<T>(new[] { k });
+                    var sortedCat = new Tensor<T>(new[] { k });
+                    var sortedOrd = new Tensor<T>(new[] { k });
+
+                    ref double vSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(catVec.AsSpan()));
+                    ref double oDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ordCat.AsWritableSpan()));
+                    ref double sCatDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sortedCat.AsWritableSpan()));
+                    ref double sOrdDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sortedOrd.AsWritableSpan()));
+
+                    int[] idxBuf = ArrayPool<int>.Shared.Rent(k);
+                    double[] valBuf = ArrayPool<double>.Shared.Rent(k);
+                    try
+                    {
+                        for (int i = 0; i < k; i++)
+                        {
+                            double v = Unsafe.Add(ref vSrc, i);
+                            Unsafe.Add(ref oDst, i) = v;
+                            valBuf[i] = v;
+                            idxBuf[i] = i;
+                        }
+
+                        // Sort ascending by value; ties ordered last-index-first
+                        Array.Sort(idxBuf, 0, k, Comparer<int>.Create((a, b) =>
+                        {
+                            int cmp = CompareDouble(valBuf[a], valBuf[b]);
+                            return cmp != 0 ? cmp : b.CompareTo(a);
+                        }));
+
+                        for (int i = 0; i < k; i++)
+                        {
+                            int orig = idxBuf[i];
+                            Unsafe.Add(ref sCatDst, i) = valBuf[orig];
+                            Unsafe.Add(ref sOrdDst, i) = orig;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<int>.Shared.Return(idxBuf);
+                        ArrayPool<double>.Shared.Return(valBuf);
+                    }
+
+                    _ordinalCategories.Add(ordCat);
+                    _sortedCategories.Add(sortedCat);
+                    _sortedOrdinals.Add(sortedOrd);
+                }
+                else
+                {
+                    if (numRows == 0)
+                    {
+                        var empty = new Tensor<T>(new[] { 0 });
+                        _ordinalCategories.Add(empty);
+                        _sortedCategories.Add(empty);
+                        _sortedOrdinals.Add(empty);
+                        continue;
+                    }
+
+                    if (colBuf.Length == 0)
+                        colBuf = ArrayPool<double>.Shared.Rent(numRows);
+
+                    for (int r = 0; r < numRows; r++)
+                        colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
+
+                    Array.Sort(colBuf, 0, numRows);
+                    int uniqueCount = DeduplicateSortedDouble(colBuf, numRows);
+
+                    var ordCat = new Tensor<T>(new[] { uniqueCount });
+                    var sortedOrd = new Tensor<T>(new[] { uniqueCount });
+                    ref double cDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ordCat.AsWritableSpan()));
+                    ref double oDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sortedOrd.AsWritableSpan()));
+                    for (int i = 0; i < uniqueCount; i++)
+                    {
+                        Unsafe.Add(ref cDst, i) = colBuf[i];
+                        Unsafe.Add(ref oDst, i) = i;
+                    }
+
+                    _ordinalCategories.Add(ordCat);
+                    _sortedCategories.Add(ordCat);
+                    _sortedOrdinals.Add(sortedOrd);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
+            if (colBuf.Length > 0) ArrayPool<double>.Shared.Return(colBuf);
+        }
+    }
+
+    private void FitCoreFloat(Matrix<T> data)
+    {
+        int numRows = data.Rows;
+        int numCols = data.Columns;
+        var selectedCols = GetColumnsToProcess(numCols);
+        bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
+        float[] colBuf = Array.Empty<float>();
+        try
+        {
+            Array.Clear(processMask, 0, numCols);
+            for (int i = 0; i < selectedCols.Length; i++)
+                processMask[selectedCols[i]] = true;
+
+            _ordinalCategories = new List<Tensor<T>>(numCols);
+            _sortedCategories = new List<Tensor<T>>(numCols);
+            _sortedOrdinals = new List<Tensor<T>>(numCols);
+
+            ref float src = ref (numRows > 0 && numCols > 0
+                ? ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()))
+                : ref Unsafe.NullRef<float>());
+
+            for (int col = 0; col < numCols; col++)
+            {
+                if (!processMask[col])
+                {
+                    var empty = new Tensor<T>(new[] { 0 });
+                    _ordinalCategories.Add(empty);
+                    _sortedCategories.Add(empty);
+                    _sortedOrdinals.Add(empty);
+                    continue;
+                }
+
+                if (_categories is not null && col < _categories.Count && _categories[col].Length > 0)
+                {
+                    var catVec = _categories[col];
+                    int k = catVec.Length;
+                    var ordCat = new Tensor<T>(new[] { k });
+                    var sortedCat = new Tensor<T>(new[] { k });
+                    var sortedOrd = new Tensor<T>(new[] { k });
+
+                    ref float vSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(catVec.AsSpan()));
+                    ref float oDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ordCat.AsWritableSpan()));
+                    ref float sCatDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sortedCat.AsWritableSpan()));
+                    ref float sOrdDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sortedOrd.AsWritableSpan()));
+
+                    int[] idxBuf = ArrayPool<int>.Shared.Rent(k);
+                    float[] valBuf = ArrayPool<float>.Shared.Rent(k);
+                    try
+                    {
+                        for (int i = 0; i < k; i++)
+                        {
+                            float v = Unsafe.Add(ref vSrc, i);
+                            Unsafe.Add(ref oDst, i) = v;
+                            valBuf[i] = v;
+                            idxBuf[i] = i;
+                        }
+
+                        Array.Sort(idxBuf, 0, k, Comparer<int>.Create((a, b) =>
+                        {
+                            int cmp = CompareFloat(valBuf[a], valBuf[b]);
+                            return cmp != 0 ? cmp : b.CompareTo(a);
+                        }));
+
+                        for (int i = 0; i < k; i++)
+                        {
+                            int orig = idxBuf[i];
+                            Unsafe.Add(ref sCatDst, i) = valBuf[orig];
+                            Unsafe.Add(ref sOrdDst, i) = orig;
+                        }
+                    }
+                    finally
+                    {
+                        ArrayPool<int>.Shared.Return(idxBuf);
+                        ArrayPool<float>.Shared.Return(valBuf);
+                    }
+
+                    _ordinalCategories.Add(ordCat);
+                    _sortedCategories.Add(sortedCat);
+                    _sortedOrdinals.Add(sortedOrd);
+                }
+                else
+                {
+                    if (numRows == 0)
+                    {
+                        var empty = new Tensor<T>(new[] { 0 });
+                        _ordinalCategories.Add(empty);
+                        _sortedCategories.Add(empty);
+                        _sortedOrdinals.Add(empty);
+                        continue;
+                    }
+
+                    if (colBuf.Length == 0)
+                        colBuf = ArrayPool<float>.Shared.Rent(numRows);
+
+                    for (int r = 0; r < numRows; r++)
+                        colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
+
+                    Array.Sort(colBuf, 0, numRows);
+                    int uniqueCount = DeduplicateSortedFloat(colBuf, numRows);
+
+                    var ordCat = new Tensor<T>(new[] { uniqueCount });
+                    var sortedOrd = new Tensor<T>(new[] { uniqueCount });
+                    ref float cDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ordCat.AsWritableSpan()));
+                    ref float oDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sortedOrd.AsWritableSpan()));
+                    for (int i = 0; i < uniqueCount; i++)
+                    {
+                        Unsafe.Add(ref cDst, i) = colBuf[i];
+                        Unsafe.Add(ref oDst, i) = i;
+                    }
+
+                    _ordinalCategories.Add(ordCat);
+                    _sortedCategories.Add(ordCat);
+                    _sortedOrdinals.Add(sortedOrd);
+                }
+            }
+        }
+        finally
+        {
+            ArrayPool<bool>.Shared.Return(processMask);
+            if (colBuf.Length > 0) ArrayPool<float>.Shared.Return(colBuf);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareDouble(double a, double b)
+    {
+        bool aNaN = double.IsNaN(a);
+        bool bNaN = double.IsNaN(b);
+        if (aNaN) return bNaN ? 0 : 1;
+        if (bNaN) return -1;
+        return a < b ? -1 : (a > b ? 1 : 0);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int CompareFloat(float a, float b)
+    {
+        bool aNaN = float.IsNaN(a);
+        bool bNaN = float.IsNaN(b);
+        if (aNaN) return bNaN ? 0 : 1;
+        if (bNaN) return -1;
+        return a < b ? -1 : (a > b ? 1 : 0);
+    }
+
+    private static int DeduplicateSortedDouble(double[] sorted, int count)
+    {
+        if (count <= 0) return 0;
+        int write = 0;
+        double prev = sorted[0];
+        bool prevNaN = double.IsNaN(prev);
+        sorted[write++] = prev;
+        for (int i = 1; i < count; i++)
+        {
+            double cur = sorted[i];
+            bool curNaN = double.IsNaN(cur);
+            if (curNaN)
+            {
+                if (!prevNaN)
+                {
+                    sorted[write++] = cur;
+                    prevNaN = true;
+                }
+            }
+            else if (prevNaN || cur != prev)
+            {
+                sorted[write++] = cur;
+                prev = cur;
+                prevNaN = false;
+            }
+        }
+        return write;
+    }
+
+    private static int DeduplicateSortedFloat(float[] sorted, int count)
+    {
+        if (count <= 0) return 0;
+        int write = 0;
+        float prev = sorted[0];
+        bool prevNaN = float.IsNaN(prev);
+        sorted[write++] = prev;
+        for (int i = 1; i < count; i++)
+        {
+            float cur = sorted[i];
+            bool curNaN = float.IsNaN(cur);
+            if (curNaN)
+            {
+                if (!prevNaN)
+                {
+                    sorted[write++] = cur;
+                    prevNaN = true;
+                }
+            }
+            else if (prevNaN || cur != prev)
+            {
+                sorted[write++] = cur;
+                prev = cur;
+                prevNaN = false;
+            }
+        }
+        return write;
     }
 
     /// <summary>
