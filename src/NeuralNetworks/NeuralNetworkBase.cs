@@ -25298,43 +25298,124 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         else writer.Write(numeric);
     }
 
-    /// <summary>Writes <paramref name="parameters"/> in bulk when <typeparamref name="T"/> matches <paramref name="encoding"/> on little-endian hosts.</summary>
-    private static void WriteParameterVector(
-        BinaryWriter writer, INumericOperations<T> numOps, Vector<T> parameters, SerializedParameterEncoding encoding)
-    {
-        int count = parameters.Length;
-        if (count == 0) return;
+    private const int ParameterBulkBlockElements = 4096;
 
-#if NETCOREAPP3_0_OR_GREATER || NET5_0_OR_GREATER
+    private static void WriteParameterSpan(
+        BinaryWriter writer, INumericOperations<T> numOps, ReadOnlySpan<T> values, SerializedParameterEncoding encoding)
+    {
+        if (values.IsEmpty) return;
+
         if (BitConverter.IsLittleEndian)
         {
+#if NET5_0_OR_GREATER
             if (typeof(T) == typeof(float) && encoding == SerializedParameterEncoding.Float32)
             {
-                var rawSpan = parameters.AsSpan();
-                var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                var floats = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
                     ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
-                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rawSpan)),
-                    count);
-                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(span));
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    values.Length);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(floats));
                 return;
             }
             if (typeof(T) == typeof(double) && encoding == SerializedParameterEncoding.Float64)
             {
-                var rawSpan = parameters.AsSpan();
-                var span = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
                     ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
-                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(rawSpan)),
-                    count);
-                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(span));
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    values.Length);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles));
                 return;
             }
-        }
 #endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                int elemWidth = ParameterWidth(encoding);
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(ParameterBulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(ParameterBulkBlockElements * elemWidth);
+                try
+                {
+                    if ((object)block is float[] floats)
+                    {
+                        if (encoding == SerializedParameterEncoding.Float32)
+                        {
+                            for (int offset = 0; offset < values.Length; offset += ParameterBulkBlockElements)
+                            {
+                                int count = Math.Min(ParameterBulkBlockElements, values.Length - offset);
+                                values.Slice(offset, count).CopyTo(block);
+                                int byteCount = count * sizeof(float);
+                                Buffer.BlockCopy(floats, 0, bytes, 0, byteCount);
+                                writer.Write(bytes, 0, byteCount);
+                            }
+                        }
+                        else
+                        {
+                            var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(ParameterBulkBlockElements);
+                            try
+                            {
+                                for (int offset = 0; offset < values.Length; offset += ParameterBulkBlockElements)
+                                {
+                                    int count = Math.Min(ParameterBulkBlockElements, values.Length - offset);
+                                    values.Slice(offset, count).CopyTo(block);
+                                    for (int i = 0; i < count; i++) doubles[i] = floats[i];
+                                    int byteCount = count * sizeof(double);
+                                    Buffer.BlockCopy(doubles, 0, bytes, 0, byteCount);
+                                    writer.Write(bytes, 0, byteCount);
+                                }
+                            }
+                            finally
+                            {
+                                System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+                            }
+                        }
+                        return;
+                    }
+                    if ((object)block is double[] doublesIn)
+                    {
+                        if (encoding == SerializedParameterEncoding.Float64)
+                        {
+                            for (int offset = 0; offset < values.Length; offset += ParameterBulkBlockElements)
+                            {
+                                int count = Math.Min(ParameterBulkBlockElements, values.Length - offset);
+                                values.Slice(offset, count).CopyTo(block);
+                                int byteCount = count * sizeof(double);
+                                Buffer.BlockCopy(doublesIn, 0, bytes, 0, byteCount);
+                                writer.Write(bytes, 0, byteCount);
+                            }
+                        }
+                        else
+                        {
+                            var floatsOut = System.Buffers.ArrayPool<float>.Shared.Rent(ParameterBulkBlockElements);
+                            try
+                            {
+                                for (int offset = 0; offset < values.Length; offset += ParameterBulkBlockElements)
+                                {
+                                    int count = Math.Min(ParameterBulkBlockElements, values.Length - offset);
+                                    values.Slice(offset, count).CopyTo(block);
+                                    for (int i = 0; i < count; i++) floatsOut[i] = (float)doublesIn[i];
+                                    int byteCount = count * sizeof(float);
+                                    Buffer.BlockCopy(floatsOut, 0, bytes, 0, byteCount);
+                                    writer.Write(bytes, 0, byteCount);
+                                }
+                            }
+                            finally
+                            {
+                                System.Buffers.ArrayPool<float>.Shared.Return(floatsOut);
+                            }
+                        }
+                        return;
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+            }
+        }
 
-        var raw = parameters.AsSpan();
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < values.Length; i++)
         {
-            WriteParameterValue(writer, numOps, raw[i], encoding);
+            WriteParameterValue(writer, numOps, values[i], encoding);
         }
     }
 
@@ -25345,45 +25426,147 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         if (count == 0) return vector;
 
         var values = vector.AsWritableSpan();
-#if NETCOREAPP3_0_OR_GREATER || NET5_0_OR_GREATER
         if (BitConverter.IsLittleEndian)
         {
+#if NET5_0_OR_GREATER
             if (typeof(T) == typeof(float) && encoding == SerializedParameterEncoding.Float32)
             {
-                var dst = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                var floats = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
                     ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
                         ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
                     count);
-                var dstBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(dst);
+                var destBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(floats);
                 int offset = 0;
-                while (offset < dstBytes.Length)
+                while (offset < destBytes.Length)
                 {
-                    int read = reader.Read(dstBytes.Slice(offset));
-                    if (read == 0)
-                        throw new EndOfStreamException("Unexpected end of stream while reading serialized parameters.");
-                    offset += read;
+                    int got = reader.Read(destBytes.Slice(offset));
+                    if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                    offset += got;
                 }
                 return vector;
             }
             if (typeof(T) == typeof(double) && encoding == SerializedParameterEncoding.Float64)
             {
-                var dst = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
                     ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
                         ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
                     count);
-                var dstBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(dst);
+                var destBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles);
                 int offset = 0;
-                while (offset < dstBytes.Length)
+                while (offset < destBytes.Length)
                 {
-                    int read = reader.Read(dstBytes.Slice(offset));
-                    if (read == 0)
-                        throw new EndOfStreamException("Unexpected end of stream while reading serialized parameters.");
-                    offset += read;
+                    int got = reader.Read(destBytes.Slice(offset));
+                    if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                    offset += got;
                 }
                 return vector;
             }
-        }
 #endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                int elemWidth = ParameterWidth(encoding);
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(ParameterBulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(ParameterBulkBlockElements * elemWidth);
+                try
+                {
+                    if ((object)block is float[] floatsOut)
+                    {
+                        if (encoding == SerializedParameterEncoding.Float32)
+                        {
+                            for (int offset = 0; offset < count; offset += ParameterBulkBlockElements)
+                            {
+                                int chunk = Math.Min(ParameterBulkBlockElements, count - offset);
+                                int byteCount = chunk * sizeof(float);
+                                for (int read = 0; read < byteCount;)
+                                {
+                                    int got = reader.Read(bytes, read, byteCount - read);
+                                    if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                                    read += got;
+                                }
+                                Buffer.BlockCopy(bytes, 0, floatsOut, 0, byteCount);
+                                block.AsSpan(0, chunk).CopyTo(values.Slice(offset, chunk));
+                            }
+                        }
+                        else
+                        {
+                            var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(ParameterBulkBlockElements);
+                            try
+                            {
+                                for (int offset = 0; offset < count; offset += ParameterBulkBlockElements)
+                                {
+                                    int chunk = Math.Min(ParameterBulkBlockElements, count - offset);
+                                    int byteCount = chunk * sizeof(double);
+                                    for (int read = 0; read < byteCount;)
+                                    {
+                                        int got = reader.Read(bytes, read, byteCount - read);
+                                        if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                                        read += got;
+                                    }
+                                    Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
+                                    for (int i = 0; i < chunk; i++) floatsOut[i] = (float)doubles[i];
+                                    block.AsSpan(0, chunk).CopyTo(values.Slice(offset, chunk));
+                                }
+                            }
+                            finally
+                            {
+                                System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+                            }
+                        }
+                        return vector;
+                    }
+                    if ((object)block is double[] doublesOut)
+                    {
+                        if (encoding == SerializedParameterEncoding.Float64)
+                        {
+                            for (int offset = 0; offset < count; offset += ParameterBulkBlockElements)
+                            {
+                                int chunk = Math.Min(ParameterBulkBlockElements, count - offset);
+                                int byteCount = chunk * sizeof(double);
+                                for (int read = 0; read < byteCount;)
+                                {
+                                    int got = reader.Read(bytes, read, byteCount - read);
+                                    if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                                    read += got;
+                                }
+                                Buffer.BlockCopy(bytes, 0, doublesOut, 0, byteCount);
+                                block.AsSpan(0, chunk).CopyTo(values.Slice(offset, chunk));
+                            }
+                        }
+                        else
+                        {
+                            var floatsIn = System.Buffers.ArrayPool<float>.Shared.Rent(ParameterBulkBlockElements);
+                            try
+                            {
+                                for (int offset = 0; offset < count; offset += ParameterBulkBlockElements)
+                                {
+                                    int chunk = Math.Min(ParameterBulkBlockElements, count - offset);
+                                    int byteCount = chunk * sizeof(float);
+                                    for (int read = 0; read < byteCount;)
+                                    {
+                                        int got = reader.Read(bytes, read, byteCount - read);
+                                        if (got <= 0) throw new EndOfStreamException("The serialized network payload ended inside its parameter values.");
+                                        read += got;
+                                    }
+                                    Buffer.BlockCopy(bytes, 0, floatsIn, 0, byteCount);
+                                    for (int i = 0; i < chunk; i++) doublesOut[i] = floatsIn[i];
+                                    block.AsSpan(0, chunk).CopyTo(values.Slice(offset, chunk));
+                                }
+                            }
+                            finally
+                            {
+                                System.Buffers.ArrayPool<float>.Shared.Return(floatsIn);
+                            }
+                        }
+                        return vector;
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+            }
+        }
 
         for (int i = 0; i < count; i++)
         {
@@ -25572,28 +25755,46 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             }
 
             // Write parameters (do not rely on ParameterCount: some layers keep trainable state outside LayerBase.Parameters).
-            var parameters = layer.GetParameters();
-
             // v5 layout manifest, written before the values and in the same fold order.
             if (layer is AiDotNet.NeuralNetworks.Layers.LayerBase<T> layoutLayer)
             {
-                writer.Write(true);
-                layoutLayer.WriteParameterLayout(writer);
+                if (layoutLayer.UsesBaseGetParametersMethod())
+                {
+                    int paramCount = layoutLayer.MeasureParametersForDirectCopy();
+                    writer.Write(true);
+                    layoutLayer.WriteParameterLayout(writer);
+                    writer.Write(paramCount);
+                    if (paramCount > 0)
+                    {
+                        foreach (var chunk in layoutLayer.GetParameterStateChunks("$"))
+                        {
+                            WriteParameterSpan(writer, NumOps, chunk.Tensor.AsSpan(), encoding);
+                        }
+                    }
+                }
+                else
+                {
+                    var parameters = layer.GetParameters();
+                    writer.Write(true);
+                    layoutLayer.WriteParameterLayout(writer);
+                    writer.Write(parameters.Length);
+                    WriteParameterSpan(writer, NumOps, parameters.AsSpan(), encoding);
+                }
             }
             else
             {
+                var parameters = layer.GetParameters();
                 writer.Write(false);
+                writer.Write(parameters.Length);
+                WriteParameterSpan(writer, NumOps, parameters.AsSpan(), encoding);
             }
-
-            writer.Write(parameters.Length);
-            WriteParameterVector(writer, NumOps, parameters, encoding);
 
             // Write any optional extra parameter blocks required to fully reconstruct the layer (e.g., frozen base weights in LoRA adapters).
             if (layer is AiDotNet.NeuralNetworks.Layers.ILayerSerializationExtras<T> extras)
             {
                 var extraParameters = extras.GetExtraParameters();
                 writer.Write(extraParameters.Length);
-                WriteParameterVector(writer, NumOps, extraParameters, encoding);
+                WriteParameterSpan(writer, NumOps, extraParameters.AsSpan(), encoding);
             }
             else
             {
@@ -25685,10 +25886,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
                 "serialize", _parameterRegistry.ParameterLayout);
 
         var values = _parameterRegistry.GetParameters();
-        foreach (var value in values)
-        {
-            WriteParameterValue(writer, NumOps, value, encoding);
-        }
+        WriteParameterSpan(writer, NumOps, values.AsSpan(), encoding);
         writer.Write(values.Length);
         writer.Write(RegisteredComponentTrailerMagic);
     }
@@ -25733,15 +25931,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         }
 
         var stream = reader.BaseStream;
-        var values = new T[count];
-        for (int i = 0; i < count; i++)
-        {
-            values[i] = ReadParameterValue(reader, encoding);
-        }
+        var values = count > 0 ? ReadParameterVector(reader, encoding, count) : null;
         stream.Position = stream.Length;
 
-        if (count > 0)
-            _parameterRegistry.SetParameters(new Vector<T>(values));
+        if (values is not null)
+            _parameterRegistry.SetParameters(values);
     }
 
     /// <summary>
@@ -26154,11 +26348,25 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             if (prev is AiDotNet.Serialization.INestedLayerState nested && nested.CanSaveWithoutValues)
             {
                 nested.SerializeWithoutValues(layerBackup);
-                var vals = prev.GetParameters();
-                var valsSpan = vals.AsSpan();
-                layerBackup.Write(valsSpan.Length);
-                for (int k = 0; k < valsSpan.Length; k++)
-                    WriteParameterValue(layerBackup, NumOps, valsSpan[k], backupEncoding);
+                if (prev.UsesBaseGetParametersMethod())
+                {
+                    int paramCount = prev.MeasureParametersForDirectCopy();
+                    layerBackup.Write(paramCount);
+                    if (paramCount > 0)
+                    {
+                        foreach (var chunk in prev.GetParameterStateChunks("$"))
+                        {
+                            WriteParameterSpan(layerBackup, NumOps, chunk.Tensor.AsSpan(), backupEncoding);
+                        }
+                    }
+                }
+                else
+                {
+                    var vals = prev.GetParameters();
+                    var valsSpan = vals.AsSpan();
+                    layerBackup.Write(valsSpan.Length);
+                    WriteParameterSpan(layerBackup, NumOps, valsSpan, backupEncoding);
+                }
                 layerBackup.Flush();
                 backedUpLayers.Add((i, true));
                 return true;

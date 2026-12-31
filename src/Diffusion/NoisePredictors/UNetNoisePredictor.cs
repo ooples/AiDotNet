@@ -1256,7 +1256,6 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
             _preserveMaterializedParameters = true;
-        _lastInput = noisySample;
 
         // #638/#1650: genuine inference runs in eval mode so every Conv / Dense layer takes
         // its zero-allocation, GPU-resident inference fast path (Conv2DInto + in-place bias,
@@ -1309,7 +1308,6 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
                 output = PredictCompiledForward(noisySample, timeEmbed, conditioning);
             }
 
-            _lastOutput = output;
             return streaming is null ? output : streaming.Complete(output);
 
         }
@@ -1499,17 +1497,15 @@ public partial class UNetNoisePredictor<T> : NoisePredictorBase<T>
         using var streaming = LayerBase<T>.IsInferringShapes ? null : BeginWeightStreamingForward();
         if (!LayerBase<T>.IsInferringShapes)
             _preserveMaterializedParameters = true;
-        _lastInput = noisySample;
 
         // Project time embedding
         var timeEmbed = ProjectTimeEmbedding(timeEmbedding);
         conditioning = ConditionTimeEmbedding(noisySample, conditioning, null, ref timeEmbed);
 
-        // Forward pass — saves skip connections for backward
-        var (output, skips) = ForwardUNetWithSkips(noisySample, timeEmbed, conditioning);
-        SaveForwardState(skips, timeEmbed);
+        // Tape-based training tracks skip connections directly on the gradient tape;
+        // avoid retaining a duplicate skip list or pinning input/output tensors on the predictor.
+        var output = ForwardUNet(noisySample, timeEmbed, conditioning);
 
-        _lastOutput = output;
         return streaming is null ? output : streaming.Complete(output);
     }
 

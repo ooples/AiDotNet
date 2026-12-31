@@ -91,6 +91,7 @@ internal sealed class TransUNetNetwork<T> : ILayerAliasOwner<T>
         => LayerAliasGraph.RebindFixedGraph(this, previousLayers, replacementLayers, "TransUNet");
 
     private static readonly INumericOperations<T> NumOps = MathHelper.GetNumericOperations<T>();
+    private static readonly Tensor<T> OneScalar = new(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }));
     private readonly IEngine _constructionEngine;
     private IEngine _engine => AiDotNet.Engines.ModelEngineLease.Current?.Engine ?? _constructionEngine;
 
@@ -265,7 +266,7 @@ internal sealed class TransUNetNetwork<T> : ILayerAliasOwner<T>
         int gh = c.ImageHeight / 16, gw = c.ImageWidth / 16, d = c.Hidden;
         var map = PatchEmbedding.Forward(x);                                                            // [B, D, gh, gw]
         var tokens = _engine.TensorPermute(_engine.Reshape(map, new[] { batch, d, gh * gw }), new[] { 0, 2, 1 });
-        var position = _engine.Reshape(PositionTable.Forward(new Tensor<T>(new[] { 1, 1 }, new Vector<T>(new[] { NumOps.One }))),
+        var position = _engine.Reshape(PositionTable.Forward(OneScalar),
             new[] { 1, gh * gw, d });
         tokens = EmbeddingDropout.Forward(_engine.TensorAdd(tokens, _engine.TensorBroadcastTo(position, tokens.Shape.ToArray())));
         foreach (var block in Layers) tokens = RunBlock(block, tokens);
