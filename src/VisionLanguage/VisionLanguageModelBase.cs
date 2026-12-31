@@ -461,14 +461,18 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
 
     /// <summary>
     /// Converts a 4D image tensor <c>[B, C, H, W]</c> to a 3D spatial token sequence <c>[B, H*W, C]</c>
-    /// when the model's native stack starts with a linear token projection (<see cref="DenseLayer{T}"/>)
+    /// only when the model's own default stack (not caller-supplied <c>Architecture.Layers</c>) is
+    /// configured for 3D image inputs and starts with a linear token projection (<see cref="DenseLayer{T}"/>)
     /// feeding transformer attention blocks (e.g. CoCa, GIT, PaLI), so <see cref="MultiHeadAttentionLayer{T}"/>
     /// receives <c>[B, seqLen, embedDim]</c> instead of a rank-4 image tensor.
     /// </summary>
     private protected Tensor<T> AdaptImageForTokenEncoder(Tensor<T> tensor)
     {
-        if (tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
-            && Layers.Count > 1 && Layers[0] is DenseLayer<T>)
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && Architecture.Layers is not { Count: > 0 }
+            && tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
+            && Layers.Count > 1 && Layers[0] is DenseLayer<T>
+            && Layers.Any(layer => layer is MultiHeadAttentionLayer<T>))
         {
             int batch = tensor._shape[0];
             int channels = tensor._shape[1];

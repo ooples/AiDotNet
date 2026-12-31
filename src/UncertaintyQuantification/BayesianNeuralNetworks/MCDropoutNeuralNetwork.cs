@@ -48,7 +48,7 @@ namespace AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks;
 [ModelComplexity(ModelComplexity.High)]
 [ModelInput(typeof(Tensor<>), typeof(Tensor<>))]
     [ResearchPaper("Dropout as a Bayesian Approximation: Representing Model Uncertainty in Deep Learning", "https://arxiv.org/abs/1506.02142")]
-public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator<T>
+public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator<T>, NeuralNetworkBase<T>.IInternalStateRegistrant
 {
     /// <summary>The options this network was built with; a clone rebuilds from them.</summary>
     private readonly MCDropoutNeuralNetworkOptions? _options;
@@ -59,15 +59,22 @@ public class MCDropoutNeuralNetwork<T> : NeuralNetwork<T>, IUncertaintyEstimator
     /// </summary>
     private int? _samplingSeed;
 
-    /// <inheritdoc />
-    private protected override void RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
+    void NeuralNetworkBase<T>.IInternalStateRegistrant.RegisterInternalState(AiDotNet.Models.ModelStateRegistry<T> state)
     {
-        base.RegisterInternalState(state);
-        AiDotNet.Helpers.FitSeed.Declare(
-            state,
+        // Use DeclareString without ResetWhenAbsent so loading a pre-change checkpoint (lacking the key)
+        // preserves the constructor-configured _samplingSeed instead of clearing it to null.
+        state.DeclareString(
             "MCDropoutNeuralNetwork._samplingSeed",
-            () => _samplingSeed,
-            seed => _samplingSeed = seed);
+            () => _samplingSeed.HasValue
+                ? _samplingSeed.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : "null",
+            value =>
+            {
+                if (string.Equals(value, "null", StringComparison.Ordinal))
+                    _samplingSeed = null;
+                else if (int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int parsed))
+                    _samplingSeed = parsed;
+            });
     }
 
     /// <summary>

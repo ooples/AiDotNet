@@ -467,10 +467,16 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
     }
 
     /// <summary>
-    /// Adapts an image-VAE latent whose channel depth differs from <see cref="LatentChannels"/>
-    /// (for example 4-channel image VAEs paired with 6-channel Point-E, 16-channel Stable Cascade
-    /// Stage C, or 1024-channel Shap-E predictors) deterministically so training and prediction
-    /// always feed the predictor its declared channel depth.
+    /// Whether this model allows adapting an image-VAE latent whose channel depth differs from
+    /// <see cref="LatentChannels"/> during image-space training (for example cascaded image priors such as
+    /// Stable Cascade Stage C). Models whose denoiser operates on a different modality than their conditioning
+    /// image VAE (such as 3D point-cloud or implicit models) leave this false so image-space training fails
+    /// explicitly instead of training on tiled image latents.
+    /// </summary>
+    private protected virtual bool AllowsImageLatentChannelAdaptation => false;
+
+    /// <summary>
+    /// Validates or adapts an image-VAE latent whose channel depth differs from <see cref="LatentChannels"/>.
     /// </summary>
     private Tensor<T> MatchLatentChannels(Tensor<T> encoded)
     {
@@ -482,6 +488,14 @@ public abstract partial class LatentDiffusionModelBase<T> : DiffusionModelBase<T
         int current = encoded.Shape[channelAxis];
         if (current == target || current <= 0)
             return encoded;
+
+        if (!AllowsImageLatentChannelAdaptation)
+        {
+            throw new ArgumentException(
+                $"{GetType().Name} denoises {target}-channel samples, but its VAE produces {current}-channel image latents. "
+                + $"Set {nameof(TrainingSampleSpace)} to {nameof(DiffusionTrainingSampleSpace.Latent)} and pass native {target}-channel samples.",
+                "input");
+        }
 
         int repeats = (target + current - 1) / current;
         Tensor<T> expanded = encoded;

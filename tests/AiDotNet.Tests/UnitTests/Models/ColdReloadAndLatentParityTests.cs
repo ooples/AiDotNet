@@ -98,7 +98,8 @@ public class ColdReloadAndLatentParityTests
         reloaded.Deserialize(payload);
         var after = reloaded.Predict(input);
 
-        Assert.Equal(before._shape, after._shape);
+        Assert.Equal(new[] { 4, 6 }, before._shape);
+        Assert.Equal(new[] { 4, 6 }, after._shape);
         for (int i = 0; i < before.Length; i++)
         {
             Assert.Equal(before[i], after[i]);
@@ -106,36 +107,46 @@ public class ColdReloadAndLatentParityTests
     }
 
     [Fact]
-    public void PointEModel_TrainImage_ThenPredict_Succeeds()
+    public void PointEModel_RejectsImageSpaceTraining_AndTrainsOnNativeLatents()
     {
         var model = new PointEModel<float>(seed: 42);
         var image = new Tensor<float>(new[] { 1, 3, 8, 8 });
         for (int i = 0; i < image.Length; i++) image[i] = 0.01f * (i % 13);
 
-        model.Train(image, image);
-        var output = model.Predict(image);
+        Assert.Throws<ArgumentException>(() => model.Train(image, image));
+
+        model.TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent;
+        var nativeLatent = new Tensor<float>(new[] { 1, 6, 4, 4 });
+        for (int i = 0; i < nativeLatent.Length; i++) nativeLatent[i] = 0.01f * (i % 13);
+        model.Train(nativeLatent, nativeLatent);
+        var output = model.Predict(nativeLatent);
 
         Assert.True(output.Length > 0);
         for (int i = 0; i < output.Length; i++)
         {
-            Assert.True(float.IsFinite(output[i]));
+            Assert.False(float.IsNaN(output[i]) || float.IsInfinity(output[i]));
         }
     }
 
     [Fact]
-    public void ShapEModel_TrainImage_ThenPredict_Succeeds()
+    public void ShapEModel_RejectsImageSpaceTraining_AndTrainsOnNativeLatents()
     {
         var model = new ShapEModel<float>(seed: 42);
         var image = new Tensor<float>(new[] { 1, 3, 8, 8 });
         for (int i = 0; i < image.Length; i++) image[i] = 0.01f * (i % 11);
 
-        model.Train(image, image);
-        var output = model.Predict(image);
+        Assert.Throws<ArgumentException>(() => model.Train(image, image));
+
+        model.TrainingSampleSpace = DiffusionTrainingSampleSpace.Latent;
+        var nativeLatent = new Tensor<float>(new[] { 1, 1024, 1, 1 });
+        for (int i = 0; i < nativeLatent.Length; i++) nativeLatent[i] = 0.01f * (i % 11);
+        model.Train(nativeLatent, nativeLatent);
+        var output = model.Predict(nativeLatent);
 
         Assert.True(output.Length > 0);
         for (int i = 0; i < output.Length; i++)
         {
-            Assert.True(float.IsFinite(output[i]));
+            Assert.False(float.IsNaN(output[i]) || float.IsInfinity(output[i]));
         }
     }
 
@@ -152,7 +163,7 @@ public class ColdReloadAndLatentParityTests
         Assert.True(output.Length > 0);
         for (int i = 0; i < output.Length; i++)
         {
-            Assert.True(float.IsFinite(output[i]));
+            Assert.False(float.IsNaN(output[i]) || float.IsInfinity(output[i]));
         }
     }
 
@@ -207,6 +218,11 @@ public class ColdReloadAndLatentParityTests
         Assert.Equal(2, out1._shape[0]);
         Assert.Equal(3, out2.Rank);
         Assert.Equal(2, out2._shape[0]);
+
+        var caption = new Tensor<float>(new[] { 2, 3 });
+        for (int i = 0; i < caption.Length; i++) caption[i] = (i % 5) + 1;
+        k1.Train(images, caption);
+        k2.Train(images, caption);
     }
 
     [Fact]

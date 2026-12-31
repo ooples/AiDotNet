@@ -85,15 +85,45 @@ internal sealed class KosmosModelCore<T>
     private int Clamp(int id) => Math.Min(Math.Max(id, 0), _options.VocabSize - 1);
 
     /// <summary>
-    /// The training objective for a preprocessed image and a target:
+    /// The training objective for a preprocessed image (or image batch) and a target:
     /// <list type="bullet">
-    /// <item>Token ids <c>[T]</c> are a caption. The loss is the mean next-token cross-entropy of the caption
+    /// <item>Token ids <c>[T]</c> (or <c>[B, T]</c>) are a caption. The loss is the mean next-token cross-entropy of the caption
     /// after the image block.</item>
-    /// <item>A <c>[HeaderLength, vocab]</c> target is a soft distribution per position of the image-only
-    /// layout. The loss is the mean soft cross-entropy <c>-sum(t log softmax(logits))</c>.</item>
+    /// <item>A <c>[HeaderLength, vocab]</c> (or <c>[B, HeaderLength, vocab]</c>) target is a soft distribution per position of the
+    /// image-only layout. The loss is the mean soft cross-entropy <c>-sum(t log softmax(logits))</c>.</item>
     /// </list>
+    /// For batched images (<c>[B, C, H, W]</c> with <c>B &gt; 1</c>), each image's single-image loss is computed and
+    /// reduced by the arithmetic mean across the batch so the scalar loss stays on the same scale as a single-image loss.
     /// </summary>
     public Tensor<T> Loss(Tensor<T> image, Tensor<T> target)
+    {
+        if (image.Rank == 4 && image._shape[0] > 1)
+        {
+            var engine = AiDotNetEngine.Current;
+            int batch = image._shape[0];
+            bool batchedSoftTarget = target.Rank == 3 && target._shape[0] == batch
+                && target._shape[1] == HeaderLength && target._shape[2] == _options.VocabSize;
+            bool batchedCaptionTarget = target.Rank == 2 && target._shape[0] == batch
+                && !(target._shape[0] == HeaderLength && target._shape[1] == _options.VocabSize);
+
+            Tensor<T>? sum = null;
+            for (int b = 0; b < batch; b++)
+            {
+                var singleImage = engine.TensorSliceAxis(image, axis: 0, index: b);
+                var singleTarget = (batchedSoftTarget || batchedCaptionTarget)
+                    ? engine.TensorSliceAxis(target, axis: 0, index: b)
+                    : target;
+                var itemLoss = LossSingle(singleImage, singleTarget);
+                sum = sum is null ? itemLoss : engine.TensorAdd(sum, itemLoss);
+            }
+
+            return engine.TensorDivideScalar(sum ?? throw new InvalidOperationException("Batch must be non-empty."), NumOps.FromDouble(batch));
+        }
+
+        return LossSingle(image, target);
+    }
+
+    private Tensor<T> LossSingle(Tensor<T> image, Tensor<T> target)
     {
         if (target.Rank == 2 && target.Shape[0] == HeaderLength && target.Shape[1] == _options.VocabSize)
             return NeuralNetworkBase<T>.SoftTargetCrossEntropy(Logits(image, Array.Empty<int>()), target, 1.0 / HeaderLength);
