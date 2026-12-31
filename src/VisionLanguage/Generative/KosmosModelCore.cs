@@ -66,7 +66,20 @@ internal sealed class KosmosModelCore<T>
     {
         var ids = Header();
         ids.AddRange(prompt.Take(_options.MaxSequenceLength).Select(Clamp));
-        return Decoder.Forward(ids.ToArray(), ImageEmbeddings(image), 2);
+        var tokenArray = ids.ToArray();
+        if (image.Rank == 4 && image._shape[0] > 1)
+        {
+            var engine = AiDotNetEngine.Current;
+            int batch = image._shape[0];
+            var batchLogits = new Tensor<T>[batch];
+            for (int b = 0; b < batch; b++)
+            {
+                var single = engine.TensorSliceAxis(image, axis: 0, index: b);
+                batchLogits[b] = Decoder.Forward(tokenArray, ImageEmbeddings(single), 2);
+            }
+            return engine.TensorStack(batchLogits, axis: 0);
+        }
+        return Decoder.Forward(tokenArray, ImageEmbeddings(image), 2);
     }
 
     private int Clamp(int id) => Math.Min(Math.Max(id, 0), _options.VocabSize - 1);

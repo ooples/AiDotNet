@@ -453,10 +453,32 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
             && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
         {
-            return PreprocessImage(image);
+            return AdaptImageForTokenEncoder(PreprocessImage(image));
         }
 
         return image;
+    }
+
+    /// <summary>
+    /// Converts a 4D image tensor <c>[B, C, H, W]</c> to a 3D spatial token sequence <c>[B, H*W, C]</c>
+    /// when the model's native stack starts with a linear token projection (<see cref="DenseLayer{T}"/>)
+    /// feeding transformer attention blocks (e.g. CoCa, GIT, PaLI), so <see cref="MultiHeadAttentionLayer{T}"/>
+    /// receives <c>[B, seqLen, embedDim]</c> instead of a rank-4 image tensor.
+    /// </summary>
+    private protected Tensor<T> AdaptImageForTokenEncoder(Tensor<T> tensor)
+    {
+        if (tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
+            && Layers.Count > 1 && Layers[0] is DenseLayer<T>)
+        {
+            int batch = tensor._shape[0];
+            int channels = tensor._shape[1];
+            int height = tensor._shape[2];
+            int width = tensor._shape[3];
+            var nhwc = Engine.TensorPermute(tensor, new[] { 0, 2, 3, 1 });
+            return Engine.Reshape(nhwc, new[] { batch, height * width, channels });
+        }
+
+        return tensor;
     }
 
     private static readonly double[] s_clipDefaultMean = [0.48145466, 0.4578275, 0.40821073];
@@ -504,14 +526,14 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
         // defaults; apply normalization when the caller configures custom ImageMean / ImageStd.
         if (IsUntouchedDefaultNormalization(mean, std) || input.Length == 0)
-            return input;
+            return AdaptImageForTokenEncoder(input);
 
         int channels = ImageChannels;
         if (Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
-            return NormalizeImage(input, mean, std);
+            return AdaptImageForTokenEncoder(NormalizeImage(input, mean, std));
         }
 
         var resolvedMean = mean ?? s_clipMean;

@@ -512,6 +512,12 @@ public partial class InfoGAN<T> : ImageGeneratorModelLayoutBase<T>
                 "All inputs must have the same batch size.");
         }
 
+        if (noise.Rank > 2)
+        {
+            int expectedNoiseDim = Math.Max(1, Generator.Architecture.InputSize - latentCodes.Shape[1]);
+            noise = GenerateRandomNoiseTensor(batchSize, expectedNoiseDim);
+        }
+
         Generator.SetTrainingMode(true);
         Discriminator.SetTrainingMode(true);
         QNetwork.SetTrainingMode(true);

@@ -6,6 +6,7 @@ using AiDotNet.NeuralNetworks;
 using AiDotNet.NeuralNetworks.SyntheticData;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.UncertaintyQuantification.BayesianNeuralNetworks;
+using AiDotNet.VisionLanguage.Generative;
 using Xunit;
 
 namespace AiDotNet.Tests.UnitTests.Models;
@@ -153,5 +154,77 @@ public class ColdReloadAndLatentParityTests
         {
             Assert.True(float.IsFinite(output[i]));
         }
+    }
+
+    [Fact]
+    public void CoCa_GIT_PaLI_Accept4DImageBatches()
+    {
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputHeight: 4,
+            inputWidth: 4,
+            inputDepth: 3,
+            outputSize: 16);
+        var images = new Tensor<float>(new[] { 2, 3, 4, 4 });
+        for (int i = 0; i < images.Length; i++) images[i] = 0.02f * (i % 13);
+
+        var coca = new CoCa<float>(arch, new CoCaOptions { ImageSize = 4, VisionDim = 16, DecoderDim = 16, NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, DropoutRate = 0.0 });
+        var git = new GIT<float>(arch, new GITOptions { ImageSize = 4, VisionDim = 16, DecoderDim = 16, NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, DropoutRate = 0.0 });
+        var pali = new PaLI<float>(arch, new PaLIOptions { ImageSize = 4, VisionDim = 16, DecoderDim = 16, NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, DropoutRate = 0.0 });
+
+        var outCoca = coca.Predict(images);
+        var outGit = git.Predict(images);
+        var outPali = pali.Predict(images);
+
+        Assert.Equal(2, outCoca._shape[0]);
+        Assert.Equal(2, outGit._shape[0]);
+        Assert.Equal(2, outPali._shape[0]);
+    }
+
+    [Fact]
+    public void KOSMOS1_And_KOSMOS2_ReturnBatchedLogitsForImageBatches()
+    {
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Regression,
+            complexity: NetworkComplexity.Simple,
+            inputHeight: 8,
+            inputWidth: 8,
+            inputDepth: 3,
+            outputSize: 16);
+        var images = new Tensor<float>(new[] { 2, 3, 8, 8 });
+        for (int i = 0; i < images.Length; i++) images[i] = 0.03f * (i % 11);
+
+        var k1 = new KOSMOS1<float>(arch, new KOSMOS1Options { ImageSize = 8, PatchSize = 4, VisionDim = 16, DecoderDim = 16, NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, NumImageTokens = 2, VocabSize = 32, MaxSequenceLength = 16 });
+        var k2 = new KOSMOS2<float>(arch, new KOSMOS2Options { ImageSize = 8, PatchSize = 4, VisionDim = 16, DecoderDim = 16, NumVisionLayers = 1, NumDecoderLayers = 1, NumHeads = 2, NumImageTokens = 2, VocabSize = 32, MaxSequenceLength = 16 });
+
+        var out1 = k1.Predict(images);
+        var out2 = k2.Predict(images);
+
+        Assert.Equal(3, out1.Rank);
+        Assert.Equal(2, out1._shape[0]);
+        Assert.Equal(3, out2.Rank);
+        Assert.Equal(2, out2._shape[0]);
+    }
+
+    [Fact]
+    public void Pix2Pix_AcceptsRank2FlattenedImages()
+    {
+        var arch = new NeuralNetworkArchitecture<float>(
+            inputType: InputType.ThreeDimensional,
+            taskType: NeuralNetworkTaskType.Generative,
+            complexity: NetworkComplexity.Simple,
+            inputHeight: 16,
+            inputWidth: 16,
+            inputDepth: 3,
+            outputSize: 3 * 16 * 16);
+        var pix2pix = new Pix2Pix<float>(arch);
+        var flat = new Tensor<float>(new[] { 2, 3 * 16 * 16 });
+        for (int i = 0; i < flat.Length; i++) flat[i] = 0.01f * (i % 7);
+
+        var output = pix2pix.Predict(flat);
+        Assert.Equal(2, output._shape[0]);
     }
 }
