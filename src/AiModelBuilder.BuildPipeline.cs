@@ -1233,18 +1233,22 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                     {
                         if (heldOutCalculator is not null && held.Inputs is TInput typedHeldIn && held.Labels is TOutput typedHeldOut)
                         {
-                            (T Score, T Error) EvalCalculator()
+                            (bool Scored, T Score, T Error) EvalCalculator()
                             {
                                 var rows = new HeldOutRows(heldOutCalculator);
                                 rows.Predict(fullStudent, typedHeldIn, typedHeldOut, oneSample: false);
-                                return TryScoreHeldOut(fullStudent, rows, null, out var score, out var error)
-                                    ? (score, error)
-                                    : (epochLoss, epochLoss);
+                                if (TryScoreHeldOut(fullStudent, rows, null, out var score, out var error))
+                                    return (true, score, error);
+                                T fallbackLoss = HeldOutLoss(fullStudent, held.Inputs, held.Labels);
+                                return (false, numOps.Zero, fallbackLoss);
                             }
 
                             var evaluated = weightAverage is null ? EvalCalculator() : weightAverage.Run(EvalCalculator);
-                            heldOutScore = evaluated.Score;
-                            hasHeldOutScore = true;
+                            if (evaluated.Scored)
+                            {
+                                heldOutScore = evaluated.Score;
+                                hasHeldOutScore = true;
+                            }
                             monitoredLoss = evaluated.Error;
                         }
                         else

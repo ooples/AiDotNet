@@ -529,8 +529,14 @@ public partial class DecisionTreeRegression<T>
         double rightMean = (totals.Sum - leftSum) / rightWeight;
         double leftVariance = (leftSquares / leftWeight) - (leftMean * leftMean);
         double rightVariance = ((totals.SumSquares - leftSquares) / rightWeight) - (rightMean * rightMean);
-        return totals.Impurity
+        double reduction = totals.Impurity
             - ((leftWeight / totals.Weight * leftVariance) + (rightWeight / totals.Weight * rightVariance));
+        if (double.IsNaN(reduction))
+        {
+            double diff = leftMean - rightMean;
+            return (leftWeight / totals.Weight) * (rightWeight / totals.Weight) * diff * diff;
+        }
+        return reduction;
     }
 
     // scikit-learn sends x <= t left, for t halfway between the two values the split separates. The rows are routed by

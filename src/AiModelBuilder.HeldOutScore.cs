@@ -52,10 +52,13 @@ public partial class AiModelBuilder<T, TInput, TOutput>
         {
             score = scoring.ScorePredictions(rows.Calculator, model, inputs, targets, predictions);
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("is not available"))
+        catch (Helpers.UnavailableScoreException ex)
         {
             // Predictions and targets do not match elementwise (e.g. class logits vs class-index targets)
             // for an error-stats calculator; fall back to the training objective validation loss.
+            System.Diagnostics.Trace.TraceWarning(
+                "Held-out fitness calculator '{0}' could not score predictions; its score will not be used. {1}",
+                rows.Calculator.GetType().Name, ex);
             return false;
         }
         error = rows.Calculator.IsHigherScoreBetter ? MathHelper.GetNumericOperations<T>().Negate(score) : score;

@@ -576,14 +576,19 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private static readonly double[] s_imageNetMean = [0.485, 0.456, 0.406];
     private static readonly double[] s_imageNetStd = [0.229, 0.224, 0.225];
 
-    private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
+    private protected Tensor<T> NormalizePredictInput(
+        Tensor<T> input,
+        double[]? mean = null,
+        double[]? std = null,
+        bool featureOnly = false)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
         if (input.Length == 0)
             return AdaptImageForTokenEncoder(input);
 
         int channels = ImageChannels;
-        if ((_normalizePredictImages || !IsUntouchedDefaultNormalization(mean, std))
+        if (!featureOnly
+            && ((_normalizePredictImages && IsOnnxMode) || !IsUntouchedDefaultNormalization(mean, std))
             && Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
@@ -594,7 +599,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
         // defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
         if (IsUntouchedDefaultNormalization(mean, std))
-            return AdaptImageForTokenEncoder(input);
+            return featureOnly ? input : AdaptImageForTokenEncoder(input);
 
         var resolvedMean = mean ?? s_clipMean;
         var resolvedStd = std ?? s_clipStd;

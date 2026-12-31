@@ -8029,19 +8029,36 @@ public abstract class GradientBasedOptimizerBase<T, TInput, TOutput> : Optimizer
     {
         lock (_cachedGpuGradBuffersLock)
         {
+            bool releasedAnyDeviceBuffer = false;
             for (int i = 0; i < _trackedOptimizerStateTables.Count; i++)
             {
                 var table = _trackedOptimizerStateTables[i];
-                foreach (var stateTensor in table.Values)
+                List<(Tensor<T> Key, Tensor<T> State)>? gpuEntries = null;
+                foreach (var kvp in table)
                 {
-                    stateTensor?.Dispose();
+                    var stateTensor = kvp.Value;
+                    if (stateTensor is not null && (stateTensor.IsGpuResident || stateTensor.HasPendingGpuData))
+                    {
+                        (gpuEntries ??= new List<(Tensor<T>, Tensor<T>)>()).Add((kvp.Key, stateTensor));
+                    }
                 }
 
-                table.Clear();
+                if (gpuEntries is null) continue;
+
+                for (int j = 0; j < gpuEntries.Count; j++)
+                {
+                    var (key, stateTensor) = gpuEntries[j];
+                    var hostCopy = new Tensor<T>(stateTensor.ToArray(), (int[])stateTensor._shape.Clone());
+                    table[key] = hostCopy;
+                    stateTensor.Dispose();
+                    releasedAnyDeviceBuffer = true;
+                }
             }
 
-            _trackedOptimizerStateTables.Clear();
-            InvalidateTapeStateFastPathCache();
+            if (releasedAnyDeviceBuffer)
+            {
+                InvalidateTapeStateFastPathCache();
+            }
         }
     }
 
