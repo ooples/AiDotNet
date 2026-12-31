@@ -465,17 +465,50 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> PreprocessPredictImage(Tensor<T> image)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
-        if (Architecture.InputType != InputType.ThreeDimensional)
-            return image;
-
-        int channels = ImageChannels;
-        if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
-            && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+        if (Architecture.InputType == InputType.ThreeDimensional)
         {
-            return AdaptImageForTokenEncoder(PreprocessImage(image));
+            int channels = ImageChannels;
+            if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
+                && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+            {
+                return AdaptImageForTokenEncoder(PreprocessImage(image));
+            }
+        }
+
+        if (TryGetImageNormalizationStats(out var mean, out var std)
+            && !IsUntouchedDefaultNormalization(mean, std))
+        {
+            return NormalizePredictInput(image, mean, std);
         }
 
         return image;
+    }
+
+    private bool TryGetImageNormalizationStats(out double[]? mean, out double[]? std)
+    {
+        switch (Options)
+        {
+            case Generative.GenerativeVLMOptions gen:
+                mean = gen.ImageMean;
+                std = gen.ImageStd;
+                return true;
+            case Foundational.FoundationalVLMOptions found:
+                mean = found.ImageMean;
+                std = found.ImageStd;
+                return true;
+            case Encoders.VisionEncoderOptions enc:
+                mean = enc.ImageMean;
+                std = enc.ImageStd;
+                return true;
+            case Encoders.ContrastiveEncoderOptions cont:
+                mean = cont.ImageMean;
+                std = cont.ImageStd;
+                return true;
+            default:
+                mean = null;
+                std = null;
+                return false;
+        }
     }
 
     /// <summary>

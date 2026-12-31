@@ -63,5 +63,60 @@
     "exemption": "TimeSeriesRegressionOptions.ModelType for ForecastingModelBase<>",
     "reason": "The finance forecasters are neural networks trained by gradient steps; the classical regression ModelType selector does not apply. It is read by classical models built on TimeSeriesModelBase.",
     "acceptedBecause": "Broadens existing RWKVForecaster<> exemption to ForecastingModelBase<>: neural forecasting subclasses are already concrete model architectures, so the classical TimeSeriesModelBase ModelType enum is metadata only."
+  },
+  {
+    "exemption": "ModelHyperparameterOptions.MaxGradNorm for YOLOv9Backbone<>",
+    "reason": "A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.",
+    "acceptedBecause": "Matches existing VGG16Backbone<> and YoloStagedBackboneBase<> exemptions: YOLOv9Backbone refuses standalone training and only trains inside its parent detector."
+  },
+  {
+    "exemption": "ModelHyperparameterOptions.MaxGradNorm for CSPDarknet<>",
+    "reason": "A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.",
+    "acceptedBecause": "Matches existing VGG16Backbone<> and YoloStagedBackboneBase<> exemptions: CSPDarknet refuses standalone training and only trains inside its parent detector."
+  },
+  {
+    "exemption": "GenerativeVLMOptions.ArchitectureType for Qwen2VL<>",
+    "reason": "Qwen2-VL has a fixed causal-multimodal decoder behind an MLP merger; its constructor rejects changing ArchitectureType.",
+    "acceptedBecause": "Qwen2-VL explicitly validates that ArchitectureType cannot be changed from CausalMultimodal, so single-property perturbation always throws ArgumentException."
+  },
+  {
+    "exemption": "GenerativeVLMOptions.ArchitectureType for LLaVANeXT<>",
+    "reason": "LLaVA-NeXT has a fixed causal-multimodal decoder behind an MLP projector; its constructor rejects changing ArchitectureType.",
+    "acceptedBecause": "LLaVA-NeXT explicitly validates that ArchitectureType cannot be changed from CausalMultimodal, so single-property perturbation always throws ArgumentException."
+  },
+  {
+    "exemption": "InstructionTunedVLMOptions.InstructionArchitectureType for Qwen2VL<>",
+    "reason": "Qwen2-VL has a fixed MLP merger architecture; its constructor rejects changing InstructionArchitectureType.",
+    "acceptedBecause": "Qwen2-VL explicitly validates that InstructionArchitectureType cannot be changed from MLPProjection, so single-property perturbation always throws ArgumentException."
+  },
+  {
+    "exemption": "InstructionTunedVLMOptions.InstructionArchitectureType for LLaVANeXT<>",
+    "reason": "LLaVA-NeXT has a fixed MLP projector architecture; its constructor rejects changing InstructionArchitectureType.",
+    "acceptedBecause": "LLaVA-NeXT explicitly validates that InstructionArchitectureType cannot be changed from MLPProjection, so single-property perturbation always throws ArgumentException."
+  },
+  {
+    "exemption": "ChronosBoltOptions.EncoderHiddenDim",
+    "reason": "Chronos-Bolt uses a single shared model width and rejects EncoderHiddenDim != DecoderHiddenDim, so single-property perturbation cannot construct a valid model.",
+    "acceptedBecause": "Chronos-Bolt enforces EncoderHiddenDim == DecoderHiddenDim in its constructor, so perturbing EncoderHiddenDim independently always throws ArgumentException."
+  },
+  {
+    "exemption": "ChronosBoltOptions.DecoderHiddenDim",
+    "reason": "Chronos-Bolt uses a single shared model width and rejects EncoderHiddenDim != DecoderHiddenDim, so single-property perturbation cannot construct a valid model.",
+    "acceptedBecause": "Chronos-Bolt enforces EncoderHiddenDim == DecoderHiddenDim in its constructor, so perturbing DecoderHiddenDim independently always throws ArgumentException."
+  },
+  {
+    "exemption": "ChronosBoltOptions.EndLearningRate",
+    "reason": "EndLearningRate must lie in [0, LearningRate] (default LearningRate is 1e-4), so generic single-property perturbations above LearningRate or below 0 are rejected by constructor validation.",
+    "acceptedBecause": "Chronos-Bolt enforces 0 <= EndLearningRate <= LearningRate; default LearningRate is 1e-4 so standard perturbation steps (+0.1, -0.1, 1.0) are all out of range."
+  },
+  {
+    "exemption": "SpanBasedNEROptions.MaxSpanLength for W2NER<>",
+    "reason": "W2NER predicts word-pair relations on a 2D token grid (NNW/THW) rather than enumerating bounded-width spans.",
+    "acceptedBecause": "W2NER uses WordPairGridLayer over all (i, j) token pairs rather than bounded-width span enumeration."
+  },
+  {
+    "exemption": "SpanBasedNEROptions.SpanEmbeddingDimension for W2NER<>",
+    "reason": "W2NER classifies word-pair grids via WordPairGridLayer rather than span-width embeddings.",
+    "acceptedBecause": "W2NER uses WordPairGridLayer without span-width embedding layers."
   }
 ]

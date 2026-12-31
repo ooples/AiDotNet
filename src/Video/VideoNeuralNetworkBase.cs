@@ -313,6 +313,29 @@ public abstract partial class VideoNeuralNetworkBase<T> : NeuralNetworkBase<T>
     private protected virtual Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output) => output;
 
     /// <summary>
+    /// Applies a convex diffusion-schedule update toward a conditioning anchor using differentiable Engine ops.
+    /// </summary>
+    private protected Tensor<T> ApplyDiffusionStepSchedule(
+        Tensor<T> input,
+        Tensor<T> output,
+        int numDiffusionSteps,
+        double momentumCoefficient = 0.0)
+    {
+        int steps = Math.Max(1, numDiffusionSteps);
+        if (output.Rank < 2 || (steps == 1 && Math.Abs(momentumCoefficient) < 1e-12))
+            return output;
+
+        var anchor = input._shape.SequenceEqual(output._shape)
+            ? input
+            : Engine.TensorBroadcastTo(
+                Engine.ReduceMean(output, [output.Rank - 2, output.Rank - 1], keepDims: true), output._shape);
+        double clampedMomentum = MathHelper.Clamp(momentumCoefficient, -0.95, 0.95);
+        double stepWeight = MathHelper.Clamp((1.0 + 0.5 * clampedMomentum) / (steps + 1.0), 1e-6, 0.99);
+        var delta = Engine.TensorSubtract(anchor, output);
+        return Engine.TensorAdd(output, Engine.TensorMultiplyScalar(delta, NumOps.FromDouble(stepWeight)));
+    }
+
+    /// <summary>
     /// Runs the base layer stack without invoking <see cref="PostProcessForward"/>.
     /// </summary>
     private protected Tensor<T> ForwardLayersOnly(Tensor<T> input)

@@ -14,7 +14,6 @@
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Efficient.FastSAM`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Efficient.PIDNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Foundation.SAM21`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Foundation.SAM21`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Mamba.ViMUNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.MedSegDiffV2`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.ComputerVision.Segmentation.Medical.TransUNet`1|Single.Unchanged
@@ -26,7 +25,6 @@
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeDiff`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.Finance.Forecasting.Foundation.TimeMoE`1|Single.MixtureOfExpertsLayer.AuxiliaryLossWeight
 1	ChangedSettings|AiDotNet.Finance.Graph.STGNN`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NER.SpanBased.TriaffineNER`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.NER.SpanBased.TriaffineNER`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.NeuralNetworks.AttentionNetwork`1|Single.AuxiliaryLossWeight
@@ -86,16 +84,11 @@
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS2`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTSZS`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.StyleEmotion.StyleTTS`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet2`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet2`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet`1|Single.LearningRate
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.APNet`1|Single.Unchanged
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.BigVGAN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.MultiBandMelGAN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.ParallelWaveGAN`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.UnivNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.UnivNet`1|Single.Unchanged
-1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveGlow`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.Vocoders.WaveNet`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.MetaVoice1B`1|Single.LearningRate
 1	ChangedSettings|AiDotNet.TextToSpeech.VoiceCloning.OpenVoice`1|Single.LearningRate
@@ -4669,9 +4662,6 @@
 1	Uncompiled|AiDotNet.ComputerVision.Detection.Backbones.SwinTransformer`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.DiffCutSegmentation`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Diffusion.ODISESegmentation`1|Single.MixedElementTypes
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.EdgeSAM`1|Single.ArgumentException
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.EfficientSAM`1|Single.InputValuesCaptured
-1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Efficient.RepViTSAM`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.Mask2Former`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer`1|Single.MixedElementTypes
@@ -4725,7 +4715,6 @@
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.FEDformer`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.Informer`1|Single.MixedElementTypes
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TFT`1|Single.HostBoundary
-1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TSMixer`1|Single.ArgumentException
 1	Uncompiled|AiDotNet.Finance.Forecasting.Transformers.TimesNet`1|Single.HostBoundary
 1	Uncompiled|AiDotNet.Finance.Portfolio.GraphAttentionPortfolio`1|Single.HeterogeneousInput
 1	Uncompiled|AiDotNet.Finance.Probabilistic.ScoreGrad`1|Single.HostBoundary
