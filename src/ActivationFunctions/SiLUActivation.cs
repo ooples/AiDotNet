@@ -227,7 +227,7 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                         double e = Math.Exp(x);
                         s = e / (1.0 + e);
                     }
-                    Unsafe.Add(ref outRef, i) = s + x * s * (1.0 - s);
+                    Unsafe.Add(ref outRef, i) = s > 0.0 ? s + x * s * (1.0 - s) : s;
                 }
             }
         }
@@ -255,7 +255,7 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                         float e = MathF.Exp(x);
                         s = e / (1.0f + e);
                     }
-                    Unsafe.Add(ref outRef, i) = s + x * s * (1.0f - s);
+                    Unsafe.Add(ref outRef, i) = s > 0.0f ? s + x * s * (1.0f - s) : s;
 #else
                     double xd = x;
                     double s;
@@ -268,7 +268,7 @@ public class SiLUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
                         double e = Math.Exp(xd);
                         s = e / (1.0 + e);
                     }
-                    Unsafe.Add(ref outRef, i) = (float)(s + xd * s * (1.0 - s));
+                    Unsafe.Add(ref outRef, i) = (float)(s > 0.0 ? s + xd * s * (1.0 - s) : s);
 #endif
                 }
             }

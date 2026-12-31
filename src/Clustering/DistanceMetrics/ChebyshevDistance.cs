@@ -87,13 +87,21 @@ public class ChebyshevDistance<T> : DistanceMetricBase<T>
         if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
         {
             var vMax = System.Numerics.Vector<double>.Zero;
+            var ordered = new System.Numerics.Vector<long>(-1);
             int limit = n - width;
             for (; i <= limit; i += width)
             {
                 var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref ra, i)));
                 var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rb, i)));
-                vMax = System.Numerics.Vector.Max(vMax, System.Numerics.Vector.Abs(va - vb));
+                var diff = System.Numerics.Vector.Abs(va - vb);
+                vMax = System.Numerics.Vector.Max(vMax, diff);
+                ordered &= System.Numerics.Vector.Equals(diff, diff);
             }
+
+            // Vector.Max may drop a NaN lane, and a distance to a NaN coordinate is NaN.
+            if (!System.Numerics.Vector.EqualsAll(ordered, new System.Numerics.Vector<long>(-1)))
+                return double.NaN;
+
             for (int j = 0; j < width; j++)
             {
                 double lane = vMax[j];
@@ -104,6 +112,7 @@ public class ChebyshevDistance<T> : DistanceMetricBase<T>
         for (; i < n; i++)
         {
             double diff = Math.Abs(Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            if (double.IsNaN(diff)) return diff;
             if (diff > maxVal) maxVal = diff;
         }
 
@@ -124,13 +133,21 @@ public class ChebyshevDistance<T> : DistanceMetricBase<T>
         if (System.Numerics.Vector.IsHardwareAccelerated && n >= width)
         {
             var vMax = System.Numerics.Vector<float>.Zero;
+            var ordered = new System.Numerics.Vector<int>(-1);
             int limit = n - width;
             for (; i <= limit; i += width)
             {
                 var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref ra, i)));
                 var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rb, i)));
-                vMax = System.Numerics.Vector.Max(vMax, System.Numerics.Vector.Abs(va - vb));
+                var diff = System.Numerics.Vector.Abs(va - vb);
+                vMax = System.Numerics.Vector.Max(vMax, diff);
+                ordered &= System.Numerics.Vector.Equals(diff, diff);
             }
+
+            // Vector.Max may drop a NaN lane, and a distance to a NaN coordinate is NaN.
+            if (!System.Numerics.Vector.EqualsAll(ordered, new System.Numerics.Vector<int>(-1)))
+                return float.NaN;
+
             for (int j = 0; j < width; j++)
             {
                 float lane = vMax[j];
@@ -141,6 +158,7 @@ public class ChebyshevDistance<T> : DistanceMetricBase<T>
         for (; i < n; i++)
         {
             float diff = Math.Abs(Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            if (float.IsNaN(diff)) return diff;
             if (diff > maxVal) maxVal = diff;
         }
 

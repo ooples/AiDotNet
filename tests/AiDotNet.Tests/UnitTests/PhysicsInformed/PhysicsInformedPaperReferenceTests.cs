@@ -981,6 +981,47 @@ public class PhysicsInformedPaperReferenceTests
         Assert.True(diffVsEager < 1e-4, $"Compiled Solve with CompiledStepRandom draws diverged from eager by {diffVsEager:E3}.");
     }
 
+    // The derivatives of one order do not depend on how many further orders are asked for, and each order is the
+    // slope of the one below it. Two outputs, because a gradient that leaks from one output into the next is
+    // invisible with one.
+    [Fact]
+    public void PinnAutodiff_EveryOrderMatchesFiniteDifferences()
+    {
+        var hidden = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(
+            6, (IActivationFunction<double>)new AiDotNet.ActivationFunctions.TanhActivation<double>());
+        var head = new AiDotNet.NeuralNetworks.Layers.DenseLayer<double>(
+            2, (IActivationFunction<double>)new AiDotNet.ActivationFunctions.TanhActivation<double>());
+        Tensor<double> Forward(Tensor<double> x) => head.Forward(hidden.Forward(x));
+
+        const double h = 1e-5;
+        var values = new[] { 0.1, 0.2, 0.3, -0.4, 0.5, 0.6 };
+        Tensor<double> Points(double shift) => new(new[]
+        {
+            values[0] + shift, values[1], values[2] + shift, values[3], values[4] + shift, values[5],
+        }, new[] { 3, 2 });
+        Forward(Points(0));
+
+        PDEDerivatives<double> At(double shift, int order)
+        {
+            PinnAutodiff<double>.Evaluate(Forward, Points(shift), order, out var derivatives);
+            return derivatives;
+        }
+
+        static double[] Values(Tensor<double>? tensor) => (tensor ?? throw new InvalidOperationException()).ToArray();
+        // d/dx0 of [.., in] values is every inputDim-th entry of the next order.
+        static void AssertSlope(double[] up, double[] down, double[] next)
+        {
+            for (int i = 0; i < up.Length; i++)
+            {
+                Assert.Equal((up[i] - down[i]) / (2 * h), next[2 * i], 6);
+            }
+        }
+
+        AssertSlope(Forward(Points(h)).ToArray(), Forward(Points(-h)).ToArray(), Values(At(0, 1).FirstDerivatives));
+        AssertSlope(Values(At(h, 1).FirstDerivatives), Values(At(-h, 1).FirstDerivatives), Values(At(0, 2).SecondDerivatives));
+        AssertSlope(Values(At(h, 2).SecondDerivatives), Values(At(-h, 2).SecondDerivatives), Values(At(0, 3).ThirdDerivatives));
+    }
+
     [Fact]
     public void MultiScalePinn_ThirdOrderPdeJetMatchesAutodiff_AndCompiledSolveMatchesEager()
     {
