@@ -913,8 +913,8 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
 
         if (covType == CovarianceType.Diagonal || covType == CovarianceType.Spherical)
         {
-            // Reuse invL[0..d-1] to store inverse diagonal variances
-            ref double invVarRef = ref MemoryMarshal.GetReference(invL.AsSpan());
+            // Reuse invL[0..d-1] to store inverse diagonal standard deviations
+            ref double invStdRef = ref MemoryMarshal.GetReference(invL.AsSpan());
             for (int c = 0; c < k; c++)
             {
                 int covBase = c * d * d;
@@ -924,7 +924,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
                     double v = covs[covBase + j * d + j];
                     if (!(v > 0.0)) v = choleskyFloor;
                     halfLogDet += 0.5 * Math.Log(v);
-                    invL[j] = 1.0 / v;
+                    invL[j] = 1.0 / Math.Sqrt(v);
                 }
 
                 double offset = Math.Log(weights[c]) - 0.5 * (dLog2Pi + 2.0 * halfLogDet);
@@ -932,7 +932,7 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
                 for (int i = 0; i < n; i++)
                 {
                     ref double xi = ref Unsafe.Add(ref dataRef, i * d);
-                    double maha = WeightedSquaredDistanceDoubleRef(ref xi, ref muC, ref invVarRef, d);
+                    double maha = WeightedSquaredDistanceDoubleRef(ref xi, ref muC, ref invStdRef, d);
                     logProbs[i * k + c] = offset - 0.5 * maha;
                 }
             }
@@ -1281,14 +1281,16 @@ public partial class GaussianMixtureModel<T> : ClusteringBase<T>
                 var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref bRef, j)));
                 var vw = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref wRef, j)));
                 var diff = va - vb;
-                acc += diff * diff * vw;
+                var whitened = diff * vw;
+                acc += whitened * whitened;
             }
             sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
         }
         for (; j < len; j++)
         {
             double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
-            sum += diff * diff * Unsafe.Add(ref wRef, j);
+            double whitened = diff * Unsafe.Add(ref wRef, j);
+            sum += whitened * whitened;
         }
         return sum;
     }

@@ -381,13 +381,20 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         double invN = 1.0 / n;
         for (int j = 0; j < d; j++) means[j] *= invN;
 
-        double total = 0.0;
-        for (int i = 0; i < n; i++)
+        double totalVar = 0.0;
+        for (int j = 0; j < d; j++)
         {
-            total += SquaredDistanceDouble(data, i * d, means, 0, d);
+            double mean = means[j];
+            double featureSum = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                double diff = data[i * d + j] - mean;
+                featureSum += diff * diff;
+            }
+            totalVar += featureSum * invN;
         }
 
-        return total / ((double)n * d);
+        return totalVar / d;
     }
 
     /// <summary><paramref name="count"/> row indices drawn uniformly with replacement.</summary>
@@ -716,6 +723,12 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         {
             int n = x.Rows;
             int d = x.Columns;
+            if (centers.Columns != d)
+            {
+                throw new ArgumentException(
+                    "Input and centers must have matching feature counts.",
+                    nameof(centers));
+            }
             int k = centers.Rows;
             var result = new Vector<T>(n);
             if (n == 0 || k == 0) return result;
@@ -737,6 +750,18 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
                         {
                             bestDist = dist;
                             best = c;
+                        }
+                    }
+                    if (double.IsInfinity(bestDist))
+                    {
+                        for (int c = 0; c < k; c++)
+                        {
+                            double dist = ScaledEuclideanDoubleRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                            if (dist < bestDist)
+                            {
+                                bestDist = dist;
+                                best = c;
+                            }
                         }
                     }
                     Unsafe.Add(ref rRef, i) = best;
@@ -762,6 +787,18 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
                             best = c;
                         }
                     }
+                    if (float.IsInfinity(bestDist))
+                    {
+                        for (int c = 0; c < k; c++)
+                        {
+                            float dist = ScaledEuclideanFloatRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                            if (dist < bestDist)
+                            {
+                                bestDist = dist;
+                                best = c;
+                            }
+                        }
+                    }
                     Unsafe.Add(ref rRef, i) = best;
                 }
                 return result;
@@ -771,9 +808,51 @@ public partial class MiniBatchKMeans<T> : ClusteringBase<T>
         return ClusteringTensorOps.FromIntArray<T>(ClusteringTensorOps.NearestCenters(distanceMetric, x, centers));
     }
 
+    private static double ScaledEuclideanDoubleRef(ref double aRef, ref double bRef, int len)
+    {
+        double scale = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            if (double.IsNaN(diff)) return double.NaN;
+            double ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0) return 0.0;
+        if (double.IsInfinity(scale)) return double.PositiveInfinity;
+        double sum = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            double u = (Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j)) / scale;
+            sum += u * u;
+        }
+        return scale * Math.Sqrt(sum);
+    }
+
+    private static float ScaledEuclideanFloatRef(ref float aRef, ref float bRef, int len)
+    {
+        float scale = 0.0f;
+        for (int j = 0; j < len; j++)
+        {
+            float diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            if (float.IsNaN(diff)) return float.NaN;
+            float ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0f) return 0.0f;
+        if (float.IsInfinity(scale)) return float.PositiveInfinity;
+        double sum = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            float u = (Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j)) / scale;
+            sum += u * u;
+        }
+        return scale * (float)Math.Sqrt(sum);
+    }
+
     private static bool CanUseDirectEuclideanHostPath(IDistanceMetric<T> metric)
         => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
-            && metric is EuclideanDistance<T>
+            && metric.GetType() == typeof(EuclideanDistance<T>)
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null;

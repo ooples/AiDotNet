@@ -161,7 +161,7 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numCols = data.Columns;
         var selectedCols = GetColumnsToProcess(numCols);
         bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
-        double[] colBuf = numRows > 0 ? ArrayPool<double>.Shared.Rent(numRows) : Array.Empty<double>();
+        double[] colBuf = Array.Empty<double>();
         try
         {
             Array.Clear(processMask, 0, numCols);
@@ -247,6 +247,9 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
+                    if (colBuf.Length == 0)
+                        colBuf = ArrayPool<double>.Shared.Rent(numRows);
+
                     for (int r = 0; r < numRows; r++)
                         colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
 
@@ -272,7 +275,7 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         finally
         {
             ArrayPool<bool>.Shared.Return(processMask);
-            if (numRows > 0) ArrayPool<double>.Shared.Return(colBuf);
+            if (colBuf.Length > 0) ArrayPool<double>.Shared.Return(colBuf);
         }
     }
 
@@ -282,7 +285,7 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         int numCols = data.Columns;
         var selectedCols = GetColumnsToProcess(numCols);
         bool[] processMask = ArrayPool<bool>.Shared.Rent(numCols);
-        float[] colBuf = numRows > 0 ? ArrayPool<float>.Shared.Rent(numRows) : Array.Empty<float>();
+        float[] colBuf = Array.Empty<float>();
         try
         {
             Array.Clear(processMask, 0, numCols);
@@ -367,6 +370,9 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
+                    if (colBuf.Length == 0)
+                        colBuf = ArrayPool<float>.Shared.Rent(numRows);
+
                     for (int r = 0; r < numRows; r++)
                         colBuf[r] = Unsafe.Add(ref src, r * numCols + col);
 
@@ -392,7 +398,7 @@ public class OrdinalEncoder<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         finally
         {
             ArrayPool<bool>.Shared.Return(processMask);
-            if (numRows > 0) ArrayPool<float>.Shared.Return(colBuf);
+            if (colBuf.Length > 0) ArrayPool<float>.Shared.Return(colBuf);
         }
     }
 

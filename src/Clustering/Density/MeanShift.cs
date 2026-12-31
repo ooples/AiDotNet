@@ -116,7 +116,12 @@ public partial class MeanShift<T> : ClusteringBase<T>
             throw new InvalidOperationException($"Mean shift needs a positive bandwidth; got {bandwidth}.");
         }
 
-        if (CanUseDirectEuclideanHostPath(metric))
+        double mergeRadiusForDispatch = _options.ClusterMergeThreshold ?? bandwidth;
+        double stopForDispatch = Options.Tolerance * bandwidth;
+        if (CanUseDirectEuclideanHostPath(metric)
+            && !double.IsInfinity(bandwidth * bandwidth)
+            && !double.IsInfinity(mergeRadiusForDispatch * mergeRadiusForDispatch)
+            && !double.IsInfinity(stopForDispatch * stopForDispatch))
         {
             TrainDirectEuclidean(x, n, d, candidateBandwidth, bandwidth);
             return;
@@ -312,6 +317,13 @@ public partial class MeanShift<T> : ClusteringBase<T>
         var metric = _options.DistanceMetric ?? new EuclideanDistance<T>();
         if (CanUseDirectEuclideanHostPath(metric))
         {
+            if (x.Columns != ClusterCenters.Columns)
+            {
+                throw new ArgumentException(
+                    $"Input has {x.Columns} features, but the cluster centers have {ClusterCenters.Columns} features.",
+                    nameof(x));
+            }
+
             return PredictDirectEuclidean(x, ClusterCenters, NumClusters);
         }
 
@@ -323,7 +335,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
 
     private static bool CanUseDirectEuclideanHostPath(IDistanceMetric<T> metric)
         => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
-            && metric is EuclideanDistance<T>
+            && metric.GetType() == typeof(EuclideanDistance<T>)
             && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive
             && GradientTape<T>.Current is null;
@@ -434,6 +446,17 @@ public partial class MeanShift<T> : ClusteringBase<T>
         double mergeRadius = _options.ClusterMergeThreshold ?? bandwidth;
         double mergeRadiusSq = mergeRadius * mergeRadius;
         int uCount = unique.Count;
+        if (typeof(T) == typeof(float))
+        {
+            for (int i = 0; i < uCount; i++)
+            {
+                var center = unique[i].Center;
+                for (int j = 0; j < d; j++)
+                {
+                    center[j] = (float)center[j];
+                }
+            }
+        }
         var keep = new bool[uCount];
         for (int i = 0; i < uCount; i++) keep[i] = true;
 
@@ -540,7 +563,6 @@ public partial class MeanShift<T> : ClusteringBase<T>
 
     private (double[] Seeds, int Count) GetBinnedSeedsDirect(double[] values, int n, int d, double binSize)
     {
-        double invBinSize = 1.0 / binSize;
         var counts = new Dictionary<double[], int>(DoubleArrayKeyComparer.Instance);
         var order = new List<double[]>();
         for (int i = 0; i < n; i++)
@@ -550,7 +572,7 @@ public partial class MeanShift<T> : ClusteringBase<T>
             int off = i * d;
             for (int j = 0; j < d; j++)
             {
-                node[j] = Math.Round(values[off + j] * invBinSize, MidpointRounding.ToEven);
+                node[j] = Math.Round(values[off + j] / binSize, MidpointRounding.ToEven);
             }
 
             if (counts.TryGetValue(node, out int count))
@@ -613,6 +635,18 @@ public partial class MeanShift<T> : ClusteringBase<T>
                         best = c;
                     }
                 }
+                if (double.IsInfinity(bestDist))
+                {
+                    for (int c = 0; c < k; c++)
+                    {
+                        double dist = ScaledEuclideanDoubleRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            best = c;
+                        }
+                    }
+                }
                 Unsafe.Add(ref rRef, i) = best;
             }
             return result;
@@ -636,10 +670,64 @@ public partial class MeanShift<T> : ClusteringBase<T>
                         best = c;
                     }
                 }
+                if (float.IsInfinity(bestDist))
+                {
+                    for (int c = 0; c < k; c++)
+                    {
+                        float dist = ScaledEuclideanFloatRef(ref xi, ref Unsafe.Add(ref cRef, c * d), d);
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            best = c;
+                        }
+                    }
+                }
                 Unsafe.Add(ref rRef, i) = best;
             }
             return result;
         }
+    }
+
+    private static double ScaledEuclideanDoubleRef(ref double aRef, ref double bRef, int len)
+    {
+        double scale = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            double diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            if (double.IsNaN(diff)) return double.NaN;
+            double ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0) return 0.0;
+        if (double.IsInfinity(scale)) return double.PositiveInfinity;
+        double sum = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            double u = (Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j)) / scale;
+            sum += u * u;
+        }
+        return scale * Math.Sqrt(sum);
+    }
+
+    private static float ScaledEuclideanFloatRef(ref float aRef, ref float bRef, int len)
+    {
+        float scale = 0.0f;
+        for (int j = 0; j < len; j++)
+        {
+            float diff = Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j);
+            if (float.IsNaN(diff)) return float.NaN;
+            float ad = Math.Abs(diff);
+            if (ad > scale) scale = ad;
+        }
+        if (scale == 0.0f) return 0.0f;
+        if (float.IsInfinity(scale)) return float.PositiveInfinity;
+        double sum = 0.0;
+        for (int j = 0; j < len; j++)
+        {
+            float u = (Unsafe.Add(ref aRef, j) - Unsafe.Add(ref bRef, j)) / scale;
+            sum += u * u;
+        }
+        return scale * (float)Math.Sqrt(sum);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

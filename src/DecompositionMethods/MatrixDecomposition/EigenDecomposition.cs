@@ -233,7 +233,7 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
     public override Vector<T> Solve(Vector<T> b)
     {
         int n = EigenValues.Length;
-        if (n > 0 && b.Length == n && EigenVectors.Rows == n && EigenVectors.Columns == n)
+        if (n > 0 && b.Length == n && EigenVectors.Rows == n && EigenVectors.Columns == n && UseDirectCpuLoops())
         {
             if (typeof(T) == typeof(double))
             {
@@ -266,7 +266,7 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
     public override Matrix<T> Invert()
     {
         int n = EigenValues.Length;
-        if (n > 0 && EigenVectors.Rows == n && EigenVectors.Columns == n)
+        if (n > 0 && EigenVectors.Rows == n && EigenVectors.Columns == n && UseDirectCpuLoops())
         {
             if (typeof(T) == typeof(double))
             {
@@ -283,6 +283,11 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
         return EigenVectors.Multiply(D.InvertDiagonalMatrix()).Multiply(EigenVectors.Transpose());
     }
 
+    private static bool UseDirectCpuLoops()
+        => AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+            && AiDotNet.Tensors.Engines.Autodiff.GradientTape<T>.Current is null;
+
     private Vector<T> SolveDirectDouble(Vector<T> b, int n)
     {
         var result = new Vector<T>(n);
@@ -296,10 +301,20 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
             ref double y = ref MemoryMarshal.GetReference(yArr.AsSpan());
             ref double x = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
 
-            // y = V^T * b (row-major axpy: y += b[i] * V[i, :])
+            double maxAbsB = 0.0;
             for (int i = 0; i < n; i++)
             {
-                SimdAxpyD(ref y, Unsafe.Add(ref bRef, i), ref Unsafe.Add(ref v, i * n), n);
+                double ab = Math.Abs(Unsafe.Add(ref bRef, i));
+                if (ab > maxAbsB) maxAbsB = ab;
+            }
+
+            bool scaleB = !double.IsInfinity(maxAbsB) && maxAbsB > 1e100;
+            double invScale = scaleB ? 1.0 / maxAbsB : 1.0;
+
+            // y = V^T * (b * invScale) (row-major axpy: y += (b[i] * invScale) * V[i, :])
+            for (int i = 0; i < n; i++)
+            {
+                SimdAxpyD(ref y, Unsafe.Add(ref bRef, i) * invScale, ref Unsafe.Add(ref v, i * n), n);
             }
 
             // y = D^-1 * y
@@ -308,10 +323,20 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
                 Unsafe.Add(ref y, j) /= Unsafe.Add(ref eig, j);
             }
 
-            // x = V * y
-            for (int i = 0; i < n; i++)
+            // x = (V * y) * scale
+            if (scaleB)
             {
-                Unsafe.Add(ref x, i) = SimdDotD(ref Unsafe.Add(ref v, i * n), ref y, n);
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref x, i) = SimdDotD(ref Unsafe.Add(ref v, i * n), ref y, n) * maxAbsB;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref x, i) = SimdDotD(ref Unsafe.Add(ref v, i * n), ref y, n);
+                }
             }
 
             return result;
@@ -335,9 +360,19 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
             ref float y = ref MemoryMarshal.GetReference(yArr.AsSpan());
             ref float x = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
 
+            float maxAbsB = 0.0f;
             for (int i = 0; i < n; i++)
             {
-                SimdAxpyF(ref y, Unsafe.Add(ref bRef, i), ref Unsafe.Add(ref v, i * n), n);
+                float ab = Math.Abs(Unsafe.Add(ref bRef, i));
+                if (ab > maxAbsB) maxAbsB = ab;
+            }
+
+            bool scaleB = !float.IsInfinity(maxAbsB) && maxAbsB > 1e15f;
+            float invScale = scaleB ? 1.0f / maxAbsB : 1.0f;
+
+            for (int i = 0; i < n; i++)
+            {
+                SimdAxpyF(ref y, Unsafe.Add(ref bRef, i) * invScale, ref Unsafe.Add(ref v, i * n), n);
             }
 
             for (int j = 0; j < n; j++)
@@ -345,9 +380,19 @@ public class EigenDecomposition<T> : MatrixDecompositionBase<T>
                 Unsafe.Add(ref y, j) /= Unsafe.Add(ref eig, j);
             }
 
-            for (int i = 0; i < n; i++)
+            if (scaleB)
             {
-                Unsafe.Add(ref x, i) = SimdDotF(ref Unsafe.Add(ref v, i * n), ref y, n);
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref x, i) = SimdDotF(ref Unsafe.Add(ref v, i * n), ref y, n) * maxAbsB;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    Unsafe.Add(ref x, i) = SimdDotF(ref Unsafe.Add(ref v, i * n), ref y, n);
+                }
             }
 
             return result;

@@ -57,6 +57,107 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
     {
         _nInputFeatures = data.Columns;
         int p = data.Columns;
+        int n = data.Rows;
+
+        if (typeof(T) == typeof(double)
+            && Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && n > 0 && p > 0)
+        {
+            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+            int simdWidth = System.Numerics.Vector<double>.Count;
+            double[] means = ArrayPool<double>.Shared.Rent(p);
+            var varVec = new Vector<T>(p);
+            try
+            {
+                Array.Clear(means, 0, p);
+                ref double mRef = ref means[0];
+                ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(varVec.AsWritableSpan()));
+
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    int j = 0;
+                    for (; j <= p - simdWidth; j += simdWidth)
+                    {
+                        var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                        var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)), mv + xv);
+                    }
+                    for (; j < p; j++)
+                    {
+                        Unsafe.Add(ref mRef, j) += Unsafe.Add(ref src, rowOff + j);
+                    }
+                }
+
+                double invN = 1.0 / n;
+                for (int j = 0; j < p; j++)
+                {
+                    Unsafe.Add(ref mRef, j) *= invN;
+                }
+
+                for (int r = 0; r < n; r++)
+                {
+                    int rowOff = r * p;
+                    int j = 0;
+                    for (; j <= p - simdWidth; j += simdWidth)
+                    {
+                        var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + j)));
+                        var mv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, j)));
+                        var d = xv - mv;
+                        var vv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref vRef, j)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref vRef, j)), vv + d * d);
+                    }
+                    for (; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref src, rowOff + j) - Unsafe.Add(ref mRef, j);
+                        Unsafe.Add(ref vRef, j) += d * d;
+                    }
+                }
+
+                int count = 0;
+                int bestIdx = 0;
+                double bestVal = double.NegativeInfinity;
+                for (int j = 0; j < p; j++)
+                {
+                    double v = Unsafe.Add(ref vRef, j) * invN;
+                    Unsafe.Add(ref vRef, j) = v;
+                    if (v > _threshold) count++;
+                    if (v > bestVal)
+                    {
+                        bestVal = v;
+                        bestIdx = j;
+                    }
+                }
+
+                _variances = varVec;
+                if (count == 0)
+                {
+                    _selectedIndices = new[] { bestIdx };
+                }
+                else
+                {
+                    var selected = new int[count];
+                    int pos = 0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        if (Unsafe.Add(ref vRef, j) > _threshold)
+                        {
+                            selected[pos++] = j;
+                        }
+                    }
+                    _selectedIndices = selected;
+                }
+
+                IsFitted = true;
+                return;
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(means);
+            }
+        }
 
         if (Engine.GetType() == typeof(CpuEngine)
             && !GraphMode.IsActive

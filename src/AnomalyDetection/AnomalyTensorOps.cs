@@ -1168,8 +1168,8 @@ internal static class AnomalyTensorOps
     {
         int rows = x.Rows;
         int cols = x.Columns;
-        if (rows > 0 && cols > 0 && IsDirectCpu<T>()
-            && IsDirectTensor(low) && IsDirectTensor(high) && IsDirectTensor(scale))
+        if (rows > 0 && cols > 0 && low.Length == cols && high.Length == cols && scale.Length == cols
+            && IsDirectCpu<T>() && IsDirectTensor(low) && IsDirectTensor(high) && IsDirectTensor(scale))
         {
             if (typeof(T) == typeof(double))
             {

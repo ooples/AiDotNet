@@ -215,18 +215,68 @@ internal static class ArimaEstimation
     }
 
     /// <summary>Converts a series to double precision in one bulk cast.</summary>
-    internal static double[] ToDoubles<T>(Vector<T> values) =>
-        values.Length == 0 ? Array.Empty<double>() : Tensor<T>.FromVector(values).Contiguous().Cast<double>().ToArray();
+    internal static double[] ToDoubles<T>(Vector<T> values)
+    {
+        int n = values.Length;
+        if (n == 0) return Array.Empty<double>();
+        if (values is Vector<double> dv)
+        {
+            var result = new double[n];
+            dv.AsSpan().CopyTo(result);
+            return result;
+        }
+        if (values is Vector<float> fv)
+        {
+            var src = fv.AsSpan();
+            var result = new double[n];
+            for (int i = 0; i < n; i++) result[i] = src[i];
+            return result;
+        }
+        return Tensor<T>.FromVector(values).Contiguous().Cast<double>().ToArray();
+    }
 
     /// <summary>Converts double-precision values to the model's numeric type in one bulk cast.</summary>
-    internal static Vector<T> ToVector<T>(double[] values) =>
-        values.Length == 0
-            ? Vector<T>.Empty()
-            : new Tensor<double>(new[] { values.Length }, new Vector<double>(values)).Cast<T>().ToVector();
+    internal static Vector<T> ToVector<T>(double[] values)
+    {
+        int n = values.Length;
+        if (n == 0) return Vector<T>.Empty();
+        if (typeof(T) == typeof(double))
+        {
+            var copy = new double[n];
+            Array.Copy(values, copy, n);
+            return (Vector<T>)(object)new Vector<double>(copy);
+        }
+        if (typeof(T) == typeof(float))
+        {
+            var result = new float[n];
+            for (int i = 0; i < n; i++) result[i] = (float)values[i];
+            return (Vector<T>)(object)new Vector<float>(result);
+        }
+        return new Tensor<double>(new[] { n }, new Vector<double>(values)).Cast<T>().ToVector();
+    }
 
     /// <summary>The first column of a feature matrix, where callers put the time index; empty when there is none.</summary>
-    internal static double[] FirstColumn<T>(Matrix<T> x) =>
-        x is null || x.Rows == 0 || x.Columns == 0 ? Array.Empty<double>() : ToDoubles(x.GetColumn(0));
+    internal static double[] FirstColumn<T>(Matrix<T> x)
+    {
+        if (x is null || x.Rows == 0 || x.Columns == 0) return Array.Empty<double>();
+        int rows = x.Rows;
+        int cols = x.Columns;
+        if (x is Matrix<double> dm)
+        {
+            var data = dm.AsSpan();
+            var result = new double[rows];
+            for (int r = 0; r < rows; r++) result[r] = data[r * cols];
+            return result;
+        }
+        if (x is Matrix<float> fm)
+        {
+            var data = fm.AsSpan();
+            var result = new double[rows];
+            for (int r = 0; r < rows; r++) result[r] = data[r * cols];
+            return result;
+        }
+        return ToDoubles(x.GetColumn(0));
+    }
 
     /// <summary>
     /// Learns the time index the training rows were labelled with: the first value and the constant step between

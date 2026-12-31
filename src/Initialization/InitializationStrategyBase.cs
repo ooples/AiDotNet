@@ -675,7 +675,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
                 double u1 = 1.0 - rng.NextDouble();
                 double u2 = rng.NextDouble();
                 System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) =
-                    mean + stddev * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2);
+                    mean + stddev * (Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2));
             }
             return;
         }
@@ -689,7 +689,7 @@ public abstract class InitializationStrategyBase<T> : IInitializationStrategy<T>
                 double u1 = 1.0 - rng.NextDouble();
                 double u2 = rng.NextDouble();
                 System.Runtime.CompilerServices.Unsafe.Add(ref dstRef, i) =
-                    (float)(mean + stddev * Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2));
+                    (float)(mean + stddev * (Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(twoPi * u2)));
             }
             return;
         }
