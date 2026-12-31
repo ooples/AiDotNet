@@ -93,12 +93,14 @@ internal static class TrainingDefaultsGate
     {
         string model = PaperFidelityResultLog.ModelKey(network.GetType());
         var recipe = PaperOptimizerFactory.ReportsFor(network)
-            .SelectMany(report => report.Unhonoured.Select(problem => (Entry: Printable(problem), report.Source)))
+            .SelectMany(report => report.Unhonoured.Where(problem => !SetByFixture(network.GetOptions(), problem)).Select(problem => (Entry: Printable(problem), report.Source)))
             .GroupBy(gap => gap.Entry, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Source, StringComparer.Ordinal);
 
         var loss = new Dictionary<string, string>(StringComparer.Ordinal);
         string lossName = SimpleName(network.DefaultLossFunction.GetType());
-        if (IsClassification(network.Architecture.TaskType) && IsRegressionLoss(lossName)
+        // The architecture is the fixture's; the model's own tasks say whether it classifies.
+        if (network.GetType().GetCustomAttributes<ModelTaskAttribute>().Any(a => a.Task == ModelTask.Classification)
+            && IsClassification(network.Architecture.TaskType) && IsRegressionLoss(lossName)
             && !ModelGateRecords.Sourced.Any(r => r.Model == model && r.Setting == "Loss" && r.Value == lossName))
         {
             loss[$"{network.Architecture.TaskType}={lossName}"] =
@@ -111,6 +113,20 @@ internal static class TrainingDefaultsGate
             PaperFidelityResultLog.Record(PaperFidelityCheck.RecipeAndLoss, fixture, model, "", "Matches", null, testMethod);
         ModelGateRecords.Enforce(model, (ModelGateRecords.RecipeGate, recipe, _ => true), (ModelGateRecords.LossGate, loss, _ => true));
     }
+
+    /// <summary>True when the test fixture, and not the shipped model, chose the value that differs from the paper's.</summary>
+    private static bool SetByFixture(ModelOptions? live, string problem)
+    {
+        var named = StatedSetting.Match(problem);
+        if (!named.Success || live is null || Shipped(live.GetType()) is not { } shipped) return false;
+        // Some options say which rate they mean, such as PeakLearningRate.
+        return live.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && p.PropertyType == typeof(double)
+                && (p.Name == named.Groups[1].Value || p.Name == "Peak" + named.Groups[1].Value))
+            .Any(p => !Equals(p.GetValue(live), p.GetValue(shipped)));
+    }
+
+    private static readonly Regex StatedSetting = new(@"^the paper states (\w+) \S+ but this model (?:builds|applies)", RegexOptions.CultureInvariant);
 
     internal static bool IsClassification(NeuralNetworkTaskType task) => task is NeuralNetworkTaskType.BinaryClassification
         or NeuralNetworkTaskType.MultiClassClassification or NeuralNetworkTaskType.MultiLabelClassification

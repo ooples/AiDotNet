@@ -183,6 +183,7 @@ public partial class OpenCLIP<T> : VisionLanguageModelBase<T>, IContrastiveVisio
                 {
                     InitialLearningRate = PaperOptimizerFactory.LearningRateFor(this, _options),
                     WeightDecay = PaperOptimizerFactory.WeightDecayFor(this, _options),
+                    Beta2 = 0.98,
                     // open_clip trains without gradient clipping (--grad-clip-norm defaults to None).
                     EnableGradientClipping = false,
                 }));
