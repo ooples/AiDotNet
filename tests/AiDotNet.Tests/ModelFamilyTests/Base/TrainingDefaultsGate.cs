@@ -346,7 +346,7 @@ internal static class TrainingDefaultsGate
         bool applied = options.GetType().GetProperty("RegularizationExplicitlySet", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(options) is true;
         object? regularization = applied ? options.GetType().GetProperty("Regularization")?.GetValue(options) : null;
         return regularization?.GetType().GetMethod("GetOptions", Type.EmptyTypes)?.Invoke(regularization, null)
-            is AiDotNet.Models.Options.RegularizationOptions { Type: AiDotNet.Enums.RegularizationType.L2 } l2 ? l2.Strength : 0.0;
+            is AiDotNet.Models.RegularizationOptions { Type: AiDotNet.Enums.RegularizationType.L2 } l2 ? l2.Strength : 0.0;
     }
 
     /// <summary>A setting as text: a number, a name, a short list, or the type of a component such as an inner model.</summary>
