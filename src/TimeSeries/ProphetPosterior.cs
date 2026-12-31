@@ -22,6 +22,7 @@ internal sealed class ProphetPosterior
     private readonly bool[] _multiplicative;
     private readonly bool _anyMultiplicative;
     private readonly ProphetGrowth _growth;
+    private readonly double[] _trendScratch, _factorScratch, _additiveScratch, _curveScratch;
 
     internal ProphetPosterior(ProphetDesign design, ProphetDesign.Rows rows, double[] scaled)
     {
@@ -49,6 +50,11 @@ internal sealed class ProphetPosterior
         Ridge[Rate] = Ridge[Offset] = 1.0 / 25.0;
         double[] priors = design.Priors();
         for (int c = 0; c < priors.Length; c++) Ridge[FirstFeature + c] = 1.0 / (priors[c] * priors[c]);
+
+        _trendScratch = new double[_time.Length];
+        _factorScratch = new double[_time.Length];
+        _additiveScratch = new double[_time.Length];
+        _curveScratch = new double[_time.Length];
     }
 
     /// <summary>The number of coefficients, without the noise.</summary>
@@ -152,24 +158,30 @@ internal sealed class ProphetPosterior
     {
         Trend(q, trend);
         for (int i = 0; i < factor.Length; i++) factor[i] = 1.0;
-        var additive = new double[Rows];
-        for (int c = 0; c < _features.Length; c++) Add(q[FirstFeature + c], _features[c], _multiplicative[c] ? factor : additive, 0);
-        for (int i = 0; i < curve.Length; i++) curve[i] = trend[i] * factor[i] + additive[i];
+        Array.Clear(_additiveScratch, 0, _additiveScratch.Length);
+        for (int c = 0; c < _features.Length; c++) Add(q[FirstFeature + c], _features[c], _multiplicative[c] ? factor : _additiveScratch, 0);
+        for (int i = 0; i < curve.Length; i++) curve[i] = trend[i] * factor[i] + _additiveScratch[i];
     }
 
     /// <summary>The differences between the series and the curve.</summary>
     internal double[] Residuals(double[] q)
     {
-        double[] trend = new double[Rows], factor = new double[Rows], curve = new double[Rows];
-        Curve(q, trend, factor, curve);
+        var curve = new double[Rows];
+        Curve(q, _trendScratch, _factorScratch, curve);
         for (int i = 0; i < curve.Length; i++) curve[i] = _y[i] - curve[i];
         return curve;
     }
 
     internal double SquaredError(double[] q)
     {
-        double[] residuals = Residuals(q);
-        return Dot(residuals, residuals, 0);
+        Curve(q, _trendScratch, _factorScratch, _curveScratch);
+        double sum = 0.0;
+        for (int i = 0; i < _curveScratch.Length; i++)
+        {
+            double diff = _y[i] - _curveScratch[i];
+            sum += diff * diff;
+        }
+        return sum;
     }
 
     /// <summary>The noise that maximises the density for the given sum of squared residuals: 4s⁴ + n·s² = SSE.</summary>

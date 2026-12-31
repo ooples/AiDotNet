@@ -40,7 +40,7 @@ namespace AiDotNet.Tokenization.Vocabulary
         /// <param name="unkToken">The unknown token.</param>
         public Vocabulary(string unkToken = "[UNK]")
         {
-            _tokenToId = new Dictionary<string, int>();
+            _tokenToId = new Dictionary<string, int>(StringComparer.Ordinal);
             _idToToken = new Dictionary<int, string>();
             _nextId = 0;
             _unkToken = unkToken;
@@ -60,7 +60,7 @@ namespace AiDotNet.Tokenization.Vocabulary
             if (tokenToId == null)
                 throw new ArgumentNullException(nameof(tokenToId));
 
-            _tokenToId = new Dictionary<string, int>(tokenToId);
+            _tokenToId = new Dictionary<string, int>(tokenToId, StringComparer.Ordinal);
             _idToToken = tokenToId.ToDictionary(kvp => kvp.Value, kvp => kvp.Key);
             _nextId = tokenToId.Count > 0 ? tokenToId.Values.Max() + 1 : 0;
             _unkToken = unkToken;
@@ -142,6 +142,16 @@ namespace AiDotNet.Tokenization.Vocabulary
         {
             return _tokenToId.ContainsKey(token);
         }
+
+#if NET9_0_OR_GREATER
+        /// <summary>
+        /// Zero-allocation span lookup returning the canonical vocabulary string if present.
+        /// </summary>
+        internal bool TryGetToken(ReadOnlySpan<char> token, out string? actualToken)
+        {
+            return _tokenToId.GetAlternateLookup<ReadOnlySpan<char>>().TryGetValue(token, out actualToken, out _);
+        }
+#endif
 
         /// <summary>
         /// Checks if a token ID exists in the vocabulary.

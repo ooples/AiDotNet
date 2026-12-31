@@ -33,6 +33,7 @@ internal sealed class SarimaxFilter
     // Where each element of the state is kept, in _covariance and in _state. A step shifts whole blocks of the state by one
     // place; moving these indices instead of the values keeps a long season cheap.
     private int[] _at, _stateAt;
+    private readonly int[] _uncertainScratch;
     private int _time;
 
     private SarimaxFilter(SarimaxParameters model, double[]? ar = null, double[]? movingAverage = null)
@@ -50,8 +51,10 @@ internal sealed class SarimaxFilter
         _size = _arma + r;
         _state = new double[_size];
         _covariance = new double[_size, _size];
-        _at = Enumerable.Range(0, _size).ToArray();
-        _stateAt = (int[])_at.Clone();
+        _at = new int[_size];
+        _stateAt = new int[_size];
+        for (int i = 0; i < _size; i++) _at[i] = _stateAt[i] = i;
+        _uncertainScratch = new int[_size];
         double diffuse = DiffuseVariance * Math.Max(1.0, model.Variance);
         for (int i = 0; i < _arma; i++) _covariance[i, i] = diffuse;
         StartStationary();
@@ -375,11 +378,21 @@ internal sealed class SarimaxFilter
     // What is already known has no gain, which with a long season is most of the state.
     private void ReduceCovariance(double[] gain, double variance)
     {
-        int[] uncertain = Enumerable.Range(0, _size).Where(i => gain[i] != 0.0).ToArray();
-        foreach (int i in uncertain)
+        int count = 0;
+        for (int i = 0; i < _size; i++)
         {
-            double weight = gain[i] / variance;
-            foreach (int j in uncertain) _covariance[i, j] -= weight * gain[j];
+            if (gain[i] != 0.0) _uncertainScratch[count++] = i;
+        }
+        double invVar = 1.0 / variance;
+        for (int a = 0; a < count; a++)
+        {
+            int i = _uncertainScratch[a];
+            double weight = gain[i] * invVar;
+            for (int b = 0; b < count; b++)
+            {
+                int j = _uncertainScratch[b];
+                _covariance[i, j] -= weight * gain[j];
+            }
         }
     }
 

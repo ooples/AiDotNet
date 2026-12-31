@@ -205,8 +205,9 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         _wordEmbeddingDim = wordEmbeddingDim;
         _charHiddenDim = charHiddenDim;
 
-        // Embedding tables implemented as linear layers over one-hot indices (see class remarks):
-        // this keeps the tables on the gradient tape so they train end-to-end.
+        // Embedding tables implemented as linear layers (see class remarks) so WordEmbedding stays
+        // a DenseLayer<T> for callers such as LoadGloVeEmbeddings, while ForwardTraced uses direct
+        // tape-tracked TensorEmbeddingLookup on the weight tensor instead of O(N*V) one-hot matmuls.
         _wordEmbedding = new DenseLayer<T>(wordEmbeddingDim, (IActivationFunction<T>?)new IdentityActivation<T>());
         _charEmbedding = new DenseLayer<T>(charEmbeddingDim, (IActivationFunction<T>?)new IdentityActivation<T>());
 
@@ -257,71 +258,157 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
             : input;
         int seq = flatInput.Shape[0];
 
-        // Build one-hot encodings (constants; no gradient w.r.t. indices). The linear layers then
-        // project them, which is an embedding lookup that the gradient tape can train. PAD (index 0)
-        // is masked: padded sequence rows and padded character slots must NOT contribute trainable
-        // features, and they must NOT be averaged into the character pooling, or short words and
-        // padding rows would learn a spurious PAD embedding.
         // Packed ids are rounded half to even (Math.Round's default), then normalized per stream.
         var packedIds = Engine.TensorRound(flatInput).Cast<int>().ToArray();
         var wordIds = new int[seq];
         var charIds = new int[seq * _maxWordLength];
+        // Compact and deduplicate non-PAD token character sequences so the character BiLSTM only
+        // runs once per unique active word instead of over all PAD rows and repeated words.
+        var rowToUnique = new int[seq];
+        var uniqueRowIndices = new List<int>(Math.Min(seq, 64));
+        var uniqueCharMap = new Dictionary<CharSeqKey, int>(Math.Min(seq, 64));
         for (int s = 0; s < seq; s++)
         {
-            wordIds[s] = NormalizeIndex(packedIds[s * packedWidth], _wordVocabSize);
+            int wid = NormalizeIndex(packedIds[s * packedWidth], _wordVocabSize);
+            wordIds[s] = wid;
+            int charBase = s * _maxWordLength;
             for (int c = 0; c < _maxWordLength; c++)
-                charIds[s * _maxWordLength + c] = NormalizeIndex(packedIds[s * packedWidth + 1 + c], _charVocabSize);
+                charIds[charBase + c] = NormalizeIndex(packedIds[s * packedWidth + 1 + c], _charVocabSize);
+
+            if (wid == 0)
+            {
+                rowToUnique[s] = -1; // PAD row — masked to 0 by tokenMask
+            }
+            else
+            {
+                var key = new CharSeqKey(charIds, charBase, _maxWordLength);
+                if (!uniqueCharMap.TryGetValue(key, out int uid))
+                {
+                    uid = uniqueRowIndices.Count;
+                    uniqueCharMap[key] = uid;
+                    uniqueRowIndices.Add(s);
+                }
+                rowToUnique[s] = uid;
+            }
         }
 
-        Tensor<T> wordOneHot, charOneHot, tokenMask, charMask, charScale;
+        int uniqueCount = uniqueRowIndices.Count;
+        Tensor<int> wordIdTensor;
+        Tensor<T> tokenMask;
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            // 0 == PAD: a PAD word leaves its one-hot row empty and its token mask zero; a PAD char is skipped.
-            var wordIdTensor = new Tensor<int>(wordIds, [seq]);
-            var charIdTensor = new Tensor<int>(charIds, [seq, _maxWordLength]);
+            wordIdTensor = new Tensor<int>(wordIds, [seq]);
             var realWord = Engine.Reshape(Engine.TensorGreaterThan(wordIdTensor, 0).Cast<T>(), [seq, 1]);
-            var realChar = Engine.Reshape(
-                Engine.TensorGreaterThan(charIdTensor, 0).Cast<T>(), [seq, _maxWordLength, 1]);
-            wordOneHot = Engine.TensorMultiply(
-                Engine.TensorOneHot<T>(wordIdTensor, _wordVocabSize),
-                Engine.TensorBroadcastTo(realWord, [seq, _wordVocabSize]));
-            charOneHot = Engine.TensorMultiply(
-                // OneHot flattens the index positions into rows. Restore the word/character
-                // axes before masking and treating words as the character BiLSTM's batch.
-                Engine.Reshape(Engine.TensorOneHot<T>(charIdTensor, _charVocabSize),
-                    [seq, _maxWordLength, _charVocabSize]),
-                Engine.TensorBroadcastTo(realChar, [seq, _maxWordLength, _charVocabSize]));
-            tokenMask = Engine.TensorBroadcastTo(realWord, [seq, OutputEmbeddingDim]); // 1 on real tokens, 0 on PAD rows
-
-            // Real (non-PAD) chars per word; the first count positions of the char BiLSTM output are pooled.
-            var charCounts = Engine.ReduceSum(Engine.Reshape(realChar, [seq, _maxWordLength]), [1], keepDims: true);
-            var positions = Engine.TensorBroadcastTo(
-                Engine.Reshape(Engine.TensorArange<T>(0, _maxWordLength, 1), [1, _maxWordLength]), [seq, _maxWordLength]);
-            var pooled = Engine.TensorLessThan(positions, Engine.TensorBroadcastTo(charCounts, [seq, _maxWordLength]));
-            charMask = Engine.TensorBroadcastTo(
-                Engine.Reshape(pooled, [seq, _maxWordLength, 1]), [seq, _maxWordLength, _charHiddenDim]);
-            charScale = Engine.TensorBroadcastTo(
-                Engine.TensorReciprocal(Engine.TensorClampMin(charCounts, NumOps.One)), [seq, _charHiddenDim]);
+            tokenMask = Engine.TensorBroadcastTo(realWord, [seq, OutputEmbeddingDim]);
         }
 
-        // Word stream: [seq, wordVocab] -> [seq, wordEmbeddingDim].
-        var wordFeat = _wordEmbedding.Forward(wordOneHot);
+        // Word stream: direct tape-tracked embedding lookup on _wordEmbedding's [wordVocab, wordEmbeddingDim]
+        // weights + bias (exact match to one-hot * W + b, without O(seq * wordVocab) one-hot matmul).
+        if (!_wordEmbedding.IsInitialized)
+        {
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                _ = _wordEmbedding.Forward(new Tensor<T>([1, _wordVocabSize]));
+            }
+        }
+        var wordWeights = _wordEmbedding.GetWeights();
+        var wordBiases = _wordEmbedding.GetBiases();
+        var wordLookup = Engine.TensorEmbeddingLookup(wordWeights, wordIdTensor);
+        var wordFeat = wordBiases is not null && wordBiases.Length > 0
+            ? Engine.TensorAdd(wordLookup, Engine.TensorBroadcastTo(Engine.Reshape(wordBiases, [1, _wordEmbeddingDim]), [seq, _wordEmbeddingDim]))
+            : wordLookup;
 
-        // Character stream: [seq, maxWordLength, charVocab] -> [seq, maxWordLength, charEmbeddingDim]
-        // -> char BiLSTM (words as batch, characters as time) -> [seq, maxWordLength, charHiddenDim]
-        // -> mean-pool over the REAL characters only -> [seq, charHiddenDim].
-        // Pool, mask and concat go through the tape-tracked op family (TensorMultiply / ReduceSum /
-        // TensorConcatenate) so the gradient flows back into the character BiLSTM and both embedding
-        // tables. (Engine.ReduceMax / Engine.Concat are NOT autodiff nodes — using them here would
-        // silently sever the gradient and freeze the embeddings.)
-        var charEmb = _charEmbedding.Forward(charOneHot);
-        var charBi = _charBiLstm.Forward(charEmb);
+        // Character stream: run _charEmbedding + _charBiLstm only on the unique non-PAD words.
+        Tensor<T> charFeat;
+        if (uniqueCount == 0)
+        {
+            // All-PAD batch (e.g., WarmUp with zeros): ensure lazy sublayer weights are materialized once.
+            if (!_charEmbedding.IsInitialized)
+            {
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                {
+                    _ = _charEmbedding.Forward(new Tensor<T>([1, _charVocabSize]));
+                }
+            }
+            if (!_charBiLstm.IsInitialized)
+            {
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                {
+                    _ = _charBiLstm.Forward(new Tensor<T>([1, _maxWordLength, _charEmbeddingDim]));
+                }
+            }
+            charFeat = new Tensor<T>([seq, _charHiddenDim]);
+        }
+        else
+        {
+            var uniqueCharIds = new int[uniqueCount * _maxWordLength];
+            for (int u = 0; u < uniqueCount; u++)
+            {
+                int srcRow = uniqueRowIndices[u];
+                Array.Copy(charIds, srcRow * _maxWordLength, uniqueCharIds, u * _maxWordLength, _maxWordLength);
+            }
 
-        // Zero the padded character positions before pooling, and divide by the real char count so a
-        // 3-letter word isn't diluted by maxWordLength-3 zero rows.
-        // charBi has shape [seq, maxWordLength, charHiddenDim] (BiLSTM output, merged directions).
-        var charSum = Engine.ReduceSum(Engine.TensorMultiply(charBi, charMask), [1], keepDims: false);
-        var charFeat = Engine.TensorMultiply(charSum, charScale);
+            Tensor<int> uniqueCharIdTensor;
+            Tensor<T> realCharMask, charMask, charScale;
+            using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+            {
+                uniqueCharIdTensor = new Tensor<int>(uniqueCharIds, [uniqueCount, _maxWordLength]);
+                var realChar = Engine.Reshape(
+                    Engine.TensorGreaterThan(uniqueCharIdTensor, 0).Cast<T>(), [uniqueCount, _maxWordLength, 1]);
+                realCharMask = Engine.TensorBroadcastTo(realChar, [uniqueCount, _maxWordLength, _charEmbeddingDim]);
+
+                var charCounts = Engine.ReduceSum(Engine.Reshape(realChar, [uniqueCount, _maxWordLength]), [1], keepDims: true);
+                var positions = Engine.TensorBroadcastTo(
+                    Engine.Reshape(Engine.TensorArange<T>(0, _maxWordLength, 1), [1, _maxWordLength]), [uniqueCount, _maxWordLength]);
+                var pooled = Engine.TensorLessThan(positions, Engine.TensorBroadcastTo(charCounts, [uniqueCount, _maxWordLength]));
+                charMask = Engine.TensorBroadcastTo(
+                    Engine.Reshape(pooled, [uniqueCount, _maxWordLength, 1]), [uniqueCount, _maxWordLength, _charHiddenDim]);
+                charScale = Engine.TensorBroadcastTo(
+                    Engine.TensorReciprocal(Engine.TensorClampMin(charCounts, NumOps.One)), [uniqueCount, _charHiddenDim]);
+            }
+
+            if (!_charEmbedding.IsInitialized)
+            {
+                using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
+                {
+                    _ = _charEmbedding.Forward(new Tensor<T>([1, _charVocabSize]));
+                }
+            }
+            var charWeights = _charEmbedding.GetWeights();
+            var charBiases = _charEmbedding.GetBiases();
+            var charLookupFlat = Engine.TensorEmbeddingLookup(
+                charWeights, Engine.Reshape(uniqueCharIdTensor, [uniqueCount * _maxWordLength]));
+            var charLookup = Engine.Reshape(charLookupFlat, [uniqueCount, _maxWordLength, _charEmbeddingDim]);
+            var charEmb = Engine.TensorMultiply(charLookup, realCharMask);
+            if (charBiases is not null && charBiases.Length > 0)
+            {
+                charEmb = Engine.TensorAdd(
+                    charEmb,
+                    Engine.TensorBroadcastTo(Engine.Reshape(charBiases, [1, 1, _charEmbeddingDim]), [uniqueCount, _maxWordLength, _charEmbeddingDim]));
+            }
+
+            var charBi = _charBiLstm.Forward(charEmb);
+            var charSum = Engine.ReduceSum(Engine.TensorMultiply(charBi, charMask), [1], keepDims: false);
+            var uniqueCharFeat = Engine.TensorMultiply(charSum, charScale);
+
+            if (uniqueCount == seq)
+            {
+                charFeat = uniqueCharFeat;
+            }
+            else
+            {
+                // Append a zero row at index uniqueCount for PAD tokens and gather back to [seq, _charHiddenDim].
+                for (int s = 0; s < seq; s++)
+                {
+                    if (rowToUnique[s] < 0)
+                        rowToUnique[s] = uniqueCount;
+                }
+                var zeroRow = new Tensor<T>([1, _charHiddenDim]);
+                var paddedUnique = Engine.TensorConcatenate([uniqueCharFeat, zeroRow], axis: 0);
+                var gatherIdx = new Tensor<int>(rowToUnique, [seq]);
+                charFeat = Engine.TensorIndexSelect(paddedUnique, gatherIdx, axis: 0);
+            }
+        }
 
         // Concatenate the two streams per token, then mask PAD rows to zero: [seq, wordEmbeddingDim + charHiddenDim].
         var fused = Engine.TensorConcatenate([wordFeat, charFeat], axis: 1);
@@ -329,6 +416,42 @@ public partial class WordCharEmbeddingLayer<T> : LayerBase<T>, IShapeContract
         return isBatched
             ? Engine.Reshape(masked, [batch, seqPerSample, OutputEmbeddingDim])
             : masked;
+    }
+
+    private readonly struct CharSeqKey : IEquatable<CharSeqKey>
+    {
+        private readonly int[] _data;
+        private readonly int _offset;
+        private readonly int _length;
+        private readonly int _hash;
+
+        public CharSeqKey(int[] data, int offset, int length)
+        {
+            _data = data;
+            _offset = offset;
+            _length = length;
+            unchecked
+            {
+                int h = 17;
+                for (int i = 0; i < length; i++)
+                    h = h * 31 + data[offset + i];
+                _hash = h;
+            }
+        }
+
+        public bool Equals(CharSeqKey other)
+        {
+            if (_hash != other._hash || _length != other._length) return false;
+            for (int i = 0; i < _length; i++)
+            {
+                if (_data[_offset + i] != other._data[other._offset + i])
+                    return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is CharSeqKey other && Equals(other);
+        public override int GetHashCode() => _hash;
     }
 
     private static int NormalizeIndex(int idx, int vocabSize)

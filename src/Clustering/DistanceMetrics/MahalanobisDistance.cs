@@ -1,7 +1,12 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Clustering.DistanceMetrics;
 
@@ -84,6 +89,20 @@ public class MahalanobisDistance<T> : DistanceMetricBase<T>
         if (_inverseCovarianceMatrix is null)
         {
             // Fall back to Euclidean (identity covariance)
+            if (CanUseDirectCpu())
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double dist = Math.Sqrt(EuclideanDistance<T>.ComputeSquaredDouble(a.AsSpan(), b.AsSpan()));
+                    return Unsafe.As<double, T>(ref dist);
+                }
+
+                if (typeof(T) == typeof(float))
+                {
+                    float dist = (float)Math.Sqrt(EuclideanDistance<T>.ComputeSquaredFloat(a.AsSpan(), b.AsSpan()));
+                    return Unsafe.As<float, T>(ref dist);
+                }
+            }
             return ComputeEuclidean(a, b);
         }
 
@@ -92,6 +111,21 @@ public class MahalanobisDistance<T> : DistanceMetricBase<T>
             throw new ArgumentException(
                 $"Inverse covariance matrix dimensions ({_inverseCovarianceMatrix.Rows}x{_inverseCovarianceMatrix.Columns}) " +
                 $"must match vector length ({a.Length}).");
+        }
+
+        if (CanUseDirectCpu())
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double dist = ComputeQuadraticDouble(a.AsSpan(), b.AsSpan(), _inverseCovarianceMatrix.AsSpan());
+                return Unsafe.As<double, T>(ref dist);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float dist = (float)ComputeQuadraticFloat(a.AsSpan(), b.AsSpan(), _inverseCovarianceMatrix.AsSpan());
+                return Unsafe.As<float, T>(ref dist);
+            }
         }
 
         // Compute difference vector: d = a - b
@@ -163,9 +197,121 @@ public class MahalanobisDistance<T> : DistanceMetricBase<T>
         return VectorHelper.EuclideanDistance(a, b);
     }
 
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+    }
+
+    private static double ComputeQuadraticDouble(ReadOnlySpan<T> a, ReadOnlySpan<T> b, ReadOnlySpan<T> invCov)
+    {
+        int n = a.Length;
+        if (n == 0) return 0.0;
+
+        ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a));
+        ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b));
+        ref double rInv = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(invCov));
+
+        double total = 0.0;
+        int width = System.Numerics.Vector<double>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && n >= width;
+
+        for (int i = 0; i < n; i++)
+        {
+            double di = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            if (di == 0.0) continue;
+
+            ref double rowPtr = ref Unsafe.Add(ref rInv, i * n);
+            double rowDot = 0.0;
+            int j = 0;
+
+            if (useSimd)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                int limit = n - width;
+                for (; j <= limit; j += width)
+                {
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref ra, j)));
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rb, j)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowPtr, j)));
+                    vSum += vm * (va - vb);
+                }
+                for (int k = 0; k < width; k++)
+                {
+                    rowDot += vSum[k];
+                }
+            }
+
+            for (; j < n; j++)
+            {
+                rowDot += Unsafe.Add(ref rowPtr, j) * (Unsafe.Add(ref ra, j) - Unsafe.Add(ref rb, j));
+            }
+
+            total += di * rowDot;
+        }
+
+        return total > 0.0 ? Math.Sqrt(total) : 0.0;
+    }
+
+    private static double ComputeQuadraticFloat(ReadOnlySpan<T> a, ReadOnlySpan<T> b, ReadOnlySpan<T> invCov)
+    {
+        int n = a.Length;
+        if (n == 0) return 0.0;
+
+        ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a));
+        ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b));
+        ref float rInv = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(invCov));
+
+        double total = 0.0;
+        int width = System.Numerics.Vector<float>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && n >= width;
+
+        for (int i = 0; i < n; i++)
+        {
+            double di = (double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            if (di == 0.0) continue;
+
+            ref float rowPtr = ref Unsafe.Add(ref rInv, i * n);
+            double rowDot = 0.0;
+            int j = 0;
+
+            if (useSimd)
+            {
+                var vSum = System.Numerics.Vector<float>.Zero;
+                int limit = n - width;
+                for (; j <= limit; j += width)
+                {
+                    var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref ra, j)));
+                    var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rb, j)));
+                    var vm = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowPtr, j)));
+                    vSum += vm * (va - vb);
+                }
+                for (int k = 0; k < width; k++)
+                {
+                    rowDot += vSum[k];
+                }
+            }
+
+            for (; j < n; j++)
+            {
+                rowDot += (double)Unsafe.Add(ref rowPtr, j) * ((double)Unsafe.Add(ref ra, j) - Unsafe.Add(ref rb, j));
+            }
+
+            total += di * rowDot;
+        }
+
+        return total > 0.0 ? Math.Sqrt(total) : 0.0;
+    }
+
     private Matrix<T> InvertMatrix(Matrix<T> matrix)
     {
         int n = matrix.Rows;
+        if (CanUseDirectCpu() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return InvertMatrixDirectCpu(matrix);
+        }
+
         var engine = Engine;
 
         // Augmented matrix [A | I]
@@ -204,5 +350,128 @@ public class MahalanobisDistance<T> : DistanceMetricBase<T>
 
         // Extract inverse matrix
         return augmented.GetSubMatrix(0, n, n, n);
+    }
+
+    private static Matrix<T> InvertMatrixDirectCpu(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        var result = new Matrix<T>(n, n);
+        if (n == 0) return result;
+
+        int stride = 2 * n;
+        var aug = new double[n * stride];
+        var srcSpan = matrix.AsSpan();
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double rSrc = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
+            for (int r = 0; r < n; r++)
+            {
+                int srcOff = r * n;
+                int dstOff = r * stride;
+                for (int c = 0; c < n; c++)
+                {
+                    aug[dstOff + c] = Unsafe.Add(ref rSrc, srcOff + c);
+                }
+                aug[dstOff + n + r] = 1.0;
+            }
+        }
+        else
+        {
+            ref float rSrc = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
+            for (int r = 0; r < n; r++)
+            {
+                int srcOff = r * n;
+                int dstOff = r * stride;
+                for (int c = 0; c < n; c++)
+                {
+                    aug[dstOff + c] = Unsafe.Add(ref rSrc, srcOff + c);
+                }
+                aug[dstOff + n + r] = 1.0;
+            }
+        }
+
+        double tolerance = typeof(T) == typeof(float) ? 1e-6 : 1e-10;
+
+        for (int col = 0; col < n; col++)
+        {
+            int maxRow = col;
+            double maxAbs = Math.Abs(aug[col * stride + col]);
+            for (int r = col + 1; r < n; r++)
+            {
+                double absVal = Math.Abs(aug[r * stride + col]);
+                if (absVal > maxAbs)
+                {
+                    maxAbs = absVal;
+                    maxRow = r;
+                }
+            }
+
+            if (maxAbs < tolerance)
+            {
+                throw new InvalidOperationException("Matrix is singular and cannot be inverted.");
+            }
+
+            if (maxRow != col)
+            {
+                int rowA = col * stride;
+                int rowB = maxRow * stride;
+                for (int c = col; c < stride; c++)
+                {
+                    (aug[rowA + c], aug[rowB + c]) = (aug[rowB + c], aug[rowA + c]);
+                }
+            }
+
+            int pivotOff = col * stride;
+            double invPivot = 1.0 / aug[pivotOff + col];
+            aug[pivotOff + col] = 1.0;
+            for (int c = col + 1; c < stride; c++)
+            {
+                aug[pivotOff + c] *= invPivot;
+            }
+
+            for (int r = 0; r < n; r++)
+            {
+                if (r == col) continue;
+                int rOff = r * stride;
+                double factor = aug[rOff + col];
+                if (factor == 0.0) continue;
+                aug[rOff + col] = 0.0;
+                for (int c = col + 1; c < stride; c++)
+                {
+                    aug[rOff + c] -= factor * aug[pivotOff + c];
+                }
+            }
+        }
+
+        var dstSpan = result.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double rDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < n; r++)
+            {
+                int srcOff = r * stride + n;
+                int dstOff = r * n;
+                for (int c = 0; c < n; c++)
+                {
+                    Unsafe.Add(ref rDst, dstOff + c) = aug[srcOff + c];
+                }
+            }
+        }
+        else
+        {
+            ref float rDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
+            for (int r = 0; r < n; r++)
+            {
+                int srcOff = r * stride + n;
+                int dstOff = r * n;
+                for (int c = 0; c < n; c++)
+                {
+                    Unsafe.Add(ref rDst, dstOff + c) = (float)aug[srcOff + c];
+                }
+            }
+        }
+
+        return result;
     }
 }

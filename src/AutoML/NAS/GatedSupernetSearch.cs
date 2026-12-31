@@ -247,16 +247,25 @@ namespace AiDotNet.AutoML.NAS
                 var sample = sampleGates(views, false, progress);
                 var loss = supernet.GatedLoss(input, target, sample.Gates, sample.Active);
                 var gradients = tape.ComputeGradients(loss, weightSources, false);
-                var weightGradients = weightSources
-                    .Select((source, i) => gradients.TryGetValue(source, out var gradient)
-                        ? gradient.Reshape(new[] { weightVectors[i].Length }).ToVector()
-                        : new Vector<T>(weightVectors[i].Length))
-                    .ToList();
-
-                T clipScale = NeuralArchitectureSearch<T>.GradientClipScale(weightGradients, clipNorm);
-                for (int i = 0; i < weightVectors.Count; i++)
+                var activeIndices = new List<int>(gradients.Count);
+                var activeGradients = new List<Vector<T>>(gradients.Count);
+                for (int i = 0; i < weightSources.Count; i++)
                 {
-                    NeuralArchitectureSearch<T>.SgdMomentumStep(weightVectors[i], weightGradients[i], weightBuffers[i],
+                    if (gradients.TryGetValue(weightSources[i], out var gradient))
+                    {
+                        activeIndices.Add(i);
+                        activeGradients.Add(gradient.Reshape(new[] { weightVectors[i].Length }).ToVector());
+                    }
+                }
+
+                if (activeGradients.Count == 0)
+                    return;
+
+                T clipScale = NeuralArchitectureSearch<T>.GradientClipScale(activeGradients, clipNorm);
+                for (int k = 0; k < activeIndices.Count; k++)
+                {
+                    int i = activeIndices[k];
+                    NeuralArchitectureSearch<T>.SgdMomentumStep(weightVectors[i], activeGradients[k], weightBuffers[i],
                         learningRate, momentum, weightDecay, clipScale);
                 }
             }

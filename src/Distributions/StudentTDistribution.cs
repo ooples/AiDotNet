@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -22,9 +25,25 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class StudentTDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["location", "scale", "degreesOfFreedom"];
+
     private T _location;      // μ
     private T _scale;         // σ
     private T _degreesOfFreedom;  // ν
+    private double _locDouble;
+    private double _scaleDouble;
+    private double _invScale;
+    private double _nuDouble;
+    private double _invNu;
+    private double _halfNu;
+    private double _halfNuPlus1;
+    private double _logNormStd;
+    private double _logNorm;
+    private double _normStd;
+    private double _gradNuConst;
+    private double _chi2D;
+    private double _chi2C;
+    private double _invHalfNu;
 
     /// <summary>
     /// Initializes a new Student's t distribution.
@@ -42,6 +61,23 @@ public class StudentTDistribution<T> : DistributionBase<T>
         _location = location;
         _scale = scale;
         _degreesOfFreedom = degreesOfFreedom;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _locDouble = NumOps.ToDouble(_location);
+        _scaleDouble = NumOps.ToDouble(_scale);
+        _invScale = 1.0 / _scaleDouble;
+        _nuDouble = NumOps.ToDouble(_degreesOfFreedom);
+        _invNu = 1.0 / _nuDouble;
+        _halfNu = 0.5 * _nuDouble;
+        _halfNuPlus1 = 0.5 * (_nuDouble + 1.0);
+        _logNormStd = LogGamma(_halfNuPlus1) - 0.5 * Math.Log(_nuDouble * Math.PI) - LogGamma(_halfNu);
+        _logNorm = _logNormStd - Math.Log(_scaleDouble);
+        _normStd = Math.Exp(_logNormStd);
+        _gradNuConst = Digamma(_halfNuPlus1) - Digamma(_halfNu) - _invNu;
+        ComputeGammaSampleParams(_halfNu, out _chi2D, out _chi2C, out _invHalfNu);
     }
 
     /// <summary>
@@ -71,11 +107,12 @@ public class StudentTDistribution<T> : DistributionBase<T>
             _location = value[0];
             _scale = value[1];
             _degreesOfFreedom = value[2];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["location", "scale", "degreesOfFreedom"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <summary>
     /// Gets the location parameter.
@@ -121,58 +158,31 @@ public class StudentTDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Pdf(T x)
     {
-        double xVal = NumOps.ToDouble(x);
-        double locVal = NumOps.ToDouble(_location);
-        double scaleVal = NumOps.ToDouble(_scale);
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
-
-        double z = (xVal - locVal) / scaleVal;
-        double zSquared = z * z;
-
-        double logNumerator = LogGamma((nu + 1) / 2);
-        double logDenominator = Math.Log(Math.Sqrt(nu * Math.PI)) + LogGamma(nu / 2) + Math.Log(scaleVal);
-        double logBase = Math.Log(1 + zSquared / nu);
-
-        double logPdf = logNumerator - logDenominator - ((nu + 1) / 2) * logBase;
+        double z = (NumOps.ToDouble(x) - _locDouble) * _invScale;
+        double logPdf = _logNorm - _halfNuPlus1 * Math.Log(1.0 + z * z * _invNu);
         return NumOps.FromDouble(Math.Exp(logPdf));
     }
 
     /// <inheritdoc/>
     public override T LogPdf(T x)
     {
-        double xVal = NumOps.ToDouble(x);
-        double locVal = NumOps.ToDouble(_location);
-        double scaleVal = NumOps.ToDouble(_scale);
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
-
-        double z = (xVal - locVal) / scaleVal;
-        double zSquared = z * z;
-
-        double logNumerator = LogGamma((nu + 1) / 2);
-        double logDenominator = Math.Log(Math.Sqrt(nu * Math.PI)) + LogGamma(nu / 2) + Math.Log(scaleVal);
-        double logBase = Math.Log(1 + zSquared / nu);
-
-        return NumOps.FromDouble(logNumerator - logDenominator - ((nu + 1) / 2) * logBase);
+        double z = (NumOps.ToDouble(x) - _locDouble) * _invScale;
+        return NumOps.FromDouble(_logNorm - _halfNuPlus1 * Math.Log(1.0 + z * z * _invNu));
     }
 
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
-        double xVal = NumOps.ToDouble(x);
-        double locVal = NumOps.ToDouble(_location);
-        double scaleVal = NumOps.ToDouble(_scale);
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
+        double z = (NumOps.ToDouble(x) - _locDouble) * _invScale;
+        double t = _nuDouble / (_nuDouble + z * z);
 
-        double z = (xVal - locVal) / scaleVal;
-        double t = nu / (nu + z * z);
-
-        if (z < 0)
+        if (z < 0.0)
         {
-            return NumOps.FromDouble(0.5 * BetaIncomplete(nu / 2, 0.5, t));
+            return NumOps.FromDouble(0.5 * BetaIncomplete(_halfNu, 0.5, t));
         }
         else
         {
-            return NumOps.FromDouble(1 - 0.5 * BetaIncomplete(nu / 2, 0.5, t));
+            return NumOps.FromDouble(1.0 - 0.5 * BetaIncomplete(_halfNu, 0.5, t));
         }
     }
 
@@ -180,63 +190,63 @@ public class StudentTDistribution<T> : DistributionBase<T>
     public override T InverseCdf(T p)
     {
         double pVal = NumOps.ToDouble(p);
-        if (pVal < 0 || pVal > 1)
+        if (pVal < 0.0 || pVal > 1.0)
             throw new ArgumentOutOfRangeException(nameof(p), "Probability must be in [0, 1].");
 
-        if (pVal == 0) return NumOps.MinValue;
-        if (pVal == 1) return NumOps.MaxValue;
-
-        double locVal = NumOps.ToDouble(_location);
-        double scaleVal = NumOps.ToDouble(_scale);
+        if (pVal == 0.0) return NumOps.MinValue;
+        if (pVal == 1.0) return NumOps.MaxValue;
 
         // Newton-Raphson iteration
         double z = StandardNormalInverseCdf(pVal); // Initial guess
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
+        double nu = _nuDouble;
+        double invNu = _invNu;
+        double halfNu = _halfNu;
+        double negHalfNuPlus1 = -_halfNuPlus1;
+        double normStd = _normStd;
 
         for (int i = 0; i < 50; i++)
         {
-            double t = nu / (nu + z * z);
-            double currentCdf = z < 0
-                ? 0.5 * BetaIncomplete(nu / 2, 0.5, t)
-                : 1 - 0.5 * BetaIncomplete(nu / 2, 0.5, t);
+            double z2 = z * z;
+            double t = nu / (nu + z2);
+            double currentCdf = z < 0.0
+                ? 0.5 * BetaIncomplete(halfNu, 0.5, t)
+                : 1.0 - 0.5 * BetaIncomplete(halfNu, 0.5, t);
 
             double error = currentCdf - pVal;
             if (Math.Abs(error) < 1e-10)
                 break;
 
-            // PDF for derivative
-            double logNumerator = LogGamma((nu + 1) / 2);
-            double logDenominator = Math.Log(Math.Sqrt(nu * Math.PI)) + LogGamma(nu / 2);
-            double pdf = Math.Exp(logNumerator - logDenominator) * Math.Pow(1 + z * z / nu, -(nu + 1) / 2);
+            // PDF for derivative (uses cached normStd instead of recomputing LogGamma each iteration)
+            double pdf = normStd * Math.Pow(1.0 + z2 * invNu, negHalfNuPlus1);
 
             z -= error / pdf;
         }
 
-        return NumOps.FromDouble(locVal + scaleVal * z);
+        return NumOps.FromDouble(_locDouble + _scaleDouble * z);
     }
 
     /// <inheritdoc/>
     public override Vector<T> GradLogPdf(T x)
     {
-        double xVal = NumOps.ToDouble(x);
-        double locVal = NumOps.ToDouble(_location);
-        double scaleVal = NumOps.ToDouble(_scale);
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
-
-        double z = (xVal - locVal) / scaleVal;
+        double z = (NumOps.ToDouble(x) - _locDouble) * _invScale;
         double zSquared = z * z;
-        double factor = 1 + zSquared / nu;
+        double factor = 1.0 + zSquared * _invNu;
+        double nuPlus1OverNuFactor = (_nuDouble + 1.0) / (_nuDouble * factor);
 
         // d/d(location) log(pdf)
-        double gradLocation = (nu + 1) * z / (nu * factor * scaleVal);
+        double gradLocation = nuPlus1OverNuFactor * z * _invScale;
 
         // d/d(scale) log(pdf)
-        double gradScale = -1 / scaleVal + (nu + 1) * zSquared / (nu * factor * scaleVal);
+        double gradScale = (-1.0 + nuPlus1OverNuFactor * zSquared) * _invScale;
 
-        // d/d(nu) log(pdf) - more complex involving digamma
-        double gradNu = 0.5 * (Digamma((nu + 1) / 2) - Digamma(nu / 2) - 1 / nu - Math.Log(factor) + (nu + 1) * zSquared / (nu * nu * factor));
+        // d/d(nu) log(pdf)
+        double gradNu = 0.5 * (_gradNuConst - Math.Log(factor) + nuPlus1OverNuFactor * zSquared * _invNu);
 
-        return new Vector<T>(new[] { NumOps.FromDouble(gradLocation), NumOps.FromDouble(gradScale), NumOps.FromDouble(gradNu) });
+        var grad = new Vector<T>(3);
+        grad[0] = NumOps.FromDouble(gradLocation);
+        grad[1] = NumOps.FromDouble(gradScale);
+        grad[2] = NumOps.FromDouble(gradNu);
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -261,49 +271,65 @@ public class StudentTDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Sample(Random random)
     {
-        double nu = NumOps.ToDouble(_degreesOfFreedom);
-        double scaleVal = NumOps.ToDouble(_scale);
-        double locVal = NumOps.ToDouble(_location);
-
-        // Generate t-distributed sample using ratio of Normal and Chi-squared
-        double z = BoxMullerNormal(random);
-
-        // Generate Chi-squared with nu degrees of freedom via Gamma(nu/2, 1/2)
-        // This works correctly for both integer and non-integer degrees of freedom
-        double chi2 = SampleGamma(random, nu / 2, 0.5);
-
-        double t = z / Math.Sqrt(chi2 / nu);
-        return NumOps.FromDouble(locVal + scaleVal * t);
+        bool hasSpare = true;
+        BoxMullerNormalPair(random, out double z, out double spare);
+        double chi2 = SampleGammaFast(random, _halfNu, _chi2D, _chi2C, 2.0, _invHalfNu, ref hasSpare, ref spare);
+        double t = z / Math.Sqrt(chi2 * _invNu);
+        return NumOps.FromDouble(_locDouble + _scaleDouble * t);
     }
 
-    private static double SampleGamma(Random random, double shape, double rate)
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential Student-t variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
     {
-        // Marsaglia and Tsang's method
-        if (shape < 1)
+        bool hasSpare = false;
+        double spare = 0.0;
+        double loc = _locDouble;
+        double scale = _scaleDouble;
+        double invNu = _invNu;
+        double halfNu = _halfNu;
+        double chi2D = _chi2D;
+        double chi2C = _chi2C;
+        double invHalfNu = _invHalfNu;
+
+        if (typeof(T) == typeof(double))
         {
-            return SampleGamma(random, shape + 1, rate) * Math.Pow(random.NextDouble(), 1 / shape);
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                double z;
+                if (hasSpare)
+                {
+                    z = spare;
+                    hasSpare = false;
+                }
+                else
+                {
+                    BoxMullerNormalPair(random, out z, out spare);
+                    hasSpare = true;
+                }
+
+                double chi2 = SampleGammaFast(random, halfNu, chi2D, chi2C, 2.0, invHalfNu, ref hasSpare, ref spare);
+                Unsafe.Add(ref destRef, i) = loc + scale * (z / Math.Sqrt(chi2 * invNu));
+            }
+            return;
         }
 
-        double d = shape - 1.0 / 3.0;
-        double c = 1.0 / Math.Sqrt(9.0 * d);
-
-        while (true)
+        for (int i = 0; i < destination.Length; i++)
         {
-            double x, v;
-            do
+            double z;
+            if (hasSpare)
             {
-                x = BoxMullerNormal(random);
-                v = 1 + c * x;
-            } while (v <= 0);
+                z = spare;
+                hasSpare = false;
+            }
+            else
+            {
+                BoxMullerNormalPair(random, out z, out spare);
+                hasSpare = true;
+            }
 
-            v = v * v * v;
-            double u = random.NextDouble();
-
-            if (u < 1 - 0.0331 * x * x * x * x)
-                return d * v / rate;
-
-            if (Math.Log(u) < 0.5 * x * x + d * (1 - v + Math.Log(v)))
-                return d * v / rate;
+            double chi2 = SampleGammaFast(random, halfNu, chi2D, chi2C, 2.0, invHalfNu, ref hasSpare, ref spare);
+            destination[i] = NumOps.FromDouble(loc + scale * (z / Math.Sqrt(chi2 * invNu)));
         }
     }
 }

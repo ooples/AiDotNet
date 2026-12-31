@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -21,8 +24,20 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class GammaDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["shape", "rate"];
+
     private T _shape;  // α (alpha)
     private T _rate;   // β (beta)
+    private double _alpha;
+    private double _beta;
+    private double _invBeta;
+    private double _alphaMinus1;
+    private double _logConst;
+    private double _gradShapeConst;
+    private double _meanDouble;
+    private double _sampleD;
+    private double _sampleC;
+    private double _invAlpha;
 
     /// <summary>
     /// Initializes a new Gamma distribution with specified shape and rate.
@@ -38,6 +53,20 @@ public class GammaDistribution<T> : DistributionBase<T>
 
         _shape = shape;
         _rate = rate;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _alpha = NumOps.ToDouble(_shape);
+        _beta = NumOps.ToDouble(_rate);
+        _invBeta = 1.0 / _beta;
+        _alphaMinus1 = _alpha - 1.0;
+        double logBeta = Math.Log(_beta);
+        _logConst = _alpha * logBeta - LogGamma(_alpha);
+        _gradShapeConst = logBeta - Digamma(_alpha);
+        _meanDouble = _alpha * _invBeta;
+        ComputeGammaSampleParams(_alpha, out _sampleD, out _sampleC, out _invAlpha);
     }
 
     /// <inheritdoc/>
@@ -58,11 +87,12 @@ public class GammaDistribution<T> : DistributionBase<T>
 
             _shape = value[0];
             _rate = value[1];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["shape", "rate"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <summary>
     /// Gets the shape parameter (α).
@@ -88,44 +118,32 @@ public class GammaDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Pdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return Zero;
 
-        double xVal = NumOps.ToDouble(x);
-        double alpha = NumOps.ToDouble(_shape);
-        double beta = NumOps.ToDouble(_rate);
-
-        double logPdf = alpha * Math.Log(beta) - LogGamma(alpha) +
-                        (alpha - 1) * Math.Log(xVal) - beta * xVal;
-
+        double logPdf = _logConst + _alphaMinus1 * Math.Log(xVal) - _beta * xVal;
         return NumOps.FromDouble(Math.Exp(logPdf));
     }
 
     /// <inheritdoc/>
     public override T LogPdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return NumOps.MinValue;
 
-        double xVal = NumOps.ToDouble(x);
-        double alpha = NumOps.ToDouble(_shape);
-        double beta = NumOps.ToDouble(_rate);
-
-        return NumOps.FromDouble(alpha * Math.Log(beta) - LogGamma(alpha) +
-                                 (alpha - 1) * Math.Log(xVal) - beta * xVal);
+        return NumOps.FromDouble(_logConst + _alphaMinus1 * Math.Log(xVal) - _beta * xVal);
     }
 
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
+        double xVal = NumOps.ToDouble(x);
+        if (xVal <= 0.0)
             return Zero;
 
-        double xVal = NumOps.ToDouble(x);
-        double alpha = NumOps.ToDouble(_shape);
-        double beta = NumOps.ToDouble(_rate);
-
-        return NumOps.FromDouble(GammaIncomplete(alpha, beta * xVal));
+        return NumOps.FromDouble(GammaIncomplete(_alpha, _beta * xVal));
     }
 
     /// <inheritdoc/>
@@ -158,20 +176,23 @@ public class GammaDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override Vector<T> GradLogPdf(T x)
     {
-        if (NumOps.Compare(x, Zero) <= 0)
-            return new Vector<T>(new[] { NumOps.FromDouble(double.NaN), NumOps.FromDouble(double.NaN) });
-
         double xVal = NumOps.ToDouble(x);
-        double alpha = NumOps.ToDouble(_shape);
-        double beta = NumOps.ToDouble(_rate);
+        var grad = new Vector<T>(2);
+        if (xVal <= 0.0)
+        {
+            T nan = NumOps.FromDouble(double.NaN);
+            grad[0] = nan;
+            grad[1] = nan;
+            return grad;
+        }
 
         // d/d(shape) log(pdf) = log(beta) - digamma(alpha) + log(x)
-        double gradShape = Math.Log(beta) - Digamma(alpha) + Math.Log(xVal);
+        grad[0] = NumOps.FromDouble(_gradShapeConst + Math.Log(xVal));
 
         // d/d(rate) log(pdf) = alpha/beta - x
-        double gradRate = alpha / beta - xVal;
+        grad[1] = NumOps.FromDouble(_meanDouble - xVal);
 
-        return new Vector<T>(new[] { NumOps.FromDouble(gradShape), NumOps.FromDouble(gradRate) });
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -197,40 +218,34 @@ public class GammaDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Sample(Random random)
     {
-        double alpha = NumOps.ToDouble(_shape);
-        double beta = NumOps.ToDouble(_rate);
-
-        return NumOps.FromDouble(SampleGamma(random, alpha, beta));
+        bool hasSpare = false;
+        double spare = 0.0;
+        return NumOps.FromDouble(SampleGammaFast(random, _alpha, _sampleD, _sampleC, _invBeta, _invAlpha, ref hasSpare, ref spare));
     }
 
-    private static double SampleGamma(Random random, double shape, double rate)
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential Marsaglia-Tsang variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
     {
-        // Marsaglia and Tsang's method
-        if (shape < 1)
+        bool hasSpare = false;
+        double spare = 0.0;
+        double alpha = _alpha;
+        double d = _sampleD;
+        double c = _sampleC;
+        double invBeta = _invBeta;
+        double invAlpha = _invAlpha;
+        if (typeof(T) == typeof(double))
         {
-            return SampleGamma(random, shape + 1, rate) * Math.Pow(random.NextDouble(), 1 / shape);
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                Unsafe.Add(ref destRef, i) = SampleGammaFast(random, alpha, d, c, invBeta, invAlpha, ref hasSpare, ref spare);
+            }
+            return;
         }
 
-        double d = shape - 1.0 / 3.0;
-        double c = 1.0 / Math.Sqrt(9.0 * d);
-
-        while (true)
+        for (int i = 0; i < destination.Length; i++)
         {
-            double x, v;
-            do
-            {
-                x = BoxMullerNormal(random);
-                v = 1 + c * x;
-            } while (v <= 0);
-
-            v = v * v * v;
-            double u = random.NextDouble();
-
-            if (u < 1 - 0.0331 * x * x * x * x)
-                return d * v / rate;
-
-            if (Math.Log(u) < 0.5 * x * x + d * (1 - v + Math.Log(v)))
-                return d * v / rate;
+            destination[i] = NumOps.FromDouble(SampleGammaFast(random, alpha, d, c, invBeta, invAlpha, ref hasSpare, ref spare));
         }
     }
 

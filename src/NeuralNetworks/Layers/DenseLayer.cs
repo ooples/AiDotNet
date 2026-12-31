@@ -1455,9 +1455,6 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
             lowPrecResident = true;
         }
 
-        // Whether an eager manual backward could follow this forward (false under a recording tape, in eval mode and
-        // inside InferenceMode). The layer keeps no activation caches of its own; this only selects the ReLU fusion below.
-        bool cacheBwd = ShouldCacheForBackward;
         _originalInputShape = input._shape;
 
         // Industry standard: Support any-rank input tensors [..., inputSize]
@@ -1587,8 +1584,7 @@ public partial class DenseLayer<T> : LayerBase<T>, IAuxiliaryLossLayer<T>, IShap
                 result = Engine.FusedLinear(flattenedInput, _weights, BiasOrNull(), fusedActivation);
             }
         }
-        else if (fusedActivation == FusedActivationType.ReLU
-                 && (!cacheBwd || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive))
+        else if (fusedActivation == FusedActivationType.ReLU)
         {
             // Tape training keeps no pre-activation (cacheBwd is false), and a compiled-plan trace records lazy nodes no
             // eager Backward reads (no GradientTape is active there, so cacheBwd alone reads true). Either way the ReLU

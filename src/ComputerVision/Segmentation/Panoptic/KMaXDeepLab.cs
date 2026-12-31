@@ -281,18 +281,24 @@ public partial class KMaXDeepLab<T> : Common.PanopticSegmentationBase<T>
             var term = Common.MaskSetPredictionLoss.KMaX(prediction.ClassLogits, masks, segments, settings, matchings);
             if (instanceSamples is not null && prediction.PixelFeatures is not null)
             {
-                var features = Common.MaskClassificationOps.NormalizeAxis(
-                    ToInputResolution(prediction.PixelFeatures, prediction.Height, prediction.Width, h, w), 1);
-                int d = features.Shape[1];
+                var upsampled = ToInputResolution(prediction.PixelFeatures, prediction.Height, prediction.Width, h, w);
+                int d = upsampled.Shape[1];
                 Tensor<T>? discrimination = null;
                 for (int i = 0; i < b; i++)
                 {
                     var image = b == 1
-                        ? Engine.Reshape(features, new[] { d, h * w })
-                        : Engine.Reshape(Engine.TensorSlice(features, new[] { i, 0, 0 }, new[] { 1, d, h * w }), new[] { d, h * w });
-                    var loss = Common.MaskSetPredictionLoss.InstanceDiscrimination(
-                        image, segments[i], instanceSamples[i], settings.InstanceDiscriminationTemperature);
-                    discrimination = discrimination is null ? loss : Engine.TensorAdd(discrimination, loss);
+                        ? Engine.Reshape(upsampled, new[] { d, h * w })
+                        : Engine.Reshape(Engine.TensorSlice(upsampled, new[] { i, 0, 0 }, new[] { 1, d, h * w }), new[] { d, h * w });
+                    var sampled = instanceSamples[i];
+                    if (sampled.Length > 0)
+                    {
+                        var index = new Tensor<int>(sampled, new[] { sampled.Length });
+                        var selected = Engine.TensorIndexSelect(image, index, 1);
+                        var normalized = Common.MaskClassificationOps.NormalizeAxis(selected, 0);
+                        var loss = Common.MaskSetPredictionLoss.InstanceDiscrimination(
+                            normalized, segments[i], sampled, settings.InstanceDiscriminationTemperature, alreadySelected: true);
+                        discrimination = discrimination is null ? loss : Engine.TensorAdd(discrimination, loss);
+                    }
                 }
 
                 if (discrimination is not null)

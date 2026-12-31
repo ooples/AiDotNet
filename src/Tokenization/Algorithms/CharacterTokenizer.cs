@@ -13,8 +13,38 @@ namespace AiDotNet.Tokenization.Algorithms
     /// </summary>
     public class CharacterTokenizer : TokenizerBase
     {
+        private static readonly string[] AsciiStrings = CreateAsciiStrings();
         private readonly bool _lowercase;
         private readonly bool _includeWhitespace;
+        private string[]? _asciiTokens;
+        private int _cachedVocabSize = -1;
+
+        private static string[] CreateAsciiStrings()
+        {
+            var arr = new string[128];
+            for (int i = 0; i < 128; i++)
+                arr[i] = ((char)i).ToString();
+            return arr;
+        }
+
+        private string[] GetAsciiTokens()
+        {
+            int vocabSize = Vocabulary.Size;
+            var cached = _asciiTokens;
+            if (cached != null && _cachedVocabSize == vocabSize)
+                return cached;
+
+            var table = new string[128];
+            var unk = SpecialTokens.UnkToken;
+            for (int i = 0; i < 128; i++)
+            {
+                var s = AsciiStrings[i];
+                table[i] = Vocabulary.ContainsToken(s) ? s : unk;
+            }
+            _asciiTokens = table;
+            _cachedVocabSize = vocabSize;
+            return table;
+        }
 
         // The construction settings, read back so a model can save this tokenizer and rebuild it exactly.
         internal bool Lowercase => _lowercase;
@@ -42,20 +72,41 @@ namespace AiDotNet.Tokenization.Algorithms
             if (string.IsNullOrEmpty(text))
                 return new List<string>();
 
-            var processedText = _lowercase ? text.ToLowerInvariant() : text;
-            var characters = new List<string>();
+            var characters = new List<string>(text.Length);
+            var asciiTokens = GetAsciiTokens();
+            var unk = SpecialTokens.UnkToken;
+            bool lowercase = _lowercase;
+            bool includeWhitespace = _includeWhitespace;
 
-            foreach (char c in processedText)
+            for (int i = 0; i < text.Length; i++)
             {
-                if (!_includeWhitespace && char.IsWhiteSpace(c))
+                char c = text[i];
+                if (lowercase)
+                {
+                    if (c < 128)
+                    {
+                        if (c >= 'A' && c <= 'Z')
+                            c = (char)(c + 32);
+                    }
+                    else
+                    {
+                        c = char.ToLowerInvariant(c);
+                    }
+                }
+
+                if (!includeWhitespace && char.IsWhiteSpace(c))
                 {
                     if (characters.Count == 0 || characters[characters.Count - 1] != " ")
                         characters.Add(" ");
                 }
+                else if (c < 128)
+                {
+                    characters.Add(asciiTokens[c]);
+                }
                 else
                 {
                     var charStr = c.ToString();
-                    characters.Add(Vocabulary.ContainsToken(charStr) ? charStr : SpecialTokens.UnkToken);
+                    characters.Add(Vocabulary.ContainsToken(charStr) ? charStr : unk);
                 }
             }
 

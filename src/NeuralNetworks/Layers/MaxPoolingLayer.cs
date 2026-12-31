@@ -144,6 +144,8 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
     /// </summary>
     private bool _addedBatchDimension;
     private int[]? _originalInputShape;
+    private readonly int[] _poolSize2D;
+    private readonly int[] _stride2D;
 
     /// <summary>
     /// Creates a new max pooling layer with the specified parameters.
@@ -168,6 +170,8 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         PoolSize = poolSize;
         Stride = stride;
         Padding = padding;
+        _poolSize2D = new[] { poolSize, poolSize };
+        _stride2D = new[] { stride, stride };
     }
 
     /// <summary>
@@ -301,12 +305,15 @@ public partial class MaxPoolingLayer<T> : LayerBase<T>, IShapeContract
         // plan's buffers stayed resident after ReleaseCompiledPlans.
         // A padded pool goes through Engine.MaxPool2D's padded overload, which ignores the padded positions
         // (PyTorch's -inf padding) and records its own backward on the tape in every mode.
+        bool needsIndices = IsTrainingMode
+            && (AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+                || AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive);
         var output4D = Padding > 0
             ? Engine.MaxPool2D(input4D, PoolSize, Stride, Padding)
-            : IsTrainingMode
+            : needsIndices
             ? (AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-                ? Engine.MaxPool2DWithIndices(input4D, new[] { PoolSize, PoolSize }, new[] { Stride, Stride }, out _)
-                : Engine.MaxPool2DWithTensorIndices(input4D, new[] { PoolSize, PoolSize }, new[] { Stride, Stride }, out _))
+                ? Engine.MaxPool2DWithIndices(input4D, _poolSize2D, _stride2D, out _)
+                : Engine.MaxPool2DWithTensorIndices(input4D, _poolSize2D, _stride2D, out _))
             : Engine.MaxPool2D(input4D, PoolSize, Stride);
 
         // Return with matching dimensions to preserve original tensor rank
