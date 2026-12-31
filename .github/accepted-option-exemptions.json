@@ -53,5 +53,15 @@
     "exemption": "TransformerOptions.SpeculativeDecoding",
     "reason": "Inference-time speculative decoding tuning; does not alter model training or single-pass Predict outputs.",
     "acceptedBecause": "Migrated from ConfigureSpeculativeDecoding in #3407; configures autoregressive speculative decoding at serving time and cannot alter single-pass Predict outputs."
+  },
+  {
+    "exemption": "ModelHyperparameterOptions.MaxGradNorm for YoloStagedBackboneBase<>",
+    "reason": "A detection backbone refuses standalone training: it trains inside its parent detector (YOLO), whose optimizer clips the joint step, so the backbone's own threshold has no step to clip.",
+    "acceptedBecause": "Matches existing VGG16Backbone<> exemption: detection backbones refuse standalone training and only train inside their parent detector, whose optimizer clips the joint gradient step."
+  },
+  {
+    "exemption": "TimeSeriesRegressionOptions.ModelType for ForecastingModelBase<>",
+    "reason": "The finance forecasters are neural networks trained by gradient steps; the classical regression ModelType selector does not apply. It is read by classical models built on TimeSeriesModelBase.",
+    "acceptedBecause": "Broadens existing RWKVForecaster<> exemption to ForecastingModelBase<>: neural forecasting subclasses are already concrete model architectures, so the classical TimeSeriesModelBase ModelType enum is metadata only."
   }
 ]
