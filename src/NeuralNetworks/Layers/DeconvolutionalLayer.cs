@@ -659,11 +659,9 @@ public partial class DeconvolutionalLayer<T> : LayerBase<T>, IShapeContract
         if (_kernelsGradient == null || _biasesGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        // Compute updated values and copy back in-place to preserve GPU-registered tensor references
-        var updatedKernels = Engine.TensorSubtract(_kernels, Engine.TensorMultiplyScalar(_kernelsGradient, learningRate));
-        var updatedBiases = Engine.TensorSubtract(_biases, Engine.TensorMultiplyScalar(_biasesGradient, learningRate));
-        updatedKernels.CopyTo(_kernels.AsWritableSpan());
-        updatedBiases.CopyTo(_biases.AsWritableSpan());
+        // Update in-place to preserve GPU-registered tensor references without extra temporary tensors
+        Engine.TensorSubtractInPlace(_kernels, Engine.TensorMultiplyScalar(_kernelsGradient, learningRate));
+        Engine.TensorSubtractInPlace(_biases, Engine.TensorMultiplyScalar(_biasesGradient, learningRate));
 
         // Invalidate GPU cache after parameter update
         Engine.InvalidatePersistentTensor(_kernels);

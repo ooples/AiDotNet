@@ -996,13 +996,15 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
 
                 // Copy what we can, using first value for padding if needed
                 int copyLen = Math.Min(batchMean.Length, _runningMean.Length);
-                T meanFillValue = copyLen > 0 ? batchMean.Data.Span[0] : NumOps.Zero;
-                T varFillValue = copyLen > 0 ? batchVariance.Data.Span[0] : NumOps.One;
+                var meanSpan = batchMean.Data.Span;
+                var varSpan = batchVariance.Data.Span;
+                T meanFillValue = copyLen > 0 ? meanSpan[0] : NumOps.Zero;
+                T varFillValue = copyLen > 0 ? varSpan[0] : NumOps.One;
 
                 for (int i = 0; i < _runningMean.Length; i++)
                 {
-                    newMeanData[i] = i < copyLen ? batchMean.Data.Span[i] : meanFillValue;
-                    newVarData[i] = i < copyLen ? batchVariance.Data.Span[i] : varFillValue;
+                    newMeanData[i] = i < copyLen ? meanSpan[i] : meanFillValue;
+                    newVarData[i] = i < copyLen ? varSpan[i] : varFillValue;
                 }
 
                 batchMean = new Tensor<T>(_runningMean._shape, new Vector<T>(newMeanData));
@@ -1439,13 +1441,9 @@ public partial class BatchNormalizationLayer<T> : LayerBase<T>, ILayerSerializat
         }
         else
         {
-            // Production-grade: Use Engine operations instead of manual loops
-            Engine.TensorSubtractInPlace(_gamma, Engine.TensorMultiplyScalar(_gammaGradient, learningRate));
-            Engine.TensorSubtractInPlace(_beta, Engine.TensorMultiplyScalar(_betaGradient, learningRate));
-
-            // Notify GPU that tensor data has changed
-            Engine.InvalidatePersistentTensor(_gamma);
-            Engine.InvalidatePersistentTensor(_beta);
+            // Zero-allocation fused in-place SGD update (avoids temporary scaled-gradient tensors)
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _gamma, _gammaGradient, learningRate, NumOps);
+            CoreLayerSgdHelper.SgdStepInPlace(Engine, _beta, _betaGradient, learningRate, NumOps);
         }
     }
 

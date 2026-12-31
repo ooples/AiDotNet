@@ -62,12 +62,17 @@ namespace AiDotNet.NeuralNetworks.Layers;
 public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
 {
 
+    private static readonly int[] PermuteNchwToNhwc = [0, 2, 3, 1];
+    private static readonly int[] PermuteNhwcToNchw = [0, 3, 1, 2];
+    private static readonly int[] PermuteHeads = [0, 2, 1, 3];
+
     /// <summary>Construction state, retained so the layer can be rebuilt exactly rather than inferred from its shape.</summary>
     private readonly int _sequenceLength;
     private readonly int _queryDim;
     private readonly int _contextDim;
     private readonly int _headCount;
     private readonly int _headDim;
+    private readonly double _scale;
     private readonly bool _zeroOutputProjection;
 
     // Query projection: queryDim -> queryDim
@@ -175,6 +180,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         _contextDim = contextDim;
         _headCount = headCount;
         _headDim = queryDim / headCount;
+        _scale = 1.0 / Math.Sqrt(_headDim);
         _zeroOutputProjection = zeroOutputProjection;
 
         if (queryDim % headCount != 0)
@@ -504,12 +510,12 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         // layer reads those scores — the field below was written on every forward and only ever
         // cleared — so materializing them cost cross-attention memory for no consumer.
         var attended = AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
-            ? Engine.ScaledDotProductAttention(Q, K, V, mask: null, scale: 1.0 / Math.Sqrt(_headDim), out _)
+            ? Engine.ScaledDotProductAttention(Q, K, V, mask: null, scale: _scale, out _)
             : Engine.FlashAttention(
                 Q,
                 K,
                 V,
-                scale: 1.0 / Math.Sqrt(_headDim),
+                scale: _scale,
                 isCausal: false,
                 out _,
                 attentionBias: null);
@@ -565,7 +571,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         int seqLen = height * width;
 
         // First permute NCHW to NHWC: [B, C, H, W] -> [B, H, W, C]
-        var nhwc = Engine.TensorPermute(input, new[] { 0, 2, 3, 1 });
+        var nhwc = Engine.TensorPermute(input, PermuteNchwToNhwc);
 
         // Then reshape to NLC: [B, H, W, C] -> [B, H*W, C]
         return Engine.Reshape(nhwc, new[] { batch, seqLen, channels });
@@ -580,7 +586,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         var nhwc = Engine.Reshape(input, new[] { batch, height, width, channels });
 
         // Then permute NHWC to NCHW: [B, H, W, C] -> [B, C, H, W]
-        return Engine.TensorPermute(nhwc, new[] { 0, 3, 1, 2 });
+        return Engine.TensorPermute(nhwc, PermuteNhwcToNchw);
     }
     private Tensor<T> BroadcastContext(Tensor<T> context, int batch, int contextLen, int contextDim)
     {
@@ -625,7 +631,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         var reshaped = Engine.Reshape(input, new[] { batch, seqLen, numHeads, headDim });
 
         // Then permute: [B, seqLen, numHeads, headDim] -> [B, numHeads, seqLen, headDim]
-        return Engine.TensorPermute(reshaped, new[] { 0, 2, 1, 3 });
+        return Engine.TensorPermute(reshaped, PermuteHeads);
     }
 
     private Tensor<T> ReshapeFromHeads(Tensor<T> input, int batch, int seqLen, int numHeads, int headDim)
@@ -634,7 +640,7 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         // Use IEngine for GPU-accelerated permute and reshape operations
 
         // First permute: [B, numHeads, seqLen, headDim] -> [B, seqLen, numHeads, headDim]
-        var permuted = Engine.TensorPermute(input, new[] { 0, 2, 1, 3 });
+        var permuted = Engine.TensorPermute(input, PermuteHeads);
 
         // Then reshape: [B, seqLen, numHeads, headDim] -> [B, seqLen, numHeads * headDim]
         int embDim = numHeads * headDim;
@@ -664,42 +670,51 @@ public partial class CrossAttentionLayer<T> : LayerBase<T>, IShapeContract
         if (_queryWeightsGradient is not null)
         {
             UpdateWeight(_queryWeights, _queryWeightsGradient, learningRate);
+            Engine.InvalidatePersistentTensor(_queryWeights);
         }
 
         if (_keyWeightsGradient is not null)
         {
             UpdateWeight(_keyWeights, _keyWeightsGradient, learningRate);
+            Engine.InvalidatePersistentTensor(_keyWeights);
         }
 
         if (_valueWeightsGradient is not null)
         {
             UpdateWeight(_valueWeights, _valueWeightsGradient, learningRate);
+            Engine.InvalidatePersistentTensor(_valueWeights);
         }
 
         if (_outputWeightsGradient is not null)
         {
             UpdateWeight(_outputWeights, _outputWeightsGradient, learningRate);
+            Engine.InvalidatePersistentTensor(_outputWeights);
         }
 
         if (_outputBiasGradient is not null)
         {
             UpdateWeight(_outputBias, _outputBiasGradient, learningRate);
+            Engine.InvalidatePersistentTensor(_outputBias);
         }
-
-        // Notify GPU that tensor data has changed
-        Engine.InvalidatePersistentTensor(_queryWeights);
-        Engine.InvalidatePersistentTensor(_keyWeights);
-        Engine.InvalidatePersistentTensor(_valueWeights);
-        Engine.InvalidatePersistentTensor(_outputWeights);
-        Engine.InvalidatePersistentTensor(_outputBias);
     }
 
     private void UpdateWeight(Tensor<T> weight, Tensor<T> gradient, T learningRate)
     {
-        // w -= g * lr, written back into the same tensor so its handle is unchanged.
-        var updated = Engine.TensorSubtract(
-            weight, Engine.TensorMultiplyScalar(Engine.Reshape(gradient, weight._shape), learningRate));
-        updated.CopyTo(weight.AsWritableSpan());
+        // w -= g * lr in-place so the tensor handle is unchanged and no extra output tensor is allocated.
+        var grad = ShapesEqual(gradient._shape, weight._shape)
+            ? gradient
+            : Engine.Reshape(gradient, weight._shape);
+        Engine.TensorSubtractInPlace(weight, Engine.TensorMultiplyScalar(grad, learningRate));
+    }
+
+    private static bool ShapesEqual(int[] a, int[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
     }
 
     private void CopyToTensor(Vector<T> source, int offset, Tensor<T> dest)

@@ -162,8 +162,59 @@ public partial class KMeans<T> : ClusteringBase<T>
         ValidatePredictInput(x);
 
         if (ClusterCenters is null) return new Vector<T>(x.Rows);
+#if NET7_0_OR_GREATER
+        if (typeof(T) == typeof(double) && UsesEuclideanDistance && ClusterCenters.Rows > 0 && x.Rows > 0)
+        {
+            return PredictDoubleEuclidean(x, ClusterCenters);
+        }
+#endif
+
         return AssignLabels(new KMeansData(x, UsesEuclideanDistance, NumOps.Zero), ClusterCenters);
     }
+
+#if NET7_0_OR_GREATER
+    private Vector<T> PredictDoubleEuclidean(Matrix<T> x, Matrix<T> centers)
+    {
+        int rows = x.Rows;
+        int cols = x.Columns;
+        int k = centers.Rows;
+        var result = new T[rows];
+        var resultD = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(result.AsSpan())),
+            rows);
+
+        for (int r = 0; r < rows; r++)
+        {
+            var xSpan = x.GetRowReadOnlySpan(r);
+            var xRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(xSpan)),
+                cols);
+            int best = 0;
+            double bestDistSq = double.PositiveInfinity;
+            for (int c = 0; c < k; c++)
+            {
+                var cSpan = centers.GetRowReadOnlySpan(c);
+                var cRow = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(cSpan)),
+                    cols);
+                double sq = 0.0;
+                for (int j = 0; j < cols; j++)
+                {
+                    double d = xRow[j] - cRow[j];
+                    sq += d * d;
+                }
+                if (sq < bestDistSq)
+                {
+                    bestDistSq = sq;
+                    best = c;
+                }
+            }
+            resultD[r] = best;
+        }
+
+        return new Vector<T>(result);
+    }
+#endif
 
     /// <inheritdoc />
     public override Matrix<T> Transform(Matrix<T> x)
@@ -611,22 +662,21 @@ public partial class KMeans<T> : ClusteringBase<T>
 
         int rows = x.Rows;
         int clusters = centers.Rows;
+
+#if NET7_0_OR_GREATER
+        // The double kernel packs centers and half-norms directly without allocating intermediate tensors per iteration.
+        if (typeof(T) == typeof(double) && data.Values.IsContiguous)
+        {
+            return NearestCentersOfDoublesDirect(data.Values, centers, data.Origin, NumOps.ToDouble(data.Scale));
+        }
+#endif
+
         var centersT = Engine.TensorTranspose(
             Engine.TensorDivideScalar(ClusteringTensorOps.SubtractRow(centers, data.Origin), data.Scale));
         // ||x||^2 is the same for every center of a row, so the nearest center minimizes ||c||^2 / 2 - x.c.
         var halfCenterNorms = Engine.TensorMultiplyScalar(
             Engine.Reshape(Engine.ReduceSum(Engine.TensorSquare(centersT), new[] { 0 }, false), new[] { 1, clusters }),
             NumOps.FromDouble(0.5));
-
-#if NET7_0_OR_GREATER
-        // The double kernel blocks the rows itself and has no [rows, clusters] intermediates: one call packs the
-        // center table once for every row instead of once per engine-sized block.
-        if (typeof(T) == typeof(double) && data.Values.IsContiguous && centersT.IsContiguous
-            && halfCenterNorms.IsContiguous)
-        {
-            return NearestCentersOfDoubles(data.Values, centersT, halfCenterNorms);
-        }
-#endif
 
         // Rows are scored in cache-sized blocks so the [rows, clusters] intermediates stay small.
         int rowsPerBlock = Math.Max(1, Math.Min(rows, AssignmentBlockElements / clusters));
@@ -680,6 +730,36 @@ public partial class KMeans<T> : ClusteringBase<T>
     /// arg-min over [rows, clusters], each with its own buffer and dispatch) one k-means iteration took 4x as long
     /// (#2524).
     /// </summary>
+    private static int[] NearestCentersOfDoublesDirect(Tensor<T> values, Matrix<T> centers, Vector<T> origin, double scale)
+    {
+        int rows = values.Shape[0];
+        int columns = values.Shape[1];
+        int clusters = centers.Rows;
+
+        int width = System.Numerics.Vector<double>.Count;
+        int vectors = (clusters + width - 1) / width;
+        int padded = vectors * width;
+        var byFeature = new double[columns * padded];
+        var halfNorms = new double[clusters];
+        var originSpan = ClusteringTensorOps.AsDoubles(origin.AsSpan());
+        double invScale = scale == 1.0 ? 1.0 : 1.0 / scale;
+
+        for (int c = 0; c < clusters; c++)
+        {
+            var cRow = ClusteringTensorOps.AsDoubles(centers.GetRowReadOnlySpan(c));
+            double normSq = 0.0;
+            for (int j = 0; j < columns; j++)
+            {
+                double val = (cRow[j] - originSpan[j]) * invScale;
+                byFeature[j * padded + c] = val;
+                normSq += val * val;
+            }
+            halfNorms[c] = 0.5 * normSq;
+        }
+
+        return NearestCentersOfDoublesCore(values, byFeature, halfNorms, rows, columns, clusters, vectors, padded);
+    }
+
     private static int[] NearestCentersOfDoubles(Tensor<T> values, Tensor<T> centersT, Tensor<T> halfCenterNorms)
     {
         int rows = values.Shape[0];
@@ -696,6 +776,13 @@ public partial class KMeans<T> : ClusteringBase<T>
             centers.Slice(j * clusters, clusters).CopyTo(byFeature.AsSpan(j * padded, clusters));
         var halfNorms = ClusteringTensorOps.AsDoubles(halfCenterNorms.AsSpan()).Slice(0, clusters).ToArray();
 
+        return NearestCentersOfDoublesCore(values, byFeature, halfNorms, rows, columns, clusters, vectors, padded);
+    }
+
+    private static int[] NearestCentersOfDoublesCore(
+        Tensor<T> values, double[] byFeature, double[] halfNorms,
+        int rows, int columns, int clusters, int vectors, int padded)
+    {
         var nearest = new int[rows];
         int blocks = (rows + NearestBlockRows - 1) / NearestBlockRows;
         AiDotNet.Tensors.Helpers.CpuParallelSettings.ParallelForOrSerial(0, blocks, (long)rows * columns * clusters, block =>
