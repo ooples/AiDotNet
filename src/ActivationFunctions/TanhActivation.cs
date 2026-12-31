@@ -158,6 +158,43 @@ public class TanhActivation<T> : ActivationFunctionBase<T>, IOutputDerivative<T>
         return NumOps.Subtract(NumOps.One, NumOps.Multiply(tanh, tanh));
     }
 
+    internal override bool TryDerivativeVectorDirectCpu(Vector<T> input, out Matrix<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Matrix<T>(n, n);
+            var inSpan = input.AsSpan();
+            var cells = result.AsWritableSpan();
+            int stride = n + 1;
+            if (typeof(T) == typeof(double))
+            {
+                ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+                ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double t = Math.Tanh(Unsafe.Add(ref inRef, i));
+                    Unsafe.Add(ref outRef, i * stride) = 1.0 - t * t;
+                }
+            }
+            else
+            {
+                ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+                ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(cells));
+                for (int i = 0; i < n; i++)
+                {
+                    double t = Math.Tanh(Unsafe.Add(ref inRef, i));
+                    Unsafe.Add(ref outRef, i * stride) = (float)(1.0 - t * t);
+                }
+            }
+
+            return true;
+        }
+
+        result = null!;
+        return false;
+    }
+
     /// <summary>
     /// Calculates the derivative of the tanh function for a tensor input.
     /// </summary>
@@ -239,7 +276,7 @@ public class TanhActivation<T> : ActivationFunctionBase<T>, IOutputDerivative<T>
     private static Tensor<T> ComputeDerivativeDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
@@ -269,14 +306,27 @@ public class TanhActivation<T> : ActivationFunctionBase<T>, IOutputDerivative<T>
     private static Tensor<T> ComputeDerivativeFromOutputDirectCpu(Tensor<T> input)
     {
         int n = input.Length;
-        var output = TensorAllocator.Rent<T>(input._shape);
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
         var inSpan = input.AsSpan();
         var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                var one = System.Numerics.Vector<double>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var y = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = one - y * y;
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 double y = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = 1.0 - y * y;
@@ -286,7 +336,20 @@ public class TanhActivation<T> : ActivationFunctionBase<T>, IOutputDerivative<T>
         {
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                var one = System.Numerics.Vector<float>.One;
+                int limit = n - vecLen;
+                for (; i <= limit; i += vecLen)
+                {
+                    var y = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    var res = one - y * y;
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), res);
+                }
+            }
+            for (; i < n; i++)
             {
                 float y = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = 1.0f - y * y;

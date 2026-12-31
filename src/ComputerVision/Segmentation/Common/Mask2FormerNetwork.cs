@@ -967,7 +967,7 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         var starts = new int[levels];
         var sources = new Tensor<T>[levels];
         var positions = new Tensor<T>[levels];
-        var levelEmbed = _levelEmbed.Forward(_engine.TensorOneHot<T>(_engine.TensorArange<int>(0, levels, 1), levels)); // [L, D]
+        var levelEmbed = _levelEmbed.Forward(Mask2FormerTransformerDecoder.GetIdentity<T>(_engine, levels)); // [L, D]
         int length = 0;
         for (int l = 0; l < levels; l++)
         {
@@ -1010,26 +1010,45 @@ internal sealed class MSDeformAttnPixelDecoder<T>
         return (_maskFeatures.Forward(y), outputs);
     }
 
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Tensor<T>> _refPointCache = new();
+
     /// <summary>Deformable DETR's encoder reference points with no padding: every token's normalized pixel centre
     /// <c>((x + 0.5) / w, (y + 0.5) / h)</c>, the same at every level. <c>[B, sum(HW), L, 2]</c>.</summary>
     private Tensor<T> ReferencePoints(int[][] shapes, int batch, int length)
     {
         int levels = shapes.Length;
+        var sb = new System.Text.StringBuilder(32);
+        sb.Append(batch).Append(':');
+        for (int l = 0; l < levels; l++) sb.Append(shapes[l][0]).Append('x').Append(shapes[l][1]).Append(',');
+        string key = sb.ToString();
+        if (_refPointCache.TryGetValue(key, out var cached)) return cached;
+
         var values = new double[length * levels * 2];
         int token = 0;
         foreach (var shape in shapes)
         {
             int h = shape[0], w = shape[1];
+            double invW = 1.0 / w, invH = 1.0 / h;
             for (int y = 0; y < h; y++)
+            {
+                double ny = (y + 0.5) * invH;
                 for (int x = 0; x < w; x++, token++)
+                {
+                    double nx = (x + 0.5) * invW;
+                    int baseIdx = token * levels * 2;
                     for (int l = 0; l < levels; l++)
                     {
-                        values[(token * levels + l) * 2] = (x + 0.5) / w;
-                        values[(token * levels + l) * 2 + 1] = (y + 0.5) / h;
+                        values[baseIdx + l * 2] = nx;
+                        values[baseIdx + l * 2 + 1] = ny;
                     }
+                }
+            }
         }
         var table = new Tensor<double>(new[] { 1, length, levels, 2 }, new Vector<double>(values)).Cast<T>();
-        return _engine.TensorBroadcastTo(table, new[] { batch, length, levels, 2 });
+        var result = batch == 1 ? table : _engine.TensorBroadcastTo(table, new[] { batch, length, levels, 2 });
+        if (_refPointCache.Count > 16) _refPointCache.Clear();
+        _refPointCache[key] = result;
+        return result;
     }
 }
 
@@ -1256,64 +1275,168 @@ internal sealed class Mask2FormerNetwork<T>
         int? ignoreIndex)
     {
         var ops = MathHelper.GetNumericOperations<T>();
-        int sourceHeight, sourceWidth;
-        Func<int, int, int, int> label;
-        if (target.Rank == 4 && target.Shape[0] == batch && target.Shape[1] == classes)
-        {
-            sourceHeight = target.Shape[2];
-            sourceWidth = target.Shape[3];
-            var data = target.Cast<double>().ToArray();
-            int plane = sourceHeight * sourceWidth;
-            label = (b, y, x) =>
-            {
-                int best = -1;
-                double max = double.NegativeInfinity, sum = 0;
-                for (int k = 0; k < classes; k++)
-                {
-                    double v = data[(b * classes + k) * plane + y * sourceWidth + x];
-                    sum += Math.Abs(v);
-                    if (v > max) { max = v; best = k; }
-                }
-                return sum == 0 ? -1 : best;
-            };
-        }
-        else if (target.Rank == 3 && target.Shape[0] == batch)
-        {
-            sourceHeight = target.Shape[1];
-            sourceWidth = target.Shape[2];
-            var data = target.Cast<double>().ToArray();
-            label = (b, y, x) => (int)Math.Round(data[(b * sourceHeight + y) * sourceWidth + x]);
-        }
-        else
+        bool isRank4 = target.Rank == 4 && target.Shape[0] == batch && target.Shape[1] == classes;
+        bool isRank3 = target.Rank == 3 && target.Shape[0] == batch;
+        if (!isRank4 && !isRank3)
         {
             throw new ArgumentException(
                 $"The target must be [{batch}, {classes}, H, W] class scores or a [{batch}, H, W] class-index map; got " +
                 $"[{string.Join(", ", target.Shape.ToArray())}].", nameof(target));
         }
 
-        var result = new MaskSetPredictionLoss.Segments<T>[batch];
+        int sourceHeight = isRank4 ? target.Shape[2] : target.Shape[1];
+        int sourceWidth = isRank4 ? target.Shape[3] : target.Shape[2];
         int hw = height * width;
-        for (int b = 0; b < batch; b++)
+        var result = new MaskSetPredictionLoss.Segments<T>[batch];
+
+        var yMap = System.Buffers.ArrayPool<int>.Shared.Rent(height);
+        var xMap = System.Buffers.ArrayPool<int>.Shared.Rent(width);
+        var labels = System.Buffers.ArrayPool<int>.Shared.Rent(hw);
+        var presentFlag = new bool[classes];
+        var classToIdx = new int[classes];
+        try
         {
-            var labels = new int[hw];
             for (int y = 0; y < height; y++)
+                yMap[y] = Math.Min(sourceHeight - 1, (int)((long)y * sourceHeight / height));
+            for (int x = 0; x < width; x++)
+                xMap[x] = Math.Min(sourceWidth - 1, (int)((long)x * sourceWidth / width));
+
+            bool directFloat = typeof(T) == typeof(float) && target is not SparseTensor<T> && target.IsContiguous && !target.HasPendingGpuData;
+            bool directDouble = typeof(T) == typeof(double) && target is not SparseTensor<T> && target.IsContiguous && !target.HasPendingGpuData;
+            double[]? fallbackData = (!directFloat && !directDouble) ? target.Cast<double>().ToArray() : null;
+            int plane = sourceHeight * sourceWidth;
+
+            for (int b = 0; b < batch; b++)
             {
-                int sy = Math.Min(sourceHeight - 1, (int)Math.Floor(y * (double)sourceHeight / height));
-                for (int x = 0; x < width; x++)
+                Array.Clear(presentFlag, 0, classes);
+                if (isRank4)
                 {
-                    int sx = Math.Min(sourceWidth - 1, (int)Math.Floor(x * (double)sourceWidth / width));
-                    int c = label(b, sy, sx);
-                    labels[y * width + x] = c < 0 || c >= classes || c == ignoreIndex ? -1 : c;
+                    if (directFloat)
+                    {
+                        ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                            ref System.Runtime.InteropServices.MemoryMarshal.GetReference(target.AsSpan()));
+                        int bBase = b * classes * plane;
+                        for (int y = 0; y < height; y++)
+                        {
+                            int syOff = yMap[y] * sourceWidth;
+                            int rowOff = y * width;
+                            for (int x = 0; x < width; x++)
+                            {
+                                int pOff = bBase + syOff + xMap[x];
+                                int best = -1;
+                                float max = float.NegativeInfinity, sum = 0f;
+                                for (int k = 0; k < classes; k++)
+                                {
+                                    float v = System.Runtime.CompilerServices.Unsafe.Add(ref src, pOff + k * plane);
+                                    sum += Math.Abs(v);
+                                    if (v > max) { max = v; best = k; }
+                                }
+                                int c = sum == 0f ? -1 : best;
+                                if (c < 0 || c >= classes || c == ignoreIndex) labels[rowOff + x] = -1;
+                                else { labels[rowOff + x] = c; presentFlag[c] = true; }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ref double src = ref directDouble
+                            ? ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(target.AsSpan()))
+                            : ref (fallbackData ?? Array.Empty<double>())[0];
+                        int bBase = b * classes * plane;
+                        for (int y = 0; y < height; y++)
+                        {
+                            int syOff = yMap[y] * sourceWidth;
+                            int rowOff = y * width;
+                            for (int x = 0; x < width; x++)
+                            {
+                                int pOff = bBase + syOff + xMap[x];
+                                int best = -1;
+                                double max = double.NegativeInfinity, sum = 0.0;
+                                for (int k = 0; k < classes; k++)
+                                {
+                                    double v = System.Runtime.CompilerServices.Unsafe.Add(ref src, pOff + k * plane);
+                                    sum += Math.Abs(v);
+                                    if (v > max) { max = v; best = k; }
+                                }
+                                int c = sum == 0.0 ? -1 : best;
+                                if (c < 0 || c >= classes || c == ignoreIndex) labels[rowOff + x] = -1;
+                                else { labels[rowOff + x] = c; presentFlag[c] = true; }
+                            }
+                        }
+                    }
                 }
+                else
+                {
+                    if (directFloat)
+                    {
+                        ref float src = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                            ref System.Runtime.InteropServices.MemoryMarshal.GetReference(target.AsSpan()));
+                        int bBase = b * plane;
+                        for (int y = 0; y < height; y++)
+                        {
+                            int syOff = bBase + yMap[y] * sourceWidth;
+                            int rowOff = y * width;
+                            for (int x = 0; x < width; x++)
+                            {
+                                int c = (int)Math.Round(System.Runtime.CompilerServices.Unsafe.Add(ref src, syOff + xMap[x]));
+                                if (c < 0 || c >= classes || c == ignoreIndex) labels[rowOff + x] = -1;
+                                else { labels[rowOff + x] = c; presentFlag[c] = true; }
+                            }
+                        }
+                    }
+                    else
+                    {
+                        ref double src = ref directDouble
+                            ? ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(target.AsSpan()))
+                            : ref (fallbackData ?? Array.Empty<double>())[0];
+                        int bBase = b * plane;
+                        for (int y = 0; y < height; y++)
+                        {
+                            int syOff = bBase + yMap[y] * sourceWidth;
+                            int rowOff = y * width;
+                            for (int x = 0; x < width; x++)
+                            {
+                                int c = (int)Math.Round(System.Runtime.CompilerServices.Unsafe.Add(ref src, syOff + xMap[x]));
+                                if (c < 0 || c >= classes || c == ignoreIndex) labels[rowOff + x] = -1;
+                                else { labels[rowOff + x] = c; presentFlag[c] = true; }
+                            }
+                        }
+                    }
+                }
+
+                int presentCount = 0;
+                for (int k = 0; k < classes; k++)
+                {
+                    if (presentFlag[k]) classToIdx[k] = presentCount++;
+                }
+                var present = new int[presentCount];
+                for (int k = 0; k < classes; k++)
+                {
+                    if (presentFlag[k]) present[classToIdx[k]] = k;
+                }
+
+                var masks = new Tensor<T>(new[] { presentCount, hw });
+                if (presentCount > 0)
+                {
+                    var dstSpan = masks.AsWritableSpan();
+                    T one = ops.One;
+                    for (int p = 0; p < hw; p++)
+                    {
+                        int c = labels[p];
+                        if (c >= 0) dstSpan[classToIdx[c] * hw + p] = one;
+                    }
+                }
+                result[b] = new MaskSetPredictionLoss.Segments<T>(masks, present);
             }
-            var present = labels.Where(c => c >= 0).Distinct().OrderBy(c => c).ToArray();
-            var maskValues = new double[present.Length * hw];
-            for (int m = 0; m < present.Length; m++)
-                for (int p = 0; p < hw; p++)
-                    if (labels[p] == present[m]) maskValues[m * hw + p] = 1.0;
-            var masks = new Tensor<double>(new[] { present.Length, hw }, new Vector<double>(maskValues)).Cast<T>();
-            result[b] = new MaskSetPredictionLoss.Segments<T>(masks, present);
+            return result;
         }
-        return result;
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(yMap);
+            System.Buffers.ArrayPool<int>.Shared.Return(xMap);
+            System.Buffers.ArrayPool<int>.Shared.Return(labels);
+        }
     }
 }

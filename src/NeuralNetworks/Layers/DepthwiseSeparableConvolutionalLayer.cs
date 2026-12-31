@@ -792,6 +792,12 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
     /// The result shows which patterns were detected in the input data.
     /// </para>
     /// </remarks>
+    private static readonly int[] OneByOne = [1, 1];
+    private static readonly int[] ZeroPadding = [0, 0];
+    private int[]? _cachedStrideArr;
+    private int[]? _cachedPaddingArr;
+    private int[]? _cachedBias4DShape;
+
     protected override Tensor<T> ForwardTraced(Tensor<T> input)
     {
         EnsureInitializedFromInput(input);
@@ -831,8 +837,9 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
         // Input is already in NCHW format [batch, channels, H, W]
         var inputNCHW = input4D;
 
-        var strideArr = new int[] { _stride, _stride };
-        var paddingArr = new int[] { _padding, _padding };
+        var strideArr = _cachedStrideArr ??= [_stride, _stride];
+        var paddingArr = _cachedPaddingArr ??= [_padding, _padding];
+        var bias4DShape = _cachedBias4DShape ??= [1, _outputDepth, 1, 1];
 
         // Step 1: Depthwise convolution using Engine (NCHW format)
         var depthwiseOutputNCHW = Engine.DepthwiseConv2D(inputNCHW, _depthwiseKernels, strideArr, paddingArr);
@@ -845,7 +852,7 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
         {
             // Use FusedConv2D for pointwise (1x1) conv + bias + activation
             // Reshape bias from [outputDepth] to [1, outputDepth, 1, 1] for NCHW broadcast
-            var biasReshaped4D = Engine.Reshape(_biases, [1, _outputDepth, 1, 1]);
+            var biasReshaped4D = Engine.Reshape(_biases, bias4DShape);
             activated = Engine.FusedConv2D(
                 depthwiseOutputNCHW, _pointwiseKernels, biasReshaped4D,
                 1, 1,   // stride
@@ -858,10 +865,10 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
             // Fallback: use separate operations for unsupported activations
             var pointwiseOutputNCHW = Engine.Conv2D(
                 depthwiseOutputNCHW, _pointwiseKernels,
-                [1, 1], [0, 0], [1, 1]);
+                OneByOne, ZeroPadding, OneByOne);
 
             // Add bias using broadcast: reshape [outputDepth] to [1, outputDepth, 1, 1]
-            var biasReshaped = Engine.Reshape(_biases, [1, _outputDepth, 1, 1]);
+            var biasReshaped = Engine.Reshape(_biases, bias4DShape);
             pointwiseOutputNCHW = Engine.TensorAdd(pointwiseOutputNCHW, biasReshaped);
 
             activated = ApplyActivation(pointwiseOutputNCHW);
@@ -1097,10 +1104,14 @@ public partial class DepthwiseSeparableConvolutionalLayer<T> : LayerBase<T>, ISh
         if (_depthwiseKernelsGradient == null || _pointwiseKernelsGradient == null || _biasesGradient == null)
             throw new InvalidOperationException("Backward pass must be called before updating parameters.");
 
-        // Use Engine operations for GPU/CPU acceleration
-        Engine.TensorSubtractInPlace(_depthwiseKernels, Engine.TensorMultiplyScalar(_depthwiseKernelsGradient, learningRate));
-        Engine.TensorSubtractInPlace(_pointwiseKernels, Engine.TensorMultiplyScalar(_pointwiseKernelsGradient, learningRate));
-        Engine.TensorSubtractInPlace(_biases, Engine.TensorMultiplyScalar(_biasesGradient, learningRate));
+        // Use in-place Engine operations to avoid allocating 3 temporary tensors per step
+        // (gradients are discarded immediately after the update).
+        Engine.TensorMultiplyScalarInPlace(_depthwiseKernelsGradient, learningRate);
+        Engine.TensorSubtractInPlace(_depthwiseKernels, _depthwiseKernelsGradient);
+        Engine.TensorMultiplyScalarInPlace(_pointwiseKernelsGradient, learningRate);
+        Engine.TensorSubtractInPlace(_pointwiseKernels, _pointwiseKernelsGradient);
+        Engine.TensorMultiplyScalarInPlace(_biasesGradient, learningRate);
+        Engine.TensorSubtractInPlace(_biases, _biasesGradient);
 
         // Invalidate GPU cache after parameter update
         Engine.InvalidatePersistentTensor(_depthwiseKernels);

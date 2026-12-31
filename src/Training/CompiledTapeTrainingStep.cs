@@ -1726,14 +1726,27 @@ public static partial class CompiledTapeTrainingStep<T>
         CurrentState.optimizerContract = null;
         _configuredL2 = 0.0;
         _configuredL2AfterClip = false;
-        // AiDotNet#1331: drop the persistent input/target tensors so the next
-        // call traces a fresh plan with new captured leaves. Forgetting this
-        // would re-use the old tensors with whatever shape they had — a
-        // shape-changed call would then hit ValidateShapesMatch in SetInputs
-        // and throw, masking what is really a model-structure change.
+        // AiDotNet#1331: dispose and drop the persistent input/target tensors so
+        // their GPU buffers are released deterministically rather than waiting for
+        // finalization, and the next call traces a fresh plan with new captured leaves.
+        var persistentToDispose = new HashSet<Tensor<T>>(TensorReferenceComparer<Tensor<T>>.Instance);
+        if (_persistentByShape is { } persistentShapes)
+        {
+            foreach (var (shapeInput, shapeTarget) in persistentShapes)
+            {
+                if (shapeInput is not null) persistentToDispose.Add(shapeInput);
+                if (shapeTarget is not null) persistentToDispose.Add(shapeTarget);
+            }
+        }
+        if (_persistentInput is not null) persistentToDispose.Add(_persistentInput);
+        if (_persistentTarget is not null) persistentToDispose.Add(_persistentTarget);
         _persistentInput = null;
         _persistentTarget = null;
         _persistentByShape = null;
+        foreach (var persistentTensor in persistentToDispose)
+        {
+            persistentTensor.Dispose();
+        }
         CurrentState.cachedCompositeShapeKey = null;
         CurrentState.distributedGradMap = null;
         CurrentState.distributedReplayDisagreementReason = null;

@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Tensors.Helpers;
@@ -91,9 +93,9 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
         : base(matrix)
     {
         _algorithm = algorithm;
-        U = new Matrix<T>(matrix.Rows, matrix.Rows);
-        B = new Matrix<T>(matrix.Columns, matrix.Columns);
-        V = new Matrix<T>(matrix.Columns, matrix.Columns);
+        U = new Matrix<T>(0, 0);
+        B = new Matrix<T>(0, 0);
+        V = new Matrix<T>(0, 0);
         Decompose();
     }
 
@@ -163,10 +165,27 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
     {
         int m = A.Rows;
         int n = A.Columns;
-        double[] b = m * n == 0 ? new double[0] : Tensor<T>.FromMatrix(A).Cast<double>().ToArray();
+        double[] b;
+        if (m * n == 0)
+        {
+            b = new double[0];
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            b = new double[m * n];
+            var aRef = A;
+            Unsafe.As<Matrix<T>, Matrix<double>>(ref aRef).AsSpan().CopyTo(b);
+        }
+        else
+        {
+            b = Tensor<T>.FromMatrix(A).Cast<double>().ToArray();
+        }
+
         double[] u = IdentityArray(m);
         double[] v = IdentityArray(n);
         var h = new double[Math.Max(m, n)];
+        var colDots = new double[n];
+        int simdWidth = System.Numerics.Vector<double>.Count;
 
         int minDim = Math.Min(m, n);
         for (int k = 0; k < minDim; k++)
@@ -175,51 +194,121 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
             if (k < m - 1 && Reflector(b, k * n + k, m - k, n, h))
             {
                 int count = m - k;
-                for (int j = k; j < n; j++)
+                int remCols = n - k;
+
+                // Cache-friendly row-major SIMD left update: colDots[j] = sum_i h[i] * B[k+i, j]
+                Array.Clear(colDots, k, remCols);
+                for (int i = 0; i < count; i++)
                 {
-                    double dot = 0.0;
-                    for (int i = 0; i < count; i++) dot += h[i] * b[(k + i) * n + j];
-                    dot *= 2.0;
-                    for (int i = 0; i < count; i++) b[(k + i) * n + j] -= dot * h[i];
+                    double hi = h[i];
+                    if (hi == 0.0) continue;
+                    int bRow = (k + i) * n + k;
+                    int j = 0;
+                    if (remCols >= simdWidth)
+                    {
+                        var vHi = new System.Numerics.Vector<double>(hi);
+                        var vDots = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(colDots.AsSpan(k, remCols));
+                        var vB = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(b.AsSpan(bRow, remCols));
+                        for (int vi = 0; vi < vDots.Length; vi++)
+                        {
+                            vDots[vi] += vHi * vB[vi];
+                        }
+                        j = vDots.Length * simdWidth;
+                    }
+                    for (; j < remCols; j++)
+                    {
+                        colDots[k + j] += hi * b[bRow + j];
+                    }
                 }
 
-                for (int r = 0; r < m; r++)
+                for (int i = 0; i < count; i++)
                 {
-                    int row = r * m + k;
-                    double dot = 0.0;
-                    for (int i = 0; i < count; i++) dot += u[row + i] * h[i];
-                    dot *= 2.0;
-                    for (int i = 0; i < count; i++) u[row + i] -= dot * h[i];
+                    double hi2 = 2.0 * h[i];
+                    if (hi2 == 0.0) continue;
+                    int bRow = (k + i) * n + k;
+                    int j = 0;
+                    if (remCols >= simdWidth)
+                    {
+                        var vHi2 = new System.Numerics.Vector<double>(hi2);
+                        var vDots = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(colDots.AsSpan(k, remCols));
+                        var vB = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(b.AsSpan(bRow, remCols));
+                        for (int vi = 0; vi < vB.Length; vi++)
+                        {
+                            vB[vi] -= vHi2 * vDots[vi];
+                        }
+                        j = vB.Length * simdWidth;
+                    }
+                    for (; j < remCols; j++)
+                    {
+                        b[bRow + j] -= hi2 * colDots[k + j];
+                    }
                 }
+
+                // Right update on U: U[:, k:m] -= 2 * (U[:, k:m] * h) * h^T
+                ApplyRightHouseholderRows(u, 0, m, m, k, count, h, simdWidth);
             }
 
             // Right reflection: zero B[k, k+2:].
             if (k < n - 2 && Reflector(b, k * n + k + 1, n - k - 1, 1, h))
             {
                 int count = n - k - 1;
-                for (int r = k; r < m; r++)
-                {
-                    int row = r * n + k + 1;
-                    double dot = 0.0;
-                    for (int i = 0; i < count; i++) dot += b[row + i] * h[i];
-                    dot *= 2.0;
-                    for (int i = 0; i < count; i++) b[row + i] -= dot * h[i];
-                }
-
-                for (int r = 0; r < n; r++)
-                {
-                    int row = r * n + k + 1;
-                    double dot = 0.0;
-                    for (int i = 0; i < count; i++) dot += v[row + i] * h[i];
-                    dot *= 2.0;
-                    for (int i = 0; i < count; i++) v[row + i] -= dot * h[i];
-                }
+                ApplyRightHouseholderRows(b, k, m, n, k + 1, count, h, simdWidth);
+                ApplyRightHouseholderRows(v, 0, n, n, k + 1, count, h, simdWidth);
             }
         }
 
         B = FromDoubles(b, m, n);
         U = FromDoubles(u, m, m);
         V = FromDoubles(v, n, n);
+    }
+
+    private static void ApplyRightHouseholderRows(
+        double[] mat, int rowStart, int rowEnd, int stride, int colStart, int count, double[] h, int simdWidth)
+    {
+        var hSpan = h.AsSpan(0, count);
+        for (int r = rowStart; r < rowEnd; r++)
+        {
+            int rowOff = r * stride + colStart;
+            var rowSpan = mat.AsSpan(rowOff, count);
+            double dot = 0.0;
+            int i = 0;
+            if (count >= simdWidth)
+            {
+                var vSum = System.Numerics.Vector<double>.Zero;
+                var vRow = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(rowSpan);
+                var vH = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(hSpan);
+                for (int vi = 0; vi < vRow.Length; vi++)
+                {
+                    vSum += vRow[vi] * vH[vi];
+                }
+                dot = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                i = vRow.Length * simdWidth;
+            }
+            for (; i < count; i++)
+            {
+                dot += rowSpan[i] * hSpan[i];
+            }
+
+            dot *= 2.0;
+            if (dot == 0.0) continue;
+
+            i = 0;
+            if (count >= simdWidth)
+            {
+                var vDot = new System.Numerics.Vector<double>(dot);
+                var vRow = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(rowSpan);
+                var vH = MemoryMarshal.Cast<double, System.Numerics.Vector<double>>(hSpan);
+                for (int vi = 0; vi < vRow.Length; vi++)
+                {
+                    vRow[vi] -= vDot * vH[vi];
+                }
+                i = vRow.Length * simdWidth;
+            }
+            for (; i < count; i++)
+            {
+                rowSpan[i] -= dot * hSpan[i];
+            }
+        }
     }
 
     /// <summary>
@@ -259,9 +348,21 @@ public class BidiagonalDecomposition<T> : MatrixDecompositionBase<T>
     }
 
     private static Matrix<T> FromDoubles(double[] values, int rows, int columns)
-        => rows * columns == 0
-            ? new Matrix<T>(rows, columns)
-            : new Tensor<double>(values, new[] { rows, columns }).Cast<T>().ToMatrix();
+    {
+        if (rows * columns == 0)
+        {
+            return new Matrix<T>(rows, columns);
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            var mat = new Matrix<T>(rows, columns);
+            values.AsSpan(0, rows * columns).CopyTo(Unsafe.As<Matrix<T>, Matrix<double>>(ref mat).AsWritableSpan());
+            return mat;
+        }
+
+        return new Tensor<double>(values, new[] { rows, columns }).Cast<T>().ToMatrix();
+    }
 
     /// <summary>
     /// Performs bidiagonal decomposition using Givens rotations.

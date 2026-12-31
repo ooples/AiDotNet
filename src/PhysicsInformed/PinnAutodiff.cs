@@ -99,12 +99,15 @@ namespace AiDotNet.PhysicsInformed
                 }
 
                 int outputDim = outputs.Shape[1];
+                var xTargets = new[] { x };
+                var sumAxis = new[] { 0 };
+                var colShape = new[] { n };
 
                 // Level 1: one gradient per output component, each [N, in].
                 var first = new Tensor<T>[outputDim];
                 for (int k = 0; k < outputDim; k++)
                 {
-                    first[k] = InputGradient(tape, engine, Column(engine, outputs, k), x);
+                    first[k] = InputGradient(tape, engine, Column(engine, outputs, k, colShape), x, xTargets, sumAxis);
                 }
 
                 var firstStacked = engine.TensorStack(first, 1);
@@ -122,7 +125,7 @@ namespace AiDotNet.PhysicsInformed
                     var rows = new Tensor<T>[inputDim];
                     for (int i = 0; i < inputDim; i++)
                     {
-                        rows[i] = InputGradient(tape, engine, Column(engine, first[k], i), x);
+                        rows[i] = InputGradient(tape, engine, Column(engine, first[k], i, colShape), x, xTargets, sumAxis);
                     }
 
                     secondColumns[k] = rows;
@@ -146,7 +149,7 @@ namespace AiDotNet.PhysicsInformed
                         var rows = new Tensor<T>[inputDim];
                         for (int j = 0; j < inputDim; j++)
                         {
-                            rows[j] = InputGradient(tape, engine, Column(engine, secondColumns[k][i], j), x);
+                            rows[j] = InputGradient(tape, engine, Column(engine, secondColumns[k][i], j, colShape), x, xTargets, sumAxis);
                         }
 
                         planes[i] = engine.TensorStack(rows, 1);
@@ -171,13 +174,21 @@ namespace AiDotNet.PhysicsInformed
         internal static Tensor<T> Column(IEngine engine, Tensor<T> matrix, int index)
         {
             int n = matrix.Shape[0];
-            return engine.Reshape(engine.TensorSlice(matrix, new[] { 0, index }, new[] { n, 1 }), new[] { n });
+            return Column(engine, matrix, index, new[] { n });
         }
 
-        private static Tensor<T> InputGradient(GradientTape<T> tape, IEngine engine, Tensor<T> column, Tensor<T> x)
+        private static Tensor<T> Column(IEngine engine, Tensor<T> matrix, int index, int[] colShape)
         {
-            var total = engine.ReduceSum(column, new[] { 0 }, keepDims: false);
-            var gradients = tape.ComputeGradients(total, new[] { x }, createGraph: true);
+            int n = matrix.Shape[0];
+            return engine.Reshape(engine.TensorSlice(matrix, new[] { 0, index }, new[] { n, 1 }), colShape);
+        }
+
+        private static Tensor<T> InputGradient(GradientTape<T> tape, IEngine engine, Tensor<T> column, Tensor<T> x, Tensor<T>[] xTargets, int[] sumAxis)
+        {
+            var total = engine.ReduceSum(column, sumAxis, keepDims: false);
+            // createGraph stays true even when nothing differentiates the result: with it off, a persistent tape
+            // answers only its first gradient call, and every later column would silently come back as zeros.
+            var gradients = tape.ComputeGradients(total, xTargets, createGraph: true);
             return gradients.TryGetValue(x, out var gradient)
                 ? gradient
                 : new Tensor<T>(x.Shape.ToArray());

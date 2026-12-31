@@ -1,6 +1,9 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SNVector = System.Numerics.Vector;
+using SNVectorD = System.Numerics.Vector<double>;
+using SNVectorF = System.Numerics.Vector<float>;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -114,13 +117,14 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
+            int[]? selectedCols = ColumnIndices is null ? null : GetColumnsToProcess(numColumns);
             if (typeof(T) == typeof(double))
             {
-                return TransformCoreDouble(data, GetColumnsToProcess(numColumns), _normType);
+                return TransformCoreDouble(data, selectedCols, _normType);
             }
             if (typeof(T) == typeof(float))
             {
-                return TransformCoreFloat(data, GetColumnsToProcess(numColumns), _normType);
+                return TransformCoreFloat(data, selectedCols, _normType);
             }
         }
 
@@ -170,28 +174,126 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
     }
 
-    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[] selectedCols, NormType normType)
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, int[]? selectedCols, NormType normType)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         double thresh = 10.0 * ScalerTensorOps.Float64Epsilon;
-        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
 
-        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
-        try
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        if (allCols)
         {
-            if (selected is not null)
+            int vecSize = SNVectorD.Count;
+            int simdEnd = cols - (cols % vecSize);
+
+            if (normType != NormType.L2 && normType != NormType.L1 && normType != NormType.Max)
             {
-                Array.Clear(selected, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++)
+                throw new ArgumentException($"Unknown norm type: {normType}");
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                double norm = 0.0;
+                if (normType == NormType.L2)
                 {
-                    selected[selectedCols[i]] = true;
+                    var sumVec = SNVectorD.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        sumVec += vVec * vVec;
+                    }
+                    double sumSq = 0.0;
+                    for (int i = 0; i < vecSize; i++) sumSq += sumVec[i];
+                    for (; c < cols; c++)
+                    {
+                        double v = Unsafe.Add(ref src, rowOff + c);
+                        sumSq += v * v;
+                    }
+                    norm = Math.Sqrt(sumSq);
+                }
+                else if (normType == NormType.L1)
+                {
+                    var sumVec = SNVectorD.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        sumVec += SNVector.Abs(vVec);
+                    }
+                    double sumAbs = 0.0;
+                    for (int i = 0; i < vecSize; i++) sumAbs += sumVec[i];
+                    for (; c < cols; c++)
+                    {
+                        sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                    norm = sumAbs;
+                }
+                else
+                {
+                    var maxVec = SNVectorD.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var absVec = SNVector.Abs(Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c))));
+                        var updateMask = SNVector.BitwiseOr(SNVector.GreaterThan(absVec, maxVec), SNVector.OnesComplement(SNVector.Equals(absVec, absVec)));
+                        maxVec = SNVector.ConditionalSelect(updateMask, absVec, maxVec);
+                    }
+                    double maxAbs = 0.0;
+                    for (int i = 0; i < vecSize; i++)
+                    {
+                        double lane = maxVec[i];
+                        if (double.IsNaN(lane) || lane > maxAbs) maxAbs = lane;
+                    }
+                    for (; c < cols; c++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (double.IsNaN(a) || a > maxAbs) maxAbs = a;
+                    }
+                    norm = maxAbs;
+                }
+
+                if (norm < thresh) norm = 1.0;
+
+                if (norm == 1.0)
+                {
+                    Unsafe.CopyBlockUnaligned(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff)),
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff)),
+                        (uint)(cols * sizeof(double)));
+                }
+                else
+                {
+                    var normVec = new SNVectorD(norm);
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec / normVec);
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / norm;
+                    }
                 }
             }
 
-            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            return result;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols!.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
 
             for (int r = 0; r < rows; r++)
             {
@@ -202,7 +304,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double sumSq = 0.0;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         double v = Unsafe.Add(ref src, rowOff + c);
                         sumSq += v * v;
                     }
@@ -213,7 +315,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double sumAbs = 0.0;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
                     }
                     norm = sumAbs;
@@ -223,7 +325,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     double maxAbs = 0.0;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         double a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
                         if (double.IsNaN(a) || a > maxAbs) maxAbs = a;
                     }
@@ -239,43 +341,138 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     double v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? v / norm : v;
+                    Unsafe.Add(ref dst, rowOff + c) = selected[c] ? v / norm : v;
                 }
             }
         }
         finally
         {
-            if (selected is not null)
-            {
-                ArrayPool<bool>.Shared.Return(selected);
-            }
+            ArrayPool<bool>.Shared.Return(selected);
         }
 
         return result;
     }
 
-    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[] selectedCols, NormType normType)
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, int[]? selectedCols, NormType normType)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
         float thresh = (float)(10.0 * ScalerTensorOps.MachineEpsilon<float>());
-        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
 
-        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
-        try
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        if (allCols)
         {
-            if (selected is not null)
+            int vecSize = SNVectorF.Count;
+            int simdEnd = cols - (cols % vecSize);
+
+            if (normType != NormType.L2 && normType != NormType.L1 && normType != NormType.Max)
             {
-                Array.Clear(selected, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++)
+                throw new ArgumentException($"Unknown norm type: {normType}");
+            }
+
+            for (int r = 0; r < rows; r++)
+            {
+                int rowOff = r * cols;
+                float norm = 0f;
+                if (normType == NormType.L2)
                 {
-                    selected[selectedCols[i]] = true;
+                    var sumVec = SNVectorF.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        sumVec += vVec * vVec;
+                    }
+                    float sumSq = 0f;
+                    for (int i = 0; i < vecSize; i++) sumSq += sumVec[i];
+                    for (; c < cols; c++)
+                    {
+                        float v = Unsafe.Add(ref src, rowOff + c);
+                        sumSq += v * v;
+                    }
+                    norm = (float)Math.Sqrt(sumSq);
+                }
+                else if (normType == NormType.L1)
+                {
+                    var sumVec = SNVectorF.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        sumVec += SNVector.Abs(vVec);
+                    }
+                    float sumAbs = 0f;
+                    for (int i = 0; i < vecSize; i++) sumAbs += sumVec[i];
+                    for (; c < cols; c++)
+                    {
+                        sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                    }
+                    norm = sumAbs;
+                }
+                else
+                {
+                    var maxVec = SNVectorF.Zero;
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var absVec = SNVector.Abs(Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c))));
+                        var updateMask = SNVector.BitwiseOr(SNVector.GreaterThan(absVec, maxVec), SNVector.OnesComplement(SNVector.Equals(absVec, absVec)));
+                        maxVec = SNVector.ConditionalSelect(updateMask, absVec, maxVec);
+                    }
+                    float maxAbs = 0f;
+                    for (int i = 0; i < vecSize; i++)
+                    {
+                        float lane = maxVec[i];
+                        if (float.IsNaN(lane) || lane > maxAbs) maxAbs = lane;
+                    }
+                    for (; c < cols; c++)
+                    {
+                        float a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
+                        if (float.IsNaN(a) || a > maxAbs) maxAbs = a;
+                    }
+                    norm = maxAbs;
+                }
+
+                if (norm < thresh) norm = 1f;
+
+                if (norm == 1f)
+                {
+                    Unsafe.CopyBlockUnaligned(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff)),
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff)),
+                        (uint)(cols * sizeof(float)));
+                }
+                else
+                {
+                    var normVec = new SNVectorF(norm);
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), vVec / normVec);
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / norm;
+                    }
                 }
             }
 
-            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+            return result;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols!.Length; i++)
+            {
+                selected[selectedCols[i]] = true;
+            }
 
             for (int r = 0; r < rows; r++)
             {
@@ -286,7 +483,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float sumSq = 0f;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         float v = Unsafe.Add(ref src, rowOff + c);
                         sumSq += v * v;
                     }
@@ -297,7 +494,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float sumAbs = 0f;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         sumAbs += Math.Abs(Unsafe.Add(ref src, rowOff + c));
                     }
                     norm = sumAbs;
@@ -307,7 +504,7 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     float maxAbs = 0f;
                     for (int c = 0; c < cols; c++)
                     {
-                        if (selected is not null && !selected[c]) continue;
+                        if (!selected[c]) continue;
                         float a = Math.Abs(Unsafe.Add(ref src, rowOff + c));
                         if (float.IsNaN(a) || a > maxAbs) maxAbs = a;
                     }
@@ -323,16 +520,13 @@ public class Normalizer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     float v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) ? v / norm : v;
+                    Unsafe.Add(ref dst, rowOff + c) = selected[c] ? v / norm : v;
                 }
             }
         }
         finally
         {
-            if (selected is not null)
-            {
-                ArrayPool<bool>.Shared.Return(selected);
-            }
+            ArrayPool<bool>.Shared.Return(selected);
         }
 
         return result;

@@ -467,10 +467,14 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         // The mean's coordinate, when it is estimated too, is its distance from the sample mean in standard deviations.
         double scale = Math.Sqrt(unconditionalVariance);
         var shifted = new double[n];
+        var alphaBuf = new double[p];
+        var betaBuf = new double[q];
+        var sharesBuf = new double[p + q];
+        var sigma2Buf = new double[n];
         Func<double[], double> objective = u =>
         {
             cancellation.ThrowIfCancellationRequested();
-            Unpack(u, p, q, minOmega, out double w, out double[] a, out double[] b);
+            UnpackInto(u, p, q, minOmega, out double w, alphaBuf, betaBuf, sharesBuf);
             double[] residuals = yDouble;
             if (jointMean)
             {
@@ -479,7 +483,7 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
                 residuals = shifted;
             }
 
-            double ll = CalculateLogLikelihoodDouble(residuals, unconditionalVariance, w, a, b, minOmega);
+            double ll = CalculateLogLikelihoodDoubleCore(residuals, unconditionalVariance, w, alphaBuf, betaBuf, minOmega, sigma2Buf);
             return double.IsNaN(ll) || double.IsInfinity(ll) ? double.PositiveInfinity : -ll / Math.Max(1, n);
         };
 
@@ -533,10 +537,10 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             throw new InvalidOperationException("Initial GARCH Gaussian log-likelihood is non-finite.");
         }
 
-        Unpack(best, p, q, minOmega, out double omega, out double[] alpha, out double[] beta);
+        UnpackInto(best, p, q, minOmega, out double omega, alphaBuf, betaBuf, sharesBuf);
         _omega[0] = NumOps.FromDouble(omega);
-        _alpha = ArimaEstimation.ToVector<T>(alpha);
-        _beta = ArimaEstimation.ToVector<T>(beta);
+        _alpha = ArimaEstimation.ToVector<T>(alphaBuf);
+        _beta = ArimaEstimation.ToVector<T>(betaBuf);
         ConstrainParameters();
         return jointMean ? best[1 + p + q] * scale : 0.0;
     }
@@ -554,23 +558,32 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
 
     private static void Unpack(double[] u, int p, int q, double minOmega, out double omega, out double[] alpha, out double[] beta)
     {
+        alpha = new double[p];
+        beta = new double[q];
+        UnpackInto(u, p, q, minOmega, out omega, alpha, beta, new double[p + q]);
+    }
+
+    private static void UnpackInto(double[] u, int p, int q, double minOmega, out double omega, double[] alpha, double[] beta, double[] shares)
+    {
         omega = minOmega + Math.Exp(u[0]);
         // A coordinate after the shares is the mean's.
         int last = p + q;
         double max = 0;
-        for (int k = 1; k <= last; k++) max = Math.Max(max, u[k]);
-        double denominator = Math.Exp(-max);
-        var shares = new double[last];
         for (int k = 1; k <= last; k++)
         {
-            shares[k - 1] = Math.Exp(u[k] - max);
-            denominator += shares[k - 1];
+            if (u[k] > max) max = u[k];
+        }
+        double denominator = Math.Exp(-max);
+        for (int k = 1; k <= last; k++)
+        {
+            double s = Math.Exp(u[k] - max);
+            shares[k - 1] = s;
+            denominator += s;
         }
 
-        alpha = new double[p];
-        beta = new double[q];
-        for (int i = 0; i < p; i++) alpha[i] = shares[i] / denominator;
-        for (int j = 0; j < q; j++) beta[j] = shares[p + j] / denominator;
+        double invDenom = 1.0 / denominator;
+        for (int i = 0; i < p; i++) alpha[i] = shares[i] * invDenom;
+        for (int j = 0; j < q; j++) beta[j] = shares[p + j] * invDenom;
     }
 
     /// <summary>
@@ -584,6 +597,16 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
         double[] alpha,
         double[] beta,
         double minVariance)
+        => CalculateLogLikelihoodDoubleCore(y, unconditionalVariance, omega, alpha, beta, minVariance, new double[y.Length]);
+
+    private double CalculateLogLikelihoodDoubleCore(
+        double[] y,
+        double unconditionalVariance,
+        double omega,
+        double[] alpha,
+        double[] beta,
+        double minVariance,
+        double[] sigma2)
     {
         if (double.IsNaN(omega) || double.IsInfinity(omega))
         {
@@ -599,19 +622,19 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
             return 0.0;
         }
 
-        var sigma2 = new double[n];
         for (int t = 0; t < start; t++)
         {
             sigma2[t] = unconditionalVariance;
         }
 
+        double sum = 0.0;
         for (int t = start; t < n; t++)
         {
             double variance = omega;
             for (int i = 0; i < p; i++)
             {
-                double r = y[t - i - 1];
-                variance += alpha[i] * (r * r);
+                double rPrev = y[t - i - 1];
+                variance += alpha[i] * (rPrev * rPrev);
             }
 
             for (int i = 0; i < q; i++)
@@ -624,13 +647,8 @@ public partial class GARCHModel<T> : TimeSeriesModelBase<T>
                 return double.NaN;
             }
 
-            sigma2[t] = variance < minVariance ? minVariance : variance;
-        }
-
-        double sum = 0.0;
-        for (int t = start; t < n; t++)
-        {
-            double v = sigma2[t];
+            double v = variance < minVariance ? minVariance : variance;
+            sigma2[t] = v;
             double r = y[t];
             sum += Math.Log(v) + (r * r) / v;
         }

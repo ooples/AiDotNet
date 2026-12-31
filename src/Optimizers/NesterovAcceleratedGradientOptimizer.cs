@@ -293,6 +293,9 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
 
             var vel = GetOrCreateShapedOptimizerStateTensor(_tapeVelocity, param, gpuActive);
 
+            if (TryFusedHostNagStep(param, grad, vel, NumOps.ToDouble(CurrentLearningRate), NumOps.ToDouble(CurrentMomentum)))
+                continue;
+
             // Nesterov look-ahead, matching the fused SGDMomentum kernel's
             // nesterov branch exactly:
             //     v      = momentum*v + g
@@ -403,4 +406,100 @@ public partial class NesterovAcceleratedGradientOptimizer<T, TInput, TOutput> : 
     public override bool SupportsGpuUpdate => true;
 
     #endregion
+
+    /// <summary>
+    /// Zero-allocation, single-pass SIMD host NAG update for contiguous <see cref="float"/> and <see cref="double"/> tensors.
+    /// </summary>
+    private bool TryFusedHostNagStep(Tensor<T> param, Tensor<T> grad, Tensor<T> velocity, double learningRate, double momentum)
+    {
+        if (Engine.SupportsGpu || param.Length != grad.Length || param.Length != velocity.Length
+            || !param.IsContiguous || !grad.IsContiguous || !velocity.IsContiguous)
+            return false;
+
+        int length = param.Length;
+        if (length == 0)
+            return true;
+
+        if (typeof(T) == typeof(float))
+        {
+            var pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var vA = ((Tensor<float>)(object)velocity).GetCpuBackingForContiguousWrite(out int vO);
+            var gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(vA, vO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            float lr = (float)learningRate;
+            float mom = (float)momentum;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<float>.Count)
+            {
+                int vecLen = System.Numerics.Vector<float>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<float>(lr);
+                var vMom = new System.Numerics.Vector<float>(mom);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<float>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<float>(gA, gO + i);
+                    var vv = new System.Numerics.Vector<float>(vA, vO + i);
+
+                    vv = vMom * vv + vg;
+                    vv.CopyTo(vA, vO + i);
+                    (vp - vLr * (vg + vMom * vv)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float vi = mom * vA[vO + i] + g;
+                vA[vO + i] = vi;
+                pA[pO + i] -= lr * (g + mom * vi);
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            var vA = ((Tensor<double>)(object)velocity).GetCpuBackingForContiguousWrite(out int vO);
+            var gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            if (!CoversHostRange(pA, pO, length) || !CoversHostRange(vA, vO, length) || !CoversHostRange(gA, gO, length))
+                return false;
+
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && length >= System.Numerics.Vector<double>.Count)
+            {
+                int vecLen = System.Numerics.Vector<double>.Count;
+                int limit = length - vecLen;
+                var vLr = new System.Numerics.Vector<double>(learningRate);
+                var vMom = new System.Numerics.Vector<double>(momentum);
+
+                for (; i <= limit; i += vecLen)
+                {
+                    var vp = new System.Numerics.Vector<double>(pA, pO + i);
+                    var vg = new System.Numerics.Vector<double>(gA, gO + i);
+                    var vv = new System.Numerics.Vector<double>(vA, vO + i);
+
+                    vv = vMom * vv + vg;
+                    vv.CopyTo(vA, vO + i);
+                    (vp - vLr * (vg + vMom * vv)).CopyTo(pA, pO + i);
+                }
+            }
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double vi = momentum * vA[vO + i] + g;
+                vA[vO + i] = vi;
+                pA[pO + i] -= learningRate * (g + momentum * vi);
+            }
+        }
+        else
+        {
+            return false;
+        }
+
+        param.IncrementVersion();
+        velocity.IncrementVersion();
+        return true;
+    }
 }

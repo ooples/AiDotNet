@@ -68,6 +68,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     private readonly T _dropoutRate;
+    private readonly double _dropoutRateDouble;
 
     /// <summary>
     /// The scaling factor applied to active neurons during training.
@@ -95,6 +96,7 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// </para>
     /// </remarks>
     private readonly T _scale;
+    private readonly double _scaleDouble;
 
     /// <summary>
     /// The binary mask that indicates which neurons were kept active during the last forward pass.
@@ -139,6 +141,11 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
     /// Counter for generating unique random seeds per forward pass.
     /// </summary>
     private ulong _seedCounter;
+
+    /// <summary>
+    /// Cached delegate for <see cref="RefreshMaskTensorInPlace"/> to avoid a per-forward delegate allocation.
+    /// </summary>
+    private Action<Tensor<T>>? _refreshMaskDelegate;
 
     /// <inheritdoc />
     internal override long? StochasticDrawCounter
@@ -222,7 +229,9 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             throw new ArgumentException("Dropout rate must be between 0 and 1", nameof(dropoutRate));
 
         _dropoutRate = NumOps.FromDouble(dropoutRate);
-        _scale = NumOps.FromDouble(1.0 / (1.0 - dropoutRate));
+        _dropoutRateDouble = dropoutRate;
+        _scaleDouble = 1.0 / (1.0 - dropoutRate);
+        _scale = NumOps.FromDouble(_scaleDouble);
     }
 
     /// <summary>
@@ -312,14 +321,39 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
             : AiDotNet.Training.CompiledStepRandom<T>.StepCounter(AdvanceSeedCounter);
         int? perCallSeed = StochasticDrawSeed(counter);
 
+        // Fast CPU path: generate dropout mask via SplitMix64 integer threshold comparison
+        // (avoids per-element INumericOperations<T> / NextDouble overhead in Engine.TensorDropoutMask)
+        // and fuses the element-wise multiply when no gradient tape or graph capture is active.
+        // Keeping mask generation identical across eager and GraphMode trace ensures bit-exact
+        // compiled-vs-uncompiled parity with RefreshMaskTensorInPlace.
+        if (Engine.GetType() == typeof(CpuEngine)
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var mask = TensorAllocator.Rent<T>(input._shape);
+            _dropoutMask = mask;
+            AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(mask, _refreshMaskDelegate ??= RefreshMaskTensorInPlace, onDevice: true);
+
+            if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive
+                && !AiDotNet.Tensors.Engines.Autodiff.GradientRecording.IsRecording<T>()
+                && input.IsContiguous)
+            {
+                var output = TensorAllocator.Rent<T>(input._shape);
+                ApplyDropoutCpuFused(input, mask, output, _dropoutRateDouble, _scaleDouble, perCallSeed);
+                return output;
+            }
+
+            FillDropoutMaskCpu(mask, _dropoutRateDouble, _scaleDouble, perCallSeed);
+            return Engine.TensorMultiply(input, mask);
+        }
+
         // === Vectorized: Use TensorDropoutMask for optimized dropout mask generation (Phase C: New IEngine methods) ===
         // TensorDropoutMask generates the mask with proper scaling in a single GPU/SIMD-accelerated call
-        var mask = Engine.TensorDropoutMask<T>(input._shape, _dropoutRate, _scale, perCallSeed);
-        _dropoutMask = mask;
-        AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(mask, RefreshMaskTensorInPlace, onDevice: true);
+        var engineMask = Engine.TensorDropoutMask<T>(input._shape, _dropoutRate, _scale, perCallSeed);
+        _dropoutMask = engineMask;
+        AiDotNet.Training.CompiledStepRandom<T>.RecordCustom(engineMask, _refreshMaskDelegate ??= RefreshMaskTensorInPlace, onDevice: true);
 
         // Apply mask using Engine for GPU/CPU accelerated element-wise multiplication
-        return Engine.TensorMultiply(input, mask);
+        return Engine.TensorMultiply(input, engineMask);
     }
 
     /// <summary>
@@ -351,6 +385,13 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
         ulong counter = AiDotNet.Training.CompiledStepRandom<T>.StepCounter(AdvanceSeedCounter);
         int? perCallSeed = StochasticDrawSeed(counter);
 
+        if (Engine.GetType() == typeof(CpuEngine)
+            && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            FillDropoutMaskCpu(targetMask, _dropoutRateDouble, _scaleDouble, perCallSeed);
+            return;
+        }
+
         using var refreshedMask = Engine.TensorDropoutMask<T>(
             targetMask._shape, _dropoutRate, _scale, perCallSeed);
         if (refreshedMask.Length != targetMask.Length)
@@ -361,6 +402,115 @@ public partial class DropoutLayer<T> : LayerBase<T>, IShapeContract
         // invalidation uploaded it again), and the copy itself makes the destination's device value current, so the
         // callers bump no version (a bump would mark that copy stale and re-upload the old host values).
         Engine.TensorCopy(refreshedMask, targetMask);
+    }
+
+    private const ulong SplitMixGamma = 0x9E3779B97F4A7C15UL;
+    private const ulong SplitMixMul1 = 0xBF58476D1CE4E5B9UL;
+    private const ulong SplitMixMul2 = 0x94D049BB133111EBUL;
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static ulong NextSplitMix64(ref ulong state)
+    {
+        state += SplitMixGamma;
+        ulong z = state;
+        z = (z ^ (z >> 30)) * SplitMixMul1;
+        z = (z ^ (z >> 27)) * SplitMixMul2;
+        return z ^ (z >> 31);
+    }
+
+    private static ulong KeepThreshold(double dropoutRate)
+        => dropoutRate <= 0.0 ? 0UL : (ulong)(dropoutRate * (double)ulong.MaxValue);
+
+    private static ulong InitDropoutState(int? seed)
+    {
+        ulong s;
+        if (seed.HasValue)
+        {
+            s = unchecked((ulong)(uint)seed.Value);
+        }
+        else
+        {
+            var rng = AiDotNet.Tensors.Helpers.RandomHelper.ThreadSafeRandom;
+            s = unchecked(((ulong)(uint)rng.Next() << 32) | (uint)rng.Next());
+        }
+        // Finalize via SplitMix64 mixer so seeds differing in low bits produce independent streams.
+        return NextSplitMix64(ref s);
+    }
+
+    private static void FillDropoutMaskCpu(Tensor<T> mask, double dropoutRate, double scale, int? seed)
+    {
+        ulong state = InitDropoutState(seed);
+        ulong threshold = KeepThreshold(dropoutRate);
+        int len = mask.Length;
+
+        if (typeof(T) == typeof(float))
+        {
+            var mSpan = ((Tensor<float>)(object)mask).AsWritableSpan();
+            float scaleF = (float)scale;
+            for (int i = 0; i < len; i++)
+            {
+                ulong z = NextSplitMix64(ref state);
+                mSpan[i] = z >= threshold ? scaleF : 0f;
+            }
+        }
+        else
+        {
+            var mSpan = ((Tensor<double>)(object)mask).AsWritableSpan();
+            for (int i = 0; i < len; i++)
+            {
+                ulong z = NextSplitMix64(ref state);
+                mSpan[i] = z >= threshold ? scale : 0.0;
+            }
+        }
+    }
+
+    private static void ApplyDropoutCpuFused(Tensor<T> input, Tensor<T> mask, Tensor<T> output, double dropoutRate, double scale, int? seed)
+    {
+        ulong state = InitDropoutState(seed);
+        ulong threshold = KeepThreshold(dropoutRate);
+        int len = input.Length;
+
+        if (typeof(T) == typeof(float))
+        {
+            var inSpan = ((Tensor<float>)(object)input).AsSpan();
+            var mSpan = ((Tensor<float>)(object)mask).AsWritableSpan();
+            var outSpan = ((Tensor<float>)(object)output).AsWritableSpan();
+            float scaleF = (float)scale;
+            for (int i = 0; i < len; i++)
+            {
+                ulong z = NextSplitMix64(ref state);
+                if (z >= threshold)
+                {
+                    mSpan[i] = scaleF;
+                    outSpan[i] = inSpan[i] * scaleF;
+                }
+                else
+                {
+                    mSpan[i] = 0f;
+                    outSpan[i] = 0f;
+                }
+            }
+        }
+        else
+        {
+            var inSpan = ((Tensor<double>)(object)input).AsSpan();
+            var mSpan = ((Tensor<double>)(object)mask).AsWritableSpan();
+            var outSpan = ((Tensor<double>)(object)output).AsWritableSpan();
+            for (int i = 0; i < len; i++)
+            {
+                ulong z = NextSplitMix64(ref state);
+                if (z >= threshold)
+                {
+                    mSpan[i] = scale;
+                    outSpan[i] = inSpan[i] * scale;
+                }
+                else
+                {
+                    mSpan[i] = 0.0;
+                    outSpan[i] = 0.0;
+                }
+            }
+        }
     }
 
     /// <summary>

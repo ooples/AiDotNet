@@ -665,6 +665,13 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         return ForwardCore(inputs[0], inputs.Length >= 2 ? inputs[1] : null, inputs.Length == 3 ? inputs[2] : null);
     }
 
+    // Cached immutable shape arrays for steady-state ForwardCore to avoid per-step int[] allocations
+    private int _cachedFfBatch;
+    private int _cachedFfSeq;
+    private int _cachedFfEmbed;
+    private int[]? _cachedFf2DShape;
+    private int[]? _cachedFf3DShape;
+
     private Tensor<T> ForwardCore(Tensor<T> input, Tensor<T>? keyPaddingMask, Tensor<T>? scoreBias)
     {
         // Lazy ctor path: resolve _embeddingSize from input.Shape[^1] and construct
@@ -724,10 +731,19 @@ public partial class TransformerEncoderLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         int ffBatch = normalized1.Shape[0];
         int ffSeq = normalized1.Shape[1];
         int ffEmbed = normalized1.Shape[2];
-        var ffInput2D = Engine.Reshape(normalized1, [ffBatch * ffSeq, ffEmbed]);
+        if (_cachedFf2DShape is null || _cachedFf3DShape is null
+            || _cachedFfBatch != ffBatch || _cachedFfSeq != ffSeq || _cachedFfEmbed != ffEmbed)
+        {
+            _cachedFfBatch = ffBatch;
+            _cachedFfSeq = ffSeq;
+            _cachedFfEmbed = ffEmbed;
+            _cachedFf2DShape = [ffBatch * ffSeq, ffEmbed];
+            _cachedFf3DShape = [ffBatch, ffSeq, ffEmbed];
+        }
+        var ffInput2D = Engine.Reshape(normalized1, _cachedFf2DShape);
         var ffExpanded = _feedForward1.Forward(ffInput2D);
         var ffProjected2D = _feedForward2.Forward(ffExpanded);
-        var ffProjected = Engine.Reshape(ffProjected2D, [ffBatch, ffSeq, ffEmbed]);
+        var ffProjected = Engine.Reshape(ffProjected2D, _cachedFf3DShape);
 
         // Residual connection: normalized1 + ffProjected
         var residual2 = Engine.TensorAdd(normalized1, ffProjected);

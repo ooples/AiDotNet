@@ -1,4 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Models.Options;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Regression;
 
@@ -517,6 +521,17 @@ internal static class RegressionEngineOps2
             return new Matrix<T>(left.Rows, right.Rows);
         }
 
+        // Direct CPU fast path for RBF and Laplacian kernels: computes distances and exp(-gamma * d)
+        // in a single pass into one output matrix instead of 5 intermediate Tensor/Matrix allocations.
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (options.KernelType == KernelType.RBF || options.KernelType == KernelType.Laplacian)
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            return ComputeDistanceKernelDirect(left, right, options.Gamma, absolute: options.KernelType == KernelType.Laplacian);
+        }
+
         // Distance kernels go through the shared pairwise reduction, which blocks both row axes.
         var engine = AiDotNetEngine.Current;
         var numOps = MathHelper.GetNumericOperations<T>();
@@ -560,12 +575,142 @@ internal static class RegressionEngineOps2
         return gram.ToMatrix();
     }
 
+    private static Matrix<T> ComputeDistanceKernelDirect<T>(Matrix<T> left, Matrix<T> right, double gamma, bool absolute)
+    {
+        int m = left.Rows;
+        int n = right.Rows;
+        int d = left.Columns;
+        var outMat = new Matrix<T>(m, n);
+        double negGamma = -gamma;
+
+        if (typeof(T) == typeof(double))
+        {
+            ref double pl = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(left.AsSpan()));
+            ref double pr = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(right.AsSpan()));
+            ref double pd = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outMat.AsWritableSpan()));
+            int vecWidth = System.Numerics.Vector.IsHardwareAccelerated ? System.Numerics.Vector<double>.Count : 0;
+
+            for (int i = 0; i < m; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                int lOff = i * d;
+                int dOff = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    int rOff = j * d;
+                    double sum = 0.0;
+                    int f = 0;
+                    if (absolute)
+                    {
+                        for (; f < d; f++)
+                            sum += Math.Abs(Unsafe.Add(ref pl, lOff + f) - Unsafe.Add(ref pr, rOff + f));
+                    }
+                    else
+                    {
+                        if (vecWidth > 0 && d >= vecWidth)
+                        {
+                            var acc = System.Numerics.Vector<double>.Zero;
+                            for (; f <= d - vecWidth; f += vecWidth)
+                            {
+                                var vl = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pl, lOff + f)));
+                                var vr = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pr, rOff + f)));
+                                var diff = vl - vr;
+                                acc += diff * diff;
+                            }
+                            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+                        }
+                        for (; f < d; f++)
+                        {
+                            double diff = Unsafe.Add(ref pl, lOff + f) - Unsafe.Add(ref pr, rOff + f);
+                            sum += diff * diff;
+                        }
+                    }
+                    Unsafe.Add(ref pd, dOff + j) = Math.Exp(negGamma * sum);
+                }
+            }
+        }
+        else
+        {
+            float negGammaF = (float)negGamma;
+            ref float pl = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(left.AsSpan()));
+            ref float pr = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(right.AsSpan()));
+            ref float pd = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outMat.AsWritableSpan()));
+            int vecWidth = System.Numerics.Vector.IsHardwareAccelerated ? System.Numerics.Vector<float>.Count : 0;
+
+            for (int i = 0; i < m; i++)
+            {
+                BuildCancellation.ThrowIfRequested();
+                int lOff = i * d;
+                int dOff = i * n;
+                for (int j = 0; j < n; j++)
+                {
+                    int rOff = j * d;
+                    float sum = 0.0f;
+                    int f = 0;
+                    if (absolute)
+                    {
+                        for (; f < d; f++)
+                            sum += Math.Abs(Unsafe.Add(ref pl, lOff + f) - Unsafe.Add(ref pr, rOff + f));
+                    }
+                    else
+                    {
+                        if (vecWidth > 0 && d >= vecWidth)
+                        {
+                            var acc = System.Numerics.Vector<float>.Zero;
+                            for (; f <= d - vecWidth; f += vecWidth)
+                            {
+                                var vl = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pl, lOff + f)));
+                                var vr = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pr, rOff + f)));
+                                var diff = vl - vr;
+                                acc += diff * diff;
+                            }
+                            sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<float>.One);
+                        }
+                        for (; f < d; f++)
+                        {
+                            float diff = Unsafe.Add(ref pl, lOff + f) - Unsafe.Add(ref pr, rOff + f);
+                            sum += diff * diff;
+                        }
+                    }
+                    Unsafe.Add(ref pd, dOff + j) = (float)Math.Exp(negGammaF * sum);
+                }
+            }
+        }
+
+        return outMat;
+    }
+
     /// <summary>
     /// A square kernel matrix that is exactly symmetric: the lower triangle (including the diagonal)
     /// mirrored onto the upper one, as a scan that fills K[i, j] for j &lt;= i and copies it to K[j, i].
     /// </summary>
     public static Matrix<T> SymmetricFromLower<T>(Matrix<T> square)
     {
+        int n = square.Rows;
+        if (n == square.Columns && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive && GradientTape<T>.Current is null)
+        {
+            var result = new Matrix<T>(n, n);
+            var src = square.AsSpan();
+            var dst = result.AsWritableSpan();
+            for (int i = 0; i < n; i++)
+            {
+                int rowI = i * n;
+                dst[rowI + i] = src[rowI + i];
+                for (int j = 0; j < i; j++)
+                {
+                    T val = src[rowI + j];
+                    dst[rowI + j] = val;
+                    dst[j * n + i] = val;
+                }
+            }
+            return result;
+        }
+
         var engine = AiDotNetEngine.Current;
         var t = Tensor<T>.FromMatrix(square);
         var lower = engine.TensorTril(t, 0);

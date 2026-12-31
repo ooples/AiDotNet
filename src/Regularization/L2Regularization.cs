@@ -87,6 +87,13 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     /// </remarks>
     public override Vector<T> Regularize(Vector<T> gradient, Vector<T> coefficients)
     {
+        if (CanUseDirectCpu() && gradient.Length == coefficients.Length)
+        {
+            var result = new Vector<T>(gradient.Length);
+            AddScaledDirectCpu(gradient.AsSpan(), coefficients.AsSpan(), result.AsWritableSpan(), Options.Strength);
+            return result;
+        }
+
         var regularizationStrength = NumOps.FromDouble(Options.Strength);
         return gradient.Add(coefficients.Multiply(regularizationStrength));
     }
@@ -94,10 +101,16 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
     /// <inheritdoc />
     public override TOutput Regularize(TOutput gradient, TOutput coefficients)
     {
-        var regularizationStrength = NumOps.FromDouble(Options.Strength);
-
         if (gradient is Vector<T> gradientVector && coefficients is Vector<T> coefficientVector)
         {
+            if (CanUseDirectCpu() && gradientVector.Length == coefficientVector.Length)
+            {
+                var direct = new Vector<T>(gradientVector.Length);
+                AddScaledDirectCpu(gradientVector.AsSpan(), coefficientVector.AsSpan(), direct.AsWritableSpan(), Options.Strength);
+                return (TOutput)(object)direct;
+            }
+
+            var regularizationStrength = NumOps.FromDouble(Options.Strength);
             var result = gradientVector.Add(coefficientVector.Multiply(regularizationStrength));
             return (TOutput)(object)result;
         }
@@ -116,6 +129,8 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
                 AddScaledDirectCpu(gradientTensor.AsSpan(), coefficientTensor.AsSpan(), pooled.AsWritableSpan(), Options.Strength);
                 return (TOutput)(object)pooled;
             }
+
+            var regularizationStrength = NumOps.FromDouble(Options.Strength);
 
             // Convert tensors to vectors for calculation
             var gradientFlattenedVector = gradientTensor.ToVector();
@@ -198,6 +213,13 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             return new Vector<T>(0);
         }
 
+        if (CanUseDirectCpu())
+        {
+            var result = new Vector<T>(data.Length);
+            ScaleDirectCpu(data.AsSpan(), result.AsWritableSpan(), shrinkageFactor);
+            return result;
+        }
+
         return Engine.Multiply(data, shrinkageFactor);
     }
 
@@ -220,13 +242,17 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             ref double c = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(coefSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
             int i = 0;
-            int limit = len - 3;
-            for (; i < limit; i += 4)
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
             {
-                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * strength;
-                Unsafe.Add(ref d, i + 1) = Unsafe.Add(ref g, i + 1) + Unsafe.Add(ref c, i + 1) * strength;
-                Unsafe.Add(ref d, i + 2) = Unsafe.Add(ref g, i + 2) + Unsafe.Add(ref c, i + 2) * strength;
-                Unsafe.Add(ref d, i + 3) = Unsafe.Add(ref g, i + 3) + Unsafe.Add(ref c, i + 3) * strength;
+                var vStrength = new System.Numerics.Vector<double>(strength);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref c, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vg + vc * vStrength);
+                }
             }
 
             for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * strength;
@@ -238,13 +264,17 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             ref float c = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(coefSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
             int i = 0;
-            int limit = len - 3;
-            for (; i < limit; i += 4)
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
             {
-                Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * s;
-                Unsafe.Add(ref d, i + 1) = Unsafe.Add(ref g, i + 1) + Unsafe.Add(ref c, i + 1) * s;
-                Unsafe.Add(ref d, i + 2) = Unsafe.Add(ref g, i + 2) + Unsafe.Add(ref c, i + 2) * s;
-                Unsafe.Add(ref d, i + 3) = Unsafe.Add(ref g, i + 3) + Unsafe.Add(ref c, i + 3) * s;
+                var vStrength = new System.Numerics.Vector<float>(s);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vg = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref g, i)));
+                    var vc = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref c, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vg + vc * vStrength);
+                }
             }
 
             for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref g, i) + Unsafe.Add(ref c, i) * s;
@@ -261,14 +291,40 @@ public class L2Regularization<T, TInput, TOutput> : RegularizationBase<T, TInput
             ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(srcSpan));
             ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dstSpan));
             double f = Unsafe.As<T, double>(ref factor);
-            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
+            int i = 0;
+            int width = System.Numerics.Vector<double>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vFactor = new System.Numerics.Vector<double>(f);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref s, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref d, i)), vs * vFactor);
+                }
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
         }
         else
         {
             float f = Unsafe.As<T, float>(ref factor);
             ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(srcSpan));
             ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dstSpan));
-            for (int i = 0; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
+            int i = 0;
+            int width = System.Numerics.Vector<float>.Count;
+            if (System.Numerics.Vector.IsHardwareAccelerated && len >= width)
+            {
+                var vFactor = new System.Numerics.Vector<float>(f);
+                int limit = len - width;
+                for (; i <= limit; i += width)
+                {
+                    var vs = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref s, i)));
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref d, i)), vs * vFactor);
+                }
+            }
+
+            for (; i < len; i++) Unsafe.Add(ref d, i) = Unsafe.Add(ref s, i) * f;
         }
     }
 }

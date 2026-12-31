@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -126,14 +131,85 @@ public class LaplacianKernel<T> : IKernelFunction<T>
     /// </remarks>
     public T Calculate(Vector<T> x1, Vector<T> x2)
     {
+        if (x1.Length == x2.Length &&
+            AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            int n = x1.Length;
+            if (typeof(T) == typeof(double))
+            {
+                ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                double distance = 0.0;
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<double>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i)));
+                        vSum += System.Numerics.Vector.Abs(va - vb);
+                    }
+                    distance = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                }
+                for (; i < n; i++)
+                {
+                    distance += Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+                }
+                if (distance <= 0.0)
+                {
+                    double one = 1.0;
+                    return Unsafe.As<double, T>(ref one);
+                }
+                double sigma = Unsafe.As<T, double>(ref Unsafe.AsRef(in _sigma));
+                double res = Math.Exp(-(distance / sigma));
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan()));
+                ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan()));
+                float distance = 0.0f;
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<float>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<float>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i)));
+                        vSum += System.Numerics.Vector.Abs(va - vb);
+                    }
+                    distance = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<float>.One);
+                }
+                for (; i < n; i++)
+                {
+                    distance += Math.Abs(Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i));
+                }
+                if (distance <= 0.0f)
+                {
+                    float one = 1.0f;
+                    return Unsafe.As<float, T>(ref one);
+                }
+                float sigma = Unsafe.As<T, float>(ref Unsafe.AsRef(in _sigma));
+                float res = (float)Math.Exp(-(distance / sigma));
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         var diff = x1.Subtract(x2);
-        var distance = diff.Transform(_numOps.Abs).Sum();
+        var distanceFallback = diff.Transform(_numOps.Abs).Sum();
 
         // Guard: when points are identical (or nearly so), the kernel value is 1.
         // This avoids potential NaN from Exp chain on zero values.
-        if (_numOps.LessThanOrEquals(distance, _numOps.Zero))
+        if (_numOps.LessThanOrEquals(distanceFallback, _numOps.Zero))
             return _numOps.One;
 
-        return _numOps.Exp(_numOps.Negate(_numOps.Divide(distance, _sigma)));
+        return _numOps.Exp(_numOps.Negate(_numOps.Divide(distanceFallback, _sigma)));
     }
 }

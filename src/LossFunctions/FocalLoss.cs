@@ -128,6 +128,20 @@ public class FocalLoss<T> : LossFunctionBase<T>
     public override Tensor<T> ComputeTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
         target = EnsureTargetMatchesPredicted(predicted, target);
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            return ComputeTapeLossDirectCpu(predicted.AsSpan(), target.AsSpan());
+        }
+
         // Focal = -mean(alpha * (1 - pt)^gamma * log(pt))
         var clamped = Engine.TensorClamp(predicted, NumOps.FromDouble(1e-7), NumOps.FromDouble(1.0 - 1e-7));
         var oneMinusP = Engine.ScalarMinusTensor(NumOps.One, clamped);
@@ -160,6 +174,15 @@ public class FocalLoss<T> : LossFunctionBase<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double PowGamma(double x, double gamma)
+    {
+        if (gamma == 2.0) return x * x;
+        if (gamma == 1.0) return x;
+        if (gamma == 0.0) return 1.0;
+        return Math.Pow(x, gamma);
+    }
+
     private T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
     {
         int n = pSpan.Length;
@@ -182,7 +205,7 @@ public class FocalLoss<T> : LossFunctionBase<T>
                 double pt = pos ? p : (1.0 - p);
                 double at = pos ? alpha : oneMinusAlpha;
                 double logPt = Math.Log(pt < eps ? eps : pt);
-                sum += -at * Math.Pow(1.0 - pt, gamma) * logPt;
+                sum += -at * PowGamma(1.0 - pt, gamma) * logPt;
             }
 
             double res = sum / n;
@@ -201,11 +224,64 @@ public class FocalLoss<T> : LossFunctionBase<T>
                 double pt = pos ? p : (1.0 - p);
                 double at = pos ? alpha : oneMinusAlpha;
                 double logPt = Math.Log(pt < eps ? eps : pt);
-                sum += -at * Math.Pow(1.0 - pt, gamma) * logPt;
+                sum += -at * PowGamma(1.0 - pt, gamma) * logPt;
             }
 
             float res = (float)(sum / n);
             return Unsafe.As<float, T>(ref res);
+        }
+    }
+
+    private Tensor<T> ComputeTapeLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> tSpan)
+    {
+        int n = pSpan.Length;
+        const double eps = 1e-7;
+        const double oneMinusEps = 1.0 - eps;
+        double alpha = NumOps.ToDouble(_alpha);
+        double oneMinusAlpha = 1.0 - alpha;
+        double gamma = NumOps.ToDouble(_gamma);
+        double sum = 0.0;
+        if (typeof(T) == typeof(double))
+        {
+            ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+            ref double tRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                double t = Unsafe.Add(ref tRef, i);
+                double oneMinusT = 1.0 - t;
+                double pt = t * p + oneMinusT * (1.0 - p);
+                double alphaT = t * alpha + oneMinusT * oneMinusAlpha;
+                sum += PowGamma(1.0 - pt, gamma) * Math.Log(pt) * alphaT;
+            }
+
+            double val = -(sum / n);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
+        }
+        else
+        {
+            ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+            ref float tRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(tSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double p = Unsafe.Add(ref pRef, i);
+                if (p < eps) p = eps;
+                else if (p > oneMinusEps) p = oneMinusEps;
+                double t = Unsafe.Add(ref tRef, i);
+                double oneMinusT = 1.0 - t;
+                double pt = t * p + oneMinusT * (1.0 - p);
+                double alphaT = t * alpha + oneMinusT * oneMinusAlpha;
+                sum += PowGamma(1.0 - pt, gamma) * Math.Log(pt) * alphaT;
+            }
+
+            float val = (float)(-(sum / n));
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scalar.AsWritableSpan())) = val;
+            return scalar;
         }
     }
 }

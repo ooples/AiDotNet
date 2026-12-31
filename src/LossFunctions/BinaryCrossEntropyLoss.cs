@@ -7,6 +7,7 @@ using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
 using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -38,6 +39,7 @@ namespace AiDotNet.LossFunctions;
 [LossProperty(IsNonNegative = true, ZeroForIdentical = true, RequiresProbabilityInputs = true, ExpectedOutput = OutputType.Probabilities)]
 public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
 {
+    private const double TapeLossEpsilon = 1e-7;
     /// <summary>
     /// Initializes a new instance of the BinaryCrossEntropyLoss class.
     /// </summary>
@@ -57,7 +59,7 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
 
         if (predicted.Length > 0 && CanUseDirectCpu())
         {
-            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan());
+            return CalculateLossDirectCpu(predicted.AsSpan(), actual.AsSpan(), NumericalStabilityHelper.SmallEpsilon);
         }
 
         // Clamp values to prevent log(0): p and (1 - p) are both clamped into [eps, 1 - eps]
@@ -124,9 +126,26 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
                 target = Engine.Reshape(target, predicted.Shape.ToArray());
             }
         }
+        if (CanUseDirectCpu()
+            && predicted.Length > 0
+            && predicted.Length == target.Length
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData
+            && predicted._shape.AsSpan().SequenceEqual(target._shape.AsSpan()))
+        {
+            T val = CalculateLossDirectCpu(predicted.AsSpan(), target.AsSpan(), TapeLossEpsilon);
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // BCE = -mean(target * log(p) + (1 - target) * log(1 - p))
-        var eps = NumOps.FromDouble(1e-7);
-        var oneMinusEps = NumOps.FromDouble(1.0 - 1e-7);
+        var eps = NumOps.FromDouble(TapeLossEpsilon);
+        var oneMinusEps = NumOps.FromDouble(1.0 - TapeLossEpsilon);
         var clamped = Engine.TensorClamp(predicted, eps, oneMinusEps);
         var logP = Engine.TensorLog(clamped);
         var oneMinusP = Engine.ScalarMinusTensor(NumOps.One, clamped);
@@ -148,10 +167,9 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
             && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
     }
 
-    private static T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan)
+    private static T CalculateLossDirectCpu(ReadOnlySpan<T> pSpan, ReadOnlySpan<T> ySpan, double eps)
     {
         int n = pSpan.Length;
-        double eps = NumericalStabilityHelper.SmallEpsilon;
         double oneMinusEps = 1.0 - eps;
         double sum = 0.0;
         if (typeof(T) == typeof(double))
@@ -168,6 +186,12 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
                 if (q < eps) q = eps;
                 else if (q > oneMinusEps) q = oneMinusEps;
                 double y = Unsafe.Add(ref yRef, i);
+                if (!double.IsNaN(p))
+                {
+                    if (y == 0.0) { sum += Math.Log(q); continue; }
+                    if (y == 1.0) { sum += Math.Log(p); continue; }
+                }
+
                 sum += y * Math.Log(p) + (1.0 - y) * Math.Log(q);
             }
 
@@ -180,17 +204,24 @@ public class BinaryCrossEntropyLoss<T> : LossFunctionBase<T>
             ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ySpan));
             // The engine path clamps with the bounds rounded to float: eps as a float and 1 - eps computed in float.
             float epsF = (float)eps;
+            float hiF = 1f - epsF;
             double lo = epsF;
-            double hi = 1f - epsF;
+            double hi = hiF;
             for (int i = 0; i < n; i++)
             {
                 float pf = Unsafe.Add(ref pRef, i);
                 if (pf < epsF) pf = epsF;
-                else if (pf > hi) pf = (float)hi;
+                else if (pf > hiF) pf = hiF;
                 float qf = 1f - pf;
                 double p = pf;
                 double q = qf < lo ? lo : (qf > hi ? hi : qf);
                 double y = Unsafe.Add(ref yRef, i);
+                if (!float.IsNaN(pf))
+                {
+                    if (y == 0.0) { sum += Math.Log(q); continue; }
+                    if (y == 1.0) { sum += Math.Log(p); continue; }
+                }
+
                 sum += y * Math.Log(p) + (1.0 - y) * Math.Log(q);
             }
 

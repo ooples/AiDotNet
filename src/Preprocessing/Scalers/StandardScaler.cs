@@ -235,18 +235,49 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
             if (allSelected)
             {
-                for (int r = 0; r < rows; r++)
+                double[] countsD = ArrayPool<double>.Shared.Rent(cols);
+                try
                 {
-                    int rowOff = r * cols;
-                    for (int c = 0; c < cols; c++)
+                    Array.Clear(countsD, 0, cols);
+                    ref double sumRef = ref MemoryMarshal.GetReference(sums.AsSpan());
+                    ref double cntRef = ref MemoryMarshal.GetReference(countsD.AsSpan());
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    int simdEnd = cols - (cols % vecSize);
+                    var zeroVec = System.Numerics.Vector<double>.Zero;
+                    var oneVec = System.Numerics.Vector<double>.One;
+
+                    for (int r = 0; r < rows; r++)
                     {
-                        double v = Unsafe.Add(ref src, rowOff + c);
-                        if (!double.IsNaN(v))
+                        int rowOff = r * cols;
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSize)
                         {
-                            sums[c] += v;
-                            counts[c]++;
+                            var vVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var validMask = System.Numerics.Vector.Equals(vVec, vVec);
+                            var curSum = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)));
+                            var curCnt = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)), curSum + System.Numerics.Vector.ConditionalSelect(validMask, vVec, zeroVec));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)), curCnt + System.Numerics.Vector.ConditionalSelect(validMask, oneVec, zeroVec));
+                        }
+                        for (; c < cols; c++)
+                        {
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                Unsafe.Add(ref sumRef, c) += v;
+                                Unsafe.Add(ref cntRef, c) += 1.0;
+                            }
                         }
                     }
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        counts[c] = (int)Unsafe.Add(ref cntRef, c);
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(countsD);
                 }
             }
             else
@@ -278,16 +309,31 @@ public class StandardScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             {
                 if (allSelected)
                 {
+                    ref double sqRef = ref MemoryMarshal.GetReference(sqSums.AsSpan());
+                    int vecSize = System.Numerics.Vector<double>.Count;
+                    int simdEnd = cols - (cols % vecSize);
+                    var zeroVec = System.Numerics.Vector<double>.Zero;
+
                     for (int r = 0; r < rows; r++)
                     {
                         int rowOff = r * cols;
-                        for (int c = 0; c < cols; c++)
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSize)
+                        {
+                            var vVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var mVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mDst, c)));
+                            var validMask = System.Numerics.Vector.Equals(vVec, vVec);
+                            var diff = vVec - mVec;
+                            var curSq = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sqRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sqRef, c)), curSq + System.Numerics.Vector.ConditionalSelect(validMask, diff * diff, zeroVec));
+                        }
+                        for (; c < cols; c++)
                         {
                             double v = Unsafe.Add(ref src, rowOff + c);
                             if (!double.IsNaN(v))
                             {
                                 double diff = v - Unsafe.Add(ref mDst, c);
-                                sqSums[c] += diff * diff;
+                                Unsafe.Add(ref sqRef, c) += diff * diff;
                             }
                         }
                     }

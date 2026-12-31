@@ -1,3 +1,6 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Distributions;
 
 /// <summary>
@@ -25,8 +28,19 @@ namespace AiDotNet.Distributions;
 /// <typeparam name="T">The numeric type used for calculations.</typeparam>
 public class BetaDistribution<T> : DistributionBase<T>
 {
+    private static readonly string[] _parameterNames = ["alpha", "beta"];
+
     private T _alpha;
     private T _beta;
+    private double _a;
+    private double _b;
+    private double _aMinus1;
+    private double _bMinus1;
+    private double _negLogBeta;
+    private double _gradAlphaConst;
+    private double _gradBetaConst;
+    private double _sampleDA, _sampleCA, _invA;
+    private double _sampleDB, _sampleCB, _invB;
 
     /// <summary>
     /// Initializes a new Beta distribution.
@@ -42,6 +56,21 @@ public class BetaDistribution<T> : DistributionBase<T>
 
         _alpha = alpha;
         _beta = beta;
+        UpdateCachedValues();
+    }
+
+    private void UpdateCachedValues()
+    {
+        _a = NumOps.ToDouble(_alpha);
+        _b = NumOps.ToDouble(_beta);
+        _aMinus1 = _a - 1.0;
+        _bMinus1 = _b - 1.0;
+        _negLogBeta = -(LogGamma(_a) + LogGamma(_b) - LogGamma(_a + _b));
+        double psiAB = Digamma(_a + _b);
+        _gradAlphaConst = psiAB - Digamma(_a);
+        _gradBetaConst = psiAB - Digamma(_b);
+        ComputeGammaSampleParams(_a, out _sampleDA, out _sampleCA, out _invA);
+        ComputeGammaSampleParams(_b, out _sampleDB, out _sampleCB, out _invB);
     }
 
     /// <summary>
@@ -69,11 +98,12 @@ public class BetaDistribution<T> : DistributionBase<T>
 
             _alpha = value[0];
             _beta = value[1];
+            UpdateCachedValues();
         }
     }
 
     /// <inheritdoc/>
-    public override string[] ParameterNames => ["alpha", "beta"];
+    public override string[] ParameterNames => _parameterNames;
 
     /// <summary>
     /// Gets the alpha shape parameter.
@@ -111,27 +141,24 @@ public class BetaDistribution<T> : DistributionBase<T>
     public override T Pdf(T x)
     {
         double xVal = NumOps.ToDouble(x);
-        if (xVal < 0 || xVal > 1)
+        if (xVal < 0.0 || xVal > 1.0)
             return Zero;
 
-        double a = NumOps.ToDouble(_alpha);
-        double b = NumOps.ToDouble(_beta);
-
         // Handle edge cases at x=0 and x=1
-        if (xVal == 0)
+        if (xVal == 0.0)
         {
-            if (a < 1) return NumOps.MaxValue;
-            if (a == 1) return NumOps.FromDouble(b); // pdf(0) = b/Beta(1,b) = b
+            if (_a < 1.0) return NumOps.MaxValue;
+            if (_a == 1.0) return _beta; // pdf(0) = b/Beta(1,b) = b
             return Zero; // a > 1
         }
-        if (xVal == 1)
+        if (xVal == 1.0)
         {
-            if (b < 1) return NumOps.MaxValue;
-            if (b == 1) return NumOps.FromDouble(a); // pdf(1) = a/Beta(a,1) = a
+            if (_b < 1.0) return NumOps.MaxValue;
+            if (_b == 1.0) return _alpha; // pdf(1) = a/Beta(a,1) = a
             return Zero; // b > 1
         }
 
-        double logPdf = (a - 1) * Math.Log(xVal) + (b - 1) * Math.Log(1 - xVal) - LogBeta(a, b);
+        double logPdf = _aMinus1 * Math.Log(xVal) + _bMinus1 * Math.Log(1.0 - xVal) + _negLogBeta;
         return NumOps.FromDouble(Math.Exp(logPdf));
     }
 
@@ -139,40 +166,34 @@ public class BetaDistribution<T> : DistributionBase<T>
     public override T LogPdf(T x)
     {
         double xVal = NumOps.ToDouble(x);
-        if (xVal < 0 || xVal > 1)
+        if (xVal < 0.0 || xVal > 1.0)
             return NumOps.MinValue;
 
-        double a = NumOps.ToDouble(_alpha);
-        double b = NumOps.ToDouble(_beta);
-
         // Handle boundary cases
-        if (xVal == 0)
+        if (xVal == 0.0)
         {
-            if (a < 1) return NumOps.MaxValue;
-            if (a == 1) return NumOps.FromDouble(Math.Log(b));
+            if (_a < 1.0) return NumOps.MaxValue;
+            if (_a == 1.0) return NumOps.FromDouble(Math.Log(_b));
             return NumOps.MinValue; // a > 1
         }
-        if (xVal == 1)
+        if (xVal == 1.0)
         {
-            if (b < 1) return NumOps.MaxValue;
-            if (b == 1) return NumOps.FromDouble(Math.Log(a));
+            if (_b < 1.0) return NumOps.MaxValue;
+            if (_b == 1.0) return NumOps.FromDouble(Math.Log(_a));
             return NumOps.MinValue; // b > 1
         }
 
-        return NumOps.FromDouble((a - 1) * Math.Log(xVal) + (b - 1) * Math.Log(1 - xVal) - LogBeta(a, b));
+        return NumOps.FromDouble(_aMinus1 * Math.Log(xVal) + _bMinus1 * Math.Log(1.0 - xVal) + _negLogBeta);
     }
 
     /// <inheritdoc/>
     public override T Cdf(T x)
     {
         double xVal = NumOps.ToDouble(x);
-        if (xVal <= 0) return Zero;
-        if (xVal >= 1) return One;
+        if (xVal <= 0.0) return Zero;
+        if (xVal >= 1.0) return One;
 
-        double a = NumOps.ToDouble(_alpha);
-        double b = NumOps.ToDouble(_beta);
-
-        return NumOps.FromDouble(BetaIncomplete(a, b, xVal));
+        return NumOps.FromDouble(BetaIncomplete(_a, _b, xVal));
     }
 
     /// <inheritdoc/>
@@ -197,20 +218,13 @@ public class BetaDistribution<T> : DistributionBase<T>
     public override Vector<T> GradLogPdf(T x)
     {
         double xVal = NumOps.ToDouble(x);
-        double a = NumOps.ToDouble(_alpha);
-        double b = NumOps.ToDouble(_beta);
-
-        double psiA = Digamma(a);
-        double psiB = Digamma(b);
-        double psiAB = Digamma(a + b);
 
         // d/d(alpha) log(pdf) = log(x) - digamma(α) + digamma(α+β)
-        double gradAlpha = Math.Log(xVal) - psiA + psiAB;
-
         // d/d(beta) log(pdf) = log(1-x) - digamma(β) + digamma(α+β)
-        double gradBeta = Math.Log(1 - xVal) - psiB + psiAB;
-
-        return new Vector<T>(new[] { NumOps.FromDouble(gradAlpha), NumOps.FromDouble(gradBeta) });
+        var grad = new Vector<T>(2);
+        grad[0] = NumOps.FromDouble(Math.Log(xVal) + _gradAlphaConst);
+        grad[1] = NumOps.FromDouble(Math.Log(1.0 - xVal) + _gradBetaConst);
+        return grad;
     }
 
     /// <inheritdoc/>
@@ -243,48 +257,37 @@ public class BetaDistribution<T> : DistributionBase<T>
     /// <inheritdoc/>
     public override T Sample(Random random)
     {
-        double a = NumOps.ToDouble(_alpha);
-        double b = NumOps.ToDouble(_beta);
-
-        // Generate using ratio of Gamma variates
-        double x = SampleGamma(random, a, 1);
-        double y = SampleGamma(random, b, 1);
-
+        bool hasSpare = false;
+        double spare = 0.0;
+        double x = SampleGammaFast(random, _a, _sampleDA, _sampleCA, 1.0, _invA, ref hasSpare, ref spare);
+        double y = SampleGammaFast(random, _b, _sampleDB, _sampleCB, 1.0, _invB, ref hasSpare, ref spare);
         return NumOps.FromDouble(x / (x + y));
     }
 
-    private static double LogBeta(double a, double b)
+    [AiDotNet.Attributes.ScalarKernel("Stochastic sampling draws sequential Gamma ratio variates from Random")]
+    internal override void FillSamples(Random random, Span<T> destination)
     {
-        return LogGamma(a) + LogGamma(b) - LogGamma(a + b);
-    }
-
-    private static double SampleGamma(Random random, double shape, double rate)
-    {
-        if (shape < 1)
+        bool hasSpare = false;
+        double spare = 0.0;
+        double a = _a, dA = _sampleDA, cA = _sampleCA, invA = _invA;
+        double b = _b, dB = _sampleDB, cB = _sampleCB, invB = _invB;
+        if (typeof(T) == typeof(double))
         {
-            return SampleGamma(random, shape + 1, rate) * Math.Pow(random.NextDouble(), 1 / shape);
+            ref double destRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(destination));
+            for (int i = 0; i < destination.Length; i++)
+            {
+                double x = SampleGammaFast(random, a, dA, cA, 1.0, invA, ref hasSpare, ref spare);
+                double y = SampleGammaFast(random, b, dB, cB, 1.0, invB, ref hasSpare, ref spare);
+                Unsafe.Add(ref destRef, i) = x / (x + y);
+            }
+            return;
         }
 
-        double d = shape - 1.0 / 3.0;
-        double c = 1.0 / Math.Sqrt(9.0 * d);
-
-        while (true)
+        for (int i = 0; i < destination.Length; i++)
         {
-            double x, v;
-            do
-            {
-                x = BoxMullerNormal(random);
-                v = 1 + c * x;
-            } while (v <= 0);
-
-            v = v * v * v;
-            double u = random.NextDouble();
-
-            if (u < 1 - 0.0331 * x * x * x * x)
-                return d * v / rate;
-
-            if (Math.Log(u) < 0.5 * x * x + d * (1 - v + Math.Log(v)))
-                return d * v / rate;
+            double x = SampleGammaFast(random, a, dA, cA, 1.0, invA, ref hasSpare, ref spare);
+            double y = SampleGammaFast(random, b, dB, cB, 1.0, invB, ref hasSpare, ref spare);
+            destination[i] = NumOps.FromDouble(x / (x + y));
         }
     }
 

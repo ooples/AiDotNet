@@ -282,7 +282,11 @@ internal static class GaussianProcessEngineOps
     /// Exponential or Laplacian give matrices where Cholesky succeeds but substitution amplifies errors to NaN; the
     /// diagonal ratio catches them. When no jitter qualifies, 1e-1 is added.
     /// </summary>
-    internal static void AddAdaptiveJitter<T>(Matrix<T> K)
+    /// <summary>
+    /// Adds adaptive jitter to the diagonal of <paramref name="K"/> and returns the resulting lower Cholesky factor
+    /// when a well-conditioned factor is found, avoiding a redundant second Cholesky factorization by the caller.
+    /// </summary>
+    internal static Matrix<T>? AddAdaptiveJitterAndGetCholesky<T>(Matrix<T> K)
     {
         var numOps = MathHelper.GetNumericOperations<T>();
         double jitterValue = 1e-6;
@@ -290,13 +294,19 @@ internal static class GaussianProcessEngineOps
 
         while (jitterValue <= maxJitter)
         {
-            if (TryAddJitter(K, jitterValue))
-                return;
+            if (TryAddJitter(K, jitterValue, out var lower))
+                return lower;
 
             jitterValue *= 10;
         }
 
         AddToDiagonalInPlace(K, numOps.FromDouble(maxJitter));
+        return null;
+    }
+
+    internal static void AddAdaptiveJitter<T>(Matrix<T> K)
+    {
+        _ = AddAdaptiveJitterAndGetCholesky(K);
     }
 
     /// <summary>
@@ -309,8 +319,9 @@ internal static class GaussianProcessEngineOps
     /// restore the diagonal in floating point ((1 + 1e-6) - 1e-6 is 0.99999994 in single precision), so the
     /// diagonal would drift with every rejected jitter.
     /// </remarks>
-    private static bool TryAddJitter<T>(Matrix<T> K, double jitterValue)
+    private static bool TryAddJitter<T>(Matrix<T> K, double jitterValue, out Matrix<T>? lower)
     {
+        lower = null;
         var numOps = MathHelper.GetNumericOperations<T>();
         var engine = AiDotNetEngine.Current;
         var candidate = AddToDiagonal(K, numOps.FromDouble(jitterValue));
@@ -318,7 +329,8 @@ internal static class GaussianProcessEngineOps
         try
         {
             var chol = new CholeskyDecomposition<T>(candidate);
-            var diagonal = Tensor<T>.FromVector(Diagonal(chol.L));
+            var L = chol.L;
+            var diagonal = Tensor<T>.FromVector(Diagonal(L));
             bool wellConditioned = diagonal.Length == 0;
             if (!wellConditioned && AllFinite(diagonal))
             {
@@ -331,6 +343,7 @@ internal static class GaussianProcessEngineOps
             if (wellConditioned)
             {
                 K.SetSubMatrix(0, 0, candidate);
+                lower = L;
                 return true;
             }
         }
@@ -469,6 +482,170 @@ internal static class GaussianProcessEngineOps
 
         lower = Matrix<T>.Empty();
         return false;
+    }
+
+    /// <summary>
+    /// Symmetrizes a square matrix in place: A[i,j] = A[j,i] = 0.5 * (A[i,j] + A[j,i]).
+    /// </summary>
+    internal static void SymmetrizeInPlace<T>(Matrix<T> matrix)
+    {
+        int n = matrix.Rows;
+        if (n <= 1 || matrix.Columns != n)
+            return;
+
+        if (IsDirectCpu<T>() && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double data = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowI = i * n;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        double avg = 0.5 * (Unsafe.Add(ref data, rowI + j) + Unsafe.Add(ref data, j * n + i));
+                        Unsafe.Add(ref data, rowI + j) = avg;
+                        Unsafe.Add(ref data, j * n + i) = avg;
+                    }
+                }
+                return;
+            }
+            else
+            {
+                ref float data = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(matrix.AsWritableSpan()));
+                for (int i = 0; i < n; i++)
+                {
+                    int rowI = i * n;
+                    for (int j = i + 1; j < n; j++)
+                    {
+                        float avg = 0.5f * (Unsafe.Add(ref data, rowI + j) + Unsafe.Add(ref data, j * n + i));
+                        Unsafe.Add(ref data, rowI + j) = avg;
+                        Unsafe.Add(ref data, j * n + i) = avg;
+                    }
+                }
+                return;
+            }
+        }
+
+        var engine = AiDotNetEngine.Current;
+        var numOps = MathHelper.GetNumericOperations<T>();
+        var t = Tensor<T>.FromMatrix(matrix);
+        var sym = engine.TensorDivideScalar(engine.TensorAdd(t, engine.TensorTranspose(t)), numOps.FromDouble(2.0)).ToMatrix();
+        sym.AsSpan().CopyTo(matrix.AsWritableSpan());
+    }
+
+    /// <summary>
+    /// Computes the quadratic form b^T (L L^T)^{-1} b = ||L^{-1} b||_2^2 using only forward substitution,
+    /// avoiding backward substitution and heap allocations on CPU for double/float.
+    /// Returns false if any intermediate value is non-finite.
+    /// </summary>
+    internal static bool TrySolveCholeskyQuadForm<T>(Matrix<T> lowerCholesky, Vector<T> rhs, out T quadForm)
+    {
+        var numOps = MathHelper.GetNumericOperations<T>();
+        int n = rhs.Length;
+        if (n == 0)
+        {
+            quadForm = numOps.Zero;
+            return true;
+        }
+
+        if (IsDirectCpu<T>() && lowerCholesky.Rows == n && lowerCholesky.Columns == n
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float)))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double[]? rented = n > 256 ? System.Buffers.ArrayPool<double>.Shared.Rent(n) : null;
+                Span<double> w = rented is not null ? rented.AsSpan(0, n) : stackalloc double[n];
+                try
+                {
+                    ref double lRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(lowerCholesky.AsSpan()));
+                    ref double bRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                    ref double wRef = ref MemoryMarshal.GetReference(w);
+
+                    double normSq = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int rowOffset = i * n;
+                        double sum = Unsafe.Add(ref bRef, i);
+                        for (int j = 0; j < i; j++)
+                            sum -= Unsafe.Add(ref lRef, rowOffset + j) * Unsafe.Add(ref wRef, j);
+                        double wi = sum / Unsafe.Add(ref lRef, rowOffset + i);
+                        if (double.IsNaN(wi) || double.IsInfinity(wi))
+                        {
+                            quadForm = numOps.Zero;
+                            return false;
+                        }
+                        Unsafe.Add(ref wRef, i) = wi;
+                        normSq += wi * wi;
+                    }
+
+                    if (double.IsNaN(normSq) || double.IsInfinity(normSq))
+                    {
+                        quadForm = numOps.Zero;
+                        return false;
+                    }
+
+                    quadForm = Unsafe.As<double, T>(ref normSq);
+                    return true;
+                }
+                finally
+                {
+                    if (rented is not null)
+                        System.Buffers.ArrayPool<double>.Shared.Return(rented);
+                }
+            }
+            else
+            {
+                float[]? rented = n > 256 ? System.Buffers.ArrayPool<float>.Shared.Rent(n) : null;
+                Span<float> w = rented is not null ? rented.AsSpan(0, n) : stackalloc float[n];
+                try
+                {
+                    ref float lRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(lowerCholesky.AsSpan()));
+                    ref float bRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rhs.AsSpan()));
+                    ref float wRef = ref MemoryMarshal.GetReference(w);
+
+                    float normSq = 0.0f;
+                    for (int i = 0; i < n; i++)
+                    {
+                        int rowOffset = i * n;
+                        float sum = Unsafe.Add(ref bRef, i);
+                        for (int j = 0; j < i; j++)
+                            sum -= Unsafe.Add(ref lRef, rowOffset + j) * Unsafe.Add(ref wRef, j);
+                        float wi = sum / Unsafe.Add(ref lRef, rowOffset + i);
+                        if (float.IsNaN(wi) || float.IsInfinity(wi))
+                        {
+                            quadForm = numOps.Zero;
+                            return false;
+                        }
+                        Unsafe.Add(ref wRef, i) = wi;
+                        normSq += wi * wi;
+                    }
+
+                    if (float.IsNaN(normSq) || float.IsInfinity(normSq))
+                    {
+                        quadForm = numOps.Zero;
+                        return false;
+                    }
+
+                    quadForm = Unsafe.As<float, T>(ref normSq);
+                    return true;
+                }
+                finally
+                {
+                    if (rented is not null)
+                        System.Buffers.ArrayPool<float>.Shared.Return(rented);
+                }
+            }
+        }
+
+        var v = SolveCholesky(lowerCholesky, rhs);
+        if (!AllFinite(v))
+        {
+            quadForm = numOps.Zero;
+            return false;
+        }
+        quadForm = rhs.DotProduct(v);
+        return true;
     }
 
     /// <summary>

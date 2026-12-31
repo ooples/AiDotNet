@@ -443,7 +443,9 @@ public sealed class DistillationLossAdapter<T> : LossFunctionBase<T>
 
     private Tensor<T> ComputeDistillationTapeLoss(Tensor<T> predicted, Tensor<T> target)
     {
-        if (ComponentAccumulator is null || _strategy is not DistillationStrategyBase<T> reporting)
+        if (ComponentAccumulator is null
+            || Training.CompiledStepRandom<T>.IsHoldingRunningStats
+            || _strategy is not DistillationStrategyBase<T> reporting)
             return ComputeTapeLossCore(predicted, target);
 
         reporting.ComponentAccumulator = ComponentAccumulator;

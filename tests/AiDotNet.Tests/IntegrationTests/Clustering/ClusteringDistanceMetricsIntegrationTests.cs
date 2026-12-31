@@ -7,6 +7,32 @@ namespace AiDotNet.Tests.IntegrationTests.Clustering;
 public class ClusteringDistanceMetricsIntegrationTests
 {
     [Fact(Timeout = 120000)]
+    public async Task ChebyshevDistance_NaNCoordinate_IsNaN()
+    {
+        await Task.Yield();
+
+        // 19 coordinates put the NaN inside a SIMD block (first, middle) and in the scalar tail (last).
+        foreach (int position in new[] { 0, 9, 18 })
+        {
+            var a = new Vector<double>(19);
+            var b = new Vector<double>(19);
+            var c = new Vector<float>(19);
+            var d = new Vector<float>(19);
+            for (int i = 0; i < 19; i++)
+            {
+                b[i] = i + 1;
+                d[i] = i + 1;
+            }
+
+            a[position] = double.NaN;
+            c[position] = float.NaN;
+
+            Assert.True(double.IsNaN(new ChebyshevDistance<double>().Compute(a, b)), $"double, position {position}");
+            Assert.True(float.IsNaN(new ChebyshevDistance<float>().Compute(c, d)), $"float, position {position}");
+        }
+    }
+
+    [Fact(Timeout = 60000)]
     public async Task ChebyshevDistance_ComputesMaxDifference()
     {
         var metric = new ChebyshevDistance<double>();

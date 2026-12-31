@@ -274,7 +274,11 @@ public sealed class StockformerDualEncoder<T>
     {
         if (_causalWindowOperators.TryGetValue(time, out var cached)) return cached;
 
-        var op = BuildCausalWindowOperator(time, _kernelWidth);
+        Tensor<T> op;
+        using (AiDotNet.Tensors.Helpers.TensorArena.Suspend())
+        {
+            op = BuildCausalWindowOperator(time, _kernelWidth);
+        }
         _causalWindowOperators[time] = op;
         return op;
     }

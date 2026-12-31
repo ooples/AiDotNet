@@ -1,7 +1,12 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Clustering.DistanceMetrics;
 
@@ -68,16 +73,59 @@ public class MinkowskiDistance<T> : DistanceMetricBase<T>
         // Special case: p = 1 is Manhattan
         if (Math.Abs(_p - 1.0) < 1e-10)
         {
+            if (CanUseDirectCpu())
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double dist = ManhattanDistance<T>.ComputeDouble(a.AsSpan(), b.AsSpan());
+                    return Unsafe.As<double, T>(ref dist);
+                }
+
+                if (typeof(T) == typeof(float))
+                {
+                    float dist = (float)ManhattanDistance<T>.ComputeFloat(a.AsSpan(), b.AsSpan());
+                    return Unsafe.As<float, T>(ref dist);
+                }
+            }
             return ComputeManhattan(a, b);
         }
 
         // Special case: p = 2 is Euclidean
         if (Math.Abs(_p - 2.0) < 1e-10)
         {
+            if (CanUseDirectCpu())
+            {
+                if (typeof(T) == typeof(double))
+                {
+                    double dist = Math.Sqrt(EuclideanDistance<T>.ComputeSquaredDouble(a.AsSpan(), b.AsSpan()));
+                    return Unsafe.As<double, T>(ref dist);
+                }
+
+                if (typeof(T) == typeof(float))
+                {
+                    float dist = (float)Math.Sqrt(EuclideanDistance<T>.ComputeSquaredFloat(a.AsSpan(), b.AsSpan()));
+                    return Unsafe.As<float, T>(ref dist);
+                }
+            }
             return ComputeEuclidean(a, b);
         }
 
         // General case
+        if (CanUseDirectCpu())
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double dist = ComputeGeneralDouble(a.AsSpan(), b.AsSpan(), _p);
+                return Unsafe.As<double, T>(ref dist);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float dist = (float)ComputeGeneralFloat(a.AsSpan(), b.AsSpan(), _p);
+                return Unsafe.As<float, T>(ref dist);
+            }
+        }
+
         var powered = Engine.Power(Engine.Abs(Engine.Subtract(a, b)), NumOps.FromDouble(_p));
         return Pow(Engine.Sum(powered), 1.0 / _p);
     }
@@ -97,6 +145,45 @@ public class MinkowskiDistance<T> : DistanceMetricBase<T>
 
         var powered = Engine.TensorPower(Engine.TensorAbs(Engine.TensorSubtract(a, b)), NumOps.FromDouble(_p));
         return Engine.TensorPower(Engine.ReduceSum(powered, new[] { 1 }, false), NumOps.FromDouble(1.0 / _p));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+    }
+
+    private static double ComputeGeneralDouble(ReadOnlySpan<T> a, ReadOnlySpan<T> b, double p)
+    {
+        int n = a.Length;
+        if (n == 0) return 0.0;
+
+        ref double ra = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(a));
+        ref double rb = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(b));
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double diff = Math.Abs(Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            sum += Math.Pow(diff, p);
+        }
+        return Math.Pow(sum, 1.0 / p);
+    }
+
+    private static double ComputeGeneralFloat(ReadOnlySpan<T> a, ReadOnlySpan<T> b, double p)
+    {
+        int n = a.Length;
+        if (n == 0) return 0.0;
+
+        ref float ra = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(a));
+        ref float rb = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(b));
+        double sum = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            double diff = Math.Abs((double)Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i));
+            sum += Math.Pow(diff, p);
+        }
+        return Math.Pow(sum, 1.0 / p);
     }
 
     private T ComputeManhattan(Vector<T> a, Vector<T> b)

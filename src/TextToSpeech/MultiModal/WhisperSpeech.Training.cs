@@ -197,7 +197,19 @@ public partial class WhisperSpeech<T>
         ((AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>)optimizer.GetOptions()).Beta1 = OneCycle(step, Math.Max(1, _options.TotalSteps), warmup).Beta1;
         _trainedStage = stage;
         var marker = IndexTtsOps.Ids<T>(new[] { 0 });
-        var loss = TrainWithCustomObjective(marker, marker, (_, _) => objective(), optimizer);
+        // OneCycle cycles AdamW Beta1 every step (0.95 -> 0.85 -> 0.95), which cannot stay
+        // constant across a compiled fused optimizer plan; run via the eager tape step.
+        bool previousFusedDisabled = IsFusedTrainingDisabled;
+        IsFusedTrainingDisabled = true;
+        T loss;
+        try
+        {
+            loss = TrainWithCustomObjective(marker, marker, (_, _) => objective(), optimizer);
+        }
+        finally
+        {
+            IsFusedTrainingDisabled = previousFusedDisabled;
+        }
         _stageSteps[stage] = step + 1;
         if (stage == WhisperSpeechTrainingStage.SemanticTokenizer) _semanticTablesStale = true;
         return loss;

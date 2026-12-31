@@ -137,6 +137,10 @@ public partial class AVID<T> : VideoInpaintingBase<T>
     }
 
     /// <inheritdoc/>
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+        => ApplyDiffusionStepSchedule(input, output, _options.NumDiffusionSteps);
+
+    /// <inheritdoc/>
     protected override Tensor<T> PreprocessFrames(Tensor<T> rawFrames) => NormalizeInpaintFrames(rawFrames);
 
     /// <inheritdoc/>

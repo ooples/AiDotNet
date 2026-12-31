@@ -262,10 +262,26 @@ public class MinMaxScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             }
             if (allSelected)
             {
+                int vecSize = System.Numerics.Vector<double>.Count;
+                int simdEnd = cols - (cols % vecSize);
                 for (int r = 0; r < rows; r++)
                 {
                     int rowOff = r * cols;
-                    for (int c = 0; c < cols; c++)
+                    int c = 0;
+                    for (; c < simdEnd; c += vecSize)
+                    {
+                        var vVec = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                        var curMin = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minDst, c)));
+                        var curMax = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxDst, c)));
+                        var vValid = System.Numerics.Vector.Equals(vVec, vVec);
+                        var minValid = System.Numerics.Vector.Equals(curMin, curMin);
+                        var maxValid = System.Numerics.Vector.Equals(curMax, curMax);
+                        var takeMin = System.Numerics.Vector.BitwiseAnd(vValid, System.Numerics.Vector.BitwiseOr(System.Numerics.Vector.LessThan(vVec, curMin), System.Numerics.Vector.OnesComplement(minValid)));
+                        var takeMax = System.Numerics.Vector.BitwiseAnd(vValid, System.Numerics.Vector.BitwiseOr(System.Numerics.Vector.GreaterThan(vVec, curMax), System.Numerics.Vector.OnesComplement(maxValid)));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref minDst, c)), System.Numerics.Vector.ConditionalSelect(takeMin, vVec, curMin));
+                        Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref maxDst, c)), System.Numerics.Vector.ConditionalSelect(takeMax, vVec, curMax));
+                    }
+                    for (; c < cols; c++)
                     {
                         double v = Unsafe.Add(ref src, rowOff + c);
                         if (!double.IsNaN(v))

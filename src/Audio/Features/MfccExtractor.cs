@@ -51,7 +51,7 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
     private readonly bool _appendDelta;
     private readonly bool _appendDeltaDelta;
     private readonly double[,] _dctMatrix;
-    private Tensor<T>? _dctTensor;
+    private Tensor<T>? _dctTransposedTensor;
 
     /// <inheritdoc/>
     public override string Name => "MFCC";
@@ -127,29 +127,69 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
         int numFrames = melSpec.Shape[0];
         int numMels = melSpec.Shape[1];
 
-        // Apply DCT to get MFCCs: mfcc[frame, c] = sum_m dct[c, m] * mel[frame, m]
-        var mfccs = numFrames == 0 || numMels == 0 || _numCoefficients == 0
-            ? new Tensor<T>([numFrames, _numCoefficients])
-            : Engine.TensorMatMul(
-                melSpec,
-                Engine.TensorTranspose(Engine.TensorSlice(DctTensor(), [0, 0], [_numCoefficients, numMels])));
+        // Apply DCT to get MFCCs: mfcc[frame, c] = sum_m mel[frame, m] * dctT[m, c]
+        Tensor<T> mfccs;
+        if (numFrames == 0 || numMels == 0 || _numCoefficients == 0)
+        {
+            mfccs = new Tensor<T>([numFrames, _numCoefficients]);
+        }
+        else
+        {
+            var dctT = numMels == _dctMatrix.GetLength(1)
+                ? DctTransposedTensor()
+                : Engine.TensorSlice(DctTransposedTensor(), [0, 0], [numMels, _numCoefficients]);
+            mfccs = Engine.TensorMatMul(melSpec, dctT);
+        }
 
         // Optionally replace first coefficient with the log energy ln(max(sum_m power_m, 1e-10)). The mel
-        // spectrogram is in dB (10 log10 power), so the power is 10^(dB / 10) = exp(dB ln(10) / 10); exp(dB)
-        // made the coefficient about max_m dB_m instead.
+        // spectrogram is in dB (10 log10 power), so the power is 10^(dB / 10) = exp(dB ln(10) / 10).
         if (_includeEnergy && numFrames > 0)
         {
-            var energy = numMels > 0
-                ? Engine.ReduceSum(
-                    Engine.TensorExp(Engine.TensorMultiplyScalar(melSpec, NumOps.FromDouble(Math.Log(10.0) / 10.0))),
-                    [1], keepDims: true)
-                : new Tensor<T>([numFrames, 1]);
-            T floor = NumOps.FromDouble(1e-10);
-            var logEnergy = Engine.TensorLog(Engine.TensorWhere(
-                Engine.TensorLessThan(energy, floor), Tensor<T>.CreateDefault([numFrames, 1], floor), energy));
-            mfccs = _numCoefficients == 1
-                ? logEnergy
-                : Engine.Concat(new[] { logEnergy, Engine.TensorSlice(mfccs, [0, 1], [numFrames, _numCoefficients - 1]) }, 1);
+            double dbToLn = Math.Log(10.0) / 10.0;
+            if (typeof(T) == typeof(float))
+            {
+                var mSpan = ((Tensor<float>)(object)melSpec).Data.Span;
+                var oSpan = ((Tensor<float>)(object)mfccs).Data.Span;
+                for (int f = 0; f < numFrames; f++)
+                {
+                    double energy = 0.0;
+                    int row = f * numMels;
+                    for (int m = 0; m < numMels; m++)
+                    {
+                        energy += Math.Exp(mSpan[row + m] * dbToLn);
+                    }
+                    oSpan[f * _numCoefficients] = (float)Math.Log(energy < 1e-10 ? 1e-10 : energy);
+                }
+            }
+            else if (typeof(T) == typeof(double))
+            {
+                var mSpan = ((Tensor<double>)(object)melSpec).Data.Span;
+                var oSpan = ((Tensor<double>)(object)mfccs).Data.Span;
+                for (int f = 0; f < numFrames; f++)
+                {
+                    double energy = 0.0;
+                    int row = f * numMels;
+                    for (int m = 0; m < numMels; m++)
+                    {
+                        energy += Math.Exp(mSpan[row + m] * dbToLn);
+                    }
+                    oSpan[f * _numCoefficients] = Math.Log(energy < 1e-10 ? 1e-10 : energy);
+                }
+            }
+            else
+            {
+                var energy = numMels > 0
+                    ? Engine.ReduceSum(
+                        Engine.TensorExp(Engine.TensorMultiplyScalar(melSpec, NumOps.FromDouble(dbToLn))),
+                        [1], keepDims: true)
+                    : new Tensor<T>([numFrames, 1]);
+                T floor = NumOps.FromDouble(1e-10);
+                var logEnergy = Engine.TensorLog(Engine.TensorWhere(
+                    Engine.TensorLessThan(energy, floor), Tensor<T>.CreateDefault([numFrames, 1], floor), energy));
+                mfccs = _numCoefficients == 1
+                    ? logEnergy
+                    : Engine.Concat(new[] { logEnergy, Engine.TensorSlice(mfccs, [0, 1], [numFrames, _numCoefficients - 1]) }, 1);
+            }
         }
 
         // Compute delta and delta-delta if requested
@@ -172,16 +212,22 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
     /// The DCT matrix (a fixed table built once in the constructor) converted to
     /// <typeparamref name="T"/> once, in bulk.
     /// </summary>
-    private Tensor<T> DctTensor()
+    private Tensor<T> DctTransposedTensor()
     {
-        if (_dctTensor is null)
+        if (_dctTransposedTensor is null)
         {
             int rows = _dctMatrix.GetLength(0), cols = _dctMatrix.GetLength(1);
-            var values = new double[rows * cols];
-            Buffer.BlockCopy(_dctMatrix, 0, values, 0, values.Length * sizeof(double));
-            _dctTensor = new Tensor<double>(values, [rows, cols]).Cast<T>();
+            var transposed = new double[cols * rows];
+            for (int r = 0; r < rows; r++)
+            {
+                for (int c = 0; c < cols; c++)
+                {
+                    transposed[c * rows + r] = _dctMatrix[r, c];
+                }
+            }
+            _dctTransposedTensor = new Tensor<double>(transposed, [cols, rows]).Cast<T>();
         }
-        return _dctTensor;
+        return _dctTransposedTensor;
     }
 
     private static double[,] CreateDctMatrix(int numMels, int numCoefficients)
@@ -222,14 +268,52 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
     {
         // Regression deltas over +-2 frames with edge frames repeated:
         // delta[t] = (1 * (x[t+1] - x[t-1]) + 2 * (x[t+2] - x[t-2])) / 10
-        const int windowSize = 2;
-        double denominator = 2 * (1 + 4); // sum of i^2 for i = 1,2
-
         int numFrames = features.Shape[0];
         int numFeatures = features.Shape[1];
+        var result = new Tensor<T>([numFrames, numFeatures]);
         if (numFrames == 0 || numFeatures == 0)
-            return new Tensor<T>([numFrames, numFeatures]);
+            return result;
 
+        int lastFrame = numFrames - 1;
+        if (typeof(T) == typeof(float))
+        {
+            var s = ((Tensor<float>)(object)features).Data.Span;
+            var d = ((Tensor<float>)(object)result).Data.Span;
+            for (int t = 0; t < numFrames; t++)
+            {
+                int tm2 = (t > 1 ? t - 2 : 0) * numFeatures;
+                int tm1 = (t > 0 ? t - 1 : 0) * numFeatures;
+                int tp1 = (t < lastFrame ? t + 1 : lastFrame) * numFeatures;
+                int tp2 = (t + 2 <= lastFrame ? t + 2 : lastFrame) * numFeatures;
+                int dstRow = t * numFeatures;
+                for (int c = 0; c < numFeatures; c++)
+                {
+                    d[dstRow + c] = ((s[tp1 + c] - s[tm1 + c]) + 2f * (s[tp2 + c] - s[tm2 + c])) * 0.1f;
+                }
+            }
+            return result;
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            var s = ((Tensor<double>)(object)features).Data.Span;
+            var d = ((Tensor<double>)(object)result).Data.Span;
+            for (int t = 0; t < numFrames; t++)
+            {
+                int tm2 = (t > 1 ? t - 2 : 0) * numFeatures;
+                int tm1 = (t > 0 ? t - 1 : 0) * numFeatures;
+                int tp1 = (t < lastFrame ? t + 1 : lastFrame) * numFeatures;
+                int tp2 = (t + 2 <= lastFrame ? t + 2 : lastFrame) * numFeatures;
+                int dstRow = t * numFeatures;
+                for (int c = 0; c < numFeatures; c++)
+                {
+                    d[dstRow + c] = ((s[tp1 + c] - s[tm1 + c]) + 2.0 * (s[tp2 + c] - s[tm2 + c])) * 0.1;
+                }
+            }
+            return result;
+        }
+
+        const int windowSize = 2;
+        double denominator = 2 * (1 + 4);
         var edge = new[] { windowSize, numFeatures };
         var padded = Engine.Concat(new[]
         {
@@ -249,6 +333,6 @@ public class MfccExtractor<T> : AudioFeatureExtractorBase<T>
             numerator = numerator is null ? term : Engine.TensorAdd(numerator, term);
         }
 
-        return Engine.TensorDivideScalar(numerator ?? new Tensor<T>([numFrames, numFeatures]), NumOps.FromDouble(denominator));
+        return Engine.TensorDivideScalar(numerator ?? result, NumOps.FromDouble(denominator));
     }
 }

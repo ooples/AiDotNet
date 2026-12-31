@@ -523,6 +523,12 @@ public partial class SeACo<T> : AudioNeuralNetworkBase<T>, ISpeechRecognizer<T>,
     private protected override bool LearningRuleTakesStep(Tensor<T> input, Tensor<T> target)
         => _encoder is not null && _network is not null;
 
+    /// <inheritdoc />
+    // SeACo parses per-batch transcript labels and samples per-step hotwords from _hotwordRandom
+    // on the host, capturing them in its custom-objective closure; a compile-once fused plan would
+    // freeze step 1's labels/hotwords and perturb _random during trace fallback.
+    private protected override bool HostPreprocessesTrainingInput => _encoder is not null && _network is not null;
+
     TrainingObjectiveKind ITrainingObjectiveProvider<T>.TrainingObjectiveKind => TrainingObjectiveKind.Supervised;
 
     Tensor<T> ITrainingObjectiveProvider<T>.ResolveTrainingTarget(Tensor<T> input, Tensor<T> proposedTarget) => proposedTarget;

@@ -158,6 +158,10 @@ public partial class MoMo<T> : FrameInterpolationBase<T>
     }
 
     /// <inheritdoc />
+    private protected override Tensor<T> PostProcessForward(Tensor<T> input, Tensor<T> output)
+        => ApplyDiffusionStepSchedule(input, output, _options.NumDiffusionSteps, _options.MomentumCoefficient);
+
+    /// <inheritdoc />
     protected override Tensor<T> PredictCore(Tensor<T> input)
     {
         ThrowIfDisposed();

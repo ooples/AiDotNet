@@ -489,6 +489,12 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
     // The CRF-aware step on tokens and labels aligned to the network.
     private protected override bool TrainTakesOwnStep(Tensor<T> input, Tensor<T> expectedOutput) => CrfTraining is not null;
 
+    /// <inheritdoc />
+    // CRF negative log-likelihood reads integer gold label indices on the host per batch to gather
+    // gold emission and transition scores; a compile-once fused plan would freeze step 1's label
+    // indices as constants and replay them on subsequent batches.
+    private protected override bool HostPreprocessesTrainingInput => CrfTraining == true;
+
     /// <inheritdoc/>
     internal override bool PredictsDecodedLabels => true;
 
@@ -546,9 +552,16 @@ public abstract partial class SequenceLabelingNERBase<T> : NERNeuralNetworkBase<
                     // emissions tensor + gold labels. Backprop flows
                     // into upstream layers AND the CRF's own
                     // transition / start / end scores.
-                    T crfLoss = TrainWithCustomLoss(
+                    // Route through TrainWithCustomObjective so both
+                    // stepInput and stepExpected are rebound on every
+                    // compiled replay instead of capturing step 1's
+                    // preprocessedExpected inside a closure.
+                    T crfLoss = TrainWithCustomObjective(
                         preprocessedInput,
-                        emissions => crfLayer.ComputeNegativeLogLikelihood(emissions, preprocessedExpected),
+                        preprocessedExpected,
+                        (stepInput, stepExpected) => crfLayer.ComputeNegativeLogLikelihood(
+                            Forward(stepInput),
+                            stepExpected),
                         optimizer);
                     return NumOps.ToDouble(crfLoss);
                 }

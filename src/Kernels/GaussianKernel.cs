@@ -128,7 +128,22 @@ public class GaussianKernel<T> : IKernelFunction<T>
                 ref double a = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan()));
                 ref double b = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan()));
                 double sq = 0.0;
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<double>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref b, i)));
+                        var vd = va - vb;
+                        vSum += vd * vd;
+                    }
+                    sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+                }
+                for (; i < n; i++)
                 {
                     double d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
                     sq += d * d;
@@ -142,7 +157,22 @@ public class GaussianKernel<T> : IKernelFunction<T>
                 ref float a = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan()));
                 ref float b = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan()));
                 float sq = 0.0f;
-                for (int i = 0; i < n; i++)
+                int i = 0;
+                int simdWidth = System.Numerics.Vector<float>.Count;
+                if (System.Numerics.Vector.IsHardwareAccelerated && n >= simdWidth)
+                {
+                    var vSum = System.Numerics.Vector<float>.Zero;
+                    int limit = n - simdWidth;
+                    for (; i <= limit; i += simdWidth)
+                    {
+                        var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref a, i)));
+                        var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref b, i)));
+                        var vd = va - vb;
+                        vSum += vd * vd;
+                    }
+                    sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<float>.One);
+                }
+                for (; i < n; i++)
                 {
                     float d = Unsafe.Add(ref a, i) - Unsafe.Add(ref b, i);
                     sq += d * d;

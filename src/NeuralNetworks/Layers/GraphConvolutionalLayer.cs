@@ -841,7 +841,7 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             var xw2d = Engine.TensorMatMul(input, EffectiveWeights);
             var prop2d = Engine.TensorMatMul(_adjacencyMatrix, xw2d);
             var biased2d = _useBias
-                ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, [1, outFeatures2d]))
+                ? Engine.TensorAdd(prop2d, Engine.Reshape(_bias, GetBias2DShape(outFeatures2d)))
                 : prop2d;
             var out2d = ApplyActivation(biased2d);
             if (IsTrainingMode && !InferenceMode.IsActive)
@@ -974,9 +974,32 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     private int _tiledAdjacencyVersion;
     private object? _tiledAdjacencyStorageIdentity;
 
+    private int[]? _cachedBias2DShape;
+    private int[]? _cachedBias3DShape;
+    private int _cachedMmBatch;
+    private int _cachedMmRows;
+    private int _cachedMmCols;
+    private int _cachedMmOutputCols;
+    private int[]? _cachedMmFlatShape;
+    private int[]? _cachedMmOutShape;
+
+    private int[] GetBias2DShape(int outputFeatures)
+    {
+        if (_cachedBias2DShape is { Length: 2 } s && s[1] == outputFeatures)
+            return s;
+        return _cachedBias2DShape = [1, outputFeatures];
+    }
+
+    private int[] GetBias3DShape(int outputFeatures)
+    {
+        if (_cachedBias3DShape is { Length: 3 } s && s[2] == outputFeatures)
+            return s;
+        return _cachedBias3DShape = [1, 1, outputFeatures];
+    }
+
     /// <summary>Adds the [1, 1, F] bias by broadcasting (no [B, N, F] tile is materialized), when the layer has one.</summary>
     private Tensor<T> AddBias(Tensor<T> output, int outputFeatures)
-        => _useBias ? Engine.TensorAdd(output, Engine.Reshape(_bias, [1, 1, outputFeatures])) : output;
+        => _useBias ? Engine.TensorAdd(output, Engine.Reshape(_bias, GetBias3DShape(outputFeatures))) : output;
 
     private Tensor<T>? _residentTiledAdjacency;
     private IEngine? _residentTiledAdjacencyOwner;
@@ -1063,12 +1086,24 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
     /// </summary>
     private Tensor<T> BatchedMatMul3Dx2D(Tensor<T> input3D, Tensor<T> weights2D, int batch, int rows, int cols, int outputCols)
     {
+        if (_cachedMmFlatShape is null || _cachedMmOutShape is null
+            || _cachedMmBatch != batch || _cachedMmRows != rows
+            || _cachedMmCols != cols || _cachedMmOutputCols != outputCols)
+        {
+            _cachedMmBatch = batch;
+            _cachedMmRows = rows;
+            _cachedMmCols = cols;
+            _cachedMmOutputCols = outputCols;
+            _cachedMmFlatShape = [batch * rows, cols];
+            _cachedMmOutShape = [batch, rows, outputCols];
+        }
+
         // Flatten batch dimension: [batch, rows, cols] -> [batch * rows, cols]
-        var flattened = Engine.Reshape(input3D, [batch * rows, cols]);
+        var flattened = Engine.Reshape(input3D, _cachedMmFlatShape);
         // Standard 2D matmul: [batch * rows, cols] @ [cols, output_cols] -> [batch * rows, output_cols]
         var result = Engine.TensorMatMul(flattened, weights2D);
         // Unflatten: [batch * rows, output_cols] -> [batch, rows, output_cols]
-        return Engine.Reshape(result, [batch, rows, outputCols]);
+        return Engine.Reshape(result, _cachedMmOutShape);
     }
 
     [AiDotNet.Attributes.Buffer]
@@ -1127,14 +1162,12 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
         }
         else
         {
-            // Use Engine operations for parameter updates
-            var scaledWeightsGrad = Engine.TensorMultiplyScalar(_weightsGradient, learningRate);
-            Engine.TensorSubtractInPlace(_weights, scaledWeightsGrad);
+            // Zero-allocation single-pass in-place SGD update (avoids temporary scaled gradient tensors)
+            ApplySgdUpdateInPlace(_weights, _weightsGradient, learningRate);
 
             if (_useBias)
             {
-                var scaledBiasGrad = Engine.TensorMultiplyScalar((_biasGradient ?? throw new InvalidOperationException("_biasGradient is null where it is required.")), learningRate);
-                Engine.TensorSubtractInPlace(_bias, scaledBiasGrad);
+                ApplySgdUpdateInPlace(_bias, (_biasGradient ?? throw new InvalidOperationException("_biasGradient is null where it is required.")), learningRate);
             }
 
             // Notify engine that parameters have changed (for GPU cache invalidation if needed)
@@ -1142,6 +1175,41 @@ public partial class GraphConvolutionalLayer<T> : LayerBase<T>, IAuxiliaryLossLa
             if (_useBias)
                 Engine.InvalidatePersistentTensor(_bias);
         }
+    }
+
+    private void ApplySgdUpdateInPlace(Tensor<T> param, Tensor<T> grad, T learningRate)
+    {
+        if (param.IsContiguous && grad.IsContiguous && param.Length == grad.Length)
+        {
+            var pSpan = param.AsWritableSpan();
+            var gSpan = grad.AsSpan();
+            int len = pSpan.Length;
+            if (typeof(T) == typeof(float))
+            {
+                ref float pRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(pSpan));
+                ref float gRef = ref System.Runtime.CompilerServices.Unsafe.As<T, float>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(gSpan));
+                float lr = System.Runtime.CompilerServices.Unsafe.As<T, float>(ref learningRate);
+                for (int i = 0; i < len; i++)
+                {
+                    System.Runtime.CompilerServices.Unsafe.Add(ref pRef, i) -= System.Runtime.CompilerServices.Unsafe.Add(ref gRef, i) * lr;
+                }
+                return;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(pSpan));
+                ref double gRef = ref System.Runtime.CompilerServices.Unsafe.As<T, double>(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(gSpan));
+                double lr = System.Runtime.CompilerServices.Unsafe.As<T, double>(ref learningRate);
+                for (int i = 0; i < len; i++)
+                {
+                    System.Runtime.CompilerServices.Unsafe.Add(ref pRef, i) -= System.Runtime.CompilerServices.Unsafe.Add(ref gRef, i) * lr;
+                }
+                return;
+            }
+        }
+
+        var scaledGrad = Engine.TensorMultiplyScalar(grad, learningRate);
+        Engine.TensorSubtractInPlace(param, scaledGrad);
     }
 
     /// <summary>

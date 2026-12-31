@@ -1,6 +1,14 @@
+using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Engines.Gpu;
+using AiDotNet.Tensors.Helpers;
 using AiDotNet.Helpers;
 
 namespace AiDotNet.LossFunctions;
@@ -210,6 +218,11 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
         int n = predicted.Length;
         if (n == 0) return NumOps.Zero;
 
+        if (CanUseDirectCpu())
+        {
+            return ComputeDirectCpu(predicted.AsSpan(), actual.AsSpan());
+        }
+
         // L = (1/n) * sum_ij W[i,j] * softplus(-(s_i - s_j)), accumulated over bounded blocks of rows i
         var targets = actual.AsTensor();
         var extremity = ComputeExtremities(targets);
@@ -277,6 +290,21 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
                 nameof(predicted));
         }
 
+        if (CanUseDirectCpu()
+            && n > 0
+            && predicted is not SparseTensor<T>
+            && target is not SparseTensor<T>
+            && predicted.IsContiguous
+            && target.IsContiguous
+            && !predicted.HasPendingGpuData
+            && !target.HasPendingGpuData)
+        {
+            T val = ComputeDirectCpu(predicted.AsSpan(), target.AsSpan());
+            var scalar = TensorAllocator.Rent<T>(Array.Empty<int>());
+            MemoryMarshal.GetReference(scalar.AsWritableSpan()) = val;
+            return scalar;
+        }
+
         // Pair weights are a function of the targets alone: no gradient reaches them, but a compiled plan has to
         // compute them again from every batch's targets. The loss goes in as the owner, not as a captured object: a plan
         // for a closure objective is refused when it holds an object it cannot compare.
@@ -301,5 +329,180 @@ public class PairwiseRankingLoss<T> : LossFunctionBase<T>
         var summed = Engine.ReduceSum(perPair, new[] { 0, 1 }, keepDims: false);
 
         return Engine.TensorDivideScalar(summed, NumOps.FromDouble(n));
+    }
+
+    private bool CanUseDirectCpu()
+    {
+        return Engine.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null
+            && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double Softplus(double x)
+    {
+        return x > 0.0 ? x + Math.Log(1.0 + Math.Exp(-x)) : Math.Log(1.0 + Math.Exp(x));
+    }
+
+    private T ComputeDirectCpu(ReadOnlySpan<T> sSpan, ReadOnlySpan<T> aSpan)
+    {
+        int n = sSpan.Length;
+        double[]? extRent = null;
+        double[]? sortRent = null;
+        bool useTailWeight = false;
+
+        try
+        {
+            if (_tailWeightPower > 0.0 && n > 0)
+            {
+                sortRent = ArrayPool<double>.Shared.Rent(n);
+                if (typeof(T) == typeof(double))
+                {
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+                    for (int i = 0; i < n; i++) sortRent[i] = Unsafe.Add(ref aRef, i);
+                }
+                else
+                {
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+                    for (int i = 0; i < n; i++) sortRent[i] = Unsafe.Add(ref aRef, i);
+                }
+
+                Array.Sort(sortRent, 0, n);
+                double median = (n % 2 == 1)
+                    ? sortRent[n / 2]
+                    : 0.5 * (sortRent[(n / 2) - 1] + sortRent[n / 2]);
+
+                extRent = ArrayPool<double>.Shared.Rent(n);
+                double maxDev = 0.0;
+                if (typeof(T) == typeof(double))
+                {
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dev = Math.Abs(Unsafe.Add(ref aRef, i) - median);
+                        extRent[i] = dev;
+                        if (dev > maxDev) maxDev = dev;
+                    }
+                }
+                else
+                {
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dev = Math.Abs(Unsafe.Add(ref aRef, i) - median);
+                        extRent[i] = dev;
+                        if (dev > maxDev) maxDev = dev;
+                    }
+                }
+
+                if (maxDev > 0.0)
+                {
+                    for (int i = 0; i < n; i++) extRent[i] /= maxDev;
+                    useTailWeight = true;
+                }
+            }
+
+            double lossSum = 0.0;
+            double weightSum = 0.0;
+            double power = _tailWeightPower;
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(sSpan));
+                ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(aSpan));
+                if (useTailWeight && extRent is not null)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ai = Unsafe.Add(ref aRef, i);
+                        double si = Unsafe.Add(ref sRef, i);
+                        double ei = extRent[i];
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ai > Unsafe.Add(ref aRef, j))
+                            {
+                                double ej = extRent[j];
+                                double maxE = ei > ej ? ei : ej;
+                                double w = power == 1.0 ? (1.0 + maxE) : Math.Pow(1.0 + maxE, power);
+                                lossSum += w * Softplus(Unsafe.Add(ref sRef, j) - si);
+                                weightSum += w;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        double ai = Unsafe.Add(ref aRef, i);
+                        double si = Unsafe.Add(ref sRef, i);
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ai > Unsafe.Add(ref aRef, j))
+                            {
+                                lossSum += Softplus(Unsafe.Add(ref sRef, j) - si);
+                                weightSum += 1.0;
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(sSpan));
+                ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(aSpan));
+                if (useTailWeight && extRent is not null)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        float ai = Unsafe.Add(ref aRef, i);
+                        double si = Unsafe.Add(ref sRef, i);
+                        double ei = extRent[i];
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ai > Unsafe.Add(ref aRef, j))
+                            {
+                                double ej = extRent[j];
+                                double maxE = ei > ej ? ei : ej;
+                                double w = power == 1.0 ? (1.0 + maxE) : Math.Pow(1.0 + maxE, power);
+                                lossSum += w * Softplus(Unsafe.Add(ref sRef, j) - si);
+                                weightSum += w;
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        float ai = Unsafe.Add(ref aRef, i);
+                        double si = Unsafe.Add(ref sRef, i);
+                        for (int j = 0; j < n; j++)
+                        {
+                            if (ai > Unsafe.Add(ref aRef, j))
+                            {
+                                lossSum += Softplus(Unsafe.Add(ref sRef, j) - si);
+                                weightSum += 1.0;
+                            }
+                        }
+                    }
+                }
+            }
+
+            double result = weightSum > 0.0 ? lossSum / n : 0.0;
+            if (typeof(T) == typeof(double))
+            {
+                return Unsafe.As<double, T>(ref result);
+            }
+
+            float fVal = (float)result;
+            return Unsafe.As<float, T>(ref fVal);
+        }
+        finally
+        {
+            if (sortRent is not null) ArrayPool<double>.Shared.Return(sortRent);
+            if (extRent is not null) ArrayPool<double>.Shared.Return(extRent);
+        }
     }
 }

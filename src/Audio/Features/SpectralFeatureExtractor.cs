@@ -99,6 +99,16 @@ public class SpectralFeatureExtractor<T> : AudioFeatureExtractorBase<T>
         int numFrames = stftResult.Shape[0];
         int numFreqs = stftResult.Shape[1];
 
+        if (numFrames == 0 || _featureDimension == 0)
+            return new Tensor<T>([numFrames, _featureDimension]);
+
+        // Fast fused path for float/double: computes all enabled features in a single pass per frame
+        // without allocating ~40 intermediate [numFrames, numFreqs] tensors.
+        if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+        {
+            return Extract2DFast(stftResult, audio, numFrames, numFreqs);
+        }
+
         // Compute magnitude spectrum
         var real = Engine.TensorReal(stftResult);
         var imag = Engine.TensorImag(stftResult);
@@ -111,17 +121,19 @@ public class SpectralFeatureExtractor<T> : AudioFeatureExtractorBase<T>
 
         // Extract features (each a [numFrames] column)
         var features = new List<Tensor<T>>();
+        Tensor<T>? cachedCentroids = null;
 
         if (numFrames > 0)
         {
             if (_featureTypes.HasFlag(SpectralFeatureType.Centroid))
             {
-                features.Add(ComputeSpectralCentroid(magnitude, freqBins, numFrames, numFreqs));
+                cachedCentroids = ComputeSpectralCentroid(magnitude, freqBins, numFrames, numFreqs);
+                features.Add(cachedCentroids);
             }
 
             if (_featureTypes.HasFlag(SpectralFeatureType.Bandwidth))
             {
-                var centroids = ComputeSpectralCentroid(magnitude, freqBins, numFrames, numFreqs);
+                var centroids = cachedCentroids ?? ComputeSpectralCentroid(magnitude, freqBins, numFrames, numFreqs);
                 features.Add(ComputeSpectralBandwidth(magnitude, freqBins, centroids, numFrames, numFreqs));
             }
 
@@ -159,6 +171,222 @@ public class SpectralFeatureExtractor<T> : AudioFeatureExtractorBase<T>
         if (features.Count >= _featureDimension)
             return features.Count == _featureDimension ? columns : Engine.TensorSlice(columns, [0, 0], [numFrames, _featureDimension]);
         return Engine.Concat(new[] { columns, new Tensor<T>([numFrames, _featureDimension - features.Count]) }, 1);
+    }
+
+    private Tensor<T> Extract2DFast(Tensor<Complex<T>> stftResult, Tensor<T> audio, int numFrames, int numFreqs)
+    {
+        var output = new Tensor<T>([numFrames, _featureDimension]);
+        int dim = _featureDimension;
+        double freqScale = numFreqs > 1 ? (double)SampleRate / (2 * (numFreqs - 1)) : 0.0;
+
+        bool needCentroid = _featureTypes.HasFlag(SpectralFeatureType.Centroid);
+        bool needBandwidth = _featureTypes.HasFlag(SpectralFeatureType.Bandwidth);
+        bool needRolloff = _featureTypes.HasFlag(SpectralFeatureType.Rolloff);
+        bool needFlux = _featureTypes.HasFlag(SpectralFeatureType.Flux);
+        bool needFlatness = _featureTypes.HasFlag(SpectralFeatureType.Flatness);
+        bool needContrast = _featureTypes.HasFlag(SpectralFeatureType.Contrast);
+        bool needZcr = _featureTypes.HasFlag(SpectralFeatureType.ZeroCrossingRate);
+
+        var curMag = new double[numFreqs];
+        var prevMag = needFlux ? new double[numFreqs] : Array.Empty<double>();
+        int freqsPerBand = numFreqs / 6;
+        var bandScratch = needContrast && freqsPerBand > 0 ? new double[freqsPerBand] : Array.Empty<double>();
+
+        bool isFloat = typeof(T) == typeof(float);
+
+        var cFloat = isFloat ? ((Tensor<Complex<float>>)(object)stftResult).Data.Span : default;
+        var cDouble = !isFloat ? ((Tensor<Complex<double>>)(object)stftResult).Data.Span : default;
+        var oFloat = isFloat ? ((Tensor<float>)(object)output).Data.Span : default;
+        var oDouble = !isFloat ? ((Tensor<double>)(object)output).Data.Span : default;
+        var aFloat = isFloat ? ((Tensor<float>)(object)audio).Data.Span : default;
+        var aDouble = !isFloat ? ((Tensor<double>)(object)audio).Data.Span : default;
+
+        int hopLength = HopLength;
+        int windowLength = WindowLength;
+        int audioLen = audio.Data.Length;
+
+        for (int f = 0; f < numFrames; f++)
+        {
+            int srcRow = f * numFreqs;
+            double totalMag = 0.0;
+            double weightedFreq = 0.0;
+            double logSum = 0.0;
+            double aboveSum = 0.0;
+            int aboveCount = 0;
+            double fluxSumSq = 0.0;
+
+            for (int k = 0; k < numFreqs; k++)
+            {
+                double mag;
+                if (isFloat)
+                {
+                    var c = cFloat[srcRow + k];
+                    mag = Math.Sqrt((double)c.Real * c.Real + (double)c.Imaginary * c.Imaginary);
+                }
+                else
+                {
+                    var c = cDouble[srcRow + k];
+                    mag = Math.Sqrt(c.Real * c.Real + c.Imaginary * c.Imaginary);
+                }
+
+                curMag[k] = mag;
+                totalMag += mag;
+                if (needCentroid || needBandwidth)
+                {
+                    weightedFreq += mag * (k * freqScale);
+                }
+                if (needFlatness && mag > 1e-10)
+                {
+                    logSum += Math.Log(mag);
+                    aboveSum += mag;
+                    aboveCount++;
+                }
+                if (needFlux && f > 0)
+                {
+                    double d = mag - prevMag[k];
+                    fluxSumSq += d * d;
+                }
+            }
+
+            int col = f * dim;
+            double centroid = totalMag > 1e-10 ? weightedFreq / totalMag : 0.0;
+
+            if (needCentroid)
+            {
+                if (isFloat) oFloat[col++] = (float)centroid;
+                else oDouble[col++] = centroid;
+            }
+
+            if (needBandwidth)
+            {
+                double bw = 0.0;
+                if (totalMag > 1e-10)
+                {
+                    double varSum = 0.0;
+                    for (int k = 0; k < numFreqs; k++)
+                    {
+                        double diff = k * freqScale - centroid;
+                        varSum += curMag[k] * diff * diff;
+                    }
+                    bw = Math.Sqrt(varSum / totalMag);
+                }
+                if (isFloat) oFloat[col++] = (float)bw;
+                else oDouble[col++] = bw;
+            }
+
+            if (needRolloff)
+            {
+                double rolloff = 0.0;
+                if (numFreqs > 0)
+                {
+                    double threshold = totalMag * _rolloffPercentage;
+                    double cum = 0.0;
+                    for (int k = 0; k < numFreqs; k++)
+                    {
+                        cum += curMag[k];
+                        if (cum >= threshold)
+                        {
+                            rolloff = k * freqScale;
+                            break;
+                        }
+                    }
+                }
+                if (isFloat) oFloat[col++] = (float)rolloff;
+                else oDouble[col++] = rolloff;
+            }
+
+            if (needFlux)
+            {
+                double flux = f > 0 ? Math.Sqrt(fluxSumSq) : 0.0;
+                if (isFloat) oFloat[col++] = (float)flux;
+                else oDouble[col++] = flux;
+            }
+
+            if (needFlatness)
+            {
+                double flatness = 0.0;
+                if (aboveCount > 0 && aboveSum > 1e-10)
+                {
+                    double geo = Math.Exp(logSum / aboveCount);
+                    double arith = aboveSum / aboveCount;
+                    flatness = geo / arith;
+                }
+                if (isFloat) oFloat[col++] = (float)flatness;
+                else oDouble[col++] = flatness;
+            }
+
+            if (needContrast)
+            {
+                for (int band = 0; band < 6; band++)
+                {
+                    int startFreq = band * freqsPerBand;
+                    int endFreq = Math.Min((band + 1) * freqsPerBand, numFreqs);
+                    int count = endFreq - startFreq;
+                    double contrastVal = 0.0;
+                    if (count > 0)
+                    {
+                        Array.Copy(curMag, startFreq, bandScratch, 0, count);
+                        Array.Sort(bandScratch, 0, count);
+                        int peakCount = Math.Max(1, count / 4);
+                        double valleySum = 0.0;
+                        double peakSum = 0.0;
+                        for (int i = 0; i < peakCount; i++)
+                        {
+                            valleySum += bandScratch[i];
+                            peakSum += bandScratch[count - peakCount + i];
+                        }
+                        contrastVal = (peakSum - valleySum) / peakCount;
+                    }
+                    if (isFloat) oFloat[col++] = (float)contrastVal;
+                    else oDouble[col++] = contrastVal;
+                }
+            }
+
+            if (needZcr)
+            {
+                int startSample = f * hopLength;
+                int validSamples = Math.Min(windowLength, audioLen - startSample);
+                double zcr = 0.0;
+                if (validSamples > 1)
+                {
+                    int crossings = 0;
+                    if (isFloat)
+                    {
+                        float prev = aFloat[startSample];
+                        for (int i = 1; i < validSamples; i++)
+                        {
+                            float curr = aFloat[startSample + i];
+                            if ((prev > 0f && curr < 0f) || (prev < 0f && curr > 0f))
+                                crossings++;
+                            prev = curr;
+                        }
+                    }
+                    else
+                    {
+                        double prev = aDouble[startSample];
+                        for (int i = 1; i < validSamples; i++)
+                        {
+                            double curr = aDouble[startSample + i];
+                            if ((prev > 0.0 && curr < 0.0) || (prev < 0.0 && curr > 0.0))
+                                crossings++;
+                            prev = curr;
+                        }
+                    }
+                    zcr = (double)crossings / (validSamples - 1);
+                }
+                if (isFloat) oFloat[col++] = (float)zcr;
+                else oDouble[col++] = zcr;
+            }
+
+            if (needFlux)
+            {
+                var tmp = prevMag;
+                prevMag = curMag;
+                curMag = tmp;
+            }
+        }
+
+        return output;
     }
 
     /// <summary>Per-frame value where <paramref name="condition"/> holds, else zero.</summary>

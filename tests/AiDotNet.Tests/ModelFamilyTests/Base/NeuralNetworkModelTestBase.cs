@@ -3402,9 +3402,21 @@ public abstract partial class NeuralNetworkModelTestBase<T> : IAsyncLifetime
             }
 
             Assert.Equal(count, done);
-            Assert.True(worst <= (typeof(T) == typeof(double) ? 1e-4 : 1e-2) * updateScale,
-                $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
-                + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+            if (!recording)
+            {
+                // ~2 ULP of 1.0f (1 ULP = 2^-23 ≈ 1.19e-7) so LayerNorm gamma updates near 1.0f tolerate 1-2 ULP
+                // float32 rounding differences between compiled and eager execution.
+                double absoluteFloor = typeof(T) == typeof(double) ? 1e-12 : 2.5e-7;
+                double relativeTolerance = typeof(T) == typeof(double) ? 1e-4 : 1e-2;
+                // Only apply the ULP floor when the reference update exceeds the floor, so a zero
+                // compiled update can never pass; smaller updates must match within relativeTolerance.
+                double tolerance = updateScale > absoluteFloor
+                    ? Math.Max(absoluteFloor, relativeTolerance * updateScale)
+                    : relativeTolerance * updateScale;
+                Assert.True(worst <= tolerance,
+                    $"Step {step + 1}, parameter {worstIndex}: {runs} update the weights differently, by {worst:G6} "
+                    + $"(largest update {updateScale:G6}). Compiled route: {route}.");
+            }
         }
 
         static void ReadPart(System.IO.FileStream file, long position, Array values, byte[] bytes, int length)

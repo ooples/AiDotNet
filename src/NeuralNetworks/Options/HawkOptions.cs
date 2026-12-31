@@ -8,10 +8,10 @@ namespace AiDotNet.NeuralNetworks.Options;
 public class HawkOptions : SequenceModelOptions
 {
     /// <summary>
-    /// Gets or sets the RG-LRU width. The default 2560 is the published 1.3B
-    /// Griffin/Hawk configuration for a model width of 2048.
+    /// Gets or sets the RG-LRU width. The default 320 is 1.25x the default
+    /// model width of 256 (matching the published Griffin/Hawk ratio).
     /// </summary>
-    public int RecurrenceDimension { get; set; } = 2560;
+    public int RecurrenceDimension { get; set; } = 320;
 
     /// <summary>
     /// Gets or sets the AdamW learning rate. The paper tunes this value by
@@ -40,10 +40,10 @@ public class HawkOptions : SequenceModelOptions
     /// <summary>Initializes an options instance with default values.</summary>
     public HawkOptions()
     {
-        VocabSize = 256000;
-        ModelDimension = 2048;
-        NumLayers = 24;
-        MaxSequenceLength = 2048;
+        VocabSize = 16384;
+        ModelDimension = 256;
+        NumLayers = 4;
+        MaxSequenceLength = 512;
     }
 
     /// <summary>Initializes an options instance by copying inherited configuration.</summary>

@@ -271,6 +271,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     // a boundary one layer short, so never restore the indices from model state.
     [Scratch] private int? _connectorLayer;
     [Scratch] private int _builtEncoderEnd;
+    private bool _normalizePredictImages = true;
 
     /// <summary>The first layer after the vision encoder and connector, or halfway through caller-supplied layers.</summary>
     private protected int EncoderLayerEnd => _builtEncoderEnd;
@@ -352,6 +353,24 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
         System.Diagnostics.Trace.TraceWarning(
             $"[AiDotNet] The saved {GetType().Name} states ProjectionDim = {stated}, but its connector is {saved} wide. "
             + $"ProjectionDim is now {saved}.");
+    }
+
+    /// <inheritdoc/>
+    private protected override (Action Prepare, Action<bool> Finish)? BeginCheckpointGraphRebuild()
+    {
+        // Default _normalizePredictImages to false before ModelStateEnvelope.ReadOwned runs:
+        // current checkpoints carry the serialized field and restore true during envelope read, while
+        // pre-normalization legacy checkpoints (e.g., 0.236.1) lack the field and intentionally stay false
+        // after Finish(true). Only a failed load (Finish(false)) rolls back to the pre-load value.
+        bool previous = _normalizePredictImages;
+        _normalizePredictImages = false;
+        return (
+            Prepare: static () => { },
+            Finish: committed =>
+            {
+                if (!committed)
+                    _normalizePredictImages = previous;
+            });
     }
 
     /// <summary>
@@ -446,17 +465,76 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private protected Tensor<T> PreprocessPredictImage(Tensor<T> image)
     {
         if (image is null) throw new ArgumentNullException(nameof(image));
-        if (Architecture.InputType != InputType.ThreeDimensional)
-            return image;
-
-        int channels = ImageChannels;
-        if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
-            && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+        if (Architecture.InputType == InputType.ThreeDimensional)
         {
-            return PreprocessImage(image);
+            int channels = ImageChannels;
+            if (channels > 0 && image.Length > 0 && (image.Rank == 3 || image.Rank == 4)
+                && image.Shape[image.Rank == 4 ? 1 : 0] == channels)
+            {
+                return AdaptImageForTokenEncoder(PreprocessImage(image));
+            }
+        }
+
+        if (TryGetImageNormalizationStats(out var mean, out var std)
+            && !IsUntouchedDefaultNormalization(mean, std))
+        {
+            return NormalizePredictInput(image, mean, std);
         }
 
         return image;
+    }
+
+    private bool TryGetImageNormalizationStats(out double[]? mean, out double[]? std)
+    {
+        switch (Options)
+        {
+            case Generative.GenerativeVLMOptions gen:
+                mean = gen.ImageMean;
+                std = gen.ImageStd;
+                return true;
+            case Foundational.FoundationalVLMOptions found:
+                mean = found.ImageMean;
+                std = found.ImageStd;
+                return true;
+            case Encoders.VisionEncoderOptions enc:
+                mean = enc.ImageMean;
+                std = enc.ImageStd;
+                return true;
+            case Encoders.ContrastiveEncoderOptions cont:
+                mean = cont.ImageMean;
+                std = cont.ImageStd;
+                return true;
+            default:
+                mean = null;
+                std = null;
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Converts a 4D image tensor <c>[B, C, H, W]</c> to a 3D spatial token sequence <c>[B, H*W, C]</c>
+    /// only when the model's own default stack (not caller-supplied <c>Architecture.Layers</c>) is
+    /// configured for 3D image inputs and starts with a linear token projection (<see cref="DenseLayer{T}"/>)
+    /// feeding transformer attention blocks (e.g. CoCa, GIT, PaLI), so <see cref="MultiHeadAttentionLayer{T}"/>
+    /// receives <c>[B, seqLen, embedDim]</c> instead of a rank-4 image tensor.
+    /// </summary>
+    private protected Tensor<T> AdaptImageForTokenEncoder(Tensor<T> tensor)
+    {
+        if (Architecture.InputType == InputType.ThreeDimensional
+            && Architecture.Layers is not { Count: > 0 }
+            && tensor.Rank == 4 && ImageChannels > 0 && tensor._shape[1] == ImageChannels
+            && Layers.Count > 1 && Layers[0] is DenseLayer<T>
+            && Layers.Any(layer => layer is MultiHeadAttentionLayer<T>))
+        {
+            int batch = tensor._shape[0];
+            int channels = tensor._shape[1];
+            int height = tensor._shape[2];
+            int width = tensor._shape[3];
+            var nhwc = Engine.TensorPermute(tensor, new[] { 0, 2, 3, 1 });
+            return Engine.Reshape(nhwc, new[] { batch, height * width, channels });
+        }
+
+        return tensor;
     }
 
     private static readonly double[] s_clipDefaultMean = [0.48145466, 0.4578275, 0.40821073];
@@ -498,21 +576,30 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
     private static readonly double[] s_imageNetMean = [0.485, 0.456, 0.406];
     private static readonly double[] s_imageNetStd = [0.229, 0.224, 0.225];
 
-    private protected Tensor<T> NormalizePredictInput(Tensor<T> input, double[]? mean = null, double[]? std = null)
+    private protected Tensor<T> NormalizePredictInput(
+        Tensor<T> input,
+        double[]? mean = null,
+        double[]? std = null,
+        bool featureOnly = false)
     {
         if (input is null) throw new ArgumentNullException(nameof(input));
-        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
-        // defaults; apply normalization when the caller configures custom ImageMean / ImageStd.
-        if (IsUntouchedDefaultNormalization(mean, std) || input.Length == 0)
-            return input;
+        if (input.Length == 0)
+            return AdaptImageForTokenEncoder(input);
 
         int channels = ImageChannels;
-        if (Architecture.InputType == InputType.ThreeDimensional
+        if (!featureOnly
+            && ((_normalizePredictImages && IsOnnxMode) || !IsUntouchedDefaultNormalization(mean, std))
+            && Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)
         {
-            return NormalizeImage(input, mean, std);
+            return AdaptImageForTokenEncoder(NormalizeImage(input, mean, std));
         }
+
+        // Preserve exact historical Predict(image) parity when options carry untouched CLIP/ImageNet
+        // defaults; apply feature-wise normalization when custom ImageMean / ImageStd are configured.
+        if (IsUntouchedDefaultNormalization(mean, std))
+            return featureOnly ? input : AdaptImageForTokenEncoder(input);
 
         var resolvedMean = mean ?? s_clipMean;
         var resolvedStd = std ?? s_clipStd;

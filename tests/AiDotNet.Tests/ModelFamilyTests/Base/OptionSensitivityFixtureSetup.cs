@@ -101,6 +101,8 @@ internal static class OptionSensitivityFixtureSetup
                 && option is "NumCollocationPointsPerScale" or "ManualScaleWeights" or "CouplingWeight" ? "multiscale-solve"
             : network is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformer<T>
                 && option is "NumQueries" or "NumLearnableQueries" or "ModelSize" ? "mqformer-published"
+            : network is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINO<T>
+                && option is "NumQueries" or "ModelSize" ? "maskdino-published"
             : network is AiDotNet.ComputerVision.Segmentation.Video.DEVA<T> && DevaOptionFixture.Handles(option) ? "deva-video-" + option
             : network is AiDotNet.NeuralRadianceFields.Models.InstantNGP<T> && NeuralRadianceFieldsOptionFixture.HandlesInstantNGP(option) ? "instantngp-" + option
             : network is AiDotNet.NeuralRadianceFields.Models.GaussianSplatting<T> && NeuralRadianceFieldsOptionFixture.HandlesGaussianSplatting(option) ? "gaussiansplatting-" + option
@@ -2477,6 +2479,9 @@ internal static class OptionSensitivityFixtureSetup
         if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MixedQueryTransformerOptions mixedQuery
             && option is nameof(mixedQuery.NumQueries) or nameof(mixedQuery.NumLearnableQueries) or nameof(mixedQuery.ModelSize))
             mixedQuery.ArchitectureOverride = null;
+        if (options is AiDotNet.ComputerVision.Segmentation.Foundation.MaskDINOOptions maskDino
+            && option is nameof(maskDino.NumQueries) or nameof(maskDino.ModelSize))
+            maskDino.ArchitectureOverride = null;
         if (options is AiDotNet.NeuralNetworks.Options.ImageTranslationGanOptions translation)
         {
             // These two describe the ResNet generator, and the epoch counts act once an epoch has ended.

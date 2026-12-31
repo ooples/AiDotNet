@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using AiDotNet.Tensors.LinearAlgebra;
 
 namespace AiDotNet.Preprocessing;
@@ -72,5 +73,148 @@ internal static class PreprocessingFastPath
             throw new ArgumentException(
                 $"Parameter has {parameter.Length} entries, but the data has {columns} columns.", name);
         }
+    }
+
+    /// <summary>
+    /// Partitions <paramref name="arr"/>[<paramref name="left"/>..<paramref name="right"/>] in-place so that
+    /// <c>arr[k]</c> holds the k-th smallest element, all elements before <paramref name="k"/> are &lt;= <c>arr[k]</c>,
+    /// and all elements after <paramref name="k"/> are &gt;= <c>arr[k]</c>. Assumes no NaN values in the slice.
+    /// </summary>
+    internal static void QuickSelectDouble(double[] arr, int left, int right, int k)
+    {
+        while (left < right)
+        {
+            int mid = left + ((right - left) >> 1);
+            // Median-of-three pivot
+            if (arr[mid] < arr[left]) (arr[left], arr[mid]) = (arr[mid], arr[left]);
+            if (arr[right] < arr[left]) (arr[left], arr[right]) = (arr[right], arr[left]);
+            if (arr[right] < arr[mid]) (arr[mid], arr[right]) = (arr[right], arr[mid]);
+            double pivot = arr[mid];
+
+            int i = left;
+            int j = right;
+            while (i <= j)
+            {
+                while (arr[i] < pivot) i++;
+                while (arr[j] > pivot) j--;
+                if (i <= j)
+                {
+                    (arr[i], arr[j]) = (arr[j], arr[i]);
+                    i++;
+                    j--;
+                }
+            }
+
+            if (k <= j)
+            {
+                right = j;
+            }
+            else if (k >= i)
+            {
+                left = i;
+            }
+            else
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Single-precision counterpart of <see cref="QuickSelectDouble"/>.
+    /// </summary>
+    internal static void QuickSelectFloat(float[] arr, int left, int right, int k)
+    {
+        while (left < right)
+        {
+            int mid = left + ((right - left) >> 1);
+            if (arr[mid] < arr[left]) (arr[left], arr[mid]) = (arr[mid], arr[left]);
+            if (arr[right] < arr[left]) (arr[left], arr[right]) = (arr[right], arr[left]);
+            if (arr[right] < arr[mid]) (arr[mid], arr[right]) = (arr[right], arr[mid]);
+            float pivot = arr[mid];
+
+            int i = left;
+            int j = right;
+            while (i <= j)
+            {
+                while (arr[i] < pivot) i++;
+                while (arr[j] > pivot) j--;
+                if (i <= j)
+                {
+                    (arr[i], arr[j]) = (arr[j], arr[i]);
+                    i++;
+                    j--;
+                }
+            }
+
+            if (k <= j)
+            {
+                right = j;
+            }
+            else if (k >= i)
+            {
+                left = i;
+            }
+            else
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Computes the linear-interpolated quantile <paramref name="q"/> in [0, 1] over <paramref name="buf"/>[0..<paramref name="count"/>-1]
+    /// using O(n) QuickSelect instead of O(n log n) full sort.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static double LinearQuantileSelectDouble(double[] buf, int count, double q, int searchLeft, int searchRight, out int selectedLo)
+    {
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        selectedLo = lo;
+
+        QuickSelectDouble(buf, searchLeft, searchRight, lo);
+        double vLo = buf[lo];
+        if (hi == lo)
+        {
+            return vLo;
+        }
+
+        // Since buf[lo+1..searchRight] are all >= buf[lo], the (lo+1)-th order statistic is their minimum.
+        double vHi = buf[lo + 1];
+        for (int i = lo + 2; i <= searchRight; i++)
+        {
+            if (buf[i] < vHi) vHi = buf[i];
+        }
+        double w = pos - lo;
+        return (1.0 - w) * vLo + w * vHi;
+    }
+
+    /// <summary>
+    /// Single-precision counterpart of <see cref="LinearQuantileSelectDouble"/> (interpolated in double, narrowed once).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static float LinearQuantileSelectFloat(float[] buf, int count, double q, int searchLeft, int searchRight, out int selectedLo)
+    {
+        double pos = q * (count - 1);
+        int lo = (int)Math.Floor(pos);
+        int hi = (int)Math.Ceiling(pos);
+        selectedLo = lo;
+
+        QuickSelectFloat(buf, searchLeft, searchRight, lo);
+        float vLo = buf[lo];
+        if (hi == lo)
+        {
+            return vLo;
+        }
+
+        float vHi = buf[lo + 1];
+        for (int i = lo + 2; i <= searchRight; i++)
+        {
+            if (buf[i] < vHi) vHi = buf[i];
+        }
+        double w = pos - lo;
+        return (float)((1.0 - w) * (double)vLo + w * (double)vHi);
     }
 }

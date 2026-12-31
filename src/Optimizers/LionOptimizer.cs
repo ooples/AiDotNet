@@ -332,6 +332,9 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
                     (float)learningRateValue, (float)beta1Value, (float)beta2Value, (float)parameterDecay))
                 continue;
 
+            if (TryStepHostSimd(param, grad, m, learningRateValue, beta1Value, beta2Value, parameterDecay))
+                continue;
+
             // Interpolate: c = beta1 * m + (1 - beta1) * grad
             var interpolated = Engine.TensorAdd(Engine.TensorMultiplyScalar(m, _currentBeta1), Engine.TensorMultiplyScalar(grad, oneMinusBeta1));
 
@@ -351,6 +354,202 @@ public partial class LionOptimizer<T, TInput, TOutput> : GradientBasedOptimizerB
             // Update momentum: m = beta2 * m + (1 - beta2) * grad
             Engine.TensorCopy(Engine.TensorAdd(Engine.TensorMultiplyScalar(m, _currentBeta2), Engine.TensorMultiplyScalar(grad, oneMinusBeta2)), m);
         }
+    }
+
+    private bool TryStepHostSimd(Tensor<T> param, Tensor<T> grad, Tensor<T> m, double lr, double beta1, double beta2, double weightDecay)
+    {
+        int length = param.Length;
+        if (Engine.SupportsGpu || grad.Length != length || m.Length != length
+            || !param.IsContiguous || !grad.IsContiguous || !m.IsContiguous)
+        {
+            return false;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            float[]? pA = ((Tensor<float>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            float[]? gA = ((Tensor<float>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            float[]? mA = ((Tensor<float>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            if (pA is null || gA is null || mA is null
+                || pO < 0 || gO < 0 || mO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || mO + length > mA.Length)
+            {
+                return false;
+            }
+
+            float lrF = (float)lr;
+            float b1F = (float)beta1;
+            float oneMinusB1F = (float)(1.0 - beta1);
+            float b2F = (float)beta2;
+            float oneMinusB2F = (float)(1.0 - beta2);
+            float wdF = (float)weightDecay;
+            bool hasDecay = weightDecay != 0.0;
+
+            int vLen = System.Numerics.Vector<float>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<float>(lrF);
+                var vB1 = new System.Numerics.Vector<float>(b1F);
+                var vOneMinusB1 = new System.Numerics.Vector<float>(oneMinusB1F);
+                var vB2 = new System.Numerics.Vector<float>(b2F);
+                var vOneMinusB2 = new System.Numerics.Vector<float>(oneMinusB2F);
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vOne = System.Numerics.Vector<float>.One;
+                var vNegOne = new System.Numerics.Vector<float>(-1f);
+
+                if (hasDecay)
+                {
+                    var vWd = new System.Numerics.Vector<float>(wdF);
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var g = new System.Numerics.Vector<float>(gA, gO + i);
+                        var mOld = new System.Numerics.Vector<float>(mA, mO + i);
+                        var c = vB1 * mOld + vOneMinusB1 * g;
+                        var sign = System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.GreaterThan(c, vZero), vOne,
+                            System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(c, vZero), vNegOne, vZero));
+
+                        var p = new System.Numerics.Vector<float>(pA, pO + i);
+                        p -= (sign + vWd * p) * vLr;
+                        p.CopyTo(pA, pO + i);
+
+                        var mNew = vB2 * mOld + vOneMinusB2 * g;
+                        mNew.CopyTo(mA, mO + i);
+                    }
+                }
+                else
+                {
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var g = new System.Numerics.Vector<float>(gA, gO + i);
+                        var mOld = new System.Numerics.Vector<float>(mA, mO + i);
+                        var c = vB1 * mOld + vOneMinusB1 * g;
+                        var sign = System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.GreaterThan(c, vZero), vOne,
+                            System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(c, vZero), vNegOne, vZero));
+
+                        var p = new System.Numerics.Vector<float>(pA, pO + i) - sign * vLr;
+                        p.CopyTo(pA, pO + i);
+
+                        var mNew = vB2 * mOld + vOneMinusB2 * g;
+                        mNew.CopyTo(mA, mO + i);
+                    }
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                float g = gA[gO + i];
+                float mOld = mA[mO + i];
+                float c = b1F * mOld + oneMinusB1F * g;
+                float upd = c > 0f ? 1f : (c < 0f ? -1f : 0f);
+                if (hasDecay)
+                {
+                    upd += wdF * pA[pO + i];
+                }
+
+                pA[pO + i] -= upd * lrF;
+                mA[mO + i] = b2F * mOld + oneMinusB2F * g;
+            }
+
+            m.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        if (typeof(T) == typeof(double))
+        {
+            double[]? pA = ((Tensor<double>)(object)param).GetCpuBackingForContiguousWrite(out int pO);
+            double[]? gA = ((Tensor<double>)(object)grad).GetCpuBackingForStridedRead(out int gO);
+            double[]? mA = ((Tensor<double>)(object)m).GetCpuBackingForContiguousWrite(out int mO);
+            if (pA is null || gA is null || mA is null
+                || pO < 0 || gO < 0 || mO < 0
+                || pO + length > pA.Length || gO + length > gA.Length || mO + length > mA.Length)
+            {
+                return false;
+            }
+
+            double oneMinusB1 = 1.0 - beta1;
+            double oneMinusB2 = 1.0 - beta2;
+            bool hasDecay = weightDecay != 0.0;
+
+            int vLen = System.Numerics.Vector<double>.Count;
+            int i = 0;
+            int simdEnd = length - vLen;
+            if (simdEnd >= 0)
+            {
+                var vLr = new System.Numerics.Vector<double>(lr);
+                var vB1 = new System.Numerics.Vector<double>(beta1);
+                var vOneMinusB1 = new System.Numerics.Vector<double>(oneMinusB1);
+                var vB2 = new System.Numerics.Vector<double>(beta2);
+                var vOneMinusB2 = new System.Numerics.Vector<double>(oneMinusB2);
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vOne = System.Numerics.Vector<double>.One;
+                var vNegOne = new System.Numerics.Vector<double>(-1.0);
+
+                if (hasDecay)
+                {
+                    var vWd = new System.Numerics.Vector<double>(weightDecay);
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var g = new System.Numerics.Vector<double>(gA, gO + i);
+                        var mOld = new System.Numerics.Vector<double>(mA, mO + i);
+                        var c = vB1 * mOld + vOneMinusB1 * g;
+                        var sign = System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.GreaterThan(c, vZero), vOne,
+                            System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(c, vZero), vNegOne, vZero));
+
+                        var p = new System.Numerics.Vector<double>(pA, pO + i);
+                        p -= (sign + vWd * p) * vLr;
+                        p.CopyTo(pA, pO + i);
+
+                        var mNew = vB2 * mOld + vOneMinusB2 * g;
+                        mNew.CopyTo(mA, mO + i);
+                    }
+                }
+                else
+                {
+                    for (; i <= simdEnd; i += vLen)
+                    {
+                        var g = new System.Numerics.Vector<double>(gA, gO + i);
+                        var mOld = new System.Numerics.Vector<double>(mA, mO + i);
+                        var c = vB1 * mOld + vOneMinusB1 * g;
+                        var sign = System.Numerics.Vector.ConditionalSelect(
+                            System.Numerics.Vector.GreaterThan(c, vZero), vOne,
+                            System.Numerics.Vector.ConditionalSelect(System.Numerics.Vector.LessThan(c, vZero), vNegOne, vZero));
+
+                        var p = new System.Numerics.Vector<double>(pA, pO + i) - sign * vLr;
+                        p.CopyTo(pA, pO + i);
+
+                        var mNew = vB2 * mOld + vOneMinusB2 * g;
+                        mNew.CopyTo(mA, mO + i);
+                    }
+                }
+            }
+
+            for (; i < length; i++)
+            {
+                double g = gA[gO + i];
+                double mOld = mA[mO + i];
+                double c = beta1 * mOld + oneMinusB1 * g;
+                double upd = c > 0.0 ? 1.0 : (c < 0.0 ? -1.0 : 0.0);
+                if (hasDecay)
+                {
+                    upd += weightDecay * pA[pO + i];
+                }
+
+                pA[pO + i] -= upd * lr;
+                mA[mO + i] = beta2 * mOld + oneMinusB2 * g;
+            }
+
+            m.IncrementVersion();
+            param.IncrementVersion();
+            return true;
+        }
+
+        return false;
     }
 
 

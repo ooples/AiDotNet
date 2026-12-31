@@ -199,24 +199,33 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
     }
 
     /// <summary>
-    /// Creates a bootstrap sample of indices, and marks the rows it left out of the bag.
+    /// Creates a bootstrap sample of indices, and marks the rows it left out of the bag when OOB scoring is enabled.
     /// </summary>
     private (int[] Bootstrap, bool[] OutOfBag) CreateBootstrapSample(int nSamples)
     {
         var bootstrapIndices = new int[nSamples];
-        var outOfBag = new bool[nSamples];
+        bool trackOob = Options.OobScore && Options.Bootstrap;
+        var outOfBag = trackOob ? new bool[nSamples] : Array.Empty<bool>();
 
         if (Options.Bootstrap)
         {
             var random = _random ?? throw new InvalidOperationException("_random has not been initialized.");
-            for (int i = 0; i < nSamples; i++) outOfBag[i] = true;
-
-            // Sample with replacement
-            for (int i = 0; i < nSamples; i++)
+            if (trackOob)
             {
-                int idx = random.Next(nSamples);
-                bootstrapIndices[i] = idx;
-                outOfBag[idx] = false;
+                for (int i = 0; i < nSamples; i++) outOfBag[i] = true;
+                for (int i = 0; i < nSamples; i++)
+                {
+                    int idx = random.Next(nSamples);
+                    bootstrapIndices[i] = idx;
+                    outOfBag[idx] = false;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < nSamples; i++)
+                {
+                    bootstrapIndices[i] = random.Next(nSamples);
+                }
             }
         }
         else
@@ -238,6 +247,7 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
     /// row pulling in the whole forest. Each row's probabilities are still summed in tree order and divided by the
     /// tree count exactly as the general path does, so both give the same result.
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Each row block walks flat tree arrays; double uses zero-copy spans, other T converts per block.")]
     public override Matrix<T> PredictProbabilities(Matrix<T> input)
     {
         if (typeof(T) != typeof(double) && typeof(T) != typeof(float))
@@ -270,6 +280,42 @@ public partial class RandomForestClassifier<T> : EnsembleClassifierBase<T>, ITre
         {
             int start = block * PredictBlockRows;
             int rows = Math.Min(input.Rows, start + PredictBlockRows) - start;
+#if NET7_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                var dSums = new double[rows * classes];
+                foreach (var tree in trees)
+                {
+                    for (int r = 0; r < rows; r++)
+                    {
+                        var source = input.GetRowReadOnlySpan(start + r);
+                        var rowSpan = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                            ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.InteropServices.MemoryMarshal.GetReference(source)),
+                            columns);
+                        var leaf = tree.Leaf(rowSpan);
+                        var leafSpan = leaf.AsSpan();
+                        int rowOffset = r * classes;
+                        for (int c = 0; c < classes; c++)
+                            dSums[rowOffset + c] += System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                                ref System.Runtime.CompilerServices.Unsafe.AsRef(in leafSpan[c]));
+                    }
+                }
+
+                double treeCountDouble = trees.Length;
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * classes;
+                    for (int c = 0; c < classes; c++)
+                    {
+                        double avg = dSums[rowOffset + c] / treeCountDouble;
+                        probabilities[start + r, c] = System.Runtime.CompilerServices.Unsafe.As<double, T>(ref avg);
+                    }
+                }
+
+                return;
+            }
+#endif
             var data = new double[rows * columns];
             var sums = new T[rows * classes];
             for (int r = 0; r < rows; r++)

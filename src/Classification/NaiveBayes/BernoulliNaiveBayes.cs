@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
@@ -126,13 +128,26 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
     /// </remarks>
     protected override void ComputeClassParameters(Matrix<T> x, Vector<T> y)
     {
-        var engine = Engine;
-        T alpha = NumOps.FromDouble(Options.Alpha);
-        T twoAlpha = NumOps.FromDouble(2.0 * Options.Alpha);
         if (ClassCounts is null)
         {
             throw new InvalidOperationException("ClassCounts has not been initialized.");
         }
+
+        if (typeof(T) == typeof(double))
+        {
+            ComputeClassParametersDouble(x, y);
+            return;
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            ComputeClassParametersFloat(x, y);
+            return;
+        }
+
+        var engine = Engine;
+        T alpha = NumOps.FromDouble(Options.Alpha);
+        T twoAlpha = NumOps.FromDouble(2.0 * Options.Alpha);
 
         // Count features present (value > threshold) for each class with one bin count over
         // class * NumFeatures + feature (in int: a sum of ones in T stops at 2048 for Half); absent entries and
@@ -174,6 +189,156 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
         _logFeatureProbsAbsent = engine.TensorLog(probAbsent).ToMatrix();
     }
 
+    private void ComputeClassParametersDouble(Matrix<T> x, Vector<T> y)
+    {
+        int n = x.Rows;
+        int cols = x.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        double alpha = Options.Alpha;
+        double twoAlpha = 2.0 * alpha;
+        double threshold = Unsafe.As<T, double>(ref _binarizeThreshold);
+
+        var presentMatrix = new Matrix<T>(numClasses, numFeatures);
+        var absentMatrix = new Matrix<T>(numClasses, numFeatures);
+        if (numClasses == 0 || numFeatures == 0)
+        {
+            _logFeatureProbsPresent = presentMatrix;
+            _logFeatureProbsAbsent = absentMatrix;
+            return;
+        }
+
+        var counts = new int[numClasses * numFeatures];
+        if (y.Length > 0 && ClassLabels is not null)
+        {
+            ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref double yRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            ref double labelRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(ClassLabels.AsSpan()));
+            int labelCount = ClassLabels.Length;
+
+            for (int i = 0; i < n; i++)
+            {
+                int c = FindLabelIndexDouble(ref labelRef, labelCount, Unsafe.Add(ref yRef, i));
+                if (c < 0) continue;
+
+                ref double rowRef = ref Unsafe.Add(ref xRef, i * cols);
+                int rowBase = c * numFeatures;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    if (Unsafe.Add(ref rowRef, f) > threshold)
+                    {
+                        counts[rowBase + f]++;
+                    }
+                }
+            }
+        }
+
+        ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(presentMatrix.AsWritableSpan()));
+        ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(absentMatrix.AsWritableSpan()));
+        int[] classCounts = ClassCounts!;
+
+        for (int c = 0; c < numClasses; c++)
+        {
+            double invDenom = 1.0 / (classCounts[c] + twoAlpha);
+            int rowBase = c * numFeatures;
+            for (int f = 0; f < numFeatures; f++)
+            {
+                double probPresent = (counts[rowBase + f] + alpha) * invDenom;
+                double probAbsent = 1.0 - probPresent;
+                Unsafe.Add(ref pRef, rowBase + f) = Math.Log(probPresent);
+                Unsafe.Add(ref aRef, rowBase + f) = Math.Log(probAbsent);
+            }
+        }
+
+        _logFeatureProbsPresent = presentMatrix;
+        _logFeatureProbsAbsent = absentMatrix;
+    }
+
+    private void ComputeClassParametersFloat(Matrix<T> x, Vector<T> y)
+    {
+        int n = x.Rows;
+        int cols = x.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        float alpha = (float)Options.Alpha;
+        float twoAlpha = (float)(2.0 * Options.Alpha);
+        float threshold = Unsafe.As<T, float>(ref _binarizeThreshold);
+
+        var presentMatrix = new Matrix<T>(numClasses, numFeatures);
+        var absentMatrix = new Matrix<T>(numClasses, numFeatures);
+        if (numClasses == 0 || numFeatures == 0)
+        {
+            _logFeatureProbsPresent = presentMatrix;
+            _logFeatureProbsAbsent = absentMatrix;
+            return;
+        }
+
+        var counts = new int[numClasses * numFeatures];
+        if (y.Length > 0 && ClassLabels is not null)
+        {
+            ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x.AsSpan()));
+            ref float yRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(y.AsSpan()));
+            ref float labelRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(ClassLabels.AsSpan()));
+            int labelCount = ClassLabels.Length;
+
+            for (int i = 0; i < n; i++)
+            {
+                int c = FindLabelIndexFloat(ref labelRef, labelCount, Unsafe.Add(ref yRef, i));
+                if (c < 0) continue;
+
+                ref float rowRef = ref Unsafe.Add(ref xRef, i * cols);
+                int rowBase = c * numFeatures;
+                for (int f = 0; f < numFeatures; f++)
+                {
+                    if (Unsafe.Add(ref rowRef, f) > threshold)
+                    {
+                        counts[rowBase + f]++;
+                    }
+                }
+            }
+        }
+
+        ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(presentMatrix.AsWritableSpan()));
+        ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(absentMatrix.AsWritableSpan()));
+        int[] classCounts = ClassCounts!;
+
+        for (int c = 0; c < numClasses; c++)
+        {
+            float invDenom = 1f / (classCounts[c] + twoAlpha);
+            int rowBase = c * numFeatures;
+            for (int f = 0; f < numFeatures; f++)
+            {
+                float probPresent = (counts[rowBase + f] + alpha) * invDenom;
+                float probAbsent = 1f - probPresent;
+                Unsafe.Add(ref pRef, rowBase + f) = (float)Math.Log(probPresent);
+                Unsafe.Add(ref aRef, rowBase + f) = (float)Math.Log(probAbsent);
+            }
+        }
+
+        _logFeatureProbsPresent = presentMatrix;
+        _logFeatureProbsAbsent = absentMatrix;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindLabelIndexDouble(ref double labels, int count, double target)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (Unsafe.Add(ref labels, i) == target) return i;
+        }
+        return -1;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int FindLabelIndexFloat(ref float labels, int count, float target)
+    {
+        for (int i = 0; i < count; i++)
+        {
+            if (Unsafe.Add(ref labels, i) == target) return i;
+        }
+        return -1;
+    }
+
     /// <summary>
     /// Computes the log-likelihood of a sample given a class using Bernoulli distribution.
     /// </summary>
@@ -206,6 +371,16 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
             return new Tensor<T>(new[] { input.Rows, NumClasses });
         }
 
+        if (typeof(T) == typeof(double))
+        {
+            return ComputeLogLikelihoodsDouble(input);
+        }
+
+        if (typeof(T) == typeof(float))
+        {
+            return ComputeLogLikelihoodsFloat(input);
+        }
+
         // Add log P(f=1|c) where the feature is present (value > threshold), log P(f=0|c) otherwise
         var engine = Engine;
         var features = Tensor<T>.FromMatrix(input);
@@ -221,6 +396,104 @@ public partial class BernoulliNaiveBayes<T> : NaiveBayesBase<T>
             Tensor<T>.FromMatrix(_logFeatureProbsPresent)
         }, 2);
         return SumSelectedLogProbabilities(presence, table, 2);
+    }
+
+    private Tensor<T> ComputeLogLikelihoodsDouble(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int cols = input.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        int simdWidth = System.Numerics.Vector<double>.Count;
+        double threshold = Unsafe.As<T, double>(ref _binarizeThreshold);
+        var threshVec = new System.Numerics.Vector<double>(threshold);
+
+        var result = new Tensor<T>(new[] { n, numClasses });
+        ref double xRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_logFeatureProbsPresent!.AsSpan()));
+        ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(_logFeatureProbsAbsent!.AsSpan()));
+        ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int i = 0; i < n; i++)
+        {
+            ref double rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            ref double outRowRef = ref Unsafe.Add(ref outRef, i * numClasses);
+
+            for (int c = 0; c < numClasses; c++)
+            {
+                ref double pRowRef = ref Unsafe.Add(ref pRef, c * numFeatures);
+                ref double aRowRef = ref Unsafe.Add(ref aRef, c * numFeatures);
+                var acc = System.Numerics.Vector<double>.Zero;
+                int f = 0;
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var pv = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref pRowRef, f)));
+                    var av = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref aRowRef, f)));
+                    var mask = System.Numerics.Vector.GreaterThan(xv, threshVec);
+                    acc += System.Numerics.Vector.ConditionalSelect(mask, pv, av);
+                }
+                double sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<double>.One);
+                for (; f < numFeatures; f++)
+                {
+                    sum += Unsafe.Add(ref rowRef, f) > threshold
+                        ? Unsafe.Add(ref pRowRef, f)
+                        : Unsafe.Add(ref aRowRef, f);
+                }
+                Unsafe.Add(ref outRowRef, c) = sum;
+            }
+        }
+
+        return result;
+    }
+
+    private Tensor<T> ComputeLogLikelihoodsFloat(Matrix<T> input)
+    {
+        int n = input.Rows;
+        int cols = input.Columns;
+        int numFeatures = NumFeatures;
+        int numClasses = NumClasses;
+        int simdWidth = System.Numerics.Vector<float>.Count;
+        float threshold = Unsafe.As<T, float>(ref _binarizeThreshold);
+        var threshVec = new System.Numerics.Vector<float>(threshold);
+
+        var result = new Tensor<T>(new[] { n, numClasses });
+        ref float xRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(input.AsSpan()));
+        ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_logFeatureProbsPresent!.AsSpan()));
+        ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(_logFeatureProbsAbsent!.AsSpan()));
+        ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+
+        for (int i = 0; i < n; i++)
+        {
+            ref float rowRef = ref Unsafe.Add(ref xRef, i * cols);
+            ref float outRowRef = ref Unsafe.Add(ref outRef, i * numClasses);
+
+            for (int c = 0; c < numClasses; c++)
+            {
+                ref float pRowRef = ref Unsafe.Add(ref pRef, c * numFeatures);
+                ref float aRowRef = ref Unsafe.Add(ref aRef, c * numFeatures);
+                var acc = System.Numerics.Vector<float>.Zero;
+                int f = 0;
+                for (; f <= numFeatures - simdWidth; f += simdWidth)
+                {
+                    var xv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rowRef, f)));
+                    var pv = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref pRowRef, f)));
+                    var av = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref aRowRef, f)));
+                    var mask = System.Numerics.Vector.GreaterThan(xv, threshVec);
+                    acc += System.Numerics.Vector.ConditionalSelect(mask, pv, av);
+                }
+                float sum = System.Numerics.Vector.Dot(acc, System.Numerics.Vector<float>.One);
+                for (; f < numFeatures; f++)
+                {
+                    sum += Unsafe.Add(ref rowRef, f) > threshold
+                        ? Unsafe.Add(ref pRowRef, f)
+                        : Unsafe.Add(ref aRowRef, f);
+                }
+                Unsafe.Add(ref outRowRef, c) = sum;
+            }
+        }
+
+        return result;
     }
 
     /// <inheritdoc/>

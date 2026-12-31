@@ -41,6 +41,6 @@ internal sealed class NormalTorchBiasInitializationStrategy<T> : InitializationS
         }
 
         double bound = 1.0 / Math.Sqrt(_lastFanIn);
-        ConversionsHelper.FillFromSamples(biases.AsWritableSpan(), () => (Random.NextDouble() * 2.0 - 1.0) * bound);
+        FillUniformSymmetric(biases.AsWritableSpan(), bound);
     }
 }

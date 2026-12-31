@@ -306,8 +306,21 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
     private Tensor<T>[] PredictInOnePass(Tensor<T>[] inputs)
     {
         if (PredictsUncompiled()) return [EagerPredict(_model, inputs[0])];
-        if (inputs.Length == 1 && TryProgram(inputs[0], out var programOutput)) return programOutput;
+        if (inputs.Length == 1)
+        {
+            ValidateInputContractIfConstrained(inputs[0]);
+            if (TryProgram(inputs[0], out var programOutput)) return programOutput;
+        }
         return GraphCapturePredict(inputs[0]);
+    }
+
+    private void ValidateInputContractIfConstrained(Tensor<T> input)
+    {
+        var shape = input.Shape.ToArray();
+        if (_model.GetInputDomain(shape).Kind == AiDotNet.NeuralNetworks.Layers.LayerInputDomainKind.Continuous)
+            return;
+
+        _model.BindInputContract(shape).Validate(input);
     }
 
     /// <summary>
@@ -323,6 +336,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
 
         if (_model is not ICompiledPredictionLoop<T> { CompilePerStep: true } && !PredictsUncompiled())
         {
+            ValidateInputContractIfConstrained(input);
             if (s_tryExecuteBorrowed is not null && TryProgramBorrowed(input, consumer))
                 return;
 
@@ -436,7 +450,7 @@ internal sealed class CompiledNeuralPredictor<T> : IDisposable
                 output = new[] { reference };
                 return true;
             }
-            catch (ArgumentException)
+            catch (ArgumentException ex) when (ex is not AiDotNet.NeuralNetworks.InputContractViolationException)
             {
                 // An input shape the program fixed (a non-batch axis): this shape takes the next tier.
                 return false;

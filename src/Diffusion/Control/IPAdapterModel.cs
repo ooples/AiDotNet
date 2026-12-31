@@ -5,6 +5,7 @@ using AiDotNet.Diffusion.VAE;
 using AiDotNet.Engines;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
+using AiDotNet.Initialization;
 using AiDotNet.Interfaces;
 using AiDotNet.LinearAlgebra;
 using AiDotNet.Models;
@@ -592,9 +593,9 @@ public class ImageEncoder<T> : IParameterSource<T>, IStreamingParameterSource<T>
         _numPatches = (imageSize / patchSize) * (imageSize / patchSize);
 
         var patchDim = 3 * patchSize * patchSize; // RGB patches
-        _patchEmbed = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
+        _patchEmbed = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null, InitializationStrategies<T>.Lazy);
         // Patch projection consumes [numPatches, patchDim] tokens, not the whole flattened image.
-        _patchEmbed.ResolveFromShape(new[] { _numPatches, patchDim });
+        _patchEmbed.ResolveShapesOnly(new[] { _numPatches, patchDim });
 
         // CLIP initializes its class embedding with standard deviation width^-0.5.
         _classToken = new PrependCLSTokenLayer<T>(embedDim, initScale: 1.0 / Math.Sqrt(embedDim), seed: seed);
@@ -606,28 +607,28 @@ public class ImageEncoder<T> : IParameterSource<T>, IStreamingParameterSource<T>
         {
             // Pre-norm ViT block (as in the CLIP image encoder): x + Attn(LN(x)), then x + MLP(LN(x)).
             var norm1 = new LayerNormalizationLayer<T>(embedDim);
-            norm1.ResolveFromShape(tokenShape);
+            norm1.ResolveShapesOnly(tokenShape);
             _transformerLayers.Add(norm1);
 
-            var attention = new MultiHeadAttentionLayer<T>(numHeads, embedDim / numHeads);
-            attention.ResolveFromShape(tokenShape);
+            var attention = new MultiHeadAttentionLayer<T>(numHeads, embedDim / numHeads, initializationStrategy: InitializationStrategies<T>.Lazy);
+            attention.ResolveShapesOnly(tokenShape);
             _transformerLayers.Add(attention);
 
             var norm2 = new LayerNormalizationLayer<T>(embedDim);
-            norm2.ResolveFromShape(tokenShape);
+            norm2.ResolveShapesOnly(tokenShape);
             _transformerLayers.Add(norm2);
 
-            var ffnIn = new DenseLayer<T>(embedDim * 4, (IActivationFunction<T>?)null);
-            ffnIn.ResolveFromShape(tokenShape);
+            var ffnIn = new DenseLayer<T>(embedDim * 4, (IActivationFunction<T>?)null, InitializationStrategies<T>.Lazy);
+            ffnIn.ResolveShapesOnly(tokenShape);
             _transformerLayers.Add(ffnIn);
 
-            var ffnOut = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null);
-            ffnOut.ResolveFromShape(new[] { _numPatches + 1, embedDim * 4 });
+            var ffnOut = new DenseLayer<T>(embedDim, (IActivationFunction<T>?)null, InitializationStrategies<T>.Lazy);
+            ffnOut.ResolveShapesOnly(new[] { _numPatches + 1, embedDim * 4 });
             _transformerLayers.Add(ffnOut);
         }
 
         _finalNorm = new LayerNormalizationLayer<T>(embedDim);
-        _finalNorm.ResolveFromShape(tokenShape);
+        _finalNorm.ResolveShapesOnly(tokenShape);
     }
 
     /// <summary>
@@ -868,13 +869,13 @@ public class ImageProjector<T> : IParameterSource<T>
         _outputDim = outputDim;
         _numTokens = numTokens;
 
-        _projection = new DenseLayer<T>(outputDim, (IActivationFunction<T>?)null);
-        _tokenExpansion = new DenseLayer<T>(outputDim * numTokens, (IActivationFunction<T>?)null);
+        _projection = new DenseLayer<T>(outputDim, (IActivationFunction<T>?)null, InitializationStrategies<T>.Lazy);
+        _tokenExpansion = new DenseLayer<T>(outputDim * numTokens, (IActivationFunction<T>?)null, InitializationStrategies<T>.Lazy);
 
-        // Pre-resolve so ParameterCount, GetParameters, SetParameters, and clone work
-        // on a freshly constructed projector before any forward pass.
-        _projection.ResolveFromShape(new[] { 1, inputDim });
-        _tokenExpansion.ResolveFromShape(new[] { 1, outputDim });
+        // Pre-resolve shapes only so ParameterCount works without eagerly allocating weights
+        // until first forward or parameter access.
+        _projection.ResolveShapesOnly(new[] { 1, inputDim });
+        _tokenExpansion.ResolveShapesOnly(new[] { 1, outputDim });
     }
 
     /// <summary>

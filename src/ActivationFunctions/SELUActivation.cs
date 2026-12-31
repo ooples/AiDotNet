@@ -134,22 +134,89 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
             return ComputeActivateDirectCpu(input, NumOps.ToDouble(_lambda), NumOps.ToDouble(_alpha));
         }
 
-        var elu = Engine.ELU(input, Convert.ToDouble(_alpha));
+        var elu = Engine.ELU(input, NumOps.ToDouble(_alpha));
         return Engine.TensorMultiplyScalar(elu, _lambda);
+    }
+
+    private bool CanUseDirectCpu() =>
+        GetType() == typeof(SELUActivation<T>)
+        && Engine.GetType() == typeof(CpuEngine)
+        && !GraphMode.IsActive
+        && GradientTape<T>.Current is null
+        && (typeof(T) == typeof(double) || typeof(T) == typeof(float));
+
+    internal override bool TryActivateVectorDirectCpu(Vector<T> input, out Vector<T> result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu())
+        {
+            int n = input.Length;
+            result = new Vector<T>(n);
+            ComputeActivateSpan(input.AsSpan(), result.AsWritableSpan(), n, NumOps.ToDouble(_lambda), NumOps.ToDouble(_alpha));
+            return true;
+        }
+
+        result = input;
+        return false;
+    }
+
+    internal override bool TryDerivativeTensorDirectCpu(Tensor<T> input, out Tensor<T>? result)
+    {
+        if (input.Length > 0 && CanUseDirectCpu()
+            && input is not SparseTensor<T>
+            && input.IsContiguous
+            && !input.HasPendingGpuData)
+        {
+            result = TensorAllocator.RentUninitialized<T>(input._shape);
+            ComputeDerivativeSpan(input.AsSpan(), result.AsWritableSpan(), input.Length, NumOps.ToDouble(_lambda), NumOps.ToDouble(_alpha));
+            return true;
+        }
+
+        result = null;
+        return false;
     }
 
     private static Tensor<T> ComputeActivateDirectCpu(Tensor<T> input, double lambda, double alpha)
     {
         int n = input.Length;
+        var output = TensorAllocator.RentUninitialized<T>(input._shape);
+        ComputeActivateSpan(input.AsSpan(), output.AsWritableSpan(), n, lambda, alpha);
+        return output;
+    }
+
+    private static void ComputeActivateSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n, double lambda, double alpha)
+    {
         double lambdaAlpha = lambda * alpha;
-        var output = TensorAllocator.Rent<T>(input._shape);
-        var inSpan = input.AsSpan();
-        var outSpan = output.AsWritableSpan();
         if (typeof(T) == typeof(double))
         {
             ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
             ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
-            for (int i = 0; i < n; i++)
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+            {
+                int vecCount = System.Numerics.Vector<double>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<double>.Zero;
+                var vLambda = new System.Numerics.Vector<double>(lambda);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                        ref Unsafe.As<double, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanOrEqualAll(vx, vZero))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<double, byte>(ref Unsafe.Add(ref outRef, i)), vLambda * vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            double x = Unsafe.Add(ref inRef, i + j);
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0 ? lambda * x : lambdaAlpha * (Math.Exp(x) - 1.0);
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
             {
                 double x = Unsafe.Add(ref inRef, i);
                 Unsafe.Add(ref outRef, i) = x >= 0.0 ? lambda * x : lambdaAlpha * (Math.Exp(x) - 1.0);
@@ -157,16 +224,80 @@ public class SELUActivation<T> : ActivationFunctionBase<T>, Fused.IFusedActivati
         }
         else
         {
+            float lambdaF = (float)lambda;
+            ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
+            ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
+            int i = 0;
+            if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+            {
+                int vecCount = System.Numerics.Vector<float>.Count;
+                int lastVec = n - vecCount;
+                var vZero = System.Numerics.Vector<float>.Zero;
+                var vLambda = new System.Numerics.Vector<float>(lambdaF);
+                for (; i <= lastVec; i += vecCount)
+                {
+                    var vx = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                        ref Unsafe.As<float, byte>(ref Unsafe.Add(ref inRef, i)));
+                    if (System.Numerics.Vector.GreaterThanOrEqualAll(vx, vZero))
+                    {
+                        Unsafe.WriteUnaligned(
+                            ref Unsafe.As<float, byte>(ref Unsafe.Add(ref outRef, i)), vLambda * vx);
+                    }
+                    else
+                    {
+                        for (int j = 0; j < vecCount; j++)
+                        {
+                            float x = Unsafe.Add(ref inRef, i + j);
+#if NET5_0_OR_GREATER
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? lambdaF * x : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
+#else
+                            Unsafe.Add(ref outRef, i + j) = x >= 0.0f ? (float)(lambda * x) : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
+#endif
+                        }
+                    }
+                }
+            }
+            for (; i < n; i++)
+            {
+                float x = Unsafe.Add(ref inRef, i);
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF * x : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
+#else
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? (float)(lambda * x) : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
+#endif
+            }
+        }
+    }
+
+    private static void ComputeDerivativeSpan(ReadOnlySpan<T> inSpan, Span<T> outSpan, int n, double lambda, double alpha)
+    {
+        double lambdaAlpha = lambda * alpha;
+        if (typeof(T) == typeof(double))
+        {
+            ref double inRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(inSpan));
+            ref double outRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(outSpan));
+            for (int i = 0; i < n; i++)
+            {
+                double x = Unsafe.Add(ref inRef, i);
+                Unsafe.Add(ref outRef, i) = x >= 0.0 ? lambda : lambdaAlpha * Math.Exp(x);
+            }
+        }
+        else
+        {
+            float lambdaF = (float)lambda;
+            float lambdaAlphaF = (float)lambdaAlpha;
             ref float inRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(inSpan));
             ref float outRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(outSpan));
             for (int i = 0; i < n; i++)
             {
                 float x = Unsafe.Add(ref inRef, i);
-                Unsafe.Add(ref outRef, i) = x >= 0.0f ? (float)(lambda * x) : (float)(lambdaAlpha * (Math.Exp(x) - 1.0));
+#if NET5_0_OR_GREATER
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF : lambdaAlphaF * MathF.Exp(x);
+#else
+                Unsafe.Add(ref outRef, i) = x >= 0.0f ? lambdaF : (float)(lambdaAlpha * Math.Exp(x));
+#endif
             }
         }
-
-        return output;
     }
 
     /// <summary>

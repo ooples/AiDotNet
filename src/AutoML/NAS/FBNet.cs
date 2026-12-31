@@ -64,6 +64,8 @@ namespace AiDotNet.AutoML.NAS
         private readonly T _latencyWeight;
         private readonly int _inputChannels;
         private readonly int _spatialSize;
+        private readonly Vector<T> _cachedOpLatency;
+        private readonly int _pricedOps;
 
         /// <inheritdoc />
         protected override INumericOperations<T> NumOps => _ops;
@@ -90,6 +92,22 @@ namespace AiDotNet.AutoML.NAS
             _temperature = _ops.FromDouble(initialTemperature);
             _inputChannels = inputChannels;
             _spatialSize = spatialSize;
+
+            var operations = _nasSearchSpace.Operations;
+            _pricedOps = operations == null ? 0 : Math.Min(_numOperations, operations.Count);
+            if (operations == null || _pricedOps == 0)
+            {
+                _cachedOpLatency = new Vector<T>(0);
+            }
+            else
+            {
+                var lat = new T[_pricedOps];
+                for (int op = 0; op < _pricedOps; op++)
+                {
+                    lat[op] = _hardwareCostModel.EstimateOperationCost(operations[op], _inputChannels, _inputChannels, _spatialSize).Latency;
+                }
+                _cachedOpLatency = new Vector<T>(lat);
+            }
 
             // Default hardware constraints (can be customized)
             _hardwareConstraints = new HardwareConstraints<T>
@@ -129,12 +147,8 @@ namespace AiDotNet.AutoML.NAS
         public T ComputeExpectedLatency()
         {
             T totalLatency = _ops.Zero;
-            var operations = _nasSearchSpace.Operations;
-            int pricedOps = operations == null ? 0 : Math.Min(_numOperations, operations.Count);
-            var opLatency = operations == null || pricedOps == 0
-                ? new Vector<T>(0)
-                : new Vector<T>(operations.Take(pricedOps)
-                    .Select(op => _hardwareCostModel.EstimateOperationCost(op, _inputChannels, _inputChannels, _spatialSize).Latency));
+            int pricedOps = _pricedOps;
+            var opLatency = _cachedOpLatency;
 
             var engine = AiDotNetEngine.Current;
             for (int layerIdx = 0; layerIdx < _numLayers; layerIdx++)
@@ -144,7 +158,8 @@ namespace AiDotNet.AutoML.NAS
                 var probs = GumbelSoftmax(_architectureParams[layerIdx], hard: false);
                 if (pricedOps > 0)
                 {
-                    totalLatency = _ops.Add(totalLatency, engine.DotProduct(probs.GetSubVector(0, pricedOps), opLatency));
+                    var slice = pricedOps == probs.Length ? probs : probs.GetSubVector(0, pricedOps);
+                    totalLatency = _ops.Add(totalLatency, engine.DotProduct(slice, opLatency));
                 }
             }
 
@@ -302,22 +317,37 @@ namespace AiDotNet.AutoML.NAS
                 _random, SearchSettings);
 
             var engine = AiDotNetEngine.Current;
-            var operations = _nasSearchSpace.Operations;
-            var latency = new Vector<T>(Enumerable.Range(0, _numOperations).Select(op => operations != null && op < operations.Count
-                ? _hardwareCostModel.EstimateOperationCost(operations[op], _inputChannels, _inputChannels, _spatialSize).Latency
-                : _ops.Zero)).AsTensor().Reshape(new[] { 1, _numOperations });
+            var latValues = new T[_numOperations];
+            if (_pricedOps > 0)
+            {
+                _cachedOpLatency.AsSpan().Slice(0, _pricedOps).CopyTo(latValues);
+            }
+            for (int op = _pricedOps; op < _numOperations; op++)
+            {
+                latValues[op] = _ops.Zero;
+            }
+            var latency = new Tensor<T>(latValues, new[] { 1, _numOperations });
 
             // Layer l only reads node l (the previous layer's output); its other incoming edges stay switched off.
             var active = new List<bool[,]>(_numLayers);
+            var zeroPrefixes = new Tensor<T>?[_numLayers];
             for (int layer = 0; layer < _numLayers; layer++)
             {
                 var mask = new bool[layer + 1, _numOperations];
                 for (int op = 0; op < _numOperations; op++)
                     mask[layer, op] = true;
                 active.Add(mask);
+                if (layer > 0)
+                {
+                    zeroPrefixes[layer] = new Tensor<T>(new[] { layer, _numOperations });
+                }
             }
 
             var softMasks = new List<Tensor<T>>(_numLayers);
+            var scalarShape = new[] { 1 };
+            var concatPair = new Tensor<T>[2];
+            var minLatency = _ops.FromDouble(MinLatencyMs);
+            var latencyExp = _ops.FromDouble(LatencyExponent);
 
             NasGateSample<T> Sample(IReadOnlyList<Tensor<T>> views, bool architectureStep, double progress)
             {
@@ -330,9 +360,16 @@ namespace AiDotNet.AutoML.NAS
                     var noise = GatedSupernetSearch<T>.GumbelNoise(view.Shape.ToArray(), _random);
                     var soft = engine.Softmax(engine.TensorDivideScalar(engine.TensorAdd(view, noise), _temperature), axis: 1);
                     softMasks.Add(soft);
-                    gates.Add(layer == 0
-                        ? soft
-                        : engine.TensorConcatenate(new[] { new Tensor<T>(new[] { layer, _numOperations }), soft }, axis: 0));
+                    if (layer == 0)
+                    {
+                        gates.Add(soft);
+                    }
+                    else
+                    {
+                        concatPair[0] = zeroPrefixes[layer] ?? new Tensor<T>(new[] { layer, _numOperations });
+                        concatPair[1] = soft;
+                        gates.Add(engine.TensorConcatenate(concatPair, axis: 0));
+                    }
                 }
 
                 return new NasGateSample<T>(gates, active);
@@ -340,15 +377,15 @@ namespace AiDotNet.AutoML.NAS
 
             Tensor<T> ArchitectureLoss(Tensor<T> taskLoss, IReadOnlyList<Tensor<T>> views, NasGateSample<T> sample)
             {
-                var loss = engine.Reshape(taskLoss, new[] { 1 });
+                var loss = engine.Reshape(taskLoss, scalarShape);
                 if (_ops.Equals(_latencyWeight, _ops.Zero))
                     return loss;
 
                 Tensor<T>? total = null;
-                foreach (var soft in softMasks)
+                for (int i = 0; i < softMasks.Count; i++)
                 {
                     var layerLatency = engine.Reshape(
-                        engine.ReduceSum(engine.TensorMultiply(soft, latency), null, keepDims: false), new[] { 1 });
+                        engine.ReduceSum(engine.TensorMultiply(softMasks[i], latency), null, keepDims: false), scalarShape);
                     total = total is null ? layerLatency : engine.TensorAdd(total, layerLatency);
                 }
 
@@ -356,9 +393,9 @@ namespace AiDotNet.AutoML.NAS
                     return loss;
 
                 // CE * alpha * log(LAT)^beta, with LAT kept above 1 ms so that log(LAT) > 0.
-                var logLatency = engine.TensorLog(engine.TensorClamp(total, _ops.FromDouble(MinLatencyMs), _ops.MaxValue));
+                var logLatency = engine.TensorLog(engine.TensorClamp(total, minLatency, _ops.MaxValue));
                 var factor = engine.TensorMultiplyScalar(
-                    engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorLog(logLatency), _ops.FromDouble(LatencyExponent))),
+                    engine.TensorExp(engine.TensorMultiplyScalar(engine.TensorLog(logLatency), latencyExp)),
                     _latencyWeight);
                 return engine.TensorMultiply(loss, factor);
             }

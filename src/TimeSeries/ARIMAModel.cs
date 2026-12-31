@@ -188,7 +188,36 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     }
 
     private double[][] TrainingRegressors()
-        => Enumerable.Range(0, _trainingRegressors.Columns).Select(k => ArimaEstimation.ToDoubles(_trainingRegressors.GetColumn(k))).ToArray();
+    {
+        int cols = _trainingRegressors.Columns;
+        if (cols == 0) return Array.Empty<double[]>();
+        int rows = _trainingRegressors.Rows;
+        var result = new double[cols][];
+        if (_trainingRegressors is Matrix<double> dReg)
+        {
+            var data = dReg.AsSpan();
+            for (int k = 0; k < cols; k++)
+            {
+                var col = new double[rows];
+                for (int r = 0; r < rows; r++) col[r] = data[r * cols + k];
+                result[k] = col;
+            }
+            return result;
+        }
+        if (_trainingRegressors is Matrix<float> fReg)
+        {
+            var data = fReg.AsSpan();
+            for (int k = 0; k < cols; k++)
+            {
+                var col = new double[rows];
+                for (int r = 0; r < rows; r++) col[r] = data[r * cols + k];
+                result[k] = col;
+            }
+            return result;
+        }
+        for (int k = 0; k < cols; k++) result[k] = ArimaEstimation.ToDoubles(_trainingRegressors.GetColumn(k));
+        return result;
+    }
 
     // The recursion's constant for the differenced series: what the lags of a series at its mean leave over.
     private double RecursionConstant()
@@ -409,7 +438,12 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         if (input is null) throw new ArgumentNullException(nameof(input));
         int[] positions = ArimaEstimation.ResolvePositions(
             ArimaEstimation.FirstColumn(input), input.Rows, _timeIndexKnown, _timeIndexStart, _timeIndexStep, _trainingSeries.Length);
-        bool ahead = positions.Any(position => position >= _trainingSeries.Length);
+        int trainLen = _trainingSeries.Length;
+        bool ahead = false;
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (positions[i] >= trainLen) { ahead = true; break; }
+        }
         return trained.At(
             positions,
             ahead ? SarimaxPredictor.Exogenous(input, _trainingRegressors.Columns, nameof(input)) : TrainingRegressors());
@@ -433,11 +467,16 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
     {
         double z = NormalDistribution.TwoSidedQuantile(confidence);
         (double[] mean, double[] variance) = PredictionsFor(input);
-        double[] half = Array.ConvertAll(variance, value => z * Math.Sqrt(value));
-        return (
-            Guarded(mean),
-            Guarded(mean.Zip(half, (value, width) => value - width).ToArray()),
-            Guarded(mean.Zip(half, (value, width) => value + width).ToArray()));
+        int len = mean.Length;
+        var lower = new double[len];
+        var upper = new double[len];
+        for (int i = 0; i < len; i++)
+        {
+            double width = z * Math.Sqrt(variance[i]);
+            lower[i] = mean[i] - width;
+            upper[i] = mean[i] + width;
+        }
+        return (Guarded(mean), Guarded(lower), Guarded(upper));
     }
 
     /// <summary>
@@ -522,12 +561,25 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
             // The threshold comes from the one-step errors, once the model has its history; a missing value has none.
             double[] fitted = PredictorOver(series, regressors).Fitted;
             int first = fit.Form.Degree + fit.Form.P + fit.Form.SeasonalP * fit.Form.Period;
-            ComputeAnomalyThreshold(ArimaEstimation.ToVector<T>(
-                Enumerable.Range(0, series.Length).Skip(first).Where(t => !double.IsNaN(series[t])).Select(t => series[t] - fitted[t]).ToArray()));
+            var residualsList = new List<double>(Math.Max(0, series.Length - first));
+            for (int t = first; t < series.Length; t++)
+            {
+                if (!double.IsNaN(series[t])) residualsList.Add(series[t] - fitted[t]);
+            }
+            ComputeAnomalyThreshold(ArimaEstimation.ToVector<T>(residualsList.ToArray()));
 
             // A perfect fit leaves only rounding errors, and one rounding error above the others is not an anomaly.
             double precision = typeof(T) == typeof(Half) ? 9.8e-4 : typeof(T) == typeof(float) ? 1.2e-7 : 2.3e-16;
-            double rounding = 16.0 * precision * series.Where(value => !double.IsNaN(value)).Max(value => Math.Abs(value));
+            double maxAbs = 0.0;
+            for (int t = 0; t < series.Length; t++)
+            {
+                if (!double.IsNaN(series[t]))
+                {
+                    double a = Math.Abs(series[t]);
+                    if (a > maxAbs) maxAbs = a;
+                }
+            }
+            double rounding = 16.0 * precision * maxAbs;
             if (NumOps.ToDouble(_anomalyThreshold) < rounding) _anomalyThreshold = NumOps.FromDouble(rounding);
             _hasAnomalyThreshold = true;
         }
@@ -610,11 +662,14 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         double[] weights = _savedRecursion
             ? SavedLagWeights()
             : FittedForm().Product(ArimaEstimation.ToDoubles(_arCoefficients), ArimaEstimation.ToDoubles(_sarCoefficients), -1.0);
-        int[] lags = Enumerable.Range(1, weights.Length).Where(lag => weights[lag - 1] != 0.0).ToArray();
+        int largestLag = 0;
+        for (int i = weights.Length - 1; i >= 0; i--)
+        {
+            if (weights[i] != 0.0) { largestLag = i + 1; break; }
+        }
         // A longer input has no place in the lag layout: it is a history (oldest first), which used to be read as
         // lags newest first and gave a value on another scale (-116.5 for a series heading to 160). With no
         // autoregressive lag (a pure MA fit) only the empty vector fits the layout.
-        int largestLag = lags.Length == 0 ? 0 : lags.Max();
         if (input.Length > largestLag)
         {
             throw new ArgumentException(
@@ -626,16 +681,39 @@ public partial class ARIMAModel<T> : TimeSeriesModelBase<T>, IRegressionErrorMod
         if (_fitLinear && _fitD == 0 && _fitSeasonalD == 0)
             throw new InvalidOperationException("A linear trend needs a time index. Use Predict with the time of each prediction.");
 
-        T prediction = NumOps.FromDouble(RecursionConstant());
-        int[] reached = lags.Where(lag => lag <= input.Length).ToArray();
-        if (reached.Length > 0)
+        int limit = Math.Min(input.Length, largestLag);
+        if (input is Vector<double> dIn)
         {
-            var lagged = TimeSeriesEngineOps<T>.Gather(input, reached.Select(lag => lag - 1));
-            var coefficients = ArimaEstimation.ToVector<T>(reached.Select(lag => weights[lag - 1]).ToArray());
-            prediction = NumOps.Add(prediction, Engine.DotProduct(coefficients, lagged));
+            var inSpan = dIn.AsSpan();
+            double pred = RecursionConstant();
+            for (int i = 0; i < limit; i++)
+            {
+                double w = weights[i];
+                if (w != 0.0) pred += w * inSpan[i];
+            }
+            return NumOps.FromDouble(pred);
+        }
+        if (input is Vector<float> fIn)
+        {
+            var inSpan = fIn.AsSpan();
+            double pred = RecursionConstant();
+            for (int i = 0; i < limit; i++)
+            {
+                double w = weights[i];
+                if (w != 0.0) pred += w * inSpan[i];
+            }
+            return NumOps.FromDouble(pred);
         }
 
-        return prediction;
+        double[] inputDoubles = ArimaEstimation.ToDoubles(input);
+        double genericPred = RecursionConstant();
+        for (int i = 0; i < limit; i++)
+        {
+            double w = weights[i];
+            if (w != 0.0) genericPred += w * inputDoubles[i];
+        }
+
+        return NumOps.FromDouble(genericPred);
     }
 
     /// <summary>

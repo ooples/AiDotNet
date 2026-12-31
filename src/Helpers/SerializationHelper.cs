@@ -105,55 +105,55 @@ public static class SerializationHelper<T>
     {
         if (typeof(T) == typeof(double))
         {
-            writer.Write(Convert.ToDouble(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, double>(ref value));
         }
         else if (typeof(T) == typeof(float))
         {
-            writer.Write(Convert.ToSingle(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, float>(ref value));
         }
         else if (typeof(T) == typeof(decimal))
         {
-            writer.Write(Convert.ToDecimal(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, decimal>(ref value));
         }
         else if (typeof(T) == typeof(long))
         {
-            writer.Write(Convert.ToInt64(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, long>(ref value));
         }
         else if (typeof(T) == typeof(ulong))
         {
-            writer.Write(Convert.ToUInt64(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, ulong>(ref value));
         }
         else if (typeof(T) == typeof(int))
         {
-            writer.Write(Convert.ToInt32(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, int>(ref value));
         }
         else if (typeof(T) == typeof(uint))
         {
-            writer.Write(Convert.ToUInt32(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, uint>(ref value));
         }
         else if (typeof(T) == typeof(short))
         {
-            writer.Write(Convert.ToInt16(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, short>(ref value));
         }
         else if (typeof(T) == typeof(ushort))
         {
-            writer.Write(Convert.ToUInt16(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, ushort>(ref value));
         }
         else if (typeof(T) == typeof(byte))
         {
-            writer.Write(Convert.ToByte(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, byte>(ref value));
         }
         else if (typeof(T) == typeof(sbyte))
         {
-            writer.Write(Convert.ToSByte(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, sbyte>(ref value));
         }
         else if (typeof(T) == typeof(bool))
         {
-            writer.Write(Convert.ToBoolean(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, bool>(ref value));
         }
         else if (typeof(T) == typeof(char))
         {
-            writer.Write(Convert.ToChar(value));
+            writer.Write(System.Runtime.CompilerServices.Unsafe.As<T, char>(ref value));
         }
         else if (value is Half halfValue)
         {
@@ -180,63 +180,352 @@ public static class SerializationHelper<T>
     {
         if (typeof(T) == typeof(double))
         {
-            return (T)(object)reader.ReadDouble();
+            double v = reader.ReadDouble();
+            return System.Runtime.CompilerServices.Unsafe.As<double, T>(ref v);
         }
         else if (typeof(T) == typeof(float))
         {
-            return (T)(object)reader.ReadSingle();
+            float v = reader.ReadSingle();
+            return System.Runtime.CompilerServices.Unsafe.As<float, T>(ref v);
         }
         else if (typeof(T) == typeof(decimal))
         {
-            return (T)(object)reader.ReadDecimal();
+            decimal v = reader.ReadDecimal();
+            return System.Runtime.CompilerServices.Unsafe.As<decimal, T>(ref v);
         }
         else if (typeof(T) == typeof(long))
         {
-            return (T)(object)reader.ReadInt64();
+            long v = reader.ReadInt64();
+            return System.Runtime.CompilerServices.Unsafe.As<long, T>(ref v);
         }
         else if (typeof(T) == typeof(ulong))
         {
-            return (T)(object)reader.ReadUInt64();
+            ulong v = reader.ReadUInt64();
+            return System.Runtime.CompilerServices.Unsafe.As<ulong, T>(ref v);
         }
         else if (typeof(T) == typeof(int))
         {
-            return (T)(object)reader.ReadInt32();
+            int v = reader.ReadInt32();
+            return System.Runtime.CompilerServices.Unsafe.As<int, T>(ref v);
         }
         else if (typeof(T) == typeof(uint))
         {
-            return (T)(object)reader.ReadUInt32();
+            uint v = reader.ReadUInt32();
+            return System.Runtime.CompilerServices.Unsafe.As<uint, T>(ref v);
         }
         else if (typeof(T) == typeof(short))
         {
-            return (T)(object)reader.ReadInt16();
+            short v = reader.ReadInt16();
+            return System.Runtime.CompilerServices.Unsafe.As<short, T>(ref v);
         }
         else if (typeof(T) == typeof(ushort))
         {
-            return (T)(object)reader.ReadUInt16();
+            ushort v = reader.ReadUInt16();
+            return System.Runtime.CompilerServices.Unsafe.As<ushort, T>(ref v);
         }
         else if (typeof(T) == typeof(byte))
         {
-            return (T)(object)reader.ReadByte();
+            byte v = reader.ReadByte();
+            return System.Runtime.CompilerServices.Unsafe.As<byte, T>(ref v);
         }
         else if (typeof(T) == typeof(sbyte))
         {
-            return (T)(object)reader.ReadSByte();
+            sbyte v = reader.ReadSByte();
+            return System.Runtime.CompilerServices.Unsafe.As<sbyte, T>(ref v);
         }
         else if (typeof(T) == typeof(bool))
         {
-            return (T)(object)reader.ReadBoolean();
+            bool v = reader.ReadBoolean();
+            return System.Runtime.CompilerServices.Unsafe.As<bool, T>(ref v);
         }
         else if (typeof(T) == typeof(char))
         {
-            return (T)(object)reader.ReadChar();
+            char v = reader.ReadChar();
+            return System.Runtime.CompilerServices.Unsafe.As<char, T>(ref v);
         }
         else if (typeof(T) == typeof(Half))
         {
-            return (T)(object)(Half)reader.ReadSingle();
+            Half v = (Half)reader.ReadSingle();
+            return System.Runtime.CompilerServices.Unsafe.As<Half, T>(ref v);
         }
         else
         {
             throw new NotSupportedException($"Deserialization of type {typeof(T)} is not supported.");
+        }
+    }
+
+    private const int BulkBlockElements = 4096;
+
+    private static int GetNativeElementByteWidth()
+    {
+        if (typeof(T) == typeof(double)) return sizeof(double);
+        if (typeof(T) == typeof(float)) return sizeof(float);
+        if (typeof(T) == typeof(decimal)) return sizeof(decimal);
+        if (typeof(T) == typeof(long) || typeof(T) == typeof(ulong)) return sizeof(long);
+        if (typeof(T) == typeof(int) || typeof(T) == typeof(uint)) return sizeof(int);
+        if (typeof(T) == typeof(short) || typeof(T) == typeof(ushort)) return sizeof(short);
+        if (typeof(T) == typeof(byte) || typeof(T) == typeof(sbyte) || typeof(T) == typeof(bool)) return sizeof(byte);
+        if (typeof(T) == typeof(Half)) return sizeof(float);
+        return 0;
+    }
+
+    private static void WriteSpanNative(BinaryWriter writer, ReadOnlySpan<T> values)
+    {
+        if (values.IsEmpty) return;
+
+        if (BitConverter.IsLittleEndian)
+        {
+#if NET5_0_OR_GREATER
+            if (typeof(T) == typeof(float))
+            {
+                var floats = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    values.Length);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(floats));
+                return;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    values.Length);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles));
+                return;
+            }
+#endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                int width = typeof(T) == typeof(float) ? sizeof(float) : sizeof(double);
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(BulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(BulkBlockElements * width);
+                try
+                {
+                    for (int offset = 0; offset < values.Length; offset += BulkBlockElements)
+                    {
+                        int count = Math.Min(BulkBlockElements, values.Length - offset);
+                        values.Slice(offset, count).CopyTo(block);
+                        int byteCount = count * width;
+                        Buffer.BlockCopy(block, 0, bytes, 0, byteCount);
+                        writer.Write(bytes, 0, byteCount);
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+                return;
+            }
+        }
+
+        for (int i = 0; i < values.Length; i++)
+        {
+            WriteValue(writer, values[i]);
+        }
+    }
+
+    private static void ReadSpanNative(BinaryReader reader, Span<T> destination)
+    {
+        if (destination.IsEmpty) return;
+
+        if (BitConverter.IsLittleEndian)
+        {
+#if NET5_0_OR_GREATER
+            if (typeof(T) == typeof(float))
+            {
+                var floats = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, float>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)),
+                    destination.Length);
+                var destBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(floats);
+                int offset = 0;
+                while (offset < destBytes.Length)
+                {
+                    int got = reader.Read(destBytes.Slice(offset));
+                    if (got <= 0) throw new EndOfStreamException("Unexpected end of stream while reading values.");
+                    offset += got;
+                }
+                return;
+            }
+            if (typeof(T) == typeof(double))
+            {
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)),
+                    destination.Length);
+                var destBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles);
+                int offset = 0;
+                while (offset < destBytes.Length)
+                {
+                    int got = reader.Read(destBytes.Slice(offset));
+                    if (got <= 0) throw new EndOfStreamException("Unexpected end of stream while reading values.");
+                    offset += got;
+                }
+                return;
+            }
+#endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                int width = typeof(T) == typeof(float) ? sizeof(float) : sizeof(double);
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(BulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(BulkBlockElements * width);
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += BulkBlockElements)
+                    {
+                        int count = Math.Min(BulkBlockElements, destination.Length - offset);
+                        int byteCount = count * width;
+                        for (int read = 0; read < byteCount;)
+                        {
+                            int got = reader.Read(bytes, read, byteCount - read);
+                            if (got <= 0) throw new EndOfStreamException("Unexpected end of stream while reading values.");
+                            read += got;
+                        }
+                        Buffer.BlockCopy(bytes, 0, block, 0, byteCount);
+                        block.AsSpan(0, count).CopyTo(destination.Slice(offset, count));
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+                return;
+            }
+        }
+
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = ReadValue(reader);
+        }
+    }
+
+    private static void WriteSpanAsDoubles(BinaryWriter writer, ReadOnlySpan<T> values)
+    {
+        if (values.IsEmpty) return;
+
+        if (BitConverter.IsLittleEndian)
+        {
+#if NET5_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(values)),
+                    values.Length);
+                writer.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles));
+                return;
+            }
+#endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(BulkBlockElements);
+                var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(BulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(BulkBlockElements * sizeof(double));
+                try
+                {
+                    for (int offset = 0; offset < values.Length; offset += BulkBlockElements)
+                    {
+                        int count = Math.Min(BulkBlockElements, values.Length - offset);
+                        values.Slice(offset, count).CopyTo(block);
+                        int byteCount = count * sizeof(double);
+                        if ((object)block is float[] floats)
+                        {
+                            for (int i = 0; i < count; i++) doubles[i] = floats[i];
+                            Buffer.BlockCopy(doubles, 0, bytes, 0, byteCount);
+                        }
+                        else
+                        {
+                            Buffer.BlockCopy(block, 0, bytes, 0, byteCount);
+                        }
+                        writer.Write(bytes, 0, byteCount);
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+                return;
+            }
+        }
+
+        for (int i = 0; i < values.Length; i++)
+        {
+            writer.Write(Convert.ToDouble(values[i]));
+        }
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("Fallback for non-float/double T or big-endian hosts")]
+    private static void ReadSpanFromDoubles(BinaryReader reader, Span<T> destination)
+    {
+        if (destination.IsEmpty) return;
+
+        if (BitConverter.IsLittleEndian)
+        {
+#if NET5_0_OR_GREATER
+            if (typeof(T) == typeof(double))
+            {
+                var doubles = System.Runtime.InteropServices.MemoryMarshal.CreateSpan(
+                    ref System.Runtime.CompilerServices.Unsafe.As<T, double>(
+                        ref System.Runtime.InteropServices.MemoryMarshal.GetReference(destination)),
+                    destination.Length);
+                var destBytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(doubles);
+                int offset = 0;
+                while (offset < destBytes.Length)
+                {
+                    int got = reader.Read(destBytes.Slice(offset));
+                    if (got <= 0) throw new EndOfStreamException("Unexpected end of stream while reading values.");
+                    offset += got;
+                }
+                return;
+            }
+#endif
+            if (typeof(T) == typeof(float) || typeof(T) == typeof(double))
+            {
+                var block = System.Buffers.ArrayPool<T>.Shared.Rent(BulkBlockElements);
+                var doubles = System.Buffers.ArrayPool<double>.Shared.Rent(BulkBlockElements);
+                var bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(BulkBlockElements * sizeof(double));
+                try
+                {
+                    for (int offset = 0; offset < destination.Length; offset += BulkBlockElements)
+                    {
+                        int count = Math.Min(BulkBlockElements, destination.Length - offset);
+                        int byteCount = count * sizeof(double);
+                        for (int read = 0; read < byteCount;)
+                        {
+                            int got = reader.Read(bytes, read, byteCount - read);
+                            if (got <= 0) throw new EndOfStreamException("Unexpected end of stream while reading values.");
+                            read += got;
+                        }
+                        if ((object)block is float[] floats)
+                        {
+                            Buffer.BlockCopy(bytes, 0, doubles, 0, byteCount);
+                            for (int i = 0; i < count; i++) floats[i] = (float)doubles[i];
+                        }
+                        else
+                        {
+                            Buffer.BlockCopy(bytes, 0, block, 0, byteCount);
+                        }
+                        block.AsSpan(0, count).CopyTo(destination.Slice(offset, count));
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(bytes);
+                    System.Buffers.ArrayPool<double>.Shared.Return(doubles);
+                    System.Buffers.ArrayPool<T>.Shared.Return(block);
+                }
+                return;
+            }
+        }
+
+        for (int i = 0; i < destination.Length; i++)
+        {
+            destination[i] = _numOps.FromDouble(reader.ReadDouble());
         }
     }
 
@@ -253,13 +542,7 @@ public static class SerializationHelper<T>
     {
         writer.Write(matrix.Rows);
         writer.Write(matrix.Columns);
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                writer.Write(Convert.ToDouble(matrix[i, j]));
-            }
-        }
+        WriteSpanAsDoubles(writer, matrix.AsSpan());
     }
 
     /// <summary>
@@ -285,13 +568,7 @@ public static class SerializationHelper<T>
         }
 
         Matrix<T> matrix = new Matrix<T>(rows, columns);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < columns; j++)
-            {
-                matrix[i, j] = _numOps.FromDouble(reader.ReadDouble());
-            }
-        }
+        ReadSpanFromDoubles(reader, matrix.AsWritableSpan());
 
         return matrix;
     }
@@ -307,18 +584,28 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static byte[] SerializeMatrix(Matrix<T> matrix)
     {
+        int elemWidth = GetNativeElementByteWidth();
+        if (elemWidth > 0)
+        {
+            long exactBytes = (2L * sizeof(int)) + ((long)matrix.Rows * matrix.Columns * elemWidth);
+            if (exactBytes <= int.MaxValue)
+            {
+                byte[] buffer = new byte[(int)exactBytes];
+                using var msExact = new MemoryStream(buffer, writable: true);
+                using var writerExact = new BinaryWriter(msExact);
+                writerExact.Write(matrix.Rows);
+                writerExact.Write(matrix.Columns);
+                WriteSpanNative(writerExact, matrix.AsSpan());
+                return buffer;
+            }
+        }
+
         using MemoryStream ms = new MemoryStream();
         using BinaryWriter writer = new BinaryWriter(ms);
 
         writer.Write(matrix.Rows);
         writer.Write(matrix.Columns);
-        for (int i = 0; i < matrix.Rows; i++)
-        {
-            for (int j = 0; j < matrix.Columns; j++)
-            {
-                WriteValue(writer, matrix[i, j]);
-            }
-        }
+        WriteSpanNative(writer, matrix.AsSpan());
 
         return ms.ToArray();
     }
@@ -337,13 +624,7 @@ public static class SerializationHelper<T>
         int rows = reader.ReadInt32();
         int columns = reader.ReadInt32();
         Matrix<T> matrix = new Matrix<T>(rows, columns);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < columns; j++)
-            {
-                matrix[i, j] = ReadValue(reader);
-            }
-        }
+        ReadSpanNative(reader, matrix.AsWritableSpan());
 
         return matrix;
     }
@@ -359,19 +640,13 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static Matrix<T> DeserializeMatrix(byte[] data)
     {
-        using MemoryStream ms = new MemoryStream(data);
+        using MemoryStream ms = new MemoryStream(data, writable: false);
         using BinaryReader reader = new BinaryReader(ms);
 
         int rows = reader.ReadInt32();
         int columns = reader.ReadInt32();
         Matrix<T> matrix = new Matrix<T>(rows, columns);
-        for (int i = 0; i < rows; i++)
-        {
-            for (int j = 0; j < columns; j++)
-            {
-                matrix[i, j] = ReadValue(reader);
-            }
-        }
+        ReadSpanNative(reader, matrix.AsWritableSpan());
 
         return matrix;
     }
@@ -405,10 +680,7 @@ public static class SerializationHelper<T>
             writer.Write(dim);
         }
 
-        foreach (var value in tensor)
-        {
-            writer.Write(Convert.ToDouble(value));
-        }
+        WriteSpanAsDoubles(writer, tensor.AsSpan());
     }
 
     /// <summary>
@@ -424,18 +696,9 @@ public static class SerializationHelper<T>
     public static void SerializeVector(BinaryWriter writer, Vector<T> vector)
     {
         writer.Write(vector.Length);
-        for (int i = 0; i < vector.Length; i++)
-        {
-            // Use the type-specific WriteValue so this writer-based serialize is the
-            // exact inverse of DeserializeVector(reader)/(reader, length), both of
-            // which read with the type-specific ReadValue. The previous
-            // Convert.ToDouble always wrote 8-byte doubles, which only round-tripped
-            // for T = double; for float (or any non-double T) the reader consumed a
-            // different element width and the stream desynchronized (e.g. GAN Clone
-            // failing with "Serialized data cannot be empty"). For T = double this is
-            // byte-identical to the previous format (WriteValue writes Convert.ToDouble).
-            WriteValue(writer, vector[i]);
-        }
+        // Use the type-specific WriteSpanNative/WriteValue so this writer-based serialize is the
+        // exact inverse of DeserializeVector(reader)/(reader, length).
+        WriteSpanNative(writer, vector.AsSpan());
     }
 
     /// <summary>
@@ -460,13 +723,7 @@ public static class SerializationHelper<T>
         }
 
         Vector<T> vector = new Vector<T>(length);
-        for (int i = 0; i < length; i++)
-        {
-            // Read with the type-specific ReadValue so this stays the exact inverse of
-            // SerializeVector(writer, ...) (which now writes via WriteValue). For
-            // T = double this is byte-identical to the previous reader.ReadDouble().
-            vector[i] = ReadValue(reader);
-        }
+        ReadSpanNative(reader, vector.AsWritableSpan());
 
         return vector;
     }
@@ -503,10 +760,7 @@ public static class SerializationHelper<T>
         }
 
         var tensor = new Tensor<T>(shape);
-        for (int i = 0; i < tensor.Length; i++)
-        {
-            tensor[i] = _numOps.FromDouble(reader.ReadDouble());
-        }
+        ReadSpanFromDoubles(reader, tensor.AsWritableSpan());
 
         return tensor;
     }
@@ -523,13 +777,9 @@ public static class SerializationHelper<T>
     public static Vector<T> DeserializeVector(BinaryReader reader)
     {
         int length = reader.ReadInt32();
-        T[] array = new T[length];
-        for (int i = 0; i < length; i++)
-        {
-            array[i] = ReadValue(reader);
-        }
-
-        return new Vector<T>(array);
+        var vector = new Vector<T>(length);
+        ReadSpanNative(reader, vector.AsWritableSpan());
+        return vector;
     }
 
     /// <summary>
@@ -544,14 +794,26 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static byte[] SerializeVector(Vector<T> vector)
     {
+        int elemWidth = GetNativeElementByteWidth();
+        if (elemWidth > 0)
+        {
+            long exactBytes = sizeof(int) + ((long)vector.Length * elemWidth);
+            if (exactBytes <= int.MaxValue)
+            {
+                byte[] buffer = new byte[(int)exactBytes];
+                using var msExact = new MemoryStream(buffer, writable: true);
+                using var writerExact = new BinaryWriter(msExact);
+                writerExact.Write(vector.Length);
+                WriteSpanNative(writerExact, vector.AsSpan());
+                return buffer;
+            }
+        }
+
         using MemoryStream ms = new MemoryStream();
         using BinaryWriter writer = new BinaryWriter(ms);
 
         writer.Write(vector.Length);
-        for (int i = 0; i < vector.Length; i++)
-        {
-            WriteValue(writer, vector[i]);
-        }
+        WriteSpanNative(writer, vector.AsSpan());
 
         return ms.ToArray();
     }
@@ -568,17 +830,13 @@ public static class SerializationHelper<T>
     /// </remarks>
     public static Vector<T> DeserializeVector(byte[] data)
     {
-        using MemoryStream ms = new MemoryStream(data);
+        using MemoryStream ms = new MemoryStream(data, writable: false);
         using BinaryReader reader = new BinaryReader(ms);
 
         int length = reader.ReadInt32();
-        T[] array = new T[length];
-        for (int i = 0; i < length; i++)
-        {
-            array[i] = ReadValue(reader);
-        }
-
-        return new Vector<T>(array);
+        var vector = new Vector<T>(length);
+        ReadSpanNative(reader, vector.AsWritableSpan());
+        return vector;
     }
 
     /// <summary>

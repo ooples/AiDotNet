@@ -2,7 +2,6 @@ using AiDotNet.Evaluation.Enums;
 using AiDotNet.Evaluation.Results.Core;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
-using AiDotNet.Tensors.Engines.Autodiff;
 
 namespace AiDotNet.Evaluation.Metrics.Regression;
 
@@ -49,19 +48,7 @@ public class SpearmanCorrelationMetric<T> : IRegressionMetric<T>
             throw new ArgumentException("Predictions and actuals must have the same length.");
         if (predictions.Length < 2) return NumOps.Zero;
 
-        var engine = AiDotNetEngine.Current;
-        using var noGrad = new NoGradScope<T>();
-        var pred = EvaluationTensorOps<T>.ToTensor(predictions);
-        var actual = EvaluationTensorOps<T>.ToTensor(actuals);
-        var predictedRanks = EvaluationTensorOps<T>.MidRanks(pred);
-        var actualRanks = EvaluationTensorOps<T>.MidRanks(actual);
-        var dp = engine.TensorSubtractScalar(predictedRanks, engine.TensorMean(predictedRanks));
-        var da = engine.TensorSubtractScalar(actualRanks, engine.TensorMean(actualRanks));
-        double covariance = engine.TensorSum(engine.TensorMultiply(dp, da));
-        double predictedVariance = TensorReductionHelper.SumOfSquares(engine, dp);
-        double actualVariance = TensorReductionHelper.SumOfSquares(engine, da);
-        if (predictedVariance < 1e-12 || actualVariance < 1e-12) return NumOps.Zero;
-        return NumOps.FromDouble(covariance / (Math.Sqrt(predictedVariance) * Math.Sqrt(actualVariance)));
+        return EvaluationTensorOps<T>.SpearmanCorrelationSpan(predictions, actuals);
     }
 
     /// <inheritdoc />

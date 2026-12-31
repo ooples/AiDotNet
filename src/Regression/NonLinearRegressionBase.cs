@@ -307,8 +307,18 @@ public abstract partial class NonLinearRegressionBase<T> : IRecordsUsedSeed, INo
     public virtual Vector<T> Predict(Matrix<T> input)
     {
         EnsureCanPredict(input);
+        if (PredictBatch(input) is { } batch)
+        {
+            return batch;
+        }
+
         return new Vector<T>(input.GetRows().Select(PredictSingle));
     }
+
+    /// <summary>
+    /// Optional batched prediction fast path for subclasses that can evaluate all input rows at once.
+    /// </summary>
+    private protected virtual Vector<T>? PredictBatch(Matrix<T> input) => null;
 
     /// <summary>
     /// Validates the input data before training.

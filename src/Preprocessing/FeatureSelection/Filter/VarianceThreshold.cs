@@ -118,23 +118,63 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
             {
                 ReadOnlySpan<double> src = Unsafe.As<Matrix<double>>(data).AsSpan();
                 ref double srcRef = ref MemoryMarshal.GetReference(src);
+                ref double sumsRef = ref MemoryMarshal.GetReference(sums.AsSpan());
+                ref double sumSqRef = ref MemoryMarshal.GetReference(sumSq.AsSpan());
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                int vecLimit = p - simdWidth;
+
                 for (int i = 0; i < n; i++)
                 {
                     int row = i * p;
-                    for (int j = 0; j < p; j++)
-                        sums[j] += Unsafe.Add(ref srcRef, row + j);
+                    int j = 0;
+                    if (p >= simdWidth)
+                    {
+                        for (; j <= vecLimit; j += simdWidth)
+                        {
+                            var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcRef, row + j)));
+                            var vAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumsRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumsRef, j)), vAcc + vSrc);
+                        }
+                    }
+                    for (; j < p; j++)
+                        Unsafe.Add(ref sumsRef, j) += Unsafe.Add(ref srcRef, row + j);
                 }
 
                 double invN = 1.0 / n;
-                for (int j = 0; j < p; j++) sums[j] *= invN;
+                {
+                    int j = 0;
+                    if (p >= simdWidth)
+                    {
+                        var vInvN = new System.Numerics.Vector<double>(invN);
+                        for (; j <= vecLimit; j += simdWidth)
+                        {
+                            var vAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumsRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumsRef, j)), vAcc * vInvN);
+                        }
+                    }
+                    for (; j < p; j++)
+                        Unsafe.Add(ref sumsRef, j) *= invN;
+                }
 
                 for (int i = 0; i < n; i++)
                 {
                     int row = i * p;
-                    for (int j = 0; j < p; j++)
+                    int j = 0;
+                    if (p >= simdWidth)
                     {
-                        double d = Unsafe.Add(ref srcRef, row + j) - sums[j];
-                        sumSq[j] += d * d;
+                        for (; j <= vecLimit; j += simdWidth)
+                        {
+                            var vSrc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref srcRef, row + j)));
+                            var vMean = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumsRef, j)));
+                            var vDiff = vSrc - vMean;
+                            var vSqAcc = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumSqRef, j)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumSqRef, j)), vSqAcc + vDiff * vDiff);
+                        }
+                    }
+                    for (; j < p; j++)
+                    {
+                        double d = Unsafe.Add(ref srcRef, row + j) - Unsafe.Add(ref sumsRef, j);
+                        Unsafe.Add(ref sumSqRef, j) += d * d;
                     }
                 }
 
@@ -143,7 +183,7 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
                 int selCount = 0;
                 for (int j = 0; j < p; j++)
                 {
-                    double v = sumSq[j] * invN;
+                    double v = Unsafe.Add(ref sumSqRef, j) * invN;
                     dst[j] = v;
                     if (v > _threshold) selBuf[selCount++] = j;
                 }
@@ -213,39 +253,39 @@ public class VarianceThreshold<T> : TransformerBase<T, Matrix<T>, Matrix<T>>, IF
         if (k == 0)
             return result;
 
-        int[] indices = ArrayPool<int>.Shared.Rent(k);
-        try
+        bool isIdentity = k == p;
+        for (int c = 0; c < k; c++)
         {
-            for (int c = 0; c < k; c++)
-            {
-                int column = selectedIndices[c];
-                if ((uint)column >= (uint)p)
-                    throw new ArgumentOutOfRangeException(nameof(selectedIndices));
-                indices[c] = column;
-            }
+            int column = selectedIndices[c];
+            if ((uint)column >= (uint)p)
+                throw new ArgumentOutOfRangeException(nameof(selectedIndices));
+            if (isIdentity && column != c)
+                isIdentity = false;
+        }
 
-            if (n == 0)
-                return result;
+        if (n == 0)
+            return result;
 
-            var srcSpan = data.AsSpan();
-            var dstSpan = result.AsWritableSpan();
-            ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
-            ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
-
-            for (int r = 0; r < n; r++)
-            {
-                int srcRow = r * p;
-                int dstRow = r * k;
-                for (int c = 0; c < k; c++)
-                    Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + indices[c]);
-            }
-
+        var srcSpan = data.AsSpan();
+        var dstSpan = result.AsWritableSpan();
+        if (isIdentity)
+        {
+            srcSpan.CopyTo(dstSpan);
             return result;
         }
-        finally
+
+        ref T srcRef = ref MemoryMarshal.GetReference(srcSpan);
+        ref T dstRef = ref MemoryMarshal.GetReference(dstSpan);
+
+        for (int r = 0; r < n; r++)
         {
-            ArrayPool<int>.Shared.Return(indices);
+            int srcRow = r * p;
+            int dstRow = r * k;
+            for (int c = 0; c < k; c++)
+                Unsafe.Add(ref dstRef, dstRow + c) = Unsafe.Add(ref srcRef, srcRow + selectedIndices[c]);
         }
+
+        return result;
     }
 
     /// <inheritdoc />

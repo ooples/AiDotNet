@@ -1,6 +1,9 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using SNVector = System.Numerics.Vector;
+using SNVectorD = System.Numerics.Vector<double>;
+using SNVectorF = System.Numerics.Vector<float>;
 using AiDotNet.Helpers;
 using AiDotNet.Tensors.Engines;
 using AiDotNet.Tensors.Engines.Autodiff;
@@ -138,11 +141,11 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
     protected override void FitCore(Matrix<T> data)
     {
         int numColumns = data.Columns;
-        var columnsToProcess = GetColumnsToProcess(numColumns);
         T emptyValue = _strategy == ImputationStrategy.Constant && _fillValue is not null ? _fillValue : NumOps.Zero;
         if (data.Rows == 0 || numColumns == 0)
         {
-            var emptyMask = ScalerTensorOps.ColumnMask<T>(numColumns, columnsToProcess);
+            var emptyCols = GetColumnsToProcess(numColumns);
+            var emptyMask = ScalerTensorOps.ColumnMask<T>(numColumns, emptyCols);
             _statistics = ScalerTensorOps.MaskedParameters(
                 emptyMask, PreprocessingTensorOps.Filled(new[] { numColumns }, emptyValue), NumOps.Zero);
             return;
@@ -150,18 +153,20 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
+            int[]? selectedCols = ColumnIndices is null ? null : GetColumnsToProcess(numColumns);
             if (typeof(T) == typeof(double))
             {
-                FitCoreDouble(data, columnsToProcess, NumOps.ToDouble(emptyValue));
+                FitCoreDouble(data, selectedCols, NumOps.ToDouble(emptyValue));
                 return;
             }
             if (typeof(T) == typeof(float))
             {
-                FitCoreFloat(data, columnsToProcess, (float)NumOps.ToDouble(emptyValue));
+                FitCoreFloat(data, selectedCols, (float)NumOps.ToDouble(emptyValue));
                 return;
             }
         }
 
+        var columnsToProcess = GetColumnsToProcess(numColumns);
         var mask = ScalerTensorOps.ColumnMask<T>(numColumns, columnsToProcess);
 
         // Statistics of the non-missing (non-NaN) values; a column with no observed value gets 0 (the fill
@@ -213,13 +218,14 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         if (Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
         {
+            int[]? selectedCols = ColumnIndices is null ? null : GetColumnsToProcess(numColumns);
             if (typeof(T) == typeof(double))
             {
-                return TransformCoreDouble(data, _statistics, GetColumnsToProcess(numColumns));
+                return TransformCoreDouble(data, _statistics, selectedCols);
             }
             if (typeof(T) == typeof(float))
             {
-                return TransformCoreFloat(data, _statistics, GetColumnsToProcess(numColumns));
+                return TransformCoreFloat(data, _statistics, selectedCols);
             }
         }
 
@@ -230,7 +236,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         return Engine.TensorWhere(fill, ScalerTensorOps.BroadcastRow(_statistics, numRows), x).ToMatrix();
     }
 
-    private void FitCoreDouble(Matrix<T> data, int[] selectedCols, double emptyValue)
+    private void FitCoreDouble(Matrix<T> data, int[]? selectedCols, double emptyValue)
     {
         int rows = data.Rows;
         int cols = data.Columns;
@@ -238,9 +244,18 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(statsVec.AsWritableSpan()));
         for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 0.0;
 
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+
         if (_strategy == ImputationStrategy.Constant)
         {
-            for (int i = 0; i < selectedCols.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            if (allCols)
+            {
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = emptyValue;
+            }
+            else
+            {
+                for (int i = 0; i < selectedCols!.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            }
             _statistics = statsVec;
             return;
         }
@@ -248,42 +263,96 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
         if (_strategy == ImputationStrategy.Mean)
         {
-            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
             double[] sums = ArrayPool<double>.Shared.Rent(cols);
-            int[] counts = ArrayPool<int>.Shared.Rent(cols);
-            try
+            if (allCols)
             {
-                Array.Clear(selected, 0, cols);
-                Array.Clear(sums, 0, cols);
-                Array.Clear(counts, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
-
-                for (int r = 0; r < rows; r++)
+                double[] counts = ArrayPool<double>.Shared.Rent(cols);
+                try
                 {
-                    int rowOff = r * cols;
+                    Array.Clear(sums, 0, cols);
+                    Array.Clear(counts, 0, cols);
+
+                    ref double sumRef = ref MemoryMarshal.GetReference(sums.AsSpan());
+                    ref double cntRef = ref MemoryMarshal.GetReference(counts.AsSpan());
+                    int vecSize = SNVectorD.Count;
+                    int simdEnd = cols - (cols % vecSize);
+                    var zeroVec = SNVectorD.Zero;
+                    var oneVec = SNVectorD.One;
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSize)
+                        {
+                            var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var validMask = SNVector.Equals(vVec, vVec);
+                            var curSum = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)));
+                            var curCnt = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)), curSum + SNVector.ConditionalSelect(validMask, vVec, zeroVec));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)), curCnt + SNVector.ConditionalSelect(validMask, oneVec, zeroVec));
+                        }
+                        for (; c < cols; c++)
+                        {
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                Unsafe.Add(ref sumRef, c) += v;
+                                Unsafe.Add(ref cntRef, c) += 1.0;
+                            }
+                        }
+                    }
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double cnt = Unsafe.Add(ref cntRef, c);
+                        Unsafe.Add(ref dst, c) = cnt > 0.0 ? Unsafe.Add(ref sumRef, c) / cnt : emptyValue;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(sums);
+                    ArrayPool<double>.Shared.Return(counts);
+                }
+            }
+            else
+            {
+                bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+                int[] counts = ArrayPool<int>.Shared.Rent(cols);
+                try
+                {
+                    Array.Clear(selected, 0, cols);
+                    Array.Clear(sums, 0, cols);
+                    Array.Clear(counts, 0, cols);
+                    for (int i = 0; i < selectedCols!.Length; i++) selected[selectedCols[i]] = true;
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (!selected[c]) continue;
+                            double v = Unsafe.Add(ref src, rowOff + c);
+                            if (!double.IsNaN(v))
+                            {
+                                sums[c] += v;
+                                counts[c]++;
+                            }
+                        }
+                    }
+
                     for (int c = 0; c < cols; c++)
                     {
                         if (!selected[c]) continue;
-                        double v = Unsafe.Add(ref src, rowOff + c);
-                        if (!double.IsNaN(v))
-                        {
-                            sums[c] += v;
-                            counts[c]++;
-                        }
+                        Unsafe.Add(ref dst, c) = counts[c] > 0 ? sums[c] / counts[c] : emptyValue;
                     }
                 }
-
-                for (int c = 0; c < cols; c++)
+                finally
                 {
-                    if (!selected[c]) continue;
-                    Unsafe.Add(ref dst, c) = counts[c] > 0 ? sums[c] / counts[c] : emptyValue;
+                    ArrayPool<bool>.Shared.Return(selected);
+                    ArrayPool<double>.Shared.Return(sums);
+                    ArrayPool<int>.Shared.Return(counts);
                 }
-            }
-            finally
-            {
-                ArrayPool<bool>.Shared.Return(selected);
-                ArrayPool<double>.Shared.Return(sums);
-                ArrayPool<int>.Shared.Return(counts);
             }
         }
         else if (_strategy == ImputationStrategy.Median || _strategy == ImputationStrategy.MostFrequent)
@@ -291,9 +360,10 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             double[] buf = ArrayPool<double>.Shared.Rent(rows);
             try
             {
-                for (int i = 0; i < selectedCols.Length; i++)
+                int colCount = allCols ? cols : selectedCols!.Length;
+                for (int i = 0; i < colCount; i++)
                 {
-                    int col = selectedCols[i];
+                    int col = allCols ? i : selectedCols![i];
                     int count = 0;
                     for (int r = 0; r < rows; r++)
                     {
@@ -307,16 +377,13 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
-                    Array.Sort(buf, 0, count);
                     if (_strategy == ImputationStrategy.Median)
                     {
-                        double pos = 0.5 * (count - 1);
-                        int lo = (int)pos;
-                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form: (1 - w) * x[floor] + w * x[ceil]
-                        Unsafe.Add(ref dst, col) = (1 - (pos - lo)) * buf[lo] + (pos - lo) * buf[hi];
+                        Unsafe.Add(ref dst, col) = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, 0.5, 0, count - 1, out _);
                     }
                     else
                     {
+                        Array.Sort(buf, 0, count);
                         double bestVal = buf[0];
                         int bestCount = 1;
                         int curCount = 1;
@@ -357,7 +424,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _statistics = statsVec;
     }
 
-    private void FitCoreFloat(Matrix<T> data, int[] selectedCols, float emptyValue)
+    private void FitCoreFloat(Matrix<T> data, int[]? selectedCols, float emptyValue)
     {
         int rows = data.Rows;
         int cols = data.Columns;
@@ -365,9 +432,18 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(statsVec.AsWritableSpan()));
         for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = 0f;
 
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+
         if (_strategy == ImputationStrategy.Constant)
         {
-            for (int i = 0; i < selectedCols.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            if (allCols)
+            {
+                for (int c = 0; c < cols; c++) Unsafe.Add(ref dst, c) = emptyValue;
+            }
+            else
+            {
+                for (int i = 0; i < selectedCols!.Length; i++) Unsafe.Add(ref dst, selectedCols[i]) = emptyValue;
+            }
             _statistics = statsVec;
             return;
         }
@@ -375,42 +451,106 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
         if (_strategy == ImputationStrategy.Mean)
         {
-            bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
             double[] sums = ArrayPool<double>.Shared.Rent(cols);
-            int[] counts = ArrayPool<int>.Shared.Rent(cols);
-            try
+            if (allCols)
             {
-                Array.Clear(selected, 0, cols);
-                Array.Clear(sums, 0, cols);
-                Array.Clear(counts, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
-
-                for (int r = 0; r < rows; r++)
+                double[] counts = ArrayPool<double>.Shared.Rent(cols);
+                try
                 {
-                    int rowOff = r * cols;
+                    Array.Clear(sums, 0, cols);
+                    Array.Clear(counts, 0, cols);
+
+                    ref double sumRef = ref MemoryMarshal.GetReference(sums.AsSpan());
+                    ref double cntRef = ref MemoryMarshal.GetReference(counts.AsSpan());
+                    int vecSizeF = SNVectorF.Count;
+                    int vecSizeD = SNVectorD.Count;
+                    int simdEnd = cols - (cols % vecSizeF);
+                    var zeroVecD = SNVectorD.Zero;
+                    var oneVecD = SNVectorD.One;
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        int c = 0;
+                        for (; c < simdEnd; c += vecSizeF)
+                        {
+                            var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            SNVector.Widen(vVec, out SNVectorD lo, out SNVectorD hi);
+
+                            var validLo = SNVector.Equals(lo, lo);
+                            var curSumLo = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)));
+                            var curCntLo = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, c)), curSumLo + SNVector.ConditionalSelect(validLo, lo, zeroVecD));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, c)), curCntLo + SNVector.ConditionalSelect(validLo, oneVecD, zeroVecD));
+
+                            int cHi = c + vecSizeD;
+                            var validHi = SNVector.Equals(hi, hi);
+                            var curSumHi = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, cHi)));
+                            var curCntHi = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, cHi)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sumRef, cHi)), curSumHi + SNVector.ConditionalSelect(validHi, hi, zeroVecD));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref cntRef, cHi)), curCntHi + SNVector.ConditionalSelect(validHi, oneVecD, zeroVecD));
+                        }
+                        for (; c < cols; c++)
+                        {
+                            float v = Unsafe.Add(ref src, rowOff + c);
+                            if (!float.IsNaN(v))
+                            {
+                                Unsafe.Add(ref sumRef, c) += v;
+                                Unsafe.Add(ref cntRef, c) += 1.0;
+                            }
+                        }
+                    }
+
+                    for (int c = 0; c < cols; c++)
+                    {
+                        double cnt = Unsafe.Add(ref cntRef, c);
+                        Unsafe.Add(ref dst, c) = cnt > 0.0 ? (float)(Unsafe.Add(ref sumRef, c) / cnt) : emptyValue;
+                    }
+                }
+                finally
+                {
+                    ArrayPool<double>.Shared.Return(sums);
+                    ArrayPool<double>.Shared.Return(counts);
+                }
+            }
+            else
+            {
+                bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+                int[] counts = ArrayPool<int>.Shared.Rent(cols);
+                try
+                {
+                    Array.Clear(selected, 0, cols);
+                    Array.Clear(sums, 0, cols);
+                    Array.Clear(counts, 0, cols);
+                    for (int i = 0; i < selectedCols!.Length; i++) selected[selectedCols[i]] = true;
+
+                    for (int r = 0; r < rows; r++)
+                    {
+                        int rowOff = r * cols;
+                        for (int c = 0; c < cols; c++)
+                        {
+                            if (!selected[c]) continue;
+                            float v = Unsafe.Add(ref src, rowOff + c);
+                            if (!float.IsNaN(v))
+                            {
+                                sums[c] += v;
+                                counts[c]++;
+                            }
+                        }
+                    }
+
                     for (int c = 0; c < cols; c++)
                     {
                         if (!selected[c]) continue;
-                        float v = Unsafe.Add(ref src, rowOff + c);
-                        if (!float.IsNaN(v))
-                        {
-                            sums[c] += v;
-                            counts[c]++;
-                        }
+                        Unsafe.Add(ref dst, c) = counts[c] > 0 ? (float)(sums[c] / counts[c]) : emptyValue;
                     }
                 }
-
-                for (int c = 0; c < cols; c++)
+                finally
                 {
-                    if (!selected[c]) continue;
-                    Unsafe.Add(ref dst, c) = counts[c] > 0 ? (float)(sums[c] / counts[c]) : emptyValue;
+                    ArrayPool<bool>.Shared.Return(selected);
+                    ArrayPool<double>.Shared.Return(sums);
+                    ArrayPool<int>.Shared.Return(counts);
                 }
-            }
-            finally
-            {
-                ArrayPool<bool>.Shared.Return(selected);
-                ArrayPool<double>.Shared.Return(sums);
-                ArrayPool<int>.Shared.Return(counts);
             }
         }
         else if (_strategy == ImputationStrategy.Median || _strategy == ImputationStrategy.MostFrequent)
@@ -418,9 +558,10 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
             float[] buf = ArrayPool<float>.Shared.Rent(rows);
             try
             {
-                for (int i = 0; i < selectedCols.Length; i++)
+                int colCount = allCols ? cols : selectedCols!.Length;
+                for (int i = 0; i < colCount; i++)
                 {
-                    int col = selectedCols[i];
+                    int col = allCols ? i : selectedCols![i];
                     int count = 0;
                     for (int r = 0; r < rows; r++)
                     {
@@ -434,16 +575,13 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                         continue;
                     }
 
-                    Array.Sort(buf, 0, count);
                     if (_strategy == ImputationStrategy.Median)
                     {
-                        double pos = 0.5 * (count - 1);
-                        int lo = (int)pos;
-                        int hi = (int)Math.Ceiling(pos); // reference TensorNanQuantile form, evaluated in double
-                        Unsafe.Add(ref dst, col) = (float)((1 - (pos - lo)) * (double)buf[lo] + (pos - lo) * (double)buf[hi]);
+                        Unsafe.Add(ref dst, col) = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, 0.5, 0, count - 1, out _);
                     }
                     else
                     {
+                        Array.Sort(buf, 0, count);
                         float bestVal = buf[0];
                         int bestCount = 1;
                         int curCount = 1;
@@ -484,24 +622,48 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _statistics = statsVec;
     }
 
-    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> statsVec, int[] selectedCols)
+    private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> statsVec, int[]? selectedCols)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
-        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
-        try
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+
+        ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref double stRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+
+        if (allCols)
         {
-            if (selected is not null)
+            int vecSize = SNVectorD.Count;
+            int simdEnd = cols - (cols % vecSize);
+
+            for (int r = 0; r < rows; r++)
             {
-                Array.Clear(selected, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var stVec = Unsafe.ReadUnaligned<SNVectorD>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref stRef, c)));
+                    var notNanMask = SNVector.Equals(vVec, vVec);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), SNVector.ConditionalSelect(notNanMask, vVec, stVec));
+                }
+                for (; c < cols; c++)
+                {
+                    double v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = double.IsNaN(v) ? Unsafe.Add(ref stRef, c) : v;
+                }
             }
 
-            ref double src = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            ref double stRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+            return result;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols!.Length; i++) selected[selectedCols[i]] = true;
 
             for (int r = 0; r < rows; r++)
             {
@@ -509,7 +671,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     double v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) && double.IsNaN(v)
+                    Unsafe.Add(ref dst, rowOff + c) = selected[c] && double.IsNaN(v)
                         ? Unsafe.Add(ref stRef, c)
                         : v;
                 }
@@ -517,30 +679,54 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
         finally
         {
-            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<bool>.Shared.Return(selected);
         }
 
         return result;
     }
 
-    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> statsVec, int[] selectedCols)
+    private static Matrix<T> TransformCoreFloat(Matrix<T> data, Vector<T> statsVec, int[]? selectedCols)
     {
         int rows = data.Rows;
         int cols = data.Columns;
         var result = new Matrix<T>(rows, cols);
-        bool allCols = PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
-        bool[]? selected = allCols ? null : ArrayPool<bool>.Shared.Rent(cols);
-        try
+        bool allCols = selectedCols is null || PreprocessingFastPath.CoversAllColumns(selectedCols, cols);
+
+        ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
+        ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
+        ref float stRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+
+        if (allCols)
         {
-            if (selected is not null)
+            int vecSize = SNVectorF.Count;
+            int simdEnd = cols - (cols % vecSize);
+
+            for (int r = 0; r < rows; r++)
             {
-                Array.Clear(selected, 0, cols);
-                for (int i = 0; i < selectedCols.Length; i++) selected[selectedCols[i]] = true;
+                int rowOff = r * cols;
+                int c = 0;
+                for (; c < simdEnd; c += vecSize)
+                {
+                    var vVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                    var stVec = Unsafe.ReadUnaligned<SNVectorF>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref stRef, c)));
+                    var notNanMask = SNVector.Equals(vVec, vVec);
+                    Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), SNVector.ConditionalSelect(notNanMask, vVec, stVec));
+                }
+                for (; c < cols; c++)
+                {
+                    float v = Unsafe.Add(ref src, rowOff + c);
+                    Unsafe.Add(ref dst, rowOff + c) = float.IsNaN(v) ? Unsafe.Add(ref stRef, c) : v;
+                }
             }
 
-            ref float src = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(data.AsSpan()));
-            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(result.AsWritableSpan()));
-            ref float stRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(statsVec.AsSpan()));
+            return result;
+        }
+
+        bool[] selected = ArrayPool<bool>.Shared.Rent(cols);
+        try
+        {
+            Array.Clear(selected, 0, cols);
+            for (int i = 0; i < selectedCols!.Length; i++) selected[selectedCols[i]] = true;
 
             for (int r = 0; r < rows; r++)
             {
@@ -548,7 +734,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 for (int c = 0; c < cols; c++)
                 {
                     float v = Unsafe.Add(ref src, rowOff + c);
-                    Unsafe.Add(ref dst, rowOff + c) = (selected is null || selected[c]) && float.IsNaN(v)
+                    Unsafe.Add(ref dst, rowOff + c) = selected[c] && float.IsNaN(v)
                         ? Unsafe.Add(ref stRef, c)
                         : v;
                 }
@@ -556,7 +742,7 @@ public class SimpleImputer<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
         finally
         {
-            if (selected is not null) ArrayPool<bool>.Shared.Return(selected);
+            ArrayPool<bool>.Shared.Return(selected);
         }
 
         return result;

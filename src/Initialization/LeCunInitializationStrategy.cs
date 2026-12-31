@@ -41,8 +41,7 @@ public class LeCunInitializationStrategy<T> : InitializationStrategyBase<T>
     public override void InitializeWeights(Tensor<T> weights, int inputSize, int outputSize)
     {
         var stddev = Math.Sqrt(1.0 / inputSize);
-        var span = weights.AsWritableSpan();
-        ConversionsHelper.FillFromSamples(span, () => SampleGaussian(0, stddev));
+        FillGaussian(weights.AsWritableSpan(), 0.0, stddev);
     }
 
     /// <inheritdoc />

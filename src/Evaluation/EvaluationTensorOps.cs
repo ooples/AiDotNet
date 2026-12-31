@@ -175,7 +175,7 @@ internal static class EvaluationTensorOps<T>
     }
 
     [AiDotNet.Attributes.ScalarKernel("single-pass zero-allocation span reduction for label confusion counts")]
-    private static (int TruePositives, int PredictedPositives, int ActualPositives) LabelCountsSpan(
+    internal static (int TruePositives, int PredictedPositives, int ActualPositives) LabelCountsSpan(
         ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals, T label)
     {
         int n = predictions.Length;
@@ -642,6 +642,14 @@ internal static class EvaluationTensorOps<T>
     /// </summary>
     internal static T RocAuc(Tensor<T> scores, Tensor<T> positiveMask)
     {
+        if (scores.IsContiguous && positiveMask.IsContiguous && scores.Length == positiveMask.Length)
+        {
+            if (TryRocAucFromMaskSpan(scores.AsSpan(), positiveMask.AsSpan(), out T fastResult))
+            {
+                return fastResult;
+            }
+        }
+
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         int positives = Count(positiveMask);
@@ -652,12 +660,195 @@ internal static class EvaluationTensorOps<T>
     }
 
     /// <summary>
+    /// Zero-allocation span fast path for binary ROC-AUC where positives are <c>actuals[i] &gt; 0.5</c>.
+    /// Falls back to the tensor path if any score is NaN.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort single-pass ROC-AUC from spans")]
+    internal static T RocAucBinarySpan(ReadOnlySpan<T> scores, ReadOnlySpan<T> actuals)
+    {
+        int n = scores.Length;
+        if (n == 0) return NumOps.FromDouble(0.5);
+
+        if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        {
+            double[] keys = ArrayPool<double>.Shared.Rent(n);
+            byte[] isPos = ArrayPool<byte>.Shared.Rent(n);
+            try
+            {
+                int positives = 0;
+                bool hasNaN = false;
+
+                if (typeof(T) == typeof(double))
+                {
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores));
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actuals));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double s = Unsafe.Add(ref sRef, i);
+                        if (double.IsNaN(s)) { hasNaN = true; break; }
+                        keys[i] = s;
+                        byte p = Unsafe.Add(ref aRef, i) > 0.5 ? (byte)1 : (byte)0;
+                        isPos[i] = p;
+                        positives += p;
+                    }
+                }
+                else
+                {
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores));
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actuals));
+                    for (int i = 0; i < n; i++)
+                    {
+                        float s = Unsafe.Add(ref sRef, i);
+                        if (float.IsNaN(s)) { hasNaN = true; break; }
+                        keys[i] = s;
+                        byte p = Unsafe.Add(ref aRef, i) > 0.5f ? (byte)1 : (byte)0;
+                        isPos[i] = p;
+                        positives += p;
+                    }
+                }
+
+                if (!hasNaN)
+                {
+                    int negatives = n - positives;
+                    if (positives == 0 || negatives == 0) return NumOps.FromDouble(0.5);
+                    return NumOps.FromDouble(ComputeRocAucFromSortedBuffers(keys, isPos, n, positives, negatives));
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(keys);
+                ArrayPool<byte>.Shared.Return(isPos);
+            }
+        }
+
+        // Fallback for NaN scores
+        var scoreTensor = ToTensor(scores);
+        var actualTensor = ToTensor(actuals);
+        Tensor<T> positiveMask;
+        using (new NoGradScope<T>())
+        {
+            positiveMask = AiDotNetEngine.Current.TensorGreaterThan(actualTensor, NumOps.FromDouble(0.5));
+        }
+
+        int pos = Count(positiveMask);
+        if (pos == 0 || pos == n) return NumOps.FromDouble(0.5);
+        return RocAuc(scoreTensor, positiveMask);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort single-pass ROC-AUC from mask span")]
+    private static bool TryRocAucFromMaskSpan(ReadOnlySpan<T> scores, ReadOnlySpan<T> positiveMask, out T result)
+    {
+        if (typeof(T) != typeof(double) && typeof(T) != typeof(float))
+        {
+            result = NumOps.Zero;
+            return false;
+        }
+
+        int n = scores.Length;
+        if (n == 0)
+        {
+            result = NumOps.FromDouble(0.5);
+            return true;
+        }
+
+        double[] keys = ArrayPool<double>.Shared.Rent(n);
+        byte[] isPos = ArrayPool<byte>.Shared.Rent(n);
+        try
+        {
+            int positives = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores));
+                ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(positiveMask));
+                for (int i = 0; i < n; i++)
+                {
+                    double s = Unsafe.Add(ref sRef, i);
+                    if (double.IsNaN(s)) { result = NumOps.Zero; return false; }
+                    keys[i] = s;
+                    byte p = Unsafe.Add(ref mRef, i) != 0.0 ? (byte)1 : (byte)0;
+                    isPos[i] = p;
+                    positives += p;
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores));
+                ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(positiveMask));
+                for (int i = 0; i < n; i++)
+                {
+                    float s = Unsafe.Add(ref sRef, i);
+                    if (float.IsNaN(s)) { result = NumOps.Zero; return false; }
+                    keys[i] = s;
+                    byte p = Unsafe.Add(ref mRef, i) != 0.0f ? (byte)1 : (byte)0;
+                    isPos[i] = p;
+                    positives += p;
+                }
+            }
+
+            int negatives = n - positives;
+            if (positives == 0 || negatives == 0)
+            {
+                result = NumOps.FromDouble(0.5);
+                return true;
+            }
+
+            result = NumOps.FromDouble(ComputeRocAucFromSortedBuffers(keys, isPos, n, positives, negatives));
+            return true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<byte>.Shared.Return(isPos);
+        }
+    }
+
+    private static double ComputeRocAucFromSortedBuffers(double[] keys, byte[] isPos, int n, int positives, int negatives)
+    {
+        Array.Sort(keys, isPos, 0, n);
+        double pairCredit = 0.0;
+        long negSoFar = 0;
+        int i = 0;
+        while (i < n)
+        {
+            double val = keys[i];
+            int j = i + 1;
+            while (j < n && keys[j] == val) j++;
+
+            long groupPos = 0;
+            long groupNeg = 0;
+            for (int k = i; k < j; k++)
+            {
+                if (isPos[k] != 0) groupPos++;
+                else groupNeg++;
+            }
+
+            if (groupPos > 0)
+            {
+                pairCredit += groupPos * (double)(negSoFar + negSoFar + groupNeg);
+            }
+
+            negSoFar += groupNeg;
+            i = j;
+        }
+
+        return pairCredit / (2.0 * positives * negatives);
+    }
+
+    /// <summary>
     /// Average precision of <paramref name="scores"/> for the 1/0 <paramref name="positiveMask"/>: the sum over
     /// distinct thresholds of precision times the recall gained there (scikit-learn's
     /// <c>average_precision_score</c>). Returns zero when there is no positive.
     /// </summary>
     internal static T AveragePrecision(Tensor<T> scores, Tensor<T> positiveMask)
     {
+        if (scores.IsContiguous && positiveMask.IsContiguous && scores.Length == positiveMask.Length)
+        {
+            if (TryAveragePrecisionFromMaskSpan(scores.AsSpan(), positiveMask.AsSpan(), out T fastResult))
+            {
+                return fastResult;
+            }
+        }
+
         using var noGrad = new NoGradScope<T>();
         var engine = AiDotNetEngine.Current;
         int positives = Count(positiveMask);
@@ -676,6 +867,281 @@ internal static class EvaluationTensorOps<T>
         // Each positive adds 1 / positives of recall at its threshold.
         var gained = engine.TensorSum(engine.TensorMultiply(positiveMask.Cast<double>(), precision));
         return NumOps.FromDouble(gained / positives);
+    }
+
+    /// <summary>
+    /// Zero-allocation span fast path for average precision where positives equal <paramref name="positiveLabel"/>.
+    /// Falls back to the tensor path if any score is NaN.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort single-pass average precision from spans")]
+    internal static T AveragePrecisionSpan(ReadOnlySpan<T> scores, ReadOnlySpan<T> actuals, T positiveLabel)
+    {
+        int n = scores.Length;
+        if (n == 0) return NumOps.Zero;
+
+        if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        {
+            double[] keys = ArrayPool<double>.Shared.Rent(n);
+            byte[] isPos = ArrayPool<byte>.Shared.Rent(n);
+            try
+            {
+                int positives = 0;
+                bool hasNaN = false;
+
+                if (typeof(T) == typeof(double))
+                {
+                    double target = Unsafe.As<T, double>(ref positiveLabel);
+                    ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores));
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(actuals));
+                    for (int i = 0; i < n; i++)
+                    {
+                        double s = Unsafe.Add(ref sRef, i);
+                        if (double.IsNaN(s)) { hasNaN = true; break; }
+                        keys[i] = s;
+                        byte p = Unsafe.Add(ref aRef, i) == target ? (byte)1 : (byte)0;
+                        isPos[i] = p;
+                        positives += p;
+                    }
+                }
+                else
+                {
+                    float target = Unsafe.As<T, float>(ref positiveLabel);
+                    ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores));
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(actuals));
+                    for (int i = 0; i < n; i++)
+                    {
+                        float s = Unsafe.Add(ref sRef, i);
+                        if (float.IsNaN(s)) { hasNaN = true; break; }
+                        keys[i] = s;
+                        byte p = Unsafe.Add(ref aRef, i) == target ? (byte)1 : (byte)0;
+                        isPos[i] = p;
+                        positives += p;
+                    }
+                }
+
+                if (!hasNaN)
+                {
+                    if (positives == 0) return NumOps.Zero;
+                    return NumOps.FromDouble(ComputeAveragePrecisionFromSortedBuffers(keys, isPos, n, positives));
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(keys);
+                ArrayPool<byte>.Shared.Return(isPos);
+            }
+        }
+
+        // Fallback for NaN scores
+        var scoreTensor = ToTensor(scores);
+        var positiveMask = EqualMask(ToTensor(actuals), positiveLabel);
+        return AveragePrecision(scoreTensor, positiveMask);
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort single-pass average precision from mask span")]
+    private static bool TryAveragePrecisionFromMaskSpan(ReadOnlySpan<T> scores, ReadOnlySpan<T> positiveMask, out T result)
+    {
+        if (typeof(T) != typeof(double) && typeof(T) != typeof(float))
+        {
+            result = NumOps.Zero;
+            return false;
+        }
+
+        int n = scores.Length;
+        if (n == 0)
+        {
+            result = NumOps.Zero;
+            return true;
+        }
+
+        double[] keys = ArrayPool<double>.Shared.Rent(n);
+        byte[] isPos = ArrayPool<byte>.Shared.Rent(n);
+        try
+        {
+            int positives = 0;
+            if (typeof(T) == typeof(double))
+            {
+                ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(scores));
+                ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(positiveMask));
+                for (int i = 0; i < n; i++)
+                {
+                    double s = Unsafe.Add(ref sRef, i);
+                    if (double.IsNaN(s)) { result = NumOps.Zero; return false; }
+                    keys[i] = s;
+                    byte p = Unsafe.Add(ref mRef, i) != 0.0 ? (byte)1 : (byte)0;
+                    isPos[i] = p;
+                    positives += p;
+                }
+            }
+            else
+            {
+                ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(scores));
+                ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(positiveMask));
+                for (int i = 0; i < n; i++)
+                {
+                    float s = Unsafe.Add(ref sRef, i);
+                    if (float.IsNaN(s)) { result = NumOps.Zero; return false; }
+                    keys[i] = s;
+                    byte p = Unsafe.Add(ref mRef, i) != 0.0f ? (byte)1 : (byte)0;
+                    isPos[i] = p;
+                    positives += p;
+                }
+            }
+
+            if (positives == 0)
+            {
+                result = NumOps.Zero;
+                return true;
+            }
+
+            result = NumOps.FromDouble(ComputeAveragePrecisionFromSortedBuffers(keys, isPos, n, positives));
+            return true;
+        }
+        finally
+        {
+            ArrayPool<double>.Shared.Return(keys);
+            ArrayPool<byte>.Shared.Return(isPos);
+        }
+    }
+
+    private static double ComputeAveragePrecisionFromSortedBuffers(double[] keys, byte[] isPos, int n, int positives)
+    {
+        Array.Sort(keys, isPos, 0, n);
+        double gained = 0.0;
+        long posBelow = 0;
+        int i = 0;
+        while (i < n)
+        {
+            double val = keys[i];
+            int j = i + 1;
+            while (j < n && keys[j] == val) j++;
+
+            long groupPos = 0;
+            for (int k = i; k < j; k++)
+            {
+                if (isPos[k] != 0) groupPos++;
+            }
+
+            if (groupPos > 0)
+            {
+                double tp = positives - posBelow;
+                double pp = n - i;
+                gained += groupPos * (tp / pp);
+            }
+
+            posBelow += groupPos;
+            i = j;
+        }
+
+        return gained / positives;
+    }
+
+    /// <summary>
+    /// Zero-allocation span fast path for Spearman's rank correlation using pooled mid-rank sorting.
+    /// Falls back to the tensor path if any value is NaN.
+    /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort zero-allocation Spearman rank correlation from spans")]
+    internal static T SpearmanCorrelationSpan(ReadOnlySpan<T> predictions, ReadOnlySpan<T> actuals)
+    {
+        int n = predictions.Length;
+        if (n < 2) return NumOps.Zero;
+
+        if (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+        {
+            double[] predRanks = ArrayPool<double>.Shared.Rent(n);
+            double[] actRanks = ArrayPool<double>.Shared.Rent(n);
+            double[] keys = ArrayPool<double>.Shared.Rent(n);
+            int[] indices = ArrayPool<int>.Shared.Rent(n);
+            try
+            {
+                if (TryComputeMidRanks(predictions, keys, indices, predRanks, n) &&
+                    TryComputeMidRanks(actuals, keys, indices, actRanks, n))
+                {
+                    double mean = (n + 1) * 0.5;
+                    double covariance = 0.0;
+                    double predictedVariance = 0.0;
+                    double actualVariance = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double dp = predRanks[i] - mean;
+                        double da = actRanks[i] - mean;
+                        covariance += dp * da;
+                        predictedVariance += dp * dp;
+                        actualVariance += da * da;
+                    }
+
+                    if (predictedVariance < 1e-12 || actualVariance < 1e-12) return NumOps.Zero;
+                    return NumOps.FromDouble(covariance / (Math.Sqrt(predictedVariance) * Math.Sqrt(actualVariance)));
+                }
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(predRanks);
+                ArrayPool<double>.Shared.Return(actRanks);
+                ArrayPool<double>.Shared.Return(keys);
+                ArrayPool<int>.Shared.Return(indices);
+            }
+        }
+
+        // Fallback for NaN values
+        var engine = AiDotNetEngine.Current;
+        using var noGrad = new NoGradScope<T>();
+        var pred = ToTensor(predictions);
+        var actual = ToTensor(actuals);
+        var pRanks = MidRanks(pred);
+        var aRanks = MidRanks(actual);
+        var dpT = engine.TensorSubtractScalar(pRanks, engine.TensorMean(pRanks));
+        var daT = engine.TensorSubtractScalar(aRanks, engine.TensorMean(aRanks));
+        double cov = engine.TensorSum(engine.TensorMultiply(dpT, daT));
+        double pVar = TensorReductionHelper.SumOfSquares(engine, dpT);
+        double aVar = TensorReductionHelper.SumOfSquares(engine, daT);
+        if (pVar < 1e-12 || aVar < 1e-12) return NumOps.Zero;
+        return NumOps.FromDouble(cov / (Math.Sqrt(pVar) * Math.Sqrt(aVar)));
+    }
+
+    [AiDotNet.Attributes.ScalarKernel("pooled-sort mid-rank computation from span")]
+    private static bool TryComputeMidRanks(ReadOnlySpan<T> values, double[] keys, int[] indices, double[] ranks, int n)
+    {
+        if (typeof(T) == typeof(double))
+        {
+            ref double vRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(values));
+            for (int i = 0; i < n; i++)
+            {
+                double v = Unsafe.Add(ref vRef, i);
+                if (double.IsNaN(v)) return false;
+                keys[i] = v;
+                indices[i] = i;
+            }
+        }
+        else
+        {
+            ref float vRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(values));
+            for (int i = 0; i < n; i++)
+            {
+                float v = Unsafe.Add(ref vRef, i);
+                if (float.IsNaN(v)) return false;
+                keys[i] = v;
+                indices[i] = i;
+            }
+        }
+
+        Array.Sort(keys, indices, 0, n);
+        int pos = 0;
+        while (pos < n)
+        {
+            double val = keys[pos];
+            int end = pos + 1;
+            while (end < n && keys[end] == val) end++;
+
+            double midRank = (pos + end + 1) * 0.5;
+            for (int k = pos; k < end; k++)
+            {
+                ranks[indices[k]] = midRank;
+            }
+            pos = end;
+        }
+
+        return true;
     }
 
     /// <summary>

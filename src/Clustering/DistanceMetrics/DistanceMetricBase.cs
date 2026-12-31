@@ -1,6 +1,10 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Clustering.Interfaces;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Clustering.DistanceMetrics;
 
@@ -54,6 +58,60 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
         if (length < 0 || length > a.Length || length > b.Length)
             throw new ArgumentOutOfRangeException(nameof(length),
                 $"Length ({length}) must be non-negative and within bounds of both arrays (a={a.Length}, b={b.Length}).");
+
+        var selfType = GetType();
+        var sa = a.AsSpan(0, length);
+        var sb = b.AsSpan(0, length);
+        if (typeof(T) == typeof(double))
+        {
+            if (selfType == typeof(EuclideanDistance<T>))
+            {
+                double dist = Math.Sqrt(EuclideanDistance<T>.ComputeSquaredDouble(sa, sb));
+                return Unsafe.As<double, T>(ref dist);
+            }
+            if (selfType == typeof(CosineDistance<T>))
+            {
+                double dist = 1.0 - CosineDistance<T>.ComputeSimilarityDouble(sa, sb);
+                return Unsafe.As<double, T>(ref dist);
+            }
+            if (selfType == typeof(ManhattanDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                double dist = ManhattanDistance<T>.ComputeDouble(sa, sb);
+                return Unsafe.As<double, T>(ref dist);
+            }
+            if (selfType == typeof(ChebyshevDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                double dist = ChebyshevDistance<T>.ComputeDouble(sa, sb);
+                return Unsafe.As<double, T>(ref dist);
+            }
+        }
+        else if (typeof(T) == typeof(float))
+        {
+            if (selfType == typeof(EuclideanDistance<T>))
+            {
+                float dist = (float)Math.Sqrt(EuclideanDistance<T>.ComputeSquaredFloat(sa, sb));
+                return Unsafe.As<float, T>(ref dist);
+            }
+            if (selfType == typeof(CosineDistance<T>))
+            {
+                float dist = (float)(1.0 - CosineDistance<T>.ComputeSimilarityFloat(sa, sb));
+                return Unsafe.As<float, T>(ref dist);
+            }
+            if (selfType == typeof(ManhattanDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                float dist = (float)ManhattanDistance<T>.ComputeFloat(sa, sb);
+                return Unsafe.As<float, T>(ref dist);
+            }
+            if (selfType == typeof(ChebyshevDistance<T>)
+                && Engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive && GradientTape<T>.Current is null)
+            {
+                float dist = ChebyshevDistance<T>.ComputeFloat(sa, sb);
+                return Unsafe.As<float, T>(ref dist);
+            }
+        }
 
         return Compute(Vector<T>.Wrap(a, 0, length), Vector<T>.Wrap(b, 0, length));
     }
@@ -167,6 +225,33 @@ public abstract class DistanceMetricBase<T> : IDistanceMetric<T>
         var bSpan = bContig.AsSpan();
         var result = new Tensor<T>(new[] { rows });
         var rSpan = result.AsWritableSpan();
+
+        if (GetType() == typeof(CosineDistance<T>))
+        {
+            if (typeof(T) == typeof(double))
+            {
+                ref double rDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rSpan));
+                for (int r = 0; r < rows; r++)
+                {
+                    int offset = r * cols;
+                    Unsafe.Add(ref rDst, r) = 1.0 - CosineDistance<T>.ComputeSimilarityDouble(
+                        aSpan.Slice(offset, cols), bSpan.Slice(offset, cols));
+                }
+                return result;
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                ref float rDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rSpan));
+                for (int r = 0; r < rows; r++)
+                {
+                    int offset = r * cols;
+                    Unsafe.Add(ref rDst, r) = (float)(1.0 - CosineDistance<T>.ComputeSimilarityFloat(
+                        aSpan.Slice(offset, cols), bSpan.Slice(offset, cols)));
+                }
+                return result;
+            }
+        }
 
         // Every Compute call gets its own row vectors: a custom metric may keep a vector it was given, so
         // the rows are never shared scratch that a later row (or the array pool) would overwrite.

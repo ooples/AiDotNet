@@ -1,3 +1,8 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Compilation;
+
 namespace AiDotNet.Kernels;
 
 /// <summary>
@@ -151,25 +156,135 @@ public class RationalQuadraticKernel<T> : IKernelFunction<T>
         if (x1.Length != x2.Length)
             throw new ArgumentException("Vectors must have the same length.");
 
+        if (AiDotNetEngine.Current.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double r2 = ComputeSquaredDistanceDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                double scaledR2 = r2 / (2.0 * _alpha * _lengthScale * _lengthScale);
+                double res = _variance * Math.Pow(1.0 + scaledR2, -_alpha);
+                return Unsafe.As<double, T>(ref res);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float r2 = ComputeSquaredDistanceFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                float scaledR2 = r2 / (float)(2.0 * _alpha * _lengthScale * _lengthScale);
+                float res = (float)_variance * (float)Math.Pow(1.0f + scaledR2, -_alpha);
+                return Unsafe.As<float, T>(ref res);
+            }
+        }
+
         // Compute squared Euclidean distance
-        T r2 = SquaredDistance(x1, x2);
+        T r2Fallback = SquaredDistance(x1, x2);
 
         // Compute RQ kernel: sigma^2 * (1 + r^2/(2*alpha*l^2))^(-alpha)
-        T scaledR2 = _numOps.Divide(r2, _numOps.FromDouble(2.0 * _alpha * _lengthScale * _lengthScale));
+        T scaledR2Fallback = _numOps.Divide(r2Fallback, _numOps.FromDouble(2.0 * _alpha * _lengthScale * _lengthScale));
         T result = _numOps.Multiply(_numOps.FromDouble(_variance),
-            _numOps.Power(_numOps.Add(_numOps.One, scaledR2), _numOps.FromDouble(-_alpha)));
+            _numOps.Power(_numOps.Add(_numOps.One, scaledR2Fallback), _numOps.FromDouble(-_alpha)));
 
         return result;
     }
 
     /// <summary>
-    /// Squared Euclidean distance between two points, computed with engine ops.
+    /// Squared Euclidean distance between two points, computed with SIMD on CPU or engine ops otherwise.
     /// </summary>
     private static T SquaredDistance(Vector<T> x1, Vector<T> x2)
     {
         var engine = AiDotNetEngine.Current;
+        if (x1.Length == x2.Length && engine.GetType() == typeof(CpuEngine) && !GraphMode.IsActive)
+        {
+            if (typeof(T) == typeof(double))
+            {
+                double sq = ComputeSquaredDistanceDouble(
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                return Unsafe.As<double, T>(ref sq);
+            }
+
+            if (typeof(T) == typeof(float))
+            {
+                float sq = ComputeSquaredDistanceFloat(
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x1.AsSpan())),
+                    ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(x2.AsSpan())),
+                    x1.Length);
+                return Unsafe.As<float, T>(ref sq);
+            }
+        }
+
         var diff = engine.Subtract(x1, x2);
         return engine.DotProduct(diff, diff);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static double ComputeSquaredDistanceDouble(ref double ra, ref double rb, int n)
+    {
+        double sq = 0.0;
+        int i = 0;
+
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<double>.Count)
+        {
+            int width = System.Numerics.Vector<double>.Count;
+            int limit = n - width;
+            var vSum = System.Numerics.Vector<double>.Zero;
+            for (; i <= limit; i += width)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref ra, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref rb, i)));
+                var diff = va - vb;
+                vSum += diff * diff;
+            }
+            sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<double>.One);
+        }
+
+        for (; i < n; i++)
+        {
+            double d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            sq += d * d;
+        }
+
+        return sq;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float ComputeSquaredDistanceFloat(ref float ra, ref float rb, int n)
+    {
+        float sq = 0.0f;
+        int i = 0;
+
+        if (System.Numerics.Vector.IsHardwareAccelerated && n >= System.Numerics.Vector<float>.Count)
+        {
+            int width = System.Numerics.Vector<float>.Count;
+            int limit = n - width;
+            var vSum = System.Numerics.Vector<float>.Zero;
+            for (; i <= limit; i += width)
+            {
+                var va = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref ra, i)));
+                var vb = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(
+                    ref Unsafe.As<float, byte>(ref Unsafe.Add(ref rb, i)));
+                var diff = va - vb;
+                vSum += diff * diff;
+            }
+            sq = System.Numerics.Vector.Dot(vSum, System.Numerics.Vector<float>.One);
+        }
+
+        for (; i < n; i++)
+        {
+            float d = Unsafe.Add(ref ra, i) - Unsafe.Add(ref rb, i);
+            sq += d * d;
+        }
+
+        return sq;
     }
 
     /// <summary>

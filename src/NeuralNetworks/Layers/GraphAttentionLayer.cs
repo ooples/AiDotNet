@@ -81,12 +81,20 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         };
     }
 
+    private static readonly int[] PermuteWeights = [1, 0, 2];
+    private static readonly int[] Axis1 = [1];
+    private static readonly int[] Axis2 = [2];
+    private static readonly int[] Axis3 = [3];
+
     private readonly int _inputFeatures;
     private readonly int _outputFeatures;
     private readonly int _numHeads;
     private readonly bool _concatenateHeads;
     private readonly int _combinedOutputFeatures;
     private readonly T _alpha; // LeakyReLU negative slope
+    private readonly double _alphaDouble;
+    private readonly T _maskNegInf;
+    private readonly T _numHeadsT;
     private readonly double _dropoutRate;
     private readonly Random _random;
 
@@ -210,6 +218,9 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         _concatenateHeads = concatenateHeads;
         _combinedOutputFeatures = concatenateHeads ? checked(outputFeatures * numHeads) : outputFeatures;
         _alpha = NumOps.FromDouble(alpha);
+        _alphaDouble = alpha;
+        _maskNegInf = NumOps.FromDouble(-1e9);
+        _numHeadsT = NumOps.FromDouble(numHeads);
         _dropoutRate = dropoutRate;
         // Seed from the layer's RandomSeed (wired from architecture.RandomSeed via the
         // LayerInitializationSeedScope) so weight init AND the training-time dropout mask are
@@ -425,7 +436,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
                 effectiveWeights,
                 attnWeightsNeighbour,
                 attnWeightsSelf,
-                NumOps.ToDouble(_alpha),
+                _alphaDouble,
                 concatenate: _concatenateHeads,
                 out _);
 
@@ -475,7 +486,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // derives exact gradients for _weights, _attentionWeights and _bias.
         var adjacency = _adjacencyMatrix;
         bool adjacency2D = (adjacency ?? throw new InvalidOperationException("adjacency is null where it is required.")).Shape.Length == 2;
-        T maskNegInf = NumOps.FromDouble(-1e9);
+        T maskNegInf = _maskNegInf;
 
         // The masked dense attention below, computed over the graph's edges only. A row's softmax over its stored
         // neighbours is exactly the dense softmax with the -1e9 additive mask: every masked entry contributes
@@ -498,15 +509,15 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             // Wh for every head at once: [B*N, in] @ [in, H*F], laid out [B, N, H, F] as the CSR op reads it.
             var allHeadWeights = _numHeads == 1
                 ? Engine.Reshape(effectiveWeights, [_inputFeatures, _outputFeatures])
-                : Engine.Reshape(Engine.TensorPermute(effectiveWeights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
+                : Engine.Reshape(Engine.TensorPermute(effectiveWeights, PermuteWeights), [_inputFeatures, _numHeads * _outputFeatures]);
             var transformedAll = Engine.TensorMatMul(
                 Engine.Reshape(processInput, [batchSize * numNodes, _inputFeatures]), allHeadWeights);
             bool dropoutActive = _dropoutRate > 0.0 && IsTrainingMode;
             var aggregatedAll = csr.Aggregate(Engine, transformedAll, _attentionWeights, csrGraph,
-                NumOps.ToDouble(_alpha), dropoutActive ? _dropoutRate : 0.0, dropoutActive ? _random : null);
+                _alphaDouble, dropoutActive ? _dropoutRate : 0.0, dropoutActive ? _random : null);
             var combinedSparse = _concatenateHeads || _numHeads == 1
                 ? Engine.Reshape(aggregatedAll, [batchSize, numNodes, _combinedOutputFeatures])
-                : Engine.ReduceMean(Engine.Reshape(aggregatedAll, [batchSize, numNodes, _numHeads, _outputFeatures]), [2], keepDims: false);
+                : Engine.ReduceMean(Engine.Reshape(aggregatedAll, [batchSize, numNodes, _numHeads, _outputFeatures]), Axis2, keepDims: false);
             var sparseBias = Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]);
             var activatedSparse = ApplyActivation(Engine.TensorAdd(combinedSparse, sparseBias));
             return RestoreDenseOutputRank(activatedSparse, rank, numNodes);
@@ -514,27 +525,43 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
         // The additive attention mask depends only on the batch element (adjacency[b]), not the
         // head, so build it once per batch element instead of recomputing the identical O(numNodes^2)
-        // mask _numHeads times per element inside the (h, b) nest. It is a constant tensor (not a
-        // tape parameter), so the same instance can be reused across heads.
+        // mask _numHeads times per element inside the (h, b) nest. When adjacency is 2D, every batch
+        // element shares the same graph, so compute it once and reuse across all batch elements.
         var perBatchMasks = new Tensor<T>[batchSize];
         // A node with no neighbour (an all-zero adjacency row, e.g. no self-loop) has every entry of its row masked,
         // and the softmax of a fully masked row is a uniform 1/N over ALL nodes - it would aggregate features of nodes
         // it is not connected to. Its neighbourhood is empty, so its aggregation must be zero (as in PyG / DGL with an
         // empty neighbourhood): [N, 1] row gates, 1 where the row has an edge (its mask row max is 0), else 0.
         var perBatchRowGates = new Tensor<T>[batchSize];
-        for (int b = 0; b < batchSize; b++)
+        if (adjacency2D)
         {
-            perBatchMasks[b] = graphIsReplayedData
-                ? RecordedAttentionMask(adjacency, adjacency2D, b, numNodes, maskNegInf)
-                : BuildAttentionMask(adjacency, adjacency2D, b, numNodes, maskNegInf);
-            // Engine ops over the mask (no host read), so a compiled plan replays them on each step's adjacency.
-            perBatchRowGates[b] = Engine.TensorEquals(
-                Engine.ReduceMax(perBatchMasks[b], new[] { 1 }, true), NumOps.Zero);
+            var sharedMask = graphIsReplayedData
+                ? RecordedAttentionMask(adjacency, true, 0, numNodes, maskNegInf)
+                : BuildAttentionMask(adjacency, true, 0, numNodes, maskNegInf);
+            var sharedRowGate = Engine.TensorEquals(
+                Engine.ReduceMax(sharedMask, Axis1, true), NumOps.Zero);
+            for (int b = 0; b < batchSize; b++)
+            {
+                perBatchMasks[b] = sharedMask;
+                perBatchRowGates[b] = sharedRowGate;
+            }
+        }
+        else
+        {
+            for (int b = 0; b < batchSize; b++)
+            {
+                perBatchMasks[b] = graphIsReplayedData
+                    ? RecordedAttentionMask(adjacency, false, b, numNodes, maskNegInf)
+                    : BuildAttentionMask(adjacency, false, b, numNodes, maskNegInf);
+                // Engine ops over the mask (no host read), so a compiled plan replays them on each step's adjacency.
+                perBatchRowGates[b] = Engine.TensorEquals(
+                    Engine.ReduceMax(perBatchMasks[b], Axis1, true), NumOps.Zero);
+            }
         }
 
         // Retain every head output until the paper's head-combination operation. Hidden
         // GAT layers concatenate heads; the final prediction layer averages them.
-        var denseHeadOutputs = new Tensor<T>[_numHeads];
+        var denseHeadOutputs = _concatenateHeads ? new Tensor<T>[_numHeads] : null;
         Tensor<T>? denseHeadSum = null;
         for (int h = 0; h < _numHeads; h++)
         {
@@ -552,13 +579,16 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             var attnNeigh = Engine.Reshape(
                 Engine.TensorSlice(_attentionWeights, [h, _outputFeatures], [1, _outputFeatures]), [_outputFeatures, 1]);
 
-            var perBatchOutputs = new Tensor<T>[batchSize];
+            var perBatchOutputs = batchSize == 1 ? null : new Tensor<T>[batchSize];
+            Tensor<T>? singleBatchOutput = null;
             for (int b = 0; b < batchSize; b++)
             {
                 // Wh for this graph: [numNodes, outputFeatures] (on-tape).
-                var wh = Engine.Reshape(
-                    Engine.TensorSlice(transformedHead, [b, 0, 0], [1, numNodes, _outputFeatures]),
-                    [numNodes, _outputFeatures]);
+                var wh = batchSize == 1
+                    ? Engine.Reshape(transformedHead, [numNodes, _outputFeatures])
+                    : Engine.Reshape(
+                        Engine.TensorSlice(transformedHead, [b, 0, 0], [1, numNodes, _outputFeatures]),
+                        [numNodes, _outputFeatures]);
                 // self_i = Wh_i · a_self -> [numNodes, 1]; neigh_j = Wh_j · a_neigh -> [numNodes, 1].
                 var selfScores = Engine.TensorMatMul(wh, attnSelf);
                 var neighborScores = Engine.TensorMatMul(wh, attnNeigh);
@@ -583,18 +613,25 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
                 }
                 // Aggregate neighbour features: [N,N] @ [N,F] -> [N,F] (on-tape).
                 var aggregated = Engine.TensorMatMul(coeff, wh);
-                perBatchOutputs[b] = Engine.Reshape(aggregated, [1, numNodes, _outputFeatures]);
+                var batchOut = Engine.Reshape(aggregated, [1, numNodes, _outputFeatures]);
+                if (perBatchOutputs is null)
+                    singleBatchOutput = batchOut;
+                else
+                    perBatchOutputs[b] = batchOut;
             }
 
-            var headOutput = batchSize == 1 ? perBatchOutputs[0] : Engine.Concat(perBatchOutputs, 0);
-            denseHeadOutputs[h] = headOutput;
-            if (!_concatenateHeads)
+            var headOutput = perBatchOutputs is null
+                ? (singleBatchOutput ?? throw new InvalidOperationException("singleBatchOutput was not produced."))
+                : Engine.Concat(perBatchOutputs, 0);
+            if (denseHeadOutputs is not null)
+                denseHeadOutputs[h] = headOutput;
+            else
                 denseHeadSum = denseHeadSum is null ? headOutput : Engine.TensorAdd(denseHeadSum, headOutput);
         }
 
-        var combinedHeads = _concatenateHeads
+        var combinedHeads = denseHeadOutputs is not null
             ? Engine.Concat(denseHeadOutputs, 2)
-            : Engine.TensorDivideScalar((denseHeadSum ?? throw new InvalidOperationException("denseHeadSum is null where it is required.")), NumOps.FromDouble(_numHeads));
+            : Engine.TensorDivideScalar((denseHeadSum ?? throw new InvalidOperationException("denseHeadSum is null where it is required.")), _numHeadsT);
         var denseBias = Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]);
         output = Engine.TensorAdd(combinedHeads, denseBias);
 
@@ -650,19 +687,21 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     {
         var sources = _edgeSourceIndices ?? throw new InvalidOperationException("Edge list is not set.");
         var targets = _edgeTargetIndices ?? throw new InvalidOperationException("Edge list is not set.");
-        var src = sources.ToArray();
-        var dst = targets.ToArray();
-        int edges = src.Length;
+        sources = sources.Contiguous();
+        targets = targets.Contiguous();
+        var srcSpan = sources.AsSpan();
+        var dstSpan = targets.AsSpan();
+        int edges = srcSpan.Length;
         for (int e = 0; e < edges; e++)
         {
-            if ((uint)src[e] >= (uint)numNodes || (uint)dst[e] >= (uint)numNodes)
-                throw new ArgumentException($"Edge {e} ({src[e]} -> {dst[e]}) is outside the graph's {numNodes} nodes.");
+            if ((uint)srcSpan[e] >= (uint)numNodes || (uint)dstSpan[e] >= (uint)numNodes)
+                throw new ArgumentException($"Edge {e} ({srcSpan[e]} -> {dstSpan[e]}) is outside the graph's {numNodes} nodes.");
         }
 
         // Wh for every head at once: [B*N, in] @ [in, H*F] -> [B, N, H, F].
         var allHeadWeights = _numHeads == 1
             ? Engine.Reshape(effectiveWeights, [_inputFeatures, _outputFeatures])
-            : Engine.Reshape(Engine.TensorPermute(effectiveWeights, [1, 0, 2]), [_inputFeatures, _numHeads * _outputFeatures]);
+            : Engine.Reshape(Engine.TensorPermute(effectiveWeights, PermuteWeights), [_inputFeatures, _numHeads * _outputFeatures]);
         var transformed = Engine.Reshape(
             Engine.TensorMatMul(Engine.Reshape(processInput, [batchSize * numNodes, _inputFeatures]), allHeadWeights),
             [batchSize, numNodes, _numHeads, _outputFeatures]);
@@ -670,12 +709,13 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
             Engine.TensorSlice(_attentionWeights, [0, 0], [_numHeads, _outputFeatures]), [1, 1, _numHeads, _outputFeatures]);
         var attnNeigh = Engine.Reshape(
             Engine.TensorSlice(_attentionWeights, [0, _outputFeatures], [_numHeads, _outputFeatures]), [1, 1, _numHeads, _outputFeatures]);
-        var selfScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnSelf), new[] { 3 }, keepDims: false);   // [B, N, H]
-        var neighScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnNeigh), new[] { 3 }, keepDims: false); // [B, N, H]
+        var selfScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnSelf), Axis3, keepDims: false);   // [B, N, H]
+        var neighScores = Engine.ReduceSum(Engine.TensorMultiply(transformed, attnNeigh), Axis3, keepDims: false); // [B, N, H]
 
-        var sourceIndex = new Tensor<int>(src, [edges]);
-        var targetIndex = new Tensor<int>(dst, [edges]);
-        var perGraph = new Tensor<T>[batchSize];
+        var sourceIndex = sources._shape.Length == 1 ? sources : Engine.Reshape(sources, [edges]);
+        var targetIndex = targets._shape.Length == 1 ? targets : Engine.Reshape(targets, [edges]);
+        var perGraph = batchSize == 1 ? null : new Tensor<T>[batchSize];
+        Tensor<T>? singleGraph = null;
         for (int b = 0; b < batchSize; b++)
         {
             var self = Engine.Reshape(Engine.TensorSlice(selfScores, [b, 0, 0], [1, numNodes, _numHeads]), [numNodes, _numHeads]);
@@ -690,7 +730,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
 
             // The softmax is invariant to a per-target constant, so each target's maximum is subtracted as a constant
             // (off the tape) for stability; it does not change the coefficients or their gradient.
-            var shift = TargetMaxShift(scores, dst, numNodes);
+            var shift = TargetMaxShift(scores, dstSpan, numNodes);
             var exps = Engine.TensorExp(Engine.TensorSubtract(scores, shift));                                    // [E, H]
             var totals = Engine.TensorScatterAdd(new Tensor<T>([numNodes, _numHeads]), targetIndex, exps, axis: 0); // [N, H]
             var coeff = Engine.TensorDivide(exps, Engine.TensorGather(totals, targetIndex, axis: 0));              // [E, H]
@@ -701,36 +741,53 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
                 Engine.TensorGather(wh, sourceIndex, axis: 0), Engine.Reshape(coeff, [edges, _numHeads, 1]));     // [E, H, F]
             var aggregated = Engine.TensorScatterAdd(
                 new Tensor<T>([numNodes, _numHeads, _outputFeatures]), targetIndex, messages, axis: 0);           // [N, H, F]
-            perGraph[b] = Engine.Reshape(
+            var graphOut = Engine.Reshape(
                 _concatenateHeads || _numHeads == 1
                     ? Engine.Reshape(aggregated, [numNodes, _combinedOutputFeatures])
-                    : Engine.ReduceMean(aggregated, new[] { 1 }, keepDims: false),
+                    : Engine.ReduceMean(aggregated, Axis1, keepDims: false),
                 [1, numNodes, _combinedOutputFeatures]);
+            if (perGraph is null)
+                singleGraph = graphOut;
+            else
+                perGraph[b] = graphOut;
         }
 
-        var combined = batchSize == 1 ? perGraph[0] : Engine.Concat(perGraph, 0);
+        var combined = perGraph is null
+            ? (singleGraph ?? throw new InvalidOperationException("singleGraph was not produced."))
+            : Engine.Concat(perGraph, 0);
         return Engine.TensorAdd(combined, Engine.Reshape(_bias, [1, 1, _combinedOutputFeatures]));
     }
 
     /// <summary>Per edge and head, the maximum score over the edge's target's incoming edges, as a constant [E, H] tensor.</summary>
-    private Tensor<T> TargetMaxShift(Tensor<T> scores, int[] targets, int numNodes)
+    [AiDotNet.Attributes.ScalarKernel("Off-tape per-target max-shift over edge scores avoids LINQ Cast/ToArray boxing and intermediate Tensor<double> allocation.")]
+    private Tensor<T> TargetMaxShift(Tensor<T> scores, ReadOnlySpan<int> targets, int numNodes)
     {
         using var _ = new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>();
         int edges = targets.Length;
-        var values = scores.Cast<double>().ToArray();
+        var scoreSpan = scores.AsSpan();
         var max = new double[numNodes * _numHeads];
         for (int i = 0; i < max.Length; i++) max[i] = double.NegativeInfinity;
         for (int e = 0; e < edges; e++)
         {
             int row = targets[e] * _numHeads;
+            int scoreRow = e * _numHeads;
             for (int h = 0; h < _numHeads; h++)
-                max[row + h] = Math.Max(max[row + h], values[e * _numHeads + h]);
+            {
+                double v = NumOps.ToDouble(scoreSpan[scoreRow + h]);
+                if (v > max[row + h]) max[row + h] = v;
+            }
         }
 
-        var shift = new double[edges * _numHeads];
+        var shiftTensor = new Tensor<T>([edges, _numHeads]);
+        var shiftSpan = shiftTensor.AsWritableSpan();
         for (int e = 0; e < edges; e++)
-            Array.Copy(max, targets[e] * _numHeads, shift, e * _numHeads, _numHeads);
-        return new Tensor<double>(shift, [edges, _numHeads]).Cast<T>();
+        {
+            int row = targets[e] * _numHeads;
+            int shiftRow = e * _numHeads;
+            for (int h = 0; h < _numHeads; h++)
+                shiftSpan[shiftRow + h] = NumOps.FromDouble(max[row + h]);
+        }
+        return shiftTensor;
     }
 
     /// <summary>
@@ -809,6 +866,7 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
     /// data (not a tape parameter). Supports 2-D [nodes, nodes] adjacency (shared across the
     /// batch) and 3-D [batch, nodes, nodes] (per-graph).
     /// </summary>
+    [AiDotNet.Attributes.ScalarKernel("Off-tape constant additive attention mask construction over a span avoids 3 intermediate [N, N] tensor allocations per forward.")]
     private Tensor<T> BuildAttentionMask(Tensor<T> adjacency, bool adjacency2D, int b, int numNodes, T negInf)
     {
         if (numNodes == 0) return new Tensor<T>([0, 0]);
@@ -816,12 +874,30 @@ public partial class GraphAttentionLayer<T> : LayerBase<T>, IGraphConvolutionLay
         // negInf where the adjacency entry equals zero (NaN is not zero), else 0. Constant data, off the tape.
         using (new AiDotNet.Tensors.Engines.Autodiff.NoGradScope<T>())
         {
-            var graph = adjacency2D
-                ? Engine.TensorSlice(adjacency, [0, 0], [numNodes, numNodes])
-                : Engine.Reshape(Engine.TensorSlice(adjacency, [b, 0, 0], [1, numNodes, numNodes]), [numNodes, numNodes]);
-            var blocked = new Tensor<T>([numNodes, numNodes]);
-            blocked.Fill(negInf);
-            return Engine.TensorWhere(Engine.TensorEquals(graph, NumOps.Zero), blocked, new Tensor<T>([numNodes, numNodes]));
+            Tensor<T> graph;
+            if (adjacency2D && adjacency._shape[0] == numNodes && adjacency._shape[1] == numNodes)
+            {
+                graph = adjacency;
+            }
+            else if (adjacency2D)
+            {
+                graph = Engine.TensorSlice(adjacency, [0, 0], [numNodes, numNodes]);
+            }
+            else
+            {
+                graph = Engine.Reshape(Engine.TensorSlice(adjacency, [b, 0, 0], [1, numNodes, numNodes]), [numNodes, numNodes]);
+            }
+
+            var mask = new Tensor<T>([numNodes, numNodes]);
+            graph = graph.Contiguous();
+            var graphSpan = graph.AsSpan();
+            var maskSpan = mask.AsWritableSpan();
+            T zero = NumOps.Zero;
+            for (int i = 0; i < maskSpan.Length; i++)
+            {
+                maskSpan[i] = NumOps.Equals(graphSpan[i], zero) ? negInf : zero;
+            }
+            return mask;
         }
     }
 

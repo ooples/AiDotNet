@@ -283,14 +283,26 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     continue;
                 }
 
-                Array.Sort(buf, 0, count);
-                if (_withCentering)
+                if (_withScaling && _withCentering)
                 {
-                    Unsafe.Add(ref mDst, col) = LinearQuantileDouble(buf, count, 0.5);
+                    double qLow = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, qMin, 0, count - 1, out int loMin);
+                    int medLeft = qMin <= 0.5 ? loMin : 0;
+                    double med = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, 0.5, medLeft, count - 1, out int loMed);
+                    int maxLeft = qMax >= 0.5 ? loMed : loMin;
+                    double qHigh = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, qMax, maxLeft, count - 1, out _);
+                    Unsafe.Add(ref mDst, col) = med;
+                    double range = qHigh - qLow;
+                    Unsafe.Add(ref sDst, col) = range < thresh ? 1.0 : range;
                 }
-                if (_withScaling)
+                else if (_withCentering)
                 {
-                    double range = LinearQuantileDouble(buf, count, qMax) - LinearQuantileDouble(buf, count, qMin);
+                    Unsafe.Add(ref mDst, col) = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, 0.5, 0, count - 1, out _);
+                }
+                else if (_withScaling)
+                {
+                    double qLow = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, qMin, 0, count - 1, out int loMin);
+                    double qHigh = PreprocessingFastPath.LinearQuantileSelectDouble(buf, count, qMax, loMin, count - 1, out _);
+                    double range = qHigh - qLow;
                     Unsafe.Add(ref sDst, col) = range < thresh ? 1.0 : range;
                 }
             }
@@ -345,14 +357,26 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                     continue;
                 }
 
-                Array.Sort(buf, 0, count);
-                if (_withCentering)
+                if (_withScaling && _withCentering)
                 {
-                    Unsafe.Add(ref mDst, col) = LinearQuantileFloat(buf, count, 0.5);
+                    float qLow = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, qMin, 0, count - 1, out int loMin);
+                    int medLeft = qMin <= 0.5 ? loMin : 0;
+                    float med = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, 0.5, medLeft, count - 1, out int loMed);
+                    int maxLeft = qMax >= 0.5 ? loMed : loMin;
+                    float qHigh = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, qMax, maxLeft, count - 1, out _);
+                    Unsafe.Add(ref mDst, col) = med;
+                    float range = qHigh - qLow;
+                    Unsafe.Add(ref sDst, col) = range < thresh ? 1f : range;
                 }
-                if (_withScaling)
+                else if (_withCentering)
                 {
-                    float range = LinearQuantileFloat(buf, count, qMax) - LinearQuantileFloat(buf, count, qMin);
+                    Unsafe.Add(ref mDst, col) = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, 0.5, 0, count - 1, out _);
+                }
+                else if (_withScaling)
+                {
+                    float qLow = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, qMin, 0, count - 1, out int loMin);
+                    float qHigh = PreprocessingFastPath.LinearQuantileSelectFloat(buf, count, qMax, loMin, count - 1, out _);
+                    float range = qHigh - qLow;
                     Unsafe.Add(ref sDst, col) = range < thresh ? 1f : range;
                 }
             }
@@ -364,30 +388,6 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
 
         _median = medVec;
         _iqr = iqrVec;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static double LinearQuantileDouble(double[] sorted, int count, double q)
-    {
-        // Same form as the reference TensorNanQuantile (Linear): (1 - w) * x[floor] + w * x[ceil]. The weighted
-        // endpoints cannot overflow for finite inputs (the difference form overflows for opposite-sign extremes)
-        // and an integral position reads a single element (no 0 * Infinity from a neighbour).
-        double pos = q * (count - 1);
-        int lo = (int)Math.Floor(pos);
-        int hi = (int)Math.Ceiling(pos);
-        double w = pos - lo;
-        return (1 - w) * sorted[lo] + w * sorted[hi];
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static float LinearQuantileFloat(float[] sorted, int count, double q)
-    {
-        // Evaluated in double and narrowed once, as the reference TensorNanQuantile does.
-        double pos = q * (count - 1);
-        int lo = (int)Math.Floor(pos);
-        int hi = (int)Math.Ceiling(pos);
-        double w = pos - lo;
-        return (float)((1 - w) * (double)sorted[lo] + w * (double)sorted[hi]);
     }
 
     private static Matrix<T> TransformCoreDouble(Matrix<T> data, Vector<T> medVec, Vector<T> iqrVec, bool withCentering, bool withScaling, bool inverse)
@@ -404,23 +404,150 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref double mRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(medVec.AsSpan()));
         ref double sRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(iqrVec.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int width = System.Numerics.Vector<double>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && cols >= width;
+        int simdLimit = cols - width;
+
+        if (!inverse)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            if (withCentering && withScaling)
             {
-                double v = Unsafe.Add(ref src, rowOff + c);
-                if (inverse)
+                for (int r = 0; r < rows; r++)
                 {
-                    if (withScaling) v *= Unsafe.Add(ref sRef, c);
-                    if (withCentering) v += Unsafe.Add(ref mRef, c);
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), (v - m) / s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref sRef, c);
+                    }
                 }
-                else
+            }
+            else if (withCentering)
+            {
+                for (int r = 0; r < rows; r++)
                 {
-                    if (withCentering) v -= Unsafe.Add(ref mRef, c);
-                    if (withScaling) v /= Unsafe.Add(ref sRef, c);
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v - m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c);
+                    }
                 }
-                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+            else if (withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v / s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+            else
+            {
+                data.AsSpan().CopyTo(result.AsWritableSpan());
+            }
+        }
+        else
+        {
+            if (withCentering && withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s + m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c) + Unsafe.Add(ref mRef, c);
+                    }
+                }
+            }
+            else if (withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+            else if (withCentering)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<double>>(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v + m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) + Unsafe.Add(ref mRef, c);
+                    }
+                }
+            }
+            else
+            {
+                data.AsSpan().CopyTo(result.AsWritableSpan());
             }
         }
 
@@ -441,23 +568,150 @@ public class RobustScaler<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         ref float mRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(medVec.AsSpan()));
         ref float sRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(iqrVec.AsSpan()));
 
-        for (int r = 0; r < rows; r++)
+        int width = System.Numerics.Vector<float>.Count;
+        bool useSimd = System.Numerics.Vector.IsHardwareAccelerated && cols >= width;
+        int simdLimit = cols - width;
+
+        if (!inverse)
         {
-            int rowOff = r * cols;
-            for (int c = 0; c < cols; c++)
+            if (withCentering && withScaling)
             {
-                float v = Unsafe.Add(ref src, rowOff + c);
-                if (inverse)
+                for (int r = 0; r < rows; r++)
                 {
-                    if (withScaling) v *= Unsafe.Add(ref sRef, c);
-                    if (withCentering) v += Unsafe.Add(ref mRef, c);
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), (v - m) / s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = (Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c)) / Unsafe.Add(ref sRef, c);
+                    }
                 }
-                else
+            }
+            else if (withCentering)
+            {
+                for (int r = 0; r < rows; r++)
                 {
-                    if (withCentering) v -= Unsafe.Add(ref mRef, c);
-                    if (withScaling) v /= Unsafe.Add(ref sRef, c);
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v - m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) - Unsafe.Add(ref mRef, c);
+                    }
                 }
-                Unsafe.Add(ref dst, rowOff + c) = v;
+            }
+            else if (withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v / s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) / Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+            else
+            {
+                data.AsSpan().CopyTo(result.AsWritableSpan());
+            }
+        }
+        else
+        {
+            if (withCentering && withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s + m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c) + Unsafe.Add(ref mRef, c);
+                    }
+                }
+            }
+            else if (withScaling)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var s = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref sRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v * s);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) * Unsafe.Add(ref sRef, c);
+                    }
+                }
+            }
+            else if (withCentering)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOff = r * cols;
+                    int c = 0;
+                    if (useSimd)
+                    {
+                        for (; c <= simdLimit; c += width)
+                        {
+                            var v = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref src, rowOff + c)));
+                            var m = Unsafe.ReadUnaligned<System.Numerics.Vector<float>>(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref mRef, c)));
+                            Unsafe.WriteUnaligned(ref Unsafe.As<float, byte>(ref Unsafe.Add(ref dst, rowOff + c)), v + m);
+                        }
+                    }
+                    for (; c < cols; c++)
+                    {
+                        Unsafe.Add(ref dst, rowOff + c) = Unsafe.Add(ref src, rowOff + c) + Unsafe.Add(ref mRef, c);
+                    }
+                }
+            }
+            else
+            {
+                data.AsSpan().CopyTo(result.AsWritableSpan());
             }
         }
 

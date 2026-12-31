@@ -194,7 +194,7 @@ public class TimeSeriesRegressionOptions<T> : RegressionOptions<T>
     /// Unless you're familiar with the different methods, starting with ARIMA is usually a good choice.</para>
     /// </remarks>
     [AiDotNet.Attributes.PaperDefault(TimeSeriesModelType.ARIMA, Source = "Box, Jenkins & Reinsel (2015), Time Series Analysis: ARIMA baseline model family")]
-    [AiDotNet.Attributes.OptionBehaviourExempt("RWKVForecaster is a neural RWKV-7 sequence forecaster trained by gradient steps; the regression ModelType selector does not apply.", ModelType = typeof(AiDotNet.Finance.Forecasting.StateSpace.RWKVForecaster<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("The finance forecasters are neural networks trained by gradient steps; the classical regression ModelType selector does not apply. It is read by classical models built on TimeSeriesModelBase.", ModelType = typeof(AiDotNet.Finance.Base.ForecastingModelBase<>))]
     public TimeSeriesModelType ModelType { get; set; } = TimeSeriesModelType.ARIMA;
 
     /// <summary>

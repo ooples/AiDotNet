@@ -217,9 +217,23 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         // Compute task conditioning from support set
         var taskCondition = ComputeTaskCondition(baseParams, task);
 
-        // Run full denoising inference
+        // Run full denoising inference to produce the task-conditioned parameter initialization,
+        // then refine on the support set for AdaptationSteps so unseen episodes adapt to their labels.
         var denoisedDelta = RunDenoisingInference(taskCondition, _algoOptions.SamplingSteps);
         var adaptedParams = ApplyCompressedDelta(baseParams, denoisedDelta);
+        try
+        {
+            for (int step = 0; step < _algoOptions.AdaptationSteps; step++)
+            {
+                ParamModel.SetParameters(adaptedParams);
+                var grad = ClipGradients(ComputeGradients(MetaModel, task.SupportInput, task.SupportOutput));
+                adaptedParams = ApplyInnerGradients(adaptedParams, grad, _algoOptions.InnerLearningRate, step == 0);
+            }
+        }
+        finally
+        {
+            ParamModel.SetParameters(baseParams);
+        }
 
         return new AdaptedMetaModel<T, TInput, TOutput>(MetaModel, adaptedParams);
     }
@@ -365,8 +379,8 @@ public partial class MetaDiffAlgorithm<T, TInput, TOutput> : MetaLearnerBase<T, 
         return wt;
     }
 
-    /// <summary>Per-element cap applied to compressed parameter deltas during sampling and adaptation.</summary>
-    private const double MaxCompressedDelta = 1.0;
+    /// <summary>Per-element trust-region cap applied to compressed parameter deltas during sampling and adaptation.</summary>
+    private const double MaxCompressedDelta = 0.1;
 
     /// <summary>
     /// Broadcasts the compressed delta over the parameter vector:
