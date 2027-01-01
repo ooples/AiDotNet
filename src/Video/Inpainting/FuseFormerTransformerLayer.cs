@@ -123,6 +123,7 @@ internal sealed partial class FuseFormerTransformerLayer<T> : LayerBase<T>, ISha
         .Concat(new[] { _positions, _compositionBias }).ToArray();
 
     // The release draws every linear layer and the positions from a normal distribution of 0.02 and starts all biases at zero.
+    [ScalarKernel("One-time initialization from host random draws.")]
     private void Draw(Random random)
     {
         double Normal() => Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
