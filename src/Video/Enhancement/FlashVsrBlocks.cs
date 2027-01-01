@@ -125,6 +125,7 @@ internal static class WanSparseMask
         var logits = engine.TensorDivideScalar(
             engine.TensorBatchMatMul(Means(q), engine.TensorPermute(Means(k), [0, 2, 1])), ops.FromDouble(Math.Sqrt(hd)));
 
+        var negativeInfinity = ops.FromDouble(double.NegativeInfinity);
         var selections = new Tensor<T>[chunks];
         for (int i = 0; i < chunks; i++)
         {
@@ -136,7 +137,7 @@ internal static class WanSparseMask
                 {
                     int dy = v % spatial / bw - s / bw + half, dx = v % bw - s % bw + half;
                     if (dy < 0 || dy >= plan.LocalRange || dx < 0 || dx >= plan.LocalRange)
-                        bias[s * visible + v] = ops.FromDouble(double.NegativeInfinity);
+                        bias[s * visible + v] = negativeInfinity;
                 }
 
             int count = spatial * visible;
