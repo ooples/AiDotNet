@@ -325,6 +325,10 @@ public static partial class CloneEngine
     private static bool IsConstructorBuiltOptimizer(Type type, string member, object source, object? value)
     {
         if (value is null || member.IndexOf('.') >= 0 || !IsOptimizer(value.GetType())) return false;
+        // A caller's optimizer is bound to the model only once training starts, so after training it names the source
+        // as a constructor-built one does. Left unsupplied, the copy was built with the constructor's default instead
+        // (MobileNetV3 trained with the caller's Adam, its copy with RMSProp) and trained differently from a loaded model.
+        if (value is AiDotNet.Optimizers.IModelBoundAtConstruction { ModelBoundAtConstruction: false }) return false;
 
         const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         FieldInfo? field = null;
