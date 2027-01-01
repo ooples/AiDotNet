@@ -78,6 +78,7 @@ public class GenerativeVLMOptions : ModelOptions, AiDotNet.Optimizers.IModelTrai
     /// <summary>Gets or sets the generative architecture type.</summary>
     [AiDotNet.Attributes.OptionBehaviourExempt("Qwen2-VL has a fixed causal-multimodal decoder behind an MLP merger; its constructor rejects changing ArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.Qwen2VL<>))]
     [AiDotNet.Attributes.OptionBehaviourExempt("LLaVA-NeXT has a fixed causal-multimodal decoder behind an MLP projector; its constructor rejects changing ArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.InstructionTuned.LLaVANeXT<>))]
+    [AiDotNet.Attributes.OptionBehaviourExempt("GOT-OCR2 has a fixed causal-multimodal decoder whose prompt holds the image tokens; its constructor rejects changing ArchitectureType.", ModelType = typeof(AiDotNet.VisionLanguage.Document.GOTOCR2<>))]
     public GenerativeArchitectureType ArchitectureType { get; set; } =
         GenerativeArchitectureType.EncoderDecoder;
 
