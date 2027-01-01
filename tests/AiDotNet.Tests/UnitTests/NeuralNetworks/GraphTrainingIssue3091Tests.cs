@@ -130,6 +130,40 @@ public class GraphTrainingIssue3091Tests
     }
 
     [Fact]
+    public void GIN_CommittedPlan_RefusesAnotherTrainingMask()
+    {
+        // A compiled plan replays the masked loss it was traced with, so a second mask (or none) would keep the first split.
+        var first = new[] { true, true, true, false, false, false };
+        var gin = new GraphIsomorphismNetwork<double>(Arch());
+        gin.TrainOnGraph(Features(), Adjacency(), Labels(), trainMask: first, epochs: 2);
+        // The same mask again replays the plan it was traced with.
+        gin.TrainOnGraph(Features(), Adjacency(), Labels(), trainMask: (bool[])first.Clone(), epochs: 1);
+        if (!gin.FusedSession.IsCommitted) return;
+
+        Assert.Throws<InvalidOperationException>(() =>
+            gin.TrainOnGraph(Features(), Adjacency(), Labels(), trainMask: first.Select(b => !b).ToArray(), epochs: 1));
+        Assert.Throws<InvalidOperationException>(() => gin.TrainOnGraph(Features(), Adjacency(), Labels(), epochs: 1));
+    }
+
+    [Fact]
+    public void GIN_HiddenBatchNormalization_IsSizedToTheHiddenWidth()
+    {
+        var gin = new GraphIsomorphismNetwork<double>(Arch());
+        var norms = gin.Layers.OfType<BatchNormalizationLayer<double>>().ToList();
+        Assert.NotEmpty(norms);
+        Assert.All(norms, n => Assert.Equal(gin.MlpHiddenDim, n.GetInputShape()[0]));
+    }
+
+    [Fact]
+    public void GraphLayerFactories_RejectANonPositiveDepth()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            AiDotNet.Helpers.LayerHelper<double>.CreateDefaultGraphIsomorphismLayers(Arch(), numLayers: 0).ToList());
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            AiDotNet.Helpers.LayerHelper<double>.CreateDefaultNodeClassificationLayers(Arch(), numLayers: 0).ToList());
+    }
+
+    [Fact]
     public void GIN_FixedEpsilon_IsNotAParameter()
     {
         var learned = new GraphIsomorphismLayer<double>(5, 4, learnEpsilon: true);
@@ -154,12 +188,13 @@ public class GraphTrainingIssue3091Tests
         Assert.True(convs.Count >= 2);
         var tensors = convs.SelectMany(c => c.GetTrainableParameters()).ToList();
 
-        // The tape steppers call the regularizer once per parameter tensor.
+        // The training steps call the regularizer once per parameter tensor the network does not exempt.
+        var exempt = gcn.DecayExcludedParameters(optimizer);
         foreach (var theta in tensors)
         {
             var gradient = new Tensor<double>(theta.Shape.ToArray(),
                 new Vector<double>(Enumerable.Range(0, theta.Length).Select(i => Math.Cos(i)).ToArray()));
-            var regularized = regularization.Regularize(gradient, theta).ToArray();
+            var regularized = (exempt.Contains(theta) ? gradient : regularization.Regularize(gradient, theta)).ToArray();
             var g = gradient.ToArray();
             var w = theta.ToArray();
             bool isW1 = ReferenceEquals(theta, tensors[0]);

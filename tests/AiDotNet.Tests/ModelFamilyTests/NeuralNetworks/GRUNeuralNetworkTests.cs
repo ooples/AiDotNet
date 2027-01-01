@@ -9,6 +9,12 @@ namespace AiDotNet.Tests.ModelFamilyTests.NeuralNetworks;
 
 public class GRUNeuralNetworkTests : NeuralNetworkModelTestBase<float>
 {
+    // The model trains with the paper's Adadelta at its unit step multiplier (Cho et al. 2014, Sec. 4.1.1). Like the
+    // generated tests, these invariants train a tiny fixture at batch 1 for a few steps, so they run at the generated-test
+    // rate instead; the paper recipe itself is checked by DeclaredRecipeAndLoss_AreTheOnesThatTrain.
+    public GRUNeuralNetworkTests()
+        => AiDotNet.Optimizers.PaperOptimizerFactory.UseLearningRateInCurrentFlow(AiDotNet.Tests.Helpers.GeneratedTestContext.TrainingLearningRate);
+
     protected override int[] InputShape => [128];
     protected override int[] OutputShape => [1];
 

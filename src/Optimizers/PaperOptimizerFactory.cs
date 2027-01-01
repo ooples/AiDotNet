@@ -137,6 +137,8 @@ internal static class PaperOptimizerFactory
                 Provenance = recipe.Provenance,
                 Source = recipe.Source,
                 WarmupSteps = warmupStepsOverride,
+                // A configured warmup length replaces a warmup the paper states as a share of the run.
+                WarmupFraction = warmupStepsOverride > 0 ? 0 : double.NaN,
                 LearningRate = learningRateOverride ?? double.NaN,
                 WeightDecay = weightDecayOverride ?? double.NaN,
                 LayerwiseLearningRateDecay = layerwiseLearningRateDecayOverride ?? double.NaN,
@@ -518,7 +520,7 @@ internal static class PaperOptimizerFactory
             else
                 ApplyCoupledWeightDecay<T, TInput, TOutput, TOptions>(options, recipe.WeightDecay);
 
-            ReportUnsupportedElements(recipe);
+            ReportUnsupportedElements(recipe, (model as NeuralNetworks.NeuralNetworkBase<T>)?.GetOptions());
             ScaleToConfiguredRun(options, recipe, scaleLearningRateToBatch, batchSizeOverride);
             double scheduleBaseRate = double.IsNaN(recipe.LearningRate) ? 0.001 : options.InitialLearningRate;
             scheduleForRun = ConfigureScheduleAndClipping(
@@ -918,14 +920,18 @@ internal static class PaperOptimizerFactory
     /// about how this model was configured, not a running log.
     /// </para>
     /// </remarks>
-    private static void ReportUnsupportedElements(PaperOptimizerAttribute recipe)
+    private static void ReportUnsupportedElements(PaperOptimizerAttribute recipe, AiDotNet.Models.Options.ModelOptions? options)
     {
-        if (!double.IsNaN(recipe.EmaDecay))
+        // A model whose options keep the paper's average and evaluate it (ModelOptions.EmaDecay, EvalWithEmaWeights)
+        // trains and reports the model the paper does.
+        if (!double.IsNaN(recipe.EmaDecay)
+            && !(options is { EvalWithEmaWeights: true } && options.EmaDecay == recipe.EmaDecay))
         {
             _pendingUnhonoured.Value?.Add(
                 $"the paper keeps an exponential moving average of the weights at decay "
-                + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this library trains the "
-                + "raw weights, so the model produced here is not the one the paper reports");
+                + $"{recipe.EmaDecay:G6} and evaluates the averaged weights; this model's options do not "
+                + "(set EmaDecay to that value and EvalWithEmaWeights), so the model produced here is not "
+                + "the one the paper reports");
         }
 
         if (recipe.EarlyStoppingPatience > 0)
@@ -997,8 +1003,7 @@ internal static class PaperOptimizerFactory
     {
         if (double.IsNaN(declared) || declared <= 0 || NativeWeightDecay(options) is not null) return;
         double applied = options is GradientBasedOptimizerOptions<T, TInput, TOutput> { RegularizationExplicitlySet: true } gradientBased
-            && gradientBased.Regularization is AiDotNet.Regularization.L2Regularization<T, TInput, TOutput> l2
-            ? l2.GetOptions().Strength : 0.0;
+            && gradientBased.Regularization.GetOptions() is { Type: RegularizationType.L2 } l2 ? l2.Strength : 0.0;
         if (Math.Abs(applied - declared) <= declared * 1e-9) return;
         mismatches.Add($"the paper states WeightDecay {declared:G6} but this model applies {applied:G6}");
     }
@@ -1172,6 +1177,17 @@ internal static class PaperOptimizerFactory
 
         var scheduler = BuildScheduler(recipe, baseRate, warmupSteps, runLength, modelDimension);
         return ComposeWarmup(scheduler, recipe, baseRate, warmupSteps, runLength);
+    }
+
+    /// <summary>
+    /// The schedule <paramref name="recipe"/> declares for a run whose length is not known yet, for a model that builds its
+    /// own optimizer: the warmup keeps its share and a schedule that needs the run's length holds its peak.
+    /// </summary>
+    internal static ILearningRateScheduler? ScheduleForUnknownRun(PaperOptimizerAttribute recipe, double baseRate)
+    {
+        if (recipe is null) throw new ArgumentNullException(nameof(recipe));
+        ValidateSchedule(recipe);
+        return ScheduleForRun(recipe, baseRate, modelDimension: 0, runLength: 0);
     }
 
     /// <summary>Whether the schedule's course after its warmup depends on how long the run is.</summary>

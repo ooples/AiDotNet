@@ -2587,6 +2587,10 @@ public static partial class LayerHelper<T>
             int outputDim = isLastLayer ? outputSize : hiddenSize / numHeads;
             int heads = isLastLayer ? 1 : numHeads;
 
+            // Velickovic et al. 2018, Sec. 3.3: dropout applies to both layers' inputs, and separately (inside the
+            // layer) to the normalized attention coefficients.
+            if (dropoutRate > 0)
+                yield return new DropoutLayer<T>(dropoutRate);
             yield return new GraphAttentionLayer<T>(
                 inputFeatures: currentInputDim,
                 outputFeatures: outputDim,
@@ -2639,9 +2643,11 @@ public static partial class LayerHelper<T>
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
+        if (numLayers <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numLayers), numLayers, "A GIN needs at least one GIN layer.");
+
         int inputSize = architecture.CalculatedInputSize;
         int outputSize = architecture.OutputSize;
-        int hiddenSize = 64;
 
         int currentInputDim = inputSize;
 
@@ -2649,7 +2655,7 @@ public static partial class LayerHelper<T>
         for (int i = 0; i < numLayers; i++)
         {
             bool isLastLayer = (i == numLayers - 1);
-            int outputDim = isLastLayer ? outputSize : hiddenSize;
+            int outputDim = isLastLayer ? outputSize : mlpHiddenDim;
 
             yield return new GraphIsomorphismLayer<T>(
                 inputFeatures: currentInputDim,
@@ -2657,7 +2663,14 @@ public static partial class LayerHelper<T>
                 mlpHiddenDim: mlpHiddenDim,
                 learnEpsilon: learnEpsilon,
                 epsilon: initialEpsilon,
-                activationFunction: isLastLayer ? null : new ReLUActivation<T>());
+                activationFunction: null);
+            if (!isLastLayer)
+            {
+                // Xu et al. 2019, Sec. 7: batch normalization on every hidden layer, before its ReLU,
+                // sized to the hidden width so a batched [batch, nodes, features] input cannot size it from the batch axis.
+                yield return new BatchNormalizationLayer<T>(mlpHiddenDim);
+                yield return new ActivationLayer<T>((IActivationFunction<T>)new ReLUActivation<T>());
+            }
 
             currentInputDim = outputDim;
         }
@@ -3928,31 +3941,28 @@ public static partial class LayerHelper<T>
             throw new InvalidOperationException("The network must have valid input and output dimensions.");
         }
 
+        if (numLayers <= 0)
+            throw new ArgumentOutOfRangeException(nameof(numLayers), numLayers, "A node classifier needs at least one graph convolution.");
+
         int inputFeatures = architecture.CalculatedInputSize;
         int numClasses = architecture.OutputSize;
         var reluActivation = new ReLUActivation<T>();
 
-        // First GCN layer: input_features -> hidden_dim
-        yield return new GraphConvolutionalLayer<T>(inputFeatures, hiddenDim, (IActivationFunction<T>?)null);
-        yield return new ActivationLayer<T>((IActivationFunction<T>)reluActivation);
-        if (dropoutRate > 0)
+        // Kipf and Welling 2017: dropout on the input of every graph convolution, the first one included, and no bias (Eq. 9).
+        for (int i = 0; i < numLayers; i++)
         {
-            yield return new DropoutLayer<T>(dropoutRate);
-        }
-
-        // Additional intermediate layers
-        for (int i = 1; i < numLayers - 1; i++)
-        {
-            yield return new GraphConvolutionalLayer<T>(hiddenDim, hiddenDim, (IActivationFunction<T>?)null);
-            yield return new ActivationLayer<T>((IActivationFunction<T>)reluActivation);
+            bool isLast = i == numLayers - 1;
             if (dropoutRate > 0)
-            {
                 yield return new DropoutLayer<T>(dropoutRate);
-            }
+            yield return new GraphConvolutionalLayer<T>(
+                inputFeatures: i == 0 ? inputFeatures : hiddenDim,
+                outputFeatures: isLast ? numClasses : hiddenDim,
+                activationFunction: null,
+                implicitIdentityWhenUnset: false,
+                useBias: false);
+            if (!isLast)
+                yield return new ActivationLayer<T>((IActivationFunction<T>)reluActivation);
         }
-
-        // Final GCN layer: hidden_dim -> num_classes
-        yield return new GraphConvolutionalLayer<T>(hiddenDim, numClasses, (IActivationFunction<T>?)null);
     }
 
     /// <summary>

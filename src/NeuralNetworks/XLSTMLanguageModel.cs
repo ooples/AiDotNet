@@ -104,6 +104,8 @@ public partial class XLSTMLanguageModel<T> : TokenLanguageModelLayoutBase<T>
                 new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = _options.LearningRate,
+                    Beta2 = 0.99,
+                    WeightDecay = 0.1,
                 }));
         SetBaseTrainOptimizer(_optimizer);
         InitializeLayers();

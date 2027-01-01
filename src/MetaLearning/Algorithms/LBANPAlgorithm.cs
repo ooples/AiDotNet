@@ -44,9 +44,8 @@ public partial class LBANPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, T
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        latent: Math.Min(32, RepresentationDim),
         attentionHeads: Math.Min(4, RepresentationDim),
-        predictiveSamples: 5);
+        architecture: NeuralProcessArchitecture.LatentBottleneck);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

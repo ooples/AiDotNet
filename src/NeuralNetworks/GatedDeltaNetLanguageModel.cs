@@ -96,6 +96,7 @@ public partial class GatedDeltaNetLanguageModel<T> : TokenLanguageModelLayoutBas
                 new AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>>
                 {
                     InitialLearningRate = _options.LearningRate,
+                    WeightDecay = 0.1,
                 }));
         InitializeLayers();
     }

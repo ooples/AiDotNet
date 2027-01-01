@@ -85,6 +85,7 @@
     <!-- What the model gates compare with (ModelFamilyTests/Base/ModelGateRecords.cs). -->
     <EmbeddedResource Include="ModelDone\TrainingDefaults.tsv" LogicalName="ModelGates.TrainingDefaults.tsv" />
     <EmbeddedResource Include="ModelDone\ModelGateBaseline.txt" LogicalName="ModelGates.ModelGateBaseline.txt" />
+    <EmbeddedResource Include="ModelDone\ModelRecipeBaseline.txt" LogicalName="ModelGates.ModelRecipeBaseline.txt" />
   </ItemGroup>
 
   <!-- Shared-compile the generator's Roslyn-free floatify helper so its (#1679) logic can be

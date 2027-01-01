@@ -63,20 +63,16 @@ namespace AiDotNet.VisionLanguage.Encoders;
     Year = 2023,
     Authors = "Li et al."
 )]
-[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 8e-6, Beta1 = 0.9, Beta2 = 0.95,
-                WeightDecay = 0.2, WarmupSteps = 1600, MinLearningRate = 0,
+[PaperOptimizer(OptimizerKind.AdamW, LearningRate = 1.024e-3, Beta1 = 0.9, Beta2 = 0.95,
+                WeightDecay = 0.2, WarmupSteps = 1600, MinLearningRate = 0, ReferenceBatchSize = 32768,
                 Schedule = LearningRateSchedulerType.CosineAnnealing,
-                Source = "Li et al. 2023, config table: AdamW with momentum (0.9, 0.95) read as beta1 "
-                        + "and beta2, a base learning rate of 8e-6 decaying by cosine to a minimum of 0, "
-                        + "1600 warm-up steps and a weight decay of 0.2, at a batch size of 32768. The "
-                        + "batch is deliberately not declared as a scaling reference: the paper reports "
-                        + "a base learning rate and says it follows FLIP, whose convention multiplies "
-                        + "such a rate by batch/256, but this paper never states that formula, so the "
-                        + "rate is recorded exactly as written and left unscaled rather than being "
-                        + "adjusted by a convention borrowed from a cited work. The model keeps its own "
-                        + "optimizer and is verified against this record rather than built from it: 8e-6 "
-                        + "is a paper-scale rate over billions of samples, and applying it here leaves "
-                        + "the loss flat over the handful of steps a conformance run performs.")]
+                Source = "Li et al. 2023, Sec. 3.1 and Table 4: training largely follows FLIP, AdamW with momentum (0.9, "
+                        + "0.95), batch size 32768, base lr 8e-6, minimal lr 0, 1600 warm-up steps, cosine decay, weight "
+                        + "decay 0.2. A base lr is per 256 samples, as FLIP states (lr = base lr x batchsize / 256, Li et al. "
+                        + "2022, arXiv:2212.00794, appendix) and the authors' UCSC-VLAA/CLIPA (3800508), "
+                        + "clipa_jax/configs/model_l/64_32_pre_training.py sets (config.lr = 8e-6 * (batchsize // 256)): "
+                        + "the peak rate at the paper's batch is 8e-6 x 128 = 1.024e-3. The model keeps its own optimizer "
+                        + "and is verified against this record.")]
 public partial class CLIPA<T> : VisionLanguageModelBase<T>, IContrastiveVisionLanguageModel<T>
 {
     // NO SHAPE CONTRACT, for the same measured reason as BiomedCLIP.
@@ -141,7 +137,9 @@ public partial class CLIPA<T> : VisionLanguageModelBase<T>, IContrastiveVisionLa
         SyncImageSizeWithArchitecture();
         _useNativeMode = true;
         _optimizer = optimizer ?? PaperOptimizerFactory.VerifyHandBuilt(this,
-            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this));
+            new AdamWOptimizer<T, Tensor<T>, Tensor<T>>(this,
+                // The rate and the weight decay come from the options, else the paper; the betas only from the paper.
+                PaperOptimizerFactory.DefaultOptionsFor(this, new AiDotNet.Models.Options.AdamWOptimizerOptions<T, Tensor<T>, Tensor<T>> { Beta2 = 0.95 })));
         base.ImageSize = _options.ImageSize;
         base.ImageChannels = 3;
         base.EmbeddingDim = _options.VisionEmbeddingDim;

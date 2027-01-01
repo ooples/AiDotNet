@@ -43,9 +43,10 @@ public partial class ConvNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T, 
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        latent: Math.Min(32, RepresentationDim),
-        attentionHeads: Math.Min(4, RepresentationDim),
-        predictiveSamples: 5);
+        latent: Math.Min(16, RepresentationDim),
+        trainingSamples: 4,
+        predictiveSamples: 5,
+        architecture: NeuralProcessArchitecture.ConvolutionalLatent);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)

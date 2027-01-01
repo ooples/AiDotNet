@@ -43,7 +43,7 @@ public partial class EquivCNPAlgorithm<T, TInput, TOutput> : NeuralProcessBase<T
 
     private protected override NeuralProcessSpec ProcessSpec => new NeuralProcessSpec(
         RepresentationDim,
-        attentionHeads: Math.Min(4, RepresentationDim));
+        architecture: NeuralProcessArchitecture.LieGroup);
 
     /// <inheritdoc/>
     public override T MetaTrain(TaskBatch<T, TInput, TOutput> taskBatch)
