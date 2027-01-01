@@ -148,7 +148,6 @@
 1	Defaults|AiDotNet.Audio.Effects.NeuralParametricEQ`1|Options.LearningRate=0.0001
 1	Defaults|AiDotNet.Audio.Effects.RoomImpulseResponse`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001, EnableGradientClipping=False, LearningRateScheduler=StepLRScheduler)
 1	Defaults|AiDotNet.Audio.Effects.RoomImpulseResponse`1|Options.LearningRate=0.0001
-1	Defaults|AiDotNet.Audio.Emotion.Emotion2Vec`1|Optimizer=AdamOptimizer(InitialLearningRate=7.5E-05, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Audio.Emotion.Emotion2Vec`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Emotion.Emotion2Vec`1|Options.LearningRate=7.5E-05
 1	Defaults|AiDotNet.Audio.Emotion.Emotion2Vec`1|Options.WeightDecay=0.01
@@ -200,7 +199,7 @@
 1	Defaults|AiDotNet.Audio.Fingerprinting.PeakNetFP`1|Optimizer=AdamWOptimizer(InitialLearningRate=0.0001)
 1	Defaults|AiDotNet.Audio.Fingerprinting.PeakNetFP`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Fingerprinting.PeakNetFP`1|Options.LearningRate=0.0001
-1	Defaults|AiDotNet.Audio.Foundations.Data2Vec2`1|Optimizer=AdamOptimizer(InitialLearningRate=0.00075, Beta2=0.98, UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
+1	Defaults|AiDotNet.Audio.Foundations.Data2Vec2`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Audio.Foundations.Data2Vec2`1|Options.DropoutRate=0.1
 1	Defaults|AiDotNet.Audio.Foundations.HuBERT`1|OptimizerSettingsWithoutDeclaration=AdamOptimizer(UseAdaptiveBetas=False, LearningRateScheduler=LinearWarmupScheduler)
 1	Defaults|AiDotNet.Audio.Foundations.HuBERT`1|Options.ActivationDropout=0.1
