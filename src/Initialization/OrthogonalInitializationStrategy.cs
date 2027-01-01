@@ -92,7 +92,22 @@ public class OrthogonalInitializationStrategy<T> : InitializationStrategyBase<T>
 
             var span = weights.AsWritableSpan();
             int len = Math.Min(span.Length, total);
-            ConversionsHelper.FromDoubles<T>(flat.AsSpan(0, len), span.Slice(0, len));
+            // Transpose from column-major flat[c * rows + r] back to row-major [rows, cols] before bulk conversion.
+            double[] rowMajor = pool.Rent(total);
+            try
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int rowOffset = r * cols;
+                    for (int c = 0; c < cols; c++)
+                        rowMajor[rowOffset + c] = flat[c * rows + r];
+                }
+                ConversionsHelper.FromDoubles<T>(rowMajor.AsSpan(0, len), span.Slice(0, len));
+            }
+            finally
+            {
+                pool.Return(rowMajor);
+            }
             // Zero any remaining elements
             span.Slice(len).Fill(NumOps.Zero);
         }

@@ -588,7 +588,7 @@ public abstract partial class VisionLanguageModelBase<T> : NeuralNetworkBase<T>,
 
         int channels = ImageChannels;
         if (!featureOnly
-            && ((_normalizePredictImages && IsOnnxMode) || !IsUntouchedDefaultNormalization(mean, std))
+            && (_normalizePredictImages || !IsUntouchedDefaultNormalization(mean, std))
             && Architecture.InputType == InputType.ThreeDimensional
             && channels > 0 && (input.Rank == 3 || input.Rank == 4)
             && input.Shape[input.Rank == 4 ? 1 : 0] == channels)

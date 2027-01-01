@@ -98,7 +98,11 @@ public sealed class TacotronSpectrogram
         if (magnitude is null) throw new ArgumentNullException(nameof(magnitude));
         var engine = AiDotNetEngine.Current;
         var ops = MathHelper.GetNumericOperations<T>();
-        var basisT = (Tensor<T>)_melBasisTransposedCache.GetOrAdd(typeof(T), _ => engine.TensorTranspose(EngineStft<T>.Table(_melBasis)));
+        var basisT = (Tensor<T>)_melBasisTransposedCache.GetOrAdd(typeof(T), _ =>
+        {
+            using var noArena = AiDotNet.Tensors.Helpers.TensorArena.Suspend();
+            return engine.TensorTranspose(EngineStft<T>.Table(_melBasis));
+        });
         var mel = engine.TensorMatMul(magnitude, basisT);
         return engine.TensorLog(engine.TensorMax(mel, ops.FromDouble(ClipValue)));
     }

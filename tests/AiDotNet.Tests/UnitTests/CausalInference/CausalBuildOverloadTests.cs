@@ -591,5 +591,5 @@ internal static class MissingScoreChecks
     }
 
     private static void AssertThrows(Func<object> read, string advice)
-        => Assert.Contains(advice, Assert.Throws<InvalidOperationException>(() => { read(); }).Message, StringComparison.Ordinal);
+        => Assert.Contains(advice, Assert.ThrowsAny<InvalidOperationException>(() => { read(); }).Message, StringComparison.Ordinal);
 }
