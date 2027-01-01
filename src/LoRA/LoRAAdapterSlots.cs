@@ -18,17 +18,21 @@ internal static class LoRAAdapterSlots
     private static readonly FeedForwardProjection[] FeedForwardProjections =
         { FeedForwardProjection.Gate, FeedForwardProjection.Up, FeedForwardProjection.Down };
 
-    /// <summary>One projection: its PEFT name, the layer there now, and how to put another one in its place.</summary>
+    /// <summary>One projection: its PEFT name, its sizes, the layer there now, and how to put another one in its place.</summary>
     internal readonly struct Slot<T>
     {
-        internal Slot(string module, Func<LayerBase<T>> get, Action<LayerBase<T>> replace)
+        internal Slot(string module, int inputs, int outputs, Func<LayerBase<T>> get, Action<LayerBase<T>> replace)
         {
             Module = module;
+            Inputs = inputs;
+            Outputs = outputs;
             Get = get;
             Replace = replace;
         }
 
         internal string Module { get; }
+        internal int Inputs { get; }
+        internal int Outputs { get; }
         internal Func<LayerBase<T>> Get { get; }
         internal Action<LayerBase<T>> Replace { get; }
     }
@@ -41,7 +45,8 @@ internal static class LoRAAdapterSlots
             for (int i = 0; i < AttentionProjections.Length; i++)
             {
                 var projection = AttentionProjections[i];
-                yield return new Slot<T>(AttentionModules[i], () => attention.GetProjection(projection), l => attention.ReplaceProjection(projection, l));
+                var (inputs, outputs, _) = attention.ProjectionShape(projection);
+                yield return new Slot<T>(AttentionModules[i], inputs, outputs, () => attention.GetProjection(projection), l => attention.ReplaceProjection(projection, l));
             }
         }
         else if (layer is PreLNTransformerBlock<T> block)
@@ -51,7 +56,8 @@ internal static class LoRAAdapterSlots
             {
                 var projection = FeedForwardProjections[i];
                 if (projection == FeedForwardProjection.Gate && !block.IsGated) continue;
-                yield return new Slot<T>(FeedForwardModules[i], () => block.GetProjection(projection), l => block.ReplaceProjection(projection, l));
+                var (inputs, outputs) = block.ProjectionShape(projection);
+                yield return new Slot<T>(FeedForwardModules[i], inputs, outputs, () => block.GetProjection(projection), l => block.ReplaceProjection(projection, l));
             }
         }
     }

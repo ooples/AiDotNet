@@ -615,12 +615,14 @@ internal class InferenceOptimizer<T>
 
         // KV-cache is only beneficial for incremental decoding patterns; default to enabling it only when causal masking applies.
         bool enableKVCache = _config.EnableKVCache && useCausalMask;
-        // Decoding with a cache feeds one token at a time, so every attention must have one, and an adapted attention can't.
-        if (enableKVCache && EnumerateAttentionHosts(model).Any(layer => layer is GroupedQueryAttentionLayer<T> { HasReplacedProjections: true }))
+        // Decoding with a cache feeds one token at a time, so an attention without a cache would see only that token.
+        if (enableKVCache && EnumerateAttentionHosts(model).FirstOrDefault(layer => !CanHaveCache(layer)) is { } uncached)
         {
             enableKVCache = false;
             InferenceDiagnostics.RecordDecision(area: "InferenceOptimizer", feature: "KVCache", enabled: false,
-                reason: "AdaptersOnAttentionProjections(merge them first)");
+                reason: uncached is GroupedQueryAttentionLayer<T> { HasReplacedProjections: true }
+                    ? "AdaptersOnAttentionProjections(merge them first)"
+                    : $"NoCacheFor({uncached.GetType().Name})");
         }
         bool enablePagedKVCache = enableKVCache && _config.EnablePagedKVCache;
         bool enableFlashAttention = _config.EnableFlashAttention;
@@ -801,6 +803,34 @@ internal class InferenceOptimizer<T>
         return anyRewritten;
     }
 
+    /// <summary>False for a layer whose attention the rewrite below leaves without a cache. True for any layer without attention.</summary>
+    private bool CanHaveCache(ILayer<T> layer) => layer switch
+    {
+        GroupedQueryAttentionLayer<T> attention => CanHaveCache(attention),
+        PreLNTransformerBlock<T> block => block.AttentionLayer is not (MultiHeadAttentionLayer<T> or SelfAttentionLayer<T> or FlashAttentionLayer<T>),
+        TransformerDecoderBlock<T> => false,
+        SelfAttentionLayer<T> self => TryConvertSelfAttentionToMultiHead(self) is not null,
+        FlashAttentionLayer<T> flash => flash.GetInputShape().Length >= 2,
+        _ => true
+    };
+
+    private static bool CanHaveCache(GroupedQueryAttentionLayer<T> gqa)
+        // The cached layer has no query/key projection norm (OLMoE) and no attention-sink-free output gate;
+        // rebuilding would drop either.
+        => !gqa.UsesProjectionNorm && !gqa.UseAttentionSinkFreeSigmoidGate
+            // It copies raw weights, and an adapted projection keeps its weights in the adapter.
+            && !gqa.HasReplacedProjections
+            // It has no per-layer local-attention mask; replacing a sliding-window layer would let
+            // queries attend keys outside the window.
+            && gqa.SlidingWindowSize <= 0
+            // A rope scaling whose frequencies depend on the sequence length (LongRoPE, dynamic NTK) cannot be cached: keys
+            // stored under one regime's rotation would be attended together with keys of another once the sequence crosses
+            // the switch. Transformers itself does not reuse the cache there (Phi-3's prepare_inputs_for_generation drops
+            // past_key_values when the input first exceeds original_max_position_embeddings and recomputes), so the
+            // uncached layer -- which re-rotates every position for the current length -- is the reference behavior.
+            && gqa.RotaryScaling is not { IsLengthDependent: true }
+            && gqa.GetInputShape().Length >= 2;
+
     /// <summary>
     /// Builds the KV-cached replacement for a <see cref="GroupedQueryAttentionLayer{T}"/> — copying its
     /// parameters and RoPE/ALiBi positional configuration — or <see langword="null"/> when the layer's input
@@ -809,31 +839,10 @@ internal class InferenceOptimizer<T>
     private CachedGroupedQueryAttention<T>? BuildCachedGqaReplacement(
         GroupedQueryAttentionLayer<T> gqa, bool enableFlashAttention, bool useCausalMask)
     {
-        // The cached layer has no query/key projection norm (OLMoE) and no attention-sink-free output gate;
-        // rebuilding would drop either.
-        if (gqa.UsesProjectionNorm || gqa.UseAttentionSinkFreeSigmoidGate)
-            return null;
-
-        // The cached layer copies raw weights, and an adapted projection keeps its weights in the adapter.
-        if (gqa.HasReplacedProjections)
-            return null;
-
-        // The cached layer has no per-layer local-attention mask; replacing a sliding-window layer would let
-        // queries attend keys outside the window. Keep the source layer.
-        if (gqa.SlidingWindowSize > 0)
-            return null;
-
-        // A rope scaling whose frequencies depend on the sequence length (LongRoPE, dynamic NTK) cannot be cached: keys
-        // stored under one regime's rotation would be attended together with keys of another once the sequence crosses
-        // the switch. Transformers itself does not reuse the cache there (Phi-3's prepare_inputs_for_generation drops
-        // past_key_values when the input first exceeds original_max_position_embeddings and recomputes), so the
-        // uncached layer -- which re-rotates every position for the current length -- is the reference behaviour.
-        if (gqa.RotaryScaling is { IsLengthDependent: true })
+        if (!CanHaveCache(gqa))
             return null;
 
         var inputShape = gqa.GetInputShape();
-        if (inputShape.Length < 2)
-            return null;
 
         // Last two axes: a layer resolved from a batched forward reports [batch, seq, emb].
         int seqLen = inputShape[inputShape.Length - 2];

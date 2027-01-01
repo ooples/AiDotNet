@@ -1182,7 +1182,7 @@ public partial class GroupedQueryAttentionLayer<T> : LayerBase<T>, IShapeContrac
         _ => throw new ArgumentOutOfRangeException(nameof(projection), projection, "Unknown projection.")
     };
 
-    private (int In, int Out, bool Bias) ProjectionShape(AttentionProjection projection) => projection switch
+    internal (int In, int Out, bool Bias) ProjectionShape(AttentionProjection projection) => projection switch
     {
         AttentionProjection.Query => (_embeddingDimension, _numHeads * _headDimension, _useProjectionBias),
         AttentionProjection.Key or AttentionProjection.Value => (_embeddingDimension, _numKVHeads * _headDimension, _useProjectionBias),

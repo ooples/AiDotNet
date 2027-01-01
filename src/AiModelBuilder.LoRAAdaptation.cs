@@ -382,6 +382,9 @@ public partial class AiModelBuilder<T, TInput, TOutput>
                 $"{neuralNetForLoRA.GetType().Name}, so nothing would be trained.");
         }
 
+        if (loraTargetProbe is not null)
+            foreach (var layer in neuralNetForLoRA.Layers) loraTargetProbe.RequireAdaptable(layer);
+
         int adaptedCount = 0;
         int skippedLazyCount = 0;
         neuralNetForLoRA.WithAdapterSeeds(generation: 0, () =>

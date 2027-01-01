@@ -5032,10 +5032,15 @@ public static class DeserializationHelper
         if (additionalParams.TryGetValue(LayerBase<T>.FrozenInsideMetadataKey, out var frozenInside))
         {
             var paths = frozenInside?.ToString()?.Split(',') ?? [];
-            if (paths.Length == 0 || paths.Any(path => path.Split('.').Any(part => part.Length == 0 || !part.All(char.IsDigit))))
+            if (paths.Length == 0 || paths.Any(path => path.Split('.').Any(part => !IsIndex(part))))
                 throw Unreadable(LayerBase<T>.FrozenInsideMetadataKey);
             restored.RestoreFrozenInside(paths);
         }
+
+        // Written exactly as the layer writes it: "00" would be looked up as another child than "0".
+        static bool IsIndex(string part)
+            => int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int index)
+                && part == index.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
         // Other state in its place would load without an error and answer differently.
         static InvalidOperationException Unreadable(string key) => new($"The saved layer's '{key}' is missing or unreadable.");
