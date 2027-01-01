@@ -237,21 +237,22 @@ public class LoRAValidationTests
     }
 
     [Fact(Timeout = 60000)]
-    public async Task DefaultLoRAConfiguration_QLoRAAdapter_ThrowsInvalidOperationException()
+    public async Task DefaultLoRAConfiguration_QLoRAAdapter_CreatesSuccessfully()
     {
-        // QLoRA has incompatible constructor signature (4th param is QuantizationType, not bool)
-        // This should throw a helpful error message
+        // QLoRA's constructor takes its quantization settings before freezeBaseLayer; they come from the given adapter.
         // Arrange
         var prototypeBase = new DenseLayer<double>(5);
         prototypeBase.ResolveFromShape(new[] { 10 });
-        var qloraAdapter = new QLoRAAdapter<double>(prototypeBase, rank: 4);
+        var qloraAdapter = new QLoRAAdapter<double>(prototypeBase, rank: 4, quantizationBlockSize: 16);
         var config = new DefaultLoRAConfiguration<double>(rank: 4, alpha: 4, freezeBaseLayer: true, loraAdapter: qloraAdapter);
         var baseLayer = new DenseLayer<double>(5);
         baseLayer.ResolveFromShape(new[] { 10 });
 
-        // Act & Assert
-        var ex = Assert.Throws<InvalidOperationException>(() => config.ApplyLoRA(baseLayer));
-        Assert.Contains("compatible constructor", ex.Message);
+        // Act
+        var adaptedLayer = config.ApplyLoRA(baseLayer);
+
+        // Assert
+        Assert.Equal(16, Assert.IsType<QLoRAAdapter<double>>(adaptedLayer).BlockSize);
     }
 
     [Fact(Timeout = 60000)]

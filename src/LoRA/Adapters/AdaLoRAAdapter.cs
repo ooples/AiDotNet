@@ -255,7 +255,7 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
         // The LoRA layer matrices have been pruned by PruneRank() — zeroing out
         // low-importance components — so this Forward call only uses the top
         // _currentRank components (others contribute zero).
-        Tensor<T> loraOutput = _loraLayer.Forward(input);
+        Tensor<T> loraOutput = _loraLayer.Forward(AdapterInput(input));
 
         // Sum the outputs (pruning is already applied via zeroed matrix elements).
         Tensor<T> result = Engine.TensorAdd(baseOutput, loraOutput);
@@ -623,5 +623,24 @@ public partial class AdaLoRAAdapter<T> : LoRAAdapterBase<T>
 
         // Use helper method to clone base layer and preserve activation function
         return CreateMergedLayerWithClone(mergedParams);
+    }
+
+    /// <inheritdoc/>
+    internal override Dictionary<string, string> GetMetadata()
+    {
+        var metadata = base.GetMetadata();
+        metadata["StepCount"] = _stepCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        metadata["ActiveRanks"] = string.Join(",", _activeIndices);
+        return metadata;
+    }
+
+    /// <summary>Puts back which ranks are still in use and how far the pruning schedule has run.</summary>
+    internal void RestorePruningState(int[] activeRanks, int stepCount)
+    {
+        if (activeRanks.Length < _minRank || activeRanks.Distinct().Count() != activeRanks.Length || activeRanks.Any(r => r < 0 || r >= _maxRank))
+            throw new InvalidOperationException($"The saved AdaLoRA ranks [{string.Join(",", activeRanks)}] do not fit a maximum rank of {_maxRank}.");
+        _activeIndices = activeRanks.ToList();
+        _currentRank = activeRanks.Length;
+        _stepCount = stepCount;
     }
 }

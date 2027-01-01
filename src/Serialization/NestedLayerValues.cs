@@ -14,6 +14,12 @@ internal interface INestedLayerState
     /// </summary>
     bool ParameterVectorIncludes(object inner);
 
+    /// <summary>
+    /// Whether the extra state saved after this layer's parameter vector holds every parameter value of
+    /// <paramref name="inner"/>: the frozen layer under an adapter.
+    /// </summary>
+    bool ExtrasInclude(object inner);
+
     /// <summary>Writes what <c>Serialize</c> writes, except the parameter values.</summary>
     void SerializeWithoutValues(BinaryWriter writer);
 }
@@ -40,7 +46,8 @@ internal static class NestedLayerValues
 
     /// <summary>Whether the values of <paramref name="layer"/> follow the description being made.</summary>
     internal static bool AreSavedByOwner(object layer)
-        => t_owner is { } owner && layer is INestedLayerState { CanSaveWithoutValues: true } && owner.ParameterVectorIncludes(layer);
+        => t_owner is { } owner && layer is INestedLayerState { CanSaveWithoutValues: true } 
+            && (owner.ParameterVectorIncludes(layer) || owner.ExtrasInclude(layer));
 
     /// <summary>Until disposed, layers are described with their values.</summary>
     internal static Scope KeepValues() => Follow(null);

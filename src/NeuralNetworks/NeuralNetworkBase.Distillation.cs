@@ -445,6 +445,24 @@ public abstract partial class NeuralNetworkBase<T>
                 // A new adapter, not only new weights: adapters also keep state such as ranks, masks and step counts.
                 if (Layers[i] is ILoRAAdapter<T> adapter && configuration.ApplyLoRA(adapter.BaseLayer) is ILoRAAdapter<T> redrawn)
                     Layers[i] = redrawn;
+                else if (LoRA.LoRAAdapterSlots.HasAdapters(Layers[i]))
+                {
+                    var redrawnProjections = new List<(LoRA.LoRAAdapterSlots.Slot<T> Slot, LayerBase<T> Adapter)>();
+                    foreach (var slot in LoRA.LoRAAdapterSlots.In(Layers[i]))
+                    {
+                        if (slot.Get() is not ILoRAAdapter<T> nested) continue;
+                        var redrawnProjection = configuration is LoRA.DefaultLoRAConfiguration<T> standard
+                            ? standard.CreateAdapter(nested.BaseLayer)
+                            : configuration.ApplyLoRA(nested.BaseLayer);
+                        // Keeping the old adapter would start the generation with what the last one learned.
+                        if (redrawnProjection is not (LayerBase<T> and ILoRAAdapter<T>))
+                            throw new NotSupportedException(
+                                $"{configuration.GetType().Name} adapts '{slot.Module}' inside a decoder block but not on its own, so its adapters cannot be drawn again for another generation.");
+                        redrawnProjections.Add((slot, (LayerBase<T>)redrawnProjection));
+                    }
+
+                    foreach (var (slot, redrawnAdapter) in redrawnProjections) slot.Replace(redrawnAdapter);
+                }
             }
         });
         InvalidateParameterCountCache();

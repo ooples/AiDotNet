@@ -336,7 +336,7 @@ public partial class LoRALayer<T> : LayerBase<T>, IShapeContract
         // added elementwise to the base layer's output: a rank-3
         // [batch, seq, in] input must come back as [batch, seq, out], not the
         // flattened [batch*seq, out] the matmul produced.
-        if (input.Shape.Length > 2)
+        if (input.Shape.Length != 2)
         {
             var outShape = new int[input.Shape.Length];
             for (int i = 0; i < input.Shape.Length - 1; i++)
