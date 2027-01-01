@@ -315,7 +315,9 @@ public partial class CSDI<T> : TimeSeriesFoundationModelBase<T>, ITrainingObject
         if (!_useNativeMode)
             throw new InvalidOperationException("Training is only supported in native mode.");
         MarkTrainingForwardOutsideOwnStep();
-        int examples = input.Rank >= 3 || (_numFeatures == 1 && input.Rank == 2 && input.Shape[1] > 1) ? input.Shape[0] : 1;
+        int examples = input.Rank >= 3 || IsCompactWindowBatch(input) || (_numFeatures == 1 && input.Rank == 2 && input.Shape[1] > 1)
+            ? input.Shape[0]
+            : 1;
         var history = NormalizedHistory(input, examples, out _, out _);
         var steps = Enumerable.Repeat(_numDiffusionSteps / 2, examples).ToArray();
         return BoundNetwork().PredictNoise(
