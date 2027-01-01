@@ -17097,6 +17097,11 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     {
     }
 
+    /// <summary>Runs after <see cref="OnTrainingStepEnded"/>: drops what a family kept only for the step that ended.</summary>
+    private protected virtual void OnTrainingStepStateCleared()
+    {
+    }
+
     /// <summary>
     /// Runs once before every optimizer step, on every training path: each step of <see cref="Train(Tensor{T}, Tensor{T})"/>,
     /// and each accumulated step (<see cref="TrainWithGradientAccumulation"/> and the streaming builder's gradient
@@ -17181,6 +17186,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         finally
         {
             OnTrainingStepEnded(succeeded);
+            OnTrainingStepStateCleared();
         }
     }
 
@@ -23587,6 +23593,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
             finally
             {
                 OnTrainingStepEnded(false);
+                OnTrainingStepStateCleared();
             }
         }
         finally
@@ -29236,7 +29243,7 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
     private void RestoreLayerRandomSeeds(string? serialized)
     {
         // A file saved before the seeds were recorded leaves the layers as constructed.
-        if (string.IsNullOrEmpty(serialized)) return;
+        if (serialized is null || serialized.Length == 0) return;
         var seeds = new Queue<string>(serialized.Split(','));
         foreach (var layer in _layers)
         {

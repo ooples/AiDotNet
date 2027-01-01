@@ -431,6 +431,31 @@ public class VideoMemoryAndInpaintingRegressionTests
         }
     }
 
+    [Fact]
+    public void FuseFormerTransformer_FramesOfOneClipAttendToEachOther()
+    {
+        // Attention mixes the frames it is given: changing frame 1 must change frame 0's output. A layer that passed its
+        // input through, or attended within each frame only, would leave frame 0 as it was.
+        using var layer = new FuseFormerTransformerLayer<float>(32, 1, 4, 3, 8, 8);
+        var first = new Tensor<float>(new[] { 2, 32, 8, 8 });
+        for (int i = 0; i < first.Length; i++) first[i] = (float)Math.Sin(0.7 * i);
+        var second = first.Clone();
+        int perFrame = 32 * 8 * 8;
+        for (int i = perFrame; i < 2 * perFrame; i++) second[i] = (float)Math.Cos(1.3 * i);
+
+        var a = layer.Forward(first).ToArray();
+        var b = layer.Forward(second).ToArray();
+
+        double frame0Change = 0, frame0Input = 0;
+        for (int i = 0; i < perFrame; i++)
+        {
+            frame0Change += Math.Abs(a[i] - b[i]);
+            frame0Input += Math.Abs(first[i] - second[i]);
+        }
+        Assert.Equal(0.0, frame0Input);
+        Assert.True(frame0Change > 1e-4, $"frame 0 did not change when frame 1 did ({frame0Change})");
+    }
+
     [Theory]
     [InlineData(16)]
     [InlineData(32)]

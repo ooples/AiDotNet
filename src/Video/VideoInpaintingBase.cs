@@ -632,8 +632,15 @@ public abstract partial class VideoInpaintingBase<T> : VideoNeuralNetworkBase<T>
     /// </summary>
     private protected virtual bool AttendsAcrossFrames => false;
 
-    // The clips in the batch being trained on and the frames of each. One clip needs no frame count.
+    // The clips in the batch being trained on and the frames of each. One clip needs no frame count. It holds only for
+    // the step that set it: a later direct forward pass must not be split at that batch's clip boundaries.
     private (int Count, int Frames) _trainingClips = (1, 0);
+
+    private protected override void OnTrainingStepStateCleared()
+    {
+        _trainingClips = (1, 0);
+        base.OnTrainingStepStateCleared();
+    }
 
     /// <summary>Runs <paramref name="reconstruct"/> on the frames and masks of each clip of the training batch.</summary>
     private protected Tensor<T> PerTrainingClip(Tensor<T> frames, Tensor<T> mask, Func<Tensor<T>, Tensor<T>, Tensor<T>> reconstruct)
