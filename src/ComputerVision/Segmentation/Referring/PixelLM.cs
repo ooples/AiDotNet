@@ -100,7 +100,6 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
     // come from ReferringSegmentationBase -> SegmentationModelBase.
     private PixelLMNetwork<T>? _network;
     private LlmPromptTokenizer? _tokenizer;
-    private HashSet<Tensor<T>>? _trainable;
     private HashSet<ILayer<T>>? _trainableLayers;
     #endregion
 
@@ -334,11 +333,7 @@ public partial class PixelLM<T> : Common.ReferringSegmentationBase<T>
 
     /// <summary>Only the modules PixelLM's training updates (<see cref="PixelLMNetwork{T}.TrainableLayers"/>).</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-            TensorReferenceComparer<Tensor<T>>.Instance);
-        return candidates.Where(_trainable.Contains).ToList();
-    }
+        => SelectModuleParameters(candidates, Network.TrainableLayers());
 
     /// <summary>The frozen modules (the CLIP tower and the LLM's base weights) are frozen parameters of the model.</summary>
     protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)

@@ -6105,6 +6105,21 @@ public abstract partial class NeuralNetworkBase<T> : IRecordsUsedSeed, INeuralNe
         IReadOnlyList<Tensor<T>> parameters) => parameters;
 
     /// <summary>
+    /// Selects the live parameters of a model's fine-tuned modules in the order supplied by the training step.
+    /// Restoring a model can replace some or all weight objects without changing which modules are trained.
+    /// </summary>
+    private protected static IReadOnlyList<Tensor<T>> SelectModuleParameters(
+        IReadOnlyList<Tensor<T>> candidates, IEnumerable<ILayer<T>> modules)
+    {
+        // Use the tape's frozen-child and sharing rules without replacing its whole-model cache.
+        var trainable = new HashSet<Tensor<T>>(Helpers.TensorReferenceComparer<Tensor<T>>.Instance);
+        var parameters = new List<Tensor<T>>();
+        foreach (var module in modules)
+            Training.TapeTrainingStep<T>.CollectLayerParameters(module, parameters, trainable);
+        return candidates.Where(trainable.Contains).ToList();
+    }
+
+    /// <summary>
     /// Parameter groups whose gradients a custom-objective training step clips to <c>MaxGradNorm</c> separately, or
     /// null to clip every trained parameter as one group.
     /// </summary>

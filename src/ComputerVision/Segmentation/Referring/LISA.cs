@@ -96,7 +96,6 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
     // _onnxSession, _optimizer, _disposed and _encoderLayerEnd come from ReferringSegmentationBase -> SegmentationModelBase.
     private LisaNetwork<T>? _network;
     private LlmPromptTokenizer? _tokenizer;
-    private HashSet<Tensor<T>>? _trainable;
     private HashSet<ILayer<T>>? _trainableLayers;
     #endregion
 
@@ -299,19 +298,7 @@ public partial class LISA<T> : Common.ReferringSegmentationBase<T>
 
     /// <summary>Only the modules LISA's training updates (<see cref="LisaNetwork{T}.TrainableLayers"/>).</summary>
     protected override IReadOnlyList<Tensor<T>> SelectTrainableParametersForTraining(IReadOnlyList<Tensor<T>> candidates)
-    {
-        _trainable ??= new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-            TensorReferenceComparer<Tensor<T>>.Instance);
-        var selected = candidates.Where(_trainable.Contains).ToList();
-        if (selected.Count == 0 && candidates.Count > 0)
-        {
-            // Deserialization / parameter restoration can replace layer weight tensor instances; refresh the reference cache.
-            _trainable = new HashSet<Tensor<T>>(AiDotNet.Training.TapeTrainingStep<T>.CollectParameters(Network.TrainableLayers().ToList()),
-                TensorReferenceComparer<Tensor<T>>.Instance);
-            selected = candidates.Where(_trainable.Contains).ToList();
-        }
-        return selected;
-    }
+        => SelectModuleParameters(candidates, Network.TrainableLayers());
 
     /// <summary>The frozen modules (CLIP, the projector, the LLM's base weights, SAM's image and prompt encoders) are frozen parameters of the model.</summary>
     protected override AiDotNet.Models.Parameters.ParameterSlotRole ResolveLayerParameterRole(int layerIndex, AiDotNet.Models.Parameters.ParameterSlotRole declared)
