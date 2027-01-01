@@ -125,6 +125,83 @@ internal sealed class KaldiFbank<T>
     {
         int length = waveform.Length, frames = Frames(length), n = WindowSize;
         if (frames == 0) throw new ArgumentException($"The waveform has {length} samples, fewer than one {n}-sample frame.", nameof(waveform));
+
+        if (!AiDotNet.Tensors.Engines.Compilation.GraphMode.IsActive && (typeof(T) == typeof(float) || typeof(T) == typeof(double)))
+        {
+            var framedFast = new Tensor<T>(new[] { frames, n });
+            if (typeof(T) == typeof(float))
+            {
+                var src = ((Tensor<float>)(object)waveform).Data.Span;
+                var dst = ((Tensor<float>)(object)framedFast).Data.Span;
+                for (int f = 0; f < frames; f++)
+                    src.Slice(f * FrameShift, n).CopyTo(dst.Slice(f * n, n));
+            }
+            else
+            {
+                var src = ((Tensor<double>)(object)waveform).Data.Span;
+                var dst = ((Tensor<double>)(object)framedFast).Data.Span;
+                for (int f = 0; f < frames; f++)
+                    src.Slice(f * FrameShift, n).CopyTo(dst.Slice(f * n, n));
+            }
+
+            if (dither > 0)
+            {
+                var rng = random ?? throw new ArgumentNullException(nameof(random), "Dither needs a generator.");
+                var noise = SeededNoiseTensors.StandardNormal<T>(new[] { frames, n }, rng, dither);
+                framedFast = _engine.TensorAdd(framedFast, noise);
+            }
+
+            var reFast = _engine.TensorMatMul(framedFast, _real);
+            var imFast = _engine.TensorMatMul(framedFast, _imaginary);
+            var powerFast = new Tensor<T>(reFast._shape);
+            if (typeof(T) == typeof(float))
+            {
+                var rSpan = ((Tensor<float>)(object)reFast).Data.Span;
+                var iSpan = ((Tensor<float>)(object)imFast).Data.Span;
+                var pSpan = ((Tensor<float>)(object)powerFast).Data.Span;
+                for (int i = 0; i < pSpan.Length; i++)
+                {
+                    float r = rSpan[i];
+                    float imv = iSpan[i];
+                    pSpan[i] = r * r + imv * imv;
+                }
+            }
+            else
+            {
+                var rSpan = ((Tensor<double>)(object)reFast).Data.Span;
+                var iSpan = ((Tensor<double>)(object)imFast).Data.Span;
+                var pSpan = ((Tensor<double>)(object)powerFast).Data.Span;
+                for (int i = 0; i < pSpan.Length; i++)
+                {
+                    double r = rSpan[i];
+                    double imv = iSpan[i];
+                    pSpan[i] = r * r + imv * imv;
+                }
+            }
+
+            var energiesFast = _engine.TensorMatMul(powerFast, _melBanks);
+            if (typeof(T) == typeof(float))
+            {
+                const float epsF = (float)Epsilon;
+                var eSpan = ((Tensor<float>)(object)energiesFast).Data.Span;
+                for (int i = 0; i < eSpan.Length; i++)
+                {
+                    float v = eSpan[i];
+                    eSpan[i] = (float)Math.Log(v < epsF ? epsF : v);
+                }
+            }
+            else
+            {
+                var eSpan = ((Tensor<double>)(object)energiesFast).Data.Span;
+                for (int i = 0; i < eSpan.Length; i++)
+                {
+                    double v = eSpan[i];
+                    eSpan[i] = Math.Log(v < Epsilon ? Epsilon : v);
+                }
+            }
+            return energiesFast;
+        }
+
         var positions = new int[frames * n];
         for (int f = 0; f < frames; f++)
             for (int i = 0; i < n; i++)

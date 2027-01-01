@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Clustering.Base;
 using AiDotNet.Clustering.DistanceMetrics;
@@ -6,6 +8,9 @@ using AiDotNet.Clustering.Options;
 using AiDotNet.Enums;
 using AiDotNet.Helpers;
 using AiDotNet.Interfaces;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 
 namespace AiDotNet.Clustering.Density;
 
@@ -138,6 +143,10 @@ public partial class Denclue<T> : ClusteringBase<T>
     {
         IsTrained = false;
         BuildCancellation.ThrowIfRequested();
+        if (_options.AttractorMergeThreshold < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(_options.AttractorMergeThreshold), _options.AttractorMergeThreshold, "AttractorMergeThreshold must be non-negative.");
+        }
         int n = x.Rows;
         int d = x.Columns;
         NumFeatures = d;
@@ -217,12 +226,59 @@ public partial class Denclue<T> : ClusteringBase<T>
         IsTrained = true;
     }
 
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     /// <summary>Index of the first attractor closer than the threshold (Euclidean), or -1.</summary>
     private static int FirstAttractorWithin(Vector<T> point, List<Vector<T>> attractors, T threshold)
     {
         if (attractors.Count == 0)
         {
             return -1;
+        }
+
+        if (CanUseDirectHostPath())
+        {
+            int d = point.Length;
+            double thresh = MathHelper.GetNumericOperations<T>().ToDouble(threshold);
+            double threshSq = thresh * thresh;
+            ReadOnlySpan<T> pSpan = point.AsSpan();
+
+            if (typeof(T) == typeof(double))
+            {
+                ref double pRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(pSpan));
+                for (int a = 0; a < attractors.Count; a++)
+                {
+                    ref double aRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(attractors[a].AsSpan()));
+                    double distSq = 0.0;
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = Unsafe.Add(ref pRef, j) - Unsafe.Add(ref aRef, j);
+                        distSq += diff * diff;
+                    }
+                    if (distSq < threshSq) return a;
+                }
+                return -1;
+            }
+            else
+            {
+                ref float pRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(pSpan));
+                for (int a = 0; a < attractors.Count; a++)
+                {
+                    ref float aRef = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(attractors[a].AsSpan()));
+                    double distSq = 0.0;
+                    for (int j = 0; j < d; j++)
+                    {
+                        double diff = Unsafe.Add(ref pRef, j) - Unsafe.Add(ref aRef, j);
+                        distSq += diff * diff;
+                    }
+                    if (distSq < threshSq) return a;
+                }
+                return -1;
+            }
         }
 
         var matrix = Matrix<T>.FromRows(attractors.Cast<IEnumerable<T>>().ToArray());
@@ -242,6 +298,11 @@ public partial class Denclue<T> : ClusteringBase<T>
     /// </summary>
     private Matrix<T> HillClimb(Matrix<T> start, Matrix<T> data, out Vector<T> densities)
     {
+        if (CanUseDirectHostPath())
+        {
+            return HillClimbDirect(start, data, out densities);
+        }
+
         // Every point climbs until its mean-shift step is shorter than the threshold; converged points stay put
         T convergenceThreshold = NumOps.FromDouble(_options.ConvergenceThreshold);
         var current = start;
@@ -269,6 +330,154 @@ public partial class Denclue<T> : ClusteringBase<T>
         }
 
         return current;
+    }
+
+    private Matrix<T> HillClimbDirect(Matrix<T> start, Matrix<T> data, out Vector<T> densities)
+    {
+        int m = start.Rows;
+        int n = data.Rows;
+        int d = data.Columns;
+        if (m == 0 || n == 0 || d == 0)
+        {
+            densities = new Vector<T>(m);
+            return start.Clone();
+        }
+
+        var cur = new double[m * d];
+        var next = new double[m * d];
+        var xData = new double[n * d];
+        var dens = new double[m];
+        var active = new bool[m];
+        for (int i = 0; i < m; i++) active[i] = true;
+
+        CopyMatrixToDouble(start, cur);
+        CopyMatrixToDouble(data, xData);
+
+        double invTwoH2 = -1.0 / (2.0 * _options.Bandwidth * _options.Bandwidth);
+        double scale = Math.Pow(2.0 * Math.PI * _options.Bandwidth * _options.Bandwidth, -d / 2.0) / n;
+        double convThresh = _options.ConvergenceThreshold;
+
+        // Initial kernel pass for all points
+        for (int i = 0; i < m; i++)
+        {
+            if ((i & 63) == 0) BuildCancellation.ThrowIfRequested();
+            KernelStepSingle(cur, i * d, xData, n, d, invTwoH2, scale, next, i * d, out dens[i]);
+        }
+
+        for (int iter = 0; iter < Options.MaxIterations; iter++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            bool anyActive = false;
+            for (int i = 0; i < m; i++)
+            {
+                if (!active[i]) continue;
+                int off = i * d;
+                double moveSq = 0.0;
+                for (int j = 0; j < d; j++)
+                {
+                    double diff = next[off + j] - cur[off + j];
+                    moveSq += diff * diff;
+                    cur[off + j] = next[off + j];
+                }
+
+                KernelStepSingle(cur, off, xData, n, d, invTwoH2, scale, next, off, out dens[i]);
+
+                if (Math.Sqrt(moveSq) < convThresh)
+                {
+                    active[i] = false;
+                }
+                else
+                {
+                    anyActive = true;
+                }
+            }
+
+            if (!anyActive)
+            {
+                break;
+            }
+        }
+
+        var result = new Matrix<T>(m, d);
+        var densVec = new Vector<T>(m);
+        Span<T> rSpan = result.AsWritableSpan();
+        Span<T> dSpan = densVec.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double rDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(rSpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref rDst),
+                ref Unsafe.As<double, byte>(ref cur[0]),
+                (uint)(cur.Length * sizeof(double)));
+            ref double dDst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dSpan));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dDst),
+                ref Unsafe.As<double, byte>(ref dens[0]),
+                (uint)(m * sizeof(double)));
+        }
+        else
+        {
+            ref float rDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(rSpan));
+            for (int i = 0; i < cur.Length; i++) Unsafe.Add(ref rDst, i) = (float)cur[i];
+            ref float dDst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dSpan));
+            for (int i = 0; i < m; i++) Unsafe.Add(ref dDst, i) = (float)dens[i];
+        }
+
+        densities = densVec;
+        return result;
+    }
+
+    private static void KernelStepSingle(
+        double[] cur, int pOff, double[] xData, int n, int d,
+        double invTwoH2, double scale, double[] next, int nextOff, out double density)
+    {
+        for (int j = 0; j < d; j++) next[nextOff + j] = 0.0;
+        double wSum = 0.0;
+
+        for (int r = 0; r < n; r++)
+        {
+            int xOff = r * d;
+            double distSq = 0.0;
+            for (int j = 0; j < d; j++)
+            {
+                double diff = cur[pOff + j] - xData[xOff + j];
+                distSq += diff * diff;
+            }
+            double w = Math.Exp(distSq * invTwoH2);
+            wSum += w;
+            for (int j = 0; j < d; j++)
+            {
+                next[nextOff + j] += w * xData[xOff + j];
+            }
+        }
+
+        density = wSum * scale;
+        if (wSum > 0.0)
+        {
+            for (int j = 0; j < d; j++) next[nextOff + j] /= wSum;
+        }
+        else
+        {
+            for (int j = 0; j < d; j++) next[nextOff + j] = cur[pOff + j];
+        }
+    }
+
+    private static void CopyMatrixToDouble(Matrix<T> src, double[] dst)
+    {
+        ReadOnlySpan<T> span = src.AsSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.As<double, byte>(ref dst[0]),
+                ref Unsafe.As<double, byte>(ref s),
+                (uint)(dst.Length * sizeof(double)));
+        }
+        else
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < dst.Length; i++) dst[i] = Unsafe.Add(ref s, i);
+        }
     }
 
     /// <summary>True while some point is still climbing.</summary>

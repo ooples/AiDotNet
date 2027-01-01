@@ -159,14 +159,51 @@ public class CutMix<T> : LabelMixingAugmentationBase<T, ImageTensor<T>>
 
         // Create result by copying image1 and pasting region from image2
         var result = image1.Clone();
+        int copyWidth = x2 - x1;
 
-        for (int y = y1; y < y2; y++)
+        if (copyWidth > 0 && y2 > y1)
         {
-            for (int x = x1; x < x2; x++)
+            if (image1.ChannelOrder == image2.ChannelOrder)
             {
-                for (int c = 0; c < channels; c++)
+                var src2 = image2.Data.Contiguous().AsSpan();
+                var dst = result.Data.AsWritableSpan();
+
+                if (image1.ChannelOrder == ChannelOrder.CHW || image1.ChannelOrder == ChannelOrder.BCHW)
                 {
-                    result.SetPixel(y, x, c, image2.GetPixel(y, x, c));
+                    int planeStride = height * width;
+                    for (int c = 0; c < channels; c++)
+                    {
+                        int cOffset = c * planeStride + x1;
+                        for (int y = y1; y < y2; y++)
+                        {
+                            int rowOffset = cOffset + y * width;
+                            src2.Slice(rowOffset, copyWidth).CopyTo(dst.Slice(rowOffset, copyWidth));
+                        }
+                    }
+                }
+                else
+                {
+                    int rowStride = width * channels;
+                    int copyLength = copyWidth * channels;
+                    int xOffset = x1 * channels;
+                    for (int y = y1; y < y2; y++)
+                    {
+                        int rowOffset = y * rowStride + xOffset;
+                        src2.Slice(rowOffset, copyLength).CopyTo(dst.Slice(rowOffset, copyLength));
+                    }
+                }
+            }
+            else
+            {
+                for (int y = y1; y < y2; y++)
+                {
+                    for (int x = x1; x < x2; x++)
+                    {
+                        for (int c = 0; c < channels; c++)
+                        {
+                            result.SetPixel(y, x, c, image2.GetPixel(y, x, c));
+                        }
+                    }
                 }
             }
         }

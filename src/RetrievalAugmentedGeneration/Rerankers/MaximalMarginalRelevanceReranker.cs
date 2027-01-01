@@ -1,4 +1,7 @@
 
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Attributes;
 using AiDotNet.Enums;
 using AiDotNet.Interfaces;
@@ -129,23 +132,34 @@ public class MaximalMarginalRelevanceReranker<T> : RerankerBase<T>
     /// </summary>
     protected override IEnumerable<Document<T>> RerankCore(string query, IList<Document<T>> documents)
     {
-        var docList = documents.ToList();
-
-        if (docList.Count == 0)
+        int n = documents.Count;
+        if (n == 0)
             return Enumerable.Empty<Document<T>>();
 
-        if (docList.Count == 1)
-            return docList;
+        if (n == 1)
+            return new List<Document<T>>(1) { documents[0] };
 
         // MMR = argmax[λ Sim1(D_i, Q) - (1 - λ) max_{D_j ∈ S} Sim2(D_i, D_j)] (Carbonell and Goldstein 1998),
         // with Sim1 the original relevance score (0 when absent) and Sim2 the embedding cosine similarity.
-        var relevance = new Tensor<T>(
-            docList.Select(doc => doc.HasRelevanceScore ? doc.RelevanceScore : NumOps.Zero).ToArray(), [docList.Count]);
-        var similarity = CosineSimilarityMatrix(docList.Select(doc => _getEmbedding(doc)).ToList());
+        var relData = new T[n];
+        var embeddings = new Vector<T>[n];
+        for (int i = 0; i < n; i++)
+        {
+            var doc = documents[i];
+            relData[i] = doc.HasRelevanceScore ? doc.RelevanceScore : NumOps.Zero;
+            embeddings[i] = _getEmbedding(doc);
+        }
+
+        var relevance = new Tensor<T>(relData, [n]);
+        var similarity = CosineSimilarityMatrix(embeddings);
         var order = MarginalRelevanceOrder(relevance, similarity, NumOps.FromDouble(_lambda));
 
         // Return documents in MMR order; scores reflect MMR position: 1 - i / n
-        var reranked = order.Select(i => docList[i]).ToList();
+        var reranked = new List<Document<T>>(n);
+        for (int i = 0; i < n; i++)
+        {
+            reranked.Add(documents[order[i]]);
+        }
         AssignRankScores(reranked);
         return reranked;
     }
@@ -154,15 +168,99 @@ public class MaximalMarginalRelevanceReranker<T> : RerankerBase<T>
     /// Pairwise cosine similarity of the embeddings (0 for zero vectors), clamped to [-1, 1].
     /// Rows are divided by their largest magnitude before squaring so narrow T cannot overflow.
     /// </summary>
-    private static Tensor<T> CosineSimilarityMatrix(List<Vector<T>> embeddings)
+    private static Tensor<T> CosineSimilarityMatrix(Vector<T>[] embeddings)
     {
-        var matrix = Engine.TensorStack(embeddings.Select(e => Tensor<T>.FromVector(e)).ToArray(), 0);
+        int n = embeddings.Length;
+        if (typeof(T) == typeof(double) && n > 0)
+        {
+            int dim = embeddings[0].Length;
+            double[] unit = ArrayPool<double>.Shared.Rent(n * dim);
+            try
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    ref double embRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(embeddings[i].AsSpan()));
+                    int off = i * dim;
+                    double maxAbs = 0.0;
+                    for (int d = 0; d < dim; d++)
+                    {
+                        double a = Math.Abs(Unsafe.Add(ref embRef, d));
+                        if (a > maxAbs) maxAbs = a;
+                    }
+
+                    if (maxAbs > 0.0)
+                    {
+                        double invScale = 1.0 / maxAbs;
+                        double sumSq = 0.0;
+                        for (int d = 0; d < dim; d++)
+                        {
+                            double v = Unsafe.Add(ref embRef, d) * invScale;
+                            unit[off + d] = v;
+                            sumSq += v * v;
+                        }
+                        double invNorm = sumSq > 0.0 ? 1.0 / Math.Sqrt(sumSq) : 0.0;
+                        for (int d = 0; d < dim; d++)
+                        {
+                            unit[off + d] *= invNorm;
+                        }
+                    }
+                    else
+                    {
+                        Array.Clear(unit, off, dim);
+                    }
+                }
+
+                var simData = new T[n * n];
+                ref double simRef = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(simData.AsSpan()));
+                int simdWidth = System.Numerics.Vector<double>.Count;
+                for (int i = 0; i < n; i++)
+                {
+                    int offI = i * dim;
+                    for (int j = i; j < n; j++)
+                    {
+                        int offJ = j * dim;
+                        double dot = 0.0;
+                        int d = 0;
+                        if (dim >= simdWidth)
+                        {
+                            var vSum = System.Numerics.Vector<double>.Zero;
+                            for (; d <= dim - simdWidth; d += simdWidth)
+                            {
+                                var vi = new System.Numerics.Vector<double>(unit, offI + d);
+                                var vj = new System.Numerics.Vector<double>(unit, offJ + d);
+                                vSum += vi * vj;
+                            }
+                            for (int lane = 0; lane < simdWidth; lane++) dot += vSum[lane];
+                        }
+                        for (; d < dim; d++)
+                        {
+                            dot += unit[offI + d] * unit[offJ + d];
+                        }
+
+                        if (dot > 1.0) dot = 1.0;
+                        else if (dot < -1.0) dot = -1.0;
+                        Unsafe.Add(ref simRef, i * n + j) = dot;
+                        Unsafe.Add(ref simRef, j * n + i) = dot;
+                    }
+                }
+
+                return new Tensor<T>(simData, [n, n]);
+            }
+            finally
+            {
+                ArrayPool<double>.Shared.Return(unit);
+            }
+        }
+
+        var tensors = new Tensor<T>[n];
+        for (int i = 0; i < n; i++) tensors[i] = Tensor<T>.FromVector(embeddings[i]);
+        var matrix = Engine.TensorStack(tensors, 0);
         var one = NumOps.One;
         var scale = Engine.ReduceMax(Engine.TensorAbs(matrix), [1], true);
         var scaled = Engine.TensorDivide(matrix, NonZero(scale, one));
         var norms = Engine.TensorSqrt(Engine.ReduceSum(Engine.TensorSquare(scaled), [1], true));
-        var unit = Engine.TensorDivide(scaled, NonZero(norms, one));
-        var cosine = Engine.TensorMatMul(unit, Engine.TensorTranspose(unit));
+        var unitT = Engine.TensorDivide(scaled, NonZero(norms, one));
+        var cosine = Engine.TensorMatMul(unitT, Engine.TensorTranspose(unitT));
         return Engine.TensorClamp(cosine, NumOps.Negate(one), one);
     }
 

@@ -1,4 +1,7 @@
 
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
 namespace AiDotNet.Augmentation.Image;
 
 /// <summary>
@@ -96,27 +99,115 @@ public class Contrast<T> : AugmentationBase<T, ImageTensor<T>>
         // Sample a random factor
         double factor = context.GetRandomDouble(MinFactor, MaxFactor);
 
-        var result = data.Clone();
+        var result = data.CreateEmptyLike();
         int height = result.Height;
         int width = result.Width;
         int channels = result.Channels;
-
-        // Calculate the mean of the image (for each channel or overall)
-        var engine = Engine;
-        var image = data.ToPlanarTensor();
-        var channelMeans = engine.ReduceMean(image, [1, 2], true);
+        int planeSize = height * width;
+        int totalElements = channels * planeSize;
+        bool channelsLast = data.ChannelOrder == ChannelOrder.HWC || data.ChannelOrder == ChannelOrder.BHWC;
 
         // Clamp range based on whether image is normalized
-        double minValue = data.IsNormalized ? 0.0 : 0.0;
+        double minValue = 0.0;
         double maxValue = data.IsNormalized ? 1.0 : 255.0;
 
-        // Apply contrast adjustment: new_pixel = mean + (pixel - mean) * factor
-        var adjusted = engine.TensorAdd(
-            engine.TensorMultiplyScalar(engine.TensorSubtract(image, channelMeans), NumOps.FromDouble(factor)),
-            channelMeans);
+        var src = data.Data.Contiguous().AsSpan();
+        var dst = result.Data.AsWritableSpan();
 
-        // Clamp to valid range
-        result.SetFromPlanarTensor(engine.TensorClamp(adjusted, NumOps.FromDouble(minValue), NumOps.FromDouble(maxValue)));
+        if (typeof(T) == typeof(float))
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(src));
+            ref float d = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(dst));
+            float f = (float)factor;
+            float minF = (float)minValue;
+            float maxF = (float)maxValue;
+
+            if (!channelsLast)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    int start = c * planeSize;
+                    int end = start + planeSize;
+                    double sum = 0.0;
+                    for (int i = start; i < end; i++) sum += Unsafe.Add(ref s, i);
+                    float mean = (float)(sum / planeSize);
+                    for (int i = start; i < end; i++)
+                    {
+                        float v = mean + (Unsafe.Add(ref s, i) - mean) * f;
+                        Unsafe.Add(ref d, i) = v < minF ? minF : (v > maxF ? maxF : v);
+                    }
+                }
+            }
+            else
+            {
+                var means = new float[channels];
+                var sums = new double[channels];
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++) sums[c] += Unsafe.Add(ref s, i + c);
+                }
+                for (int c = 0; c < channels; c++) means[c] = (float)(sums[c] / planeSize);
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++)
+                    {
+                        float mean = means[c];
+                        float v = mean + (Unsafe.Add(ref s, i + c) - mean) * f;
+                        Unsafe.Add(ref d, i + c) = v < minF ? minF : (v > maxF ? maxF : v);
+                    }
+                }
+            }
+        }
+        else if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(src));
+            ref double d = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(dst));
+
+            if (!channelsLast)
+            {
+                for (int c = 0; c < channels; c++)
+                {
+                    int start = c * planeSize;
+                    int end = start + planeSize;
+                    double sum = 0.0;
+                    for (int i = start; i < end; i++) sum += Unsafe.Add(ref s, i);
+                    double mean = sum / planeSize;
+                    for (int i = start; i < end; i++)
+                    {
+                        double v = mean + (Unsafe.Add(ref s, i) - mean) * factor;
+                        Unsafe.Add(ref d, i) = v < minValue ? minValue : (v > maxValue ? maxValue : v);
+                    }
+                }
+            }
+            else
+            {
+                var means = new double[channels];
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++) means[c] += Unsafe.Add(ref s, i + c);
+                }
+                for (int c = 0; c < channels; c++) means[c] /= planeSize;
+                for (int i = 0; i < totalElements; i += channels)
+                {
+                    for (int c = 0; c < channels; c++)
+                    {
+                        double mean = means[c];
+                        double v = mean + (Unsafe.Add(ref s, i + c) - mean) * factor;
+                        Unsafe.Add(ref d, i + c) = v < minValue ? minValue : (v > maxValue ? maxValue : v);
+                    }
+                }
+            }
+        }
+        else
+        {
+            var engine = Engine;
+            var image = data.ToPlanarTensor();
+            var channelMeans = engine.ReduceMean(image, [1, 2], true);
+            var adjusted = engine.TensorAdd(
+                engine.TensorMultiplyScalar(engine.TensorSubtract(image, channelMeans), NumOps.FromDouble(factor)),
+                channelMeans);
+            result.SetFromPlanarTensor(engine.TensorClamp(adjusted, NumOps.FromDouble(minValue), NumOps.FromDouble(maxValue)));
+        }
 
         return result;
     }

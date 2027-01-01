@@ -41,6 +41,108 @@ internal static class LogRankSplitRule
     // Splits whose statistics differ by less than this share are equal except for rounding.
     private const double RelativeRounding = 1e-10;
 
+    /// <summary>Precomputed node-level survival tables shared across all candidate features at a single tree node.</summary>
+    internal readonly struct NodeContext
+    {
+        internal NodeContext(double[] distinctTimes, double[] hazard, double[] linear, double[] square, bool hasVariance)
+        {
+            DistinctTimes = distinctTimes;
+            Hazard = hazard;
+            Linear = linear;
+            Square = square;
+            HasVariance = hasVariance;
+        }
+
+        internal double[] DistinctTimes { get; }
+        internal double[] Hazard { get; }
+        internal double[] Linear { get; }
+        internal double[] Square { get; }
+        internal bool HasVariance { get; }
+    }
+
+    internal static NodeContext PrepareNode(double[] times, int[] events)
+    {
+        var counts = SurvivalCounts.Count(times, events);
+        int steps = counts.Times.Length;
+        var hazard = new double[steps];
+        var linear = new double[steps];
+        var square = new double[steps];
+        double hazardSum = 0;
+        double linearSum = 0;
+        double squareSum = 0;
+        for (int j = 0; j < steps; j++)
+        {
+            double atRisk = counts.AtRisk[j];
+            double deaths = counts.Events[j];
+            hazardSum += deaths / atRisk;
+            if (atRisk > 1)
+            {
+                double spread = deaths * (atRisk - deaths) / (atRisk - 1);
+                linearSum += spread / atRisk;
+                squareSum += spread / (atRisk * atRisk);
+            }
+
+            hazard[j] = hazardSum;
+            linear[j] = linearSum;
+            square[j] = squareSum;
+        }
+
+        return new NodeContext(counts.Times, hazard, linear, square, linearSum != 0);
+    }
+
+    internal static LogRankSplit? FindBest(NodeContext ctx, double[] sortedValues, double[] times, int[] events, int n, int minLeafSize)
+    {
+        if (!ctx.HasVariance || n < 2 || minLeafSize > n - minLeafSize)
+        {
+            return null;
+        }
+
+        var distinctTimes = ctx.DistinctTimes;
+        var hazard = ctx.Hazard;
+        var linear = ctx.Linear;
+        var square = ctx.Square;
+        int steps = distinctTimes.Length;
+
+        var leftSquares = new PrefixSums(steps);
+        var leftRows = new PrefixSums(steps);
+        double difference = 0;
+        double varianceLinear = 0;
+        double varianceSquare = 0;
+        LogRankSplit? best = null;
+        for (int i = 0; i < n - minLeafSize; i++)
+        {
+            int k = Array.BinarySearch(distinctTimes, times[i]);
+            difference += (events[i] != 0 ? 1.0 : 0.0) - hazard[k];
+            varianceLinear += linear[k];
+
+            double rowsUpToHere = leftRows.SumOfFirst(k + 1);
+            double shared = leftSquares.SumOfFirst(k + 1) + square[k] * (i - rowsUpToHere);
+            varianceSquare += 2 * shared + square[k];
+            leftSquares.Add(k, square[k]);
+            leftRows.Add(k, 1);
+
+            int left = i + 1;
+            if (left < minLeafSize || sortedValues[i] == sortedValues[i + 1])
+            {
+                continue;
+            }
+
+            double variance = varianceLinear - varianceSquare;
+            if (variance <= 0)
+            {
+                continue;
+            }
+
+            double statistic = Math.Abs(difference) / Math.Sqrt(variance);
+            if (best is not LogRankSplit current || statistic > current.Statistic * (1 + RelativeRounding))
+            {
+                best = new LogRankSplit(left, statistic);
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>Finds the split with the largest statistic; of equal ones, the one with the fewest rows on the left.</summary>
     /// <param name="sortedValues">The feature values, ascending, or their ranks. Equal values stay together.</param>
     /// <param name="times">The observed times, or their ranks, in the order of the values.</param>

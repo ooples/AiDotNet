@@ -1,4 +1,9 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using AiDotNet.Helpers;
+using AiDotNet.Tensors.Engines;
+using AiDotNet.Tensors.Engines.Autodiff;
+using AiDotNet.Tensors.Engines.Compilation;
 using AiDotNet.Tensors.Helpers;
 using AiDotNet.Tensors.LinearAlgebra;
 using AiDotNet.Enums;
@@ -120,12 +125,24 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         _randomState = randomState;
     }
 
+    private static bool CanUseDirectHostPath()
+        => (typeof(T) == typeof(double) || typeof(T) == typeof(float))
+            && AiDotNetEngine.Current.GetType() == typeof(CpuEngine)
+            && !GraphMode.IsActive
+            && GradientTape<T>.Current is null;
+
     /// <summary>
     /// Fits NMF by learning the components matrix.
     /// </summary>
     /// <param name="data">The training data matrix (must be non-negative).</param>
     protected override void FitCore(Matrix<T> data)
     {
+        if (CanUseDirectHostPath() && data.Rows > 0 && data.Columns > 0)
+        {
+            FitCoreDirect(data);
+            return;
+        }
+
         int k = _nComponents;
 
         // Validate non-negativity
@@ -376,6 +393,11 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
                 nameof(data));
         }
 
+        if (CanUseDirectHostPath() && n > 0 && p > 0)
+        {
+            return TransformCoreDirect(data, _components, n, p, k);
+        }
+
         var v = Tensor<T>.FromMatrix(data);
         if (DimensionalityReductionOps.Below(engine.TensorMinValue(v), NumOps.Zero))
         {
@@ -402,6 +424,478 @@ public class NMF<T> : TransformerBase<T, Matrix<T>, Matrix<T>>
         }
 
         return w.ToMatrix();
+    }
+
+    private static void CopyMatrixToDouble(Matrix<T> src, double[] dst)
+    {
+        ReadOnlySpan<T> span = src.AsSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double s = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            const int maxChunk = 1 << 28; // 256M doubles = 2 GiB, avoids 32-bit byte-count overflow
+            int offset = 0;
+            while (offset < dst.Length)
+            {
+                int chunk = Math.Min(maxChunk, dst.Length - offset);
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref dst[offset]),
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref s, offset)),
+                    (uint)(chunk * sizeof(double)));
+                offset += chunk;
+            }
+        }
+        else
+        {
+            ref float s = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < dst.Length; i++) dst[i] = Unsafe.Add(ref s, i);
+        }
+    }
+
+    private static Matrix<T> MatrixFromDouble(double[] src, int rows, int cols)
+    {
+        var m = new Matrix<T>(rows, cols);
+        int len = rows * cols;
+        if (len == 0) return m;
+        Span<T> span = m.AsWritableSpan();
+        if (typeof(T) == typeof(double))
+        {
+            ref double dst = ref Unsafe.As<T, double>(ref MemoryMarshal.GetReference(span));
+            const int maxChunk = 1 << 28; // 256M doubles = 2 GiB, avoids 32-bit byte-count overflow
+            int offset = 0;
+            while (offset < len)
+            {
+                int chunk = Math.Min(maxChunk, len - offset);
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.As<double, byte>(ref Unsafe.Add(ref dst, offset)),
+                    ref Unsafe.As<double, byte>(ref src[offset]),
+                    (uint)(chunk * sizeof(double)));
+                offset += chunk;
+            }
+        }
+        else
+        {
+            ref float dst = ref Unsafe.As<T, float>(ref MemoryMarshal.GetReference(span));
+            for (int i = 0; i < len; i++) Unsafe.Add(ref dst, i) = (float)src[i];
+        }
+        return m;
+    }
+
+    private void FitCoreDirect(Matrix<T> data)
+    {
+        int n = data.Rows;
+        int p = data.Columns;
+        int k = _nComponents;
+
+        var v = new double[n * p];
+        CopyMatrixToDouble(data, v);
+
+        double vSum = 0.0;
+        int negIdx = -1;
+        for (int i = 0; i < v.Length; i++)
+        {
+            double val = v[i];
+            if (val < 0.0)
+            {
+                negIdx = i;
+                break;
+            }
+            vSum += val;
+        }
+        if (negIdx >= 0)
+        {
+            throw new ArgumentException(
+                $"NMF requires non-negative input. Found negative value at ({negIdx / p}, {negIdx % p}): {data[negIdx / p, negIdx % p]}");
+        }
+
+        double[] w;
+        double[] h;
+        if (_init == NMFInit.Random)
+        {
+            var random = RandomHelper.CreateSeededRandom(_randomState);
+            double scale = Math.Sqrt((vSum / v.Length) / k);
+            w = new double[n * k];
+            h = new double[k * p];
+            for (int i = 0; i < w.Length; i++) w[i] = Math.Abs(random.NextDouble() * scale);
+            for (int i = 0; i < h.Length; i++) h[i] = Math.Abs(random.NextDouble() * scale);
+        }
+        else
+        {
+            var (wT, hT) = InitializeMatrices(Tensor<T>.FromMatrix(data), k);
+            w = new double[n * k];
+            h = new double[k * p];
+            CopyMatrixToDouble(wT.ToMatrix(), w);
+            CopyMatrixToDouble(hT.ToMatrix(), h);
+        }
+
+        if (_solver == NMFSolver.MU)
+        {
+            _nIterations = SolveMultiplicativeUpdateDirect(v, w, h, n, p, k);
+        }
+        else
+        {
+            _nIterations = SolveCoordinateDescentDirect(v, w, h, n, p, k);
+        }
+
+        _nFeaturesIn = p;
+        _components = MatrixFromDouble(h, k, p);
+        _reconstructionError = NumOps.FromDouble(ComputeReconstructionErrorDirect(v, w, h, n, p, k));
+    }
+
+    private int SolveMultiplicativeUpdateDirect(double[] v, double[] w, double[] h, int n, int p, int k)
+    {
+        double eps = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-10));
+        double tol = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(_tolerance));
+        double betaMinus2 = _beta - 2.0;
+        double betaMinus1 = _beta - 1.0;
+        bool isFrobenius = _beta == 2.0;
+        double l1Eps = _alpha * _l1Ratio + eps;
+        double l2Reg = _alpha * (1.0 - _l1Ratio);
+
+        var wh = new double[n * p];
+        var numH = new double[k * p];
+        var denH = new double[k * p];
+        var numW = new double[n * k];
+        var denW = new double[n * k];
+        double prevError = double.MaxValue;
+
+        for (int iter = 0; iter < _maxIterations; iter++)
+        {
+            BuildCancellation.ThrowIfRequested();
+
+            // Update H
+            MatMulClamped(w, h, wh, n, k, p, eps);
+            Array.Clear(numH, 0, numH.Length);
+            Array.Clear(denH, 0, denH.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int wOff = i * k;
+                int vOff = i * p;
+                for (int c = 0; c < k; c++)
+                {
+                    double wic = w[wOff + c];
+                    int hOff = c * p;
+                    if (isFrobenius)
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            numH[hOff + j] += wic * v[vOff + j];
+                            denH[hOff + j] += wic * wh[vOff + j];
+                        }
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            double whij = wh[vOff + j];
+                            numH[hOff + j] += wic * Math.Pow(whij, betaMinus2) * v[vOff + j];
+                            denH[hOff + j] += wic * Math.Pow(whij, betaMinus1);
+                        }
+                    }
+                }
+            }
+
+            for (int idx = 0; idx < h.Length; idx++)
+            {
+                double next = h[idx] * (numH[idx] / (denH[idx] + l2Reg * h[idx] + l1Eps));
+                h[idx] = next < eps ? eps : next;
+            }
+
+            // Update W
+            MatMulClamped(w, h, wh, n, k, p, eps);
+            Array.Clear(numW, 0, numW.Length);
+            Array.Clear(denW, 0, denW.Length);
+            for (int i = 0; i < n; i++)
+            {
+                int wOff = i * k;
+                int vOff = i * p;
+                for (int c = 0; c < k; c++)
+                {
+                    int hOff = c * p;
+                    double nSum = 0.0;
+                    double dSum = 0.0;
+                    if (isFrobenius)
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            double hcj = h[hOff + j];
+                            nSum += v[vOff + j] * hcj;
+                            dSum += wh[vOff + j] * hcj;
+                        }
+                    }
+                    else
+                    {
+                        for (int j = 0; j < p; j++)
+                        {
+                            double whij = wh[vOff + j];
+                            double hcj = h[hOff + j];
+                            nSum += Math.Pow(whij, betaMinus2) * v[vOff + j] * hcj;
+                            dSum += Math.Pow(whij, betaMinus1) * hcj;
+                        }
+                    }
+                    numW[wOff + c] = nSum;
+                    denW[wOff + c] = dSum;
+                }
+            }
+
+            for (int idx = 0; idx < w.Length; idx++)
+            {
+                double next = w[idx] * (numW[idx] / (denW[idx] + l2Reg * w[idx] + l1Eps));
+                w[idx] = next < eps ? eps : next;
+            }
+
+            double error = ComputeReconstructionErrorDirect(v, w, h, n, p, k);
+            if (Math.Abs(prevError - error) / (prevError + eps) < tol)
+            {
+                return iter + 1;
+            }
+            prevError = error;
+        }
+
+        return _maxIterations;
+    }
+
+    private int SolveCoordinateDescentDirect(double[] v, double[] w, double[] h, int n, int p, int k)
+    {
+        double eps = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-10));
+        double tol = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(_tolerance));
+        double l1Penalty = _alpha * _l1Ratio;
+        double l2Eps = eps + _alpha * (1.0 - _l1Ratio);
+
+        // Maintain residual R = V - W * H incrementally: O(k * n * p) per iteration instead of O(k^2 * n * p)
+        var res = new double[n * p];
+        Array.Copy(v, res, v.Length);
+        for (int i = 0; i < n; i++)
+        {
+            int wOff = i * k;
+            int rOff = i * p;
+            for (int c = 0; c < k; c++)
+            {
+                double wic = w[wOff + c];
+                int hOff = c * p;
+                for (int j = 0; j < p; j++)
+                {
+                    res[rOff + j] -= wic * h[hOff + j];
+                }
+            }
+        }
+
+        var numRow = new double[p];
+        double prevError = double.MaxValue;
+
+        for (int iter = 0; iter < _maxIterations; iter++)
+        {
+            BuildCancellation.ThrowIfRequested();
+
+            // Update H row by row
+            for (int c = 0; c < k; c++)
+            {
+                int hOff = c * p;
+                Array.Clear(numRow, 0, p);
+                double wNormSq = 0.0;
+
+                for (int i = 0; i < n; i++)
+                {
+                    double wic = w[i * k + c];
+                    wNormSq += wic * wic;
+                    int rOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double rWithC = res[rOff + j] + wic * h[hOff + j];
+                        res[rOff + j] = rWithC;
+                        numRow[j] += wic * rWithC;
+                    }
+                }
+
+                double denom = wNormSq + l2Eps;
+                for (int j = 0; j < p; j++)
+                {
+                    double s = SoftThresholdDouble(numRow[j], l1Penalty) / denom;
+                    h[hOff + j] = s > 0.0 ? s : 0.0;
+                }
+
+                for (int i = 0; i < n; i++)
+                {
+                    double wic = w[i * k + c];
+                    int rOff = i * p;
+                    for (int j = 0; j < p; j++)
+                    {
+                        res[rOff + j] -= wic * h[hOff + j];
+                    }
+                }
+            }
+
+            // Update W column by column
+            for (int c = 0; c < k; c++)
+            {
+                int hOff = c * p;
+                double hNormSq = 0.0;
+                for (int j = 0; j < p; j++)
+                {
+                    double hcj = h[hOff + j];
+                    hNormSq += hcj * hcj;
+                }
+                double denom = hNormSq + l2Eps;
+
+                for (int i = 0; i < n; i++)
+                {
+                    int rOff = i * p;
+                    double oldW = w[i * k + c];
+                    double num = 0.0;
+                    for (int j = 0; j < p; j++)
+                    {
+                        double hcj = h[hOff + j];
+                        double rWithC = res[rOff + j] + oldW * hcj;
+                        num += rWithC * hcj;
+                        res[rOff + j] = rWithC;
+                    }
+
+                    double s = SoftThresholdDouble(num, l1Penalty) / denom;
+                    double newW = s > 0.0 ? s : 0.0;
+                    w[i * k + c] = newW;
+
+                    for (int j = 0; j < p; j++)
+                    {
+                        res[rOff + j] -= newW * h[hOff + j];
+                    }
+                }
+            }
+
+            double errSq = 0.0;
+            for (int i = 0; i < res.Length; i++) errSq += res[i] * res[i];
+            double error = Math.Sqrt(errSq);
+            if (Math.Abs(prevError - error) / (prevError + eps) < tol)
+            {
+                return iter + 1;
+            }
+            prevError = error;
+        }
+
+        return _maxIterations;
+    }
+
+    private Matrix<T> TransformCoreDirect(Matrix<T> data, Matrix<T> components, int n, int p, int k)
+    {
+        var v = new double[n * p];
+        CopyMatrixToDouble(data, v);
+        double vSum = 0.0;
+        for (int i = 0; i < v.Length; i++)
+        {
+            if (v[i] < 0.0)
+            {
+                throw new ArgumentException(
+                    "NMF requires non-negative input data. Negative values were detected.",
+                    nameof(data));
+            }
+            vSum += v[i];
+        }
+
+        var h = new double[k * p];
+        CopyMatrixToDouble(components, h);
+
+        double scale = Math.Sqrt((vSum / v.Length) / k);
+        var random = RandomHelper.CreateSeededRandom(_randomState);
+        var w = new double[n * k];
+        for (int i = 0; i < w.Length; i++) w[i] = Math.Abs(random.NextDouble() * scale);
+
+        double eps = NumOps.ToDouble(DimensionalityReductionOps.Tolerance<T>(1e-10));
+        var vht = new double[n * k];
+        for (int i = 0; i < n; i++)
+        {
+            int vOff = i * p;
+            int wOff = i * k;
+            for (int c = 0; c < k; c++)
+            {
+                int hOff = c * p;
+                double sum = 0.0;
+                for (int j = 0; j < p; j++) sum += v[vOff + j] * h[hOff + j];
+                vht[wOff + c] = sum;
+            }
+        }
+
+        var hht = new double[k * k];
+        for (int r = 0; r < k; r++)
+        {
+            int rOff = r * p;
+            for (int c = 0; c < k; c++)
+            {
+                int cOff = c * p;
+                double sum = 0.0;
+                for (int j = 0; j < p; j++) sum += h[rOff + j] * h[cOff + j];
+                hht[r * k + c] = sum;
+            }
+        }
+
+        var whht = new double[n * k];
+        for (int iter = 0; iter < 100; iter++)
+        {
+            BuildCancellation.ThrowIfRequested();
+            for (int i = 0; i < n; i++)
+            {
+                int wOff = i * k;
+                for (int c = 0; c < k; c++)
+                {
+                    double sum = eps;
+                    for (int r = 0; r < k; r++) sum += w[wOff + r] * hht[r * k + c];
+                    whht[wOff + c] = sum;
+                }
+            }
+
+            for (int idx = 0; idx < w.Length; idx++)
+            {
+                double next = w[idx] * (vht[idx] / whht[idx]);
+                w[idx] = next < eps ? eps : next;
+            }
+        }
+
+        return MatrixFromDouble(w, n, k);
+    }
+
+    private static double SoftThresholdDouble(double x, double threshold)
+    {
+        if (x > threshold) return x - threshold;
+        if (x < -threshold) return x + threshold;
+        return 0.0;
+    }
+
+    private static void MatMulClamped(double[] w, double[] h, double[] wh, int n, int k, int p, double eps)
+    {
+        Array.Clear(wh, 0, wh.Length);
+        for (int i = 0; i < n; i++)
+        {
+            int wOff = i * k;
+            int outOff = i * p;
+            for (int c = 0; c < k; c++)
+            {
+                double wic = w[wOff + c];
+                int hOff = c * p;
+                for (int j = 0; j < p; j++)
+                {
+                    wh[outOff + j] += wic * h[hOff + j];
+                }
+            }
+            for (int j = 0; j < p; j++)
+            {
+                if (wh[outOff + j] < eps) wh[outOff + j] = eps;
+            }
+        }
+    }
+
+    private static double ComputeReconstructionErrorDirect(double[] v, double[] w, double[] h, int n, int p, int k)
+    {
+        double errSq = 0.0;
+        for (int i = 0; i < n; i++)
+        {
+            int wOff = i * k;
+            int vOff = i * p;
+            for (int j = 0; j < p; j++)
+            {
+                double pred = 0.0;
+                for (int c = 0; c < k; c++) pred += w[wOff + c] * h[c * p + j];
+                double diff = v[vOff + j] - pred;
+                errSq += diff * diff;
+            }
+        }
+        return Math.Sqrt(errSq);
     }
 
     /// <summary>

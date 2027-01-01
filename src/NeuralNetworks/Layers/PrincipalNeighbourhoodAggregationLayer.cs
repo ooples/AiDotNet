@@ -325,62 +325,62 @@ public partial class PrincipalNeighbourhoodAggregationLayer<T> : LayerBase<T>, I
         int processNumNodes = processInput.Shape[1];
 
         // Step 1: Pre-transform input features: transformed = input @ preTransformWeights + preTransformBias
-        // Uses Engine.TensorMatMul for batched matrix multiplication
         var transformed = Engine.TensorMatMul(processInput, _preTransformWeights);
-        var preBiasBroadcast = BroadcastBias(_preTransformBias, batchSize, processNumNodes);
-        var preTransformed = Engine.TensorAdd(transformed, preBiasBroadcast);
+        var preTransformed = Engine.TensorAdd(transformed, Engine.Reshape(_preTransformBias, [1, 1, _preTransformBias.Length]));
 
         // Step 2: Compute degrees for each node using adjacency matrix row sums
-        // degrees[b,i] = sum_j(A[b,i,j])
         var degrees = Engine.ReduceSum(_adjacencyMatrix, [2], keepDims: false); // [batch, nodes]
         SaveForBackward(ref _lastDegrees, degrees);
 
-        // Avoid division by zero - clamp degrees to minimum of 1
-        var oneTensor = new Tensor<T>(degrees._shape);
-        oneTensor.Fill(NumOps.One);
-        var safeDegrees = Engine.TensorMax(degrees, oneTensor);
+        // Avoid division by zero - clamp degrees to minimum of 1 without allocating a ones tensor
+        var safeDegrees = Engine.TensorMax(degrees, NumOps.One);
+        var degreesExpanded = Engine.Reshape(safeDegrees, [batchSize, processNumNodes, 1]);
+
+        // Precompute shared intermediates once per forward pass across aggregators/scalers
+        Tensor<T>? cachedSumAgg = null;
+        Tensor<T>? cachedTiled = null;
+        Tensor<T>? cachedMaskBroadcast = null;
+        Tensor<T>? cachedAmpFactor = null;
+        Tensor<T>? cachedAttFactor = null;
 
         // Step 3: Apply multiple aggregators and scalers using vectorized operations
-        var aggregatedParts = new List<Tensor<T>>();
+        var aggregatedParts = new Tensor<T>[_aggregators.Length * _scalers.Length];
+        int partIdx = 0;
 
         foreach (var aggregator in _aggregators)
         {
-            var aggregated = ComputeVectorizedAggregation(preTransformed, aggregator, safeDegrees, processNumNodes);
+            var aggregated = ComputeVectorizedAggregation(
+                preTransformed, aggregator, degreesExpanded, processNumNodes,
+                ref cachedSumAgg, ref cachedTiled, ref cachedMaskBroadcast);
 
             foreach (var scaler in _scalers)
             {
-                var scaled = ApplyVectorizedScaler(aggregated, scaler, safeDegrees);
-                aggregatedParts.Add(scaled);
+                aggregatedParts[partIdx++] = ApplyVectorizedScaler(
+                    aggregated, scaler, degreesExpanded, ref cachedAmpFactor, ref cachedAttFactor);
             }
         }
 
         // Concatenate all aggregated features along the last axis
-        var allAggregated = Engine.TensorConcatenate(aggregatedParts.ToArray(), axis: 2); // [batch, nodes, combinedFeatures]
+        var allAggregated = Engine.TensorConcatenate(aggregatedParts, axis: 2); // [batch, nodes, combinedFeatures]
         SaveForBackward(ref _lastAggregated, allAggregated);
 
         // Step 4: Post-aggregation MLP - Layer 1 with ReLU
         var hidden = Engine.TensorMatMul(allAggregated, _postAggregationWeights1);
-        var bias1Broadcast = BroadcastBias(_postAggregationBias1, batchSize, processNumNodes);
-        var mlpHiddenPreRelu = Engine.TensorAdd(hidden, bias1Broadcast);
+        var mlpHiddenPreRelu = Engine.TensorAdd(hidden, Engine.Reshape(_postAggregationBias1, [1, 1, _postAggregationBias1.Length]));
         SaveForBackward(ref _lastMlpHiddenPreRelu, mlpHiddenPreRelu);
 
-        // ReLU activation using Engine operations
-        var zeroTensor = new Tensor<T>(mlpHiddenPreRelu._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mlpHidden = Engine.TensorMax(mlpHiddenPreRelu, zeroTensor);
+        // ReLU activation without allocating a zero tensor
+        var mlpHidden = Engine.ReLU(mlpHiddenPreRelu);
         SaveForBackward(ref _lastMlpHidden, mlpHidden);
 
         // Step 5: Post-aggregation MLP - Layer 2
         var mlpOutput = Engine.TensorMatMul(mlpHidden, _postAggregationWeights2);
-        var bias2Broadcast = BroadcastBias(_postAggregationBias2, batchSize, processNumNodes);
-        var mlpProjected = Engine.TensorAdd(mlpOutput, bias2Broadcast);
+        var mlpProjected = Engine.TensorAdd(mlpOutput, Engine.Reshape(_postAggregationBias2, [1, 1, _postAggregationBias2.Length]));
 
         // Step 6: Self-loop transformation and final bias
         var selfContribution = Engine.TensorMatMul(processInput, _selfWeights);
-        var biasBroadcast = BroadcastBias(_bias, batchSize, processNumNodes);
-
         var preActivation = Engine.TensorAdd(mlpProjected, selfContribution);
-        preActivation = Engine.TensorAdd(preActivation, biasBroadcast);
+        preActivation = Engine.TensorAdd(preActivation, Engine.Reshape(_bias, [1, 1, _bias.Length]));
 
         var result = ApplyActivation(preActivation);
 
@@ -415,108 +415,82 @@ public partial class PrincipalNeighbourhoodAggregationLayer<T> : LayerBase<T>, I
     /// <summary>
     /// Computes vectorized aggregation using Engine operations.
     /// </summary>
-    private Tensor<T> ComputeVectorizedAggregation(Tensor<T> transformed, PNAAggregator aggregator,
-        Tensor<T> safeDegrees, int numNodes)
+    private Tensor<T> ComputeVectorizedAggregation(
+        Tensor<T> transformed, PNAAggregator aggregator, Tensor<T> degreesExpanded, int numNodes,
+        ref Tensor<T>? cachedSumAgg, ref Tensor<T>? cachedTiled, ref Tensor<T>? cachedMaskBroadcast)
     {
-        int batchSize = transformed.Shape[0];
+        var adj = _adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix is null where it is required.");
 
         switch (aggregator)
         {
             case PNAAggregator.Sum:
-                // Sum aggregation: A @ X (message passing via adjacency matrix)
-                return Engine.TensorMatMul((_adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix is null where it is required.")), transformed);
+                return cachedSumAgg ??= Engine.TensorMatMul(adj, transformed);
 
             case PNAAggregator.Mean:
-                // Mean aggregation: (A @ X) / degree
-                var sumAgg = Engine.TensorMatMul((_adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix is null where it is required.")), transformed);
-                // Expand degrees for broadcasting: [batch, nodes] -> [batch, nodes, 1]
-                var degreesExpanded = safeDegrees.Reshape([batchSize, numNodes, 1]);
-                return Engine.TensorDivide(sumAgg, degreesExpanded);
+                cachedSumAgg ??= Engine.TensorMatMul(adj, transformed);
+                return Engine.TensorDivide(cachedSumAgg, degreesExpanded);
 
             case PNAAggregator.Max:
-                // Max aggregation requires masking non-neighbors with -inf then taking max
-                return ComputeMaxAggregation(transformed, numNodes);
+                return ComputeMaxAggregation(transformed, numNodes, ref cachedTiled, ref cachedMaskBroadcast);
 
             case PNAAggregator.Min:
-                // Min aggregation requires masking non-neighbors with +inf then taking min
-                return ComputeMinAggregation(transformed, numNodes);
+                return ComputeMinAggregation(transformed, numNodes, ref cachedTiled, ref cachedMaskBroadcast);
 
             case PNAAggregator.StdDev:
-                // StdDev: sqrt(E[X^2] - E[X]^2 + epsilon)
-                return ComputeStdDevAggregation(transformed, safeDegrees, numNodes);
+                cachedSumAgg ??= Engine.TensorMatMul(adj, transformed);
+                return ComputeStdDevAggregation(transformed, degreesExpanded, cachedSumAgg);
 
             default:
-                return Engine.TensorMatMul((_adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix is null where it is required.")), transformed);
+                return cachedSumAgg ??= Engine.TensorMatMul(adj, transformed);
         }
+    }
+
+    private void EnsureTiledAndMask(Tensor<T> transformed, int numNodes, ref Tensor<T>? cachedTiled, ref Tensor<T>? cachedMaskBroadcast)
+    {
+        if (cachedTiled is not null && cachedMaskBroadcast is not null)
+            return;
+
+        int batchSize = transformed.Shape[0];
+        int features = transformed.Shape[2];
+
+        var expanded = transformed.Reshape([batchSize, 1, numNodes, features]);
+        cachedTiled = Engine.TensorTile(expanded, [1, numNodes, 1, 1]);
+
+        var adjacencyMatrix = _adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix has not been initialized.");
+        var adjExpanded = adjacencyMatrix.Reshape([batchSize, numNodes, numNodes, 1]);
+        var mask = Engine.TensorGreaterThan(adjExpanded, NumOps.Zero);
+        cachedMaskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
     }
 
     /// <summary>
     /// Computes max aggregation over neighbors using masked reduce.
     /// </summary>
-    private Tensor<T> ComputeMaxAggregation(Tensor<T> transformed, int numNodes)
+    private Tensor<T> ComputeMaxAggregation(Tensor<T> transformed, int numNodes, ref Tensor<T>? cachedTiled, ref Tensor<T>? cachedMaskBroadcast)
     {
-        int batchSize = transformed.Shape[0];
-        int features = transformed.Shape[2];
+        EnsureTiledAndMask(transformed, numNodes, ref cachedTiled, ref cachedMaskBroadcast);
+        var tiled = cachedTiled!;
+        var maskBroadcast = cachedMaskBroadcast!;
 
-        // Expand transformed for broadcasting: [batch, 1, nodes, features]
-        var expanded = transformed.Reshape([batchSize, 1, numNodes, features]);
-
-        // Tile to [batch, nodes, nodes, features] - each row gets all node features
-        var tiled = Engine.TensorTile(expanded, [1, numNodes, 1, 1]);
-
-        // Create mask from adjacency: [batch, nodes, nodes, 1]
-        var adjacencyMatrix = _adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix has not been initialized.");
-        var adjExpanded = adjacencyMatrix.Reshape([batchSize, numNodes, numNodes, 1]);
-
-        // Mask non-neighbors with -inf
         var negInf = new Tensor<T>(tiled._shape);
         negInf.Fill(NumOps.MinValue);
 
-        // Where adj > 0, use tiled values; else use -inf
-        var zeroTensor = new Tensor<T>(adjExpanded._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mask = Engine.TensorGreaterThan(adjExpanded, zeroTensor);
-
-        // Broadcast mask to feature dimension
-        var maskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
         var masked = Engine.TensorWhere(maskBroadcast, tiled, negInf);
-
-        // Reduce max over neighbors axis (axis 2)
         return Engine.ReduceMax(masked, [2], keepDims: false, out _);
     }
 
     /// <summary>
     /// Computes min aggregation over neighbors using masked reduce.
     /// </summary>
-    private Tensor<T> ComputeMinAggregation(Tensor<T> transformed, int numNodes)
+    private Tensor<T> ComputeMinAggregation(Tensor<T> transformed, int numNodes, ref Tensor<T>? cachedTiled, ref Tensor<T>? cachedMaskBroadcast)
     {
-        int batchSize = transformed.Shape[0];
-        int features = transformed.Shape[2];
+        EnsureTiledAndMask(transformed, numNodes, ref cachedTiled, ref cachedMaskBroadcast);
+        var tiled = cachedTiled!;
+        var maskBroadcast = cachedMaskBroadcast!;
 
-        // Expand transformed for broadcasting: [batch, 1, nodes, features]
-        var expanded = transformed.Reshape([batchSize, 1, numNodes, features]);
-
-        // Tile to [batch, nodes, nodes, features]
-        var tiled = Engine.TensorTile(expanded, [1, numNodes, 1, 1]);
-
-        // Create mask from adjacency: [batch, nodes, nodes, 1]
-        var adjacencyMatrix = _adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix has not been initialized.");
-        var adjExpanded = adjacencyMatrix.Reshape([batchSize, numNodes, numNodes, 1]);
-
-        // Mask non-neighbors with +inf
         var posInf = new Tensor<T>(tiled._shape);
         posInf.Fill(NumOps.MaxValue);
 
-        var zeroTensor = new Tensor<T>(adjExpanded._shape);
-        zeroTensor.Fill(NumOps.Zero);
-        var mask = Engine.TensorGreaterThan(adjExpanded, zeroTensor);
-
-        // Broadcast mask to feature dimension
-        var maskBroadcast = Engine.TensorTile(mask, [1, 1, 1, features]);
         var masked = Engine.TensorWhere(maskBroadcast, tiled, posInf);
-
-        // Reduce min over neighbors axis (axis 2)
-        // Note: Using negative max of negated tensor for min
         var negMasked = Engine.TensorMultiplyScalar(masked, NumOps.FromDouble(-1));
         var maxOfNeg = Engine.ReduceMax(negMasked, [2], keepDims: false, out _);
         return Engine.TensorMultiplyScalar(maxOfNeg, NumOps.FromDouble(-1));
@@ -525,63 +499,46 @@ public partial class PrincipalNeighbourhoodAggregationLayer<T> : LayerBase<T>, I
     /// <summary>
     /// Computes standard deviation aggregation using vectorized operations.
     /// </summary>
-    private Tensor<T> ComputeStdDevAggregation(Tensor<T> transformed, Tensor<T> safeDegrees, int numNodes)
+    private Tensor<T> ComputeStdDevAggregation(Tensor<T> transformed, Tensor<T> degreesExpanded, Tensor<T> sumAgg)
     {
-        int batchSize = transformed.Shape[0];
-
-        // Mean: E[X] = (A @ X) / degree
-        var sumAgg = Engine.TensorMatMul((_adjacencyMatrix ?? throw new InvalidOperationException("_adjacencyMatrix is null where it is required.")), transformed);
-        var degreesExpanded = safeDegrees.Reshape([batchSize, numNodes, 1]);
         var mean = Engine.TensorDivide(sumAgg, degreesExpanded);
 
         // E[X^2] = (A @ X^2) / degree
         var transformedSquared = Engine.TensorMultiply(transformed, transformed);
-        var sumSquared = Engine.TensorMatMul(_adjacencyMatrix, transformedSquared);
+        var sumSquared = Engine.TensorMatMul(_adjacencyMatrix!, transformedSquared);
         var meanSquared = Engine.TensorDivide(sumSquared, degreesExpanded);
 
-        // Variance = E[X^2] - E[X]^2
+        // Variance = E[X^2] - E[X]^2 + epsilon
         var meanSq = Engine.TensorMultiply(mean, mean);
-        var variance = Engine.TensorSubtract(meanSquared, meanSq);
+        var variance = Engine.TensorAddScalar(Engine.TensorSubtract(meanSquared, meanSq), NumOps.FromDouble(1e-8));
 
-        // Add epsilon for numerical stability
-        var epsilon = new Tensor<T>(variance._shape);
-        epsilon.Fill(NumOps.FromDouble(1e-8));
-        variance = Engine.TensorAdd(variance, epsilon);
-
-        // StdDev = sqrt(variance)
         return Engine.TensorSqrt(variance);
     }
 
     /// <summary>
     /// Applies scaler to aggregated features using vectorized operations.
     /// </summary>
-    private Tensor<T> ApplyVectorizedScaler(Tensor<T> aggregated, PNAScaler scaler, Tensor<T> safeDegrees)
+    private Tensor<T> ApplyVectorizedScaler(
+        Tensor<T> aggregated, PNAScaler scaler, Tensor<T> degreesExpanded,
+        ref Tensor<T>? cachedAmpFactor, ref Tensor<T>? cachedAttFactor)
     {
-        int batchSize = aggregated.Shape[0];
-        int numNodes = aggregated.Shape[1];
-
         switch (scaler)
         {
             case PNAScaler.Identity:
                 return aggregated;
 
             case PNAScaler.Amplification:
-                // Scale by degree / avgDegree (amplify high-degree nodes)
-                // Per PNA paper: amplification increases signal from high-degree nodes
-                var avgDegreeTensor = TensorAllocator.Rent<T>([batchSize, numNodes, 1]);
-                avgDegreeTensor.Fill(NumOps.FromDouble(_avgDegree));
-                var degreesExpanded = safeDegrees.Reshape([batchSize, numNodes, 1]);
-                var ampFactor = Engine.TensorDivide(degreesExpanded, avgDegreeTensor);
-                return Engine.TensorMultiply(aggregated, ampFactor);
+                cachedAmpFactor ??= Engine.TensorMultiplyScalar(degreesExpanded, NumOps.FromDouble(1.0 / _avgDegree));
+                return Engine.TensorMultiply(aggregated, cachedAmpFactor);
 
             case PNAScaler.Attenuation:
-                // Scale by avgDegree / degree (attenuate high-degree nodes)
-                // Per PNA paper: attenuation reduces signal from high-degree nodes
-                var avgDegTensor = TensorAllocator.Rent<T>([batchSize, numNodes, 1]);
-                avgDegTensor.Fill(NumOps.FromDouble(_avgDegree));
-                var degExpanded = safeDegrees.Reshape([batchSize, numNodes, 1]);
-                var attFactor = Engine.TensorDivide(avgDegTensor, degExpanded);
-                return Engine.TensorMultiply(aggregated, attFactor);
+                if (cachedAttFactor is null)
+                {
+                    var avgDegScalar = new Tensor<T>([1, 1, 1]);
+                    avgDegScalar[0] = NumOps.FromDouble(_avgDegree);
+                    cachedAttFactor = Engine.TensorDivide(avgDegScalar, degreesExpanded);
+                }
+                return Engine.TensorMultiply(aggregated, cachedAttFactor);
 
             default:
                 return aggregated;

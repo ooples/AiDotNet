@@ -300,16 +300,23 @@ internal abstract class SamImageEncoder<T>
         return Engine.Reshape(bias, new[] { batch, tokens, tokens });
     }
 
+    private const int RelativeSelectCacheClearThreshold = 32;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Tensor<T>> RelativeSelectCache = new();
+
     /// <summary>The official <c>get_rel_pos</c> for equal query and key sizes: row <c>q − k + S − 1</c> of the table, as
     /// <c>[S, S, hd]</c> (a constant selection of the learned rows, so gradients reach the table).</summary>
     private Tensor<T> ViTRelativeTable(BiasFreeLinearLayer<T> holder, int s, int hd)
     {
         var table = Engine.Reshape(Value(holder), new[] { 2 * s - 1, hd });
-        int rows = 2 * s - 1;
-        var ones = new double[s * s * rows];
-        for (int q = 0; q < s; q++)
-            for (int k = 0; k < s; k++) ones[(q * s + k) * rows + q - k + s - 1] = 1.0;
-        var select = new Tensor<double>(ones, new[] { s * s, rows }).Cast<T>();
+        if (RelativeSelectCache.Count > RelativeSelectCacheClearThreshold) RelativeSelectCache.Clear();
+        var select = RelativeSelectCache.GetOrAdd(s, static size =>
+        {
+            int rows = 2 * size - 1;
+            var ones = new double[size * size * rows];
+            for (int q = 0; q < size; q++)
+                for (int k = 0; k < size; k++) ones[(q * size + k) * rows + q - k + size - 1] = 1.0;
+            return new Tensor<double>(ones, new[] { size * size, rows }).Cast<T>();
+        });
         return Engine.Reshape(Engine.TensorMatMul(select, table), new[] { s, s, hd });
     }
 
