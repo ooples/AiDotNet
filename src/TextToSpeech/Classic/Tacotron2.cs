@@ -402,6 +402,7 @@ public partial class Tacotron2<T> : TtsModelBase<T>, IAcousticModel<T>, ITrainin
                 int maxFrames = 0;
                 for (int b = 0; b < batch; b++)
                 {
+                    _regularizationRandom = AiDotNet.Tensors.Helpers.RandomHelper.CreateSeededRandom(_options.SamplingSeed);
                     var row = Engine.Reshape(Engine.TensorSlice(input, new[] { b, 0 }, new[] { 1, input.Shape[1] }), new[] { input.Shape[1] });
                     var (f, _) = Decode(Encode(row), null);
                     items[b] = Engine.TensorAdd(f, Require(_postnet).Forward(f));
